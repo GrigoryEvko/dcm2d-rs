@@ -80,6 +80,7 @@ mod closed_patterns;
 mod concentric_points;
 mod ellipse_cardinal;
 mod ellipse_cases;
+mod equivalent_patterned;
 mod equivalent_symmetric;
 mod identical_circles;
 mod identical_ellipses;

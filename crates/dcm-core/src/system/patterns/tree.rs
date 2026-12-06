@@ -52,6 +52,11 @@ pub(crate) fn only_points(kind: GeometryKind) -> bool {
     kind == GeometryKind::POINT
 }
 
+/// `only_circles(g)` (0x7c1150): the geometry types 2 and 12. O(1).
+pub(crate) fn only_circles(kind: GeometryKind) -> bool {
+    kind == GeometryKind::CIRCLE || kind == GeometryKind::FIXED_RADIUS_CIRCLE
+}
+
 /// `points_and_circles(g)` (0x7c11c0): the geometry types 0, 2, and 12 (`(t & ~2) == 0 || t == 12`). O(1).
 pub(crate) fn points_and_circles(kind: GeometryKind) -> bool {
     kind.0 & !2 == 0 || kind == GeometryKind::FIXED_RADIUS_CIRCLE
@@ -113,6 +118,21 @@ impl PatternTree {
             return Some(0);
         }
         let b = self.find(cb)?;
+        (a.root == b.root).then(|| b.mult.wrapping_sub(a.mult))
+    }
+
+    /// `DCM2_pattern_tree::mult(it, jt, &m, null)` (0x7fe430) with the two tree nodes `i` and `j` (indices into
+    /// [`Self::nodes`]): the multiplier m from the node of `i` to the node of `j`, or `None` if the result is `false`.
+    /// O(1).
+    ///
+    /// Two g nodes in one positive identity class (+144) give 0. Else the two tree nodes must have the same root, and
+    /// m is the multiplier of `j` minus the multiplier of `i`.
+    pub(crate) fn mult_nodes(&self, i: usize, j: usize, g_nodes: &crate::model::arena::Arena<GNode>) -> Option<i32> {
+        let (a, b) = (&self.nodes[i], &self.nodes[j]);
+        let class = g_nodes[a.g].identity_class;
+        if class > 0 && g_nodes[b.g].identity_class == class {
+            return Some(0);
+        }
         (a.root == b.root).then(|| b.mult.wrapping_sub(a.mult))
     }
 

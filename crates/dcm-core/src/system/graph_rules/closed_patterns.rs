@@ -897,7 +897,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the errors of slot 36: task B.5.
-    fn causes_concentric_contradiction(&mut self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
+    pub(super) fn causes_concentric_contradiction(&mut self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
         let this = self.type_classes.type_class(g, GComp::POSITION, tt);
         let other = self.type_classes.type_class(a1, GComp::POSITION, tt);
         let (Some(this), Some(other)) = (this, other) else {
@@ -911,7 +911,13 @@ impl<F: Application> System<F> {
     /// `make_constraint(g1, CONCENTRIC, g2, list, null, null, NOT_SPECIFIED, implied, true)` (0x5f12d0): the d node
     /// with its alignment (slot 258) and its type classes (slot 210), then the concentric class (+152) of each node of
     /// the ring of `g2` with the class of `g2` becomes the class of `g1`. O(n) in the ring.
-    fn make_closed_concentric(&mut self, p: Id<Partition>, g1: Id<GNode>, g2: Id<GNode>, list: Id<NodeList<DNode>>) {
+    pub(super) fn make_closed_concentric(
+        &mut self,
+        p: Id<Partition>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) {
         let d = self.make_constraint(g1, g2, ConstraintKind::CONCENTRIC, list);
         self.set_alignment(d);
         self.update_type_classes_of_new_d(p, d);
