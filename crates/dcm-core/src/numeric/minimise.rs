@@ -380,9 +380,9 @@ impl<F: Application> System<F> {
         let residual = self.residuals(s, &mut r);
         self.subdiagram_derivatives(s, &mut j, &mut limits);
         let mut merit = self.minimum_derivatives(s, &mut g, &j, &lambda) + residual;
-        // Byte +245 of the manager globals is 0 (the defaults at 0xb98680). Slot 64 (slot 8) is the base function, or
-        // `is_last_chance_with_created_min_dist` (0x67d280) of a last chance: the drag mode +26056 is 2.
-        s.flag_359 = s.last_chance && s.last_chance_drag_mode == 2;
+        // Byte +245 of the manager globals (`DCM2_set_force_min_dist_drag`), else slot 64 (slot 8): the base function,
+        // or `is_last_chance_with_created_min_dist` (0x67d280) of a last chance: the drag mode +26056 is 2.
+        s.flag_359 = self.globals.backdoor.force_min_dist_drag || (s.last_chance && s.last_chance_drag_mode == 2);
         assert!(
             limit > 0,
             "minimise (0x6f3730) of a subdiagram with no row (the slot 1928 of the members) is not in the slice"

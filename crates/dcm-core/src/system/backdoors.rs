@@ -68,8 +68,9 @@ pub struct BackdoorGlobals {
     /// The byte +243: the solve signatures of the partitions (`update_partition_solve_sigs` 0x68c3d0, the only
     /// reader, refer to `System::update_partition_solve_sigs`). Default 0.
     pub partition_solve_sigs: bool,
-    /// The byte +245: the minimum distance drag (`DCM2_g_node::set_drag_position` 0x433db0, and
-    /// `DCM2_subdiagram::minimise` 0x6f3730). Default 0.
+    /// The byte +245: the minimum distance drag (`DCM2_g_node::set_drag_position` 0x433db0,
+    /// `DCM2_g_node::set_drag_translate` 0x433e70, and `DCM2_subdiagram::minimise` 0x6f3730). Default 0. The port
+    /// reads it in the three readers, thus a change does not stop the partition.
     pub force_min_dist_drag: bool,
     /// The byte +246: the order by the creation numbers (`order_dcm` 0x635cc0, and the sorts by creation). Default 0.
     pub order_by_creation: bool,
@@ -187,11 +188,6 @@ impl BackdoorGlobals {
                 self.partitioning == default.partitioning,
                 "DCM2_enable_partitioning or DCM2_disable_partitioning",
                 "+242",
-            ),
-            (
-                self.force_min_dist_drag == default.force_min_dist_drag,
-                "DCM2_set_force_min_dist_drag",
-                "+245",
             ),
             (
                 self.order_by_creation == default.order_by_creation,

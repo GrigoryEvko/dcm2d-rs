@@ -337,17 +337,15 @@ impl<F: Application> System<F> {
     }
 
     /// The make functions of the walk (the member function pointer `make(h, g, source)`): move the free geometry of
-    /// `g` onto the geometry of `source`. Without "use best code" and t nodes, `transforming` (0x4d4c20, and its
-    /// inline copies in `make_identical` and `make_concentric`) does nothing. O(1).
+    /// `g` onto the geometry of `source`, after `transforming` (0x4d4c20, and its inline copies in `make_identical`
+    /// and `make_concentric`: [`Self::ctf_transforming`]). O(f) in the flagged nodes.
     ///
     /// # Panics
     ///
-    /// For the equal ellipse radii, for a rigid ANGLE, and for a partition with t nodes (the flagged nodes +1176): task
-    /// K.3. Also for the panic of [`Self::make_radii_equal`].
+    /// For the equal ellipse radii and for a rigid ANGLE: task K.3. Also for the panics of [`Self::make_radii_equal`]
+    /// and of [`Self::ctf_transforming`].
     fn ctf_make(&mut self, make: Make, h: Id<crate::system::nodes::Bond>, g: Id<GNode>, source: Id<GNode>) {
-        if self.use_t_nodes(self.partition_of(g)) {
-            not_ported("transforming with t nodes (the flagged nodes +1176)", 0x4d_4c20);
-        }
+        self.ctf_transforming(g);
         match make {
             Make::Identical => self.gm_make_identical(g, source),
             Make::Concentric => {
