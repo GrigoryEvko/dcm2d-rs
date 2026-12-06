@@ -354,18 +354,6 @@ impl<F: Application> System<F> {
             "DCM2_subdiagram_nr_simplex (DCM2_subdiagram_nr::build, 0xad74a0) comes with the simplex (task C.1le, step \
              4)"
         );
-        if class == NrClass::OldInequalities {
-            // Measured with `gdb` in the ineq session 2047 (`DCM_old_transform_and_eval2_mode`, the command 3): the
-            // resolved list of the original holds the variable of the inequality before the moved point, and an
-            // internal point node after the numeric node. The port resolves the point first, thus the output sends
-            // `transform` before `variable_new_value`. The session 681 has the same order in a drag (the command 5).
-            // The same order difference occurs in evaluations of models with more partitions (the ineq sessions 2094
-            // and 4704: the original sends `transform` first).
-            panic!(
-                "the plan of a partition with the inequality rows of DCM2_subdiagram_nr_old_inequalities (0xad74a0) \
-                 gives the output of the variable and of the geometry in a different order (task C.1le)"
-            );
-        }
         let mut data = self.initialise_internal_data(s);
         if class == NrClass::OldInequalities {
             data.state.limit = super::old_inequalities::OLD_INEQUALITIES_LIMIT;

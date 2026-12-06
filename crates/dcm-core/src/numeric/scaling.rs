@@ -7,12 +7,14 @@
 //!
 //! The panic address is a call site in the disassembly: geometry slot 59 (`+0x1d8`) at 0xaaf0c3.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::subdiagram::{NumericG, Subdiagram};
+use super::scalable_freedoms::{ScalableFreedoms, has_gm_value, scalable_geometry_type};
+use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
 use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
 
 /// The d node types for which `DCM2_d_node::angle(false)` (0x3fe120) is true: 1, 4, 5, and 63
 const PLAIN_ANGLE_TYPES: [i32; 4] = [1, 4, 5, 63];
@@ -224,6 +226,362 @@ impl<F: Application> System<F> {
                     return true;
                 }
                 _ => {}
+            }
+        }
+        false
+    }
+}
+
+/// The fixed type 2 (`DCM2_sub_fixed_type`) that `correct_fix_scaling_freedom` gives to the component that fixes the
+/// scale.
+const SCALE_FIXED: i32 = 2;
+
+/// The component of the geometry slot 19 test: `add` of a node that is not a geometry adds the type 1 only for this
+/// component (0x80000).
+const NOT_GEOMETRY_COMPONENT: i32 = 0x8_0000;
+
+/// The type bits that are not a geometry (0xA703800): the geometry slot 19 (`geometry`, 0x274230 for a
+/// `DCM2_geometry`) gives null for such a node.
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
+/// `DCM2_numeric_v::required(true)` (0x74e4b0): the largest row status is 0, 2, or 3. O(k) in the rows.
+fn required_or_new(v: &NumericV) -> bool {
+    let largest = v.statuses.iter().copied().max().unwrap_or(0);
+    largest == 0 || matches!(largest, 2 | 3)
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::correct_fix_scaling_freedom()` (0xab0e50), the "use best code" path of
+    /// `fix_scaling_freedom`. The result is `true` if the scale of the subdiagram is fixed, thus no scale row is
+    /// necessary. The function can give the fixed type 2 to one component of a member that fixes the scale. O(m·n)
+    /// in the v records and the records, for the record searches.
+    ///
+    /// 1. The v records, in the sequence of the v array (+72) with the e records ([`Subdiagram::v_array`]). A record
+    ///    with constraints (slot 64) goes to the tests. An r node (slot 7) passes only if slot 64 and slot 169
+    ///    (`allocate_matrix_row`, 0x93de00) of the r node give 1, which they do for each r node class of the port.
+    ///    - A record with a variable (the cf node +128) whose variable has no record (+296), or a record that is not
+    ///      a member (+64 < 0), gives `true`. So does a variable with the byte +552 that is not scalable
+    ///      (`variable_is_scalable`).
+    ///    - A record that is not scale invariant (slot 108) gives `true`.
+    ///    - A record that is not required (`DCM2_numeric_v::required(true)`) goes to the next record.
+    ///    - A d node (slot 3) with an equal size (slot 77) that blocks a scale (`scale_blocking`) needs the equal size,
+    ///      or its set, as a member, else the result is `true`. Then each end of the two bonds that is a fixed
+    ///      neighbour (`use_numericg` with an index less than 0) goes into the scalable freedoms
+    ///      (`add_scalable_end`). For a star d node (slot 324), the ends of the other two star d nodes
+    ///      (`DCM2_star_d_node::other_two_bonds`, 0x9cc0a0) with such a record follow.
+    ///    - While v57 is 1, v57 becomes `angle_equation` (slot 153) of an e record, else `an_angle` (slot 105).
+    /// 2. v57 at 1 gives `true`. The fixed neighbours have no `DCM2_scalar_value_g_node` and no
+    ///    `DCM2_vec_2d_value_g_node` (slots 283 and 289) in the port, thus their loop gives nothing.
+    /// 3. A state of the scalable freedoms that does not keep a scale freedom (not 0, 2, 4, 6, or 8) gives `true`.
+    /// 4. The member loops (`correct_fix_scaling_members`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the steps.
+    pub fn correct_fix_scaling_freedom(&mut self, s: &mut Subdiagram) -> bool {
+        let r = self.globals.resolutions;
+        let mut freedoms = ScalableFreedoms::new(r.linear, r.angular);
+        let mut all_angles = true;
+        for record in s.v_array() {
+            let node = match record {
+                VRecord::E(e) => {
+                    // An e record: slot 64 gives 1, slot 7 is `false`, and an e node has no cf node at +128. The port
+                    // keeps no row status for an e record: each one has the status 3 of its new row, thus it is
+                    // required.
+                    if !self.e_scale_invariant(e) {
+                        return true;
+                    }
+                    if all_angles {
+                        all_angles = self.e_angle_equation(e);
+                    }
+                    continue;
+                }
+                VRecord::V(node) => node,
+            };
+            let constraints = match node {
+                VNode::D(d) => self.d_nodes[d].rows,
+                VNode::R(n) => self.r_n_constraints(n),
+            };
+            if constraints == 0 {
+                continue;
+            }
+            if let Some(v) = self.v_variable_g(node) {
+                if s.record_of(v).is_none_or(|record| s.record(record).index < 0) {
+                    return true;
+                }
+                if self.variable_resolution_byte(v) && !self.variable_is_scalable(s, v) {
+                    return true;
+                }
+            }
+            let invariant = match node {
+                VNode::D(d) => self.d_scale_invariant(d),
+                VNode::R(n) => self.r_scale_invariant(n),
+            };
+            if !invariant {
+                return true;
+            }
+            let numeric =
+                s.v.iter()
+                    .find(|v| v.node == node)
+                    .expect("a v record of the v array is in the v records");
+            if !required_or_new(numeric) {
+                continue;
+            }
+            if let VNode::D(d) = node
+                && !self.add_scalable_bonds(s, d, &mut freedoms)
+            {
+                return true;
+            }
+            if all_angles {
+                all_angles = match node {
+                    VNode::D(d) => self.d_an_angle(d),
+                    VNode::R(n) => self.r_an_angle(n),
+                };
+            }
+        }
+        if all_angles || !freedoms.scale_free() {
+            return true;
+        }
+        self.correct_fix_scaling_members(s)
+    }
+
+    /// The d node part of the v loop of `correct_fix_scaling_freedom` (0xab0f8d to 0xab10e0). The result is `false`
+    /// if the function returns 1 (an equal size that blocks the scale and is not a member). O(n) in the members.
+    fn add_scalable_bonds(&self, s: &Subdiagram, d: Id<DNode>, freedoms: &mut ScalableFreedoms) -> bool {
+        if let Some(size) = self.equal_size_of_d(d)
+            && self.scale_blocking(d)
+        {
+            let set = self.my_set(size);
+            if !s.g.iter().any(|r| r.node == size || Some(r.node) == set) {
+                return false;
+            }
+        }
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        for h in [first, pair] {
+            let g = self.bonds[h].g_node;
+            if s.record(self.use_numericg(s, g)).index < 0 {
+                self.add_scalable_end(freedoms, h, g);
+            }
+        }
+        if self.star_of_d(d).is_some() {
+            for other in self.other_two_bonds(d) {
+                let h = self.d_nodes[other].bonds[0];
+                let g = self.bonds[h].g_node;
+                if self
+                    .try_use_numericg(s, g)
+                    .is_some_and(|record| s.record(record).index < 0)
+                {
+                    self.add_scalable_end(freedoms, h, g);
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_star_d_node::other_two_bonds(&a, &b)` (0x9cc0a0) of the star d node `d`: with the star s (slot 279), the
+    /// two end star d nodes (+528, +536) if the first bond of the third star d node (+544) has the g node of the first
+    /// bond of `d`. Else the partner (`DCM2_star_node::partner_bond`, 0x9cd2b0: the other end star d node) and the
+    /// third star d node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a star with its three d nodes, or if `partner_bond` gives null.
+    fn other_two_bonds(&self, d: Id<DNode>) -> [Id<DNode>; 2] {
+        let star = self.star_of_d(d).expect("other_two_bonds of a star d node");
+        let [a, b, third] = self.star_d_nodes(star);
+        let first_g = |x: Id<DNode>| self.bonds[self.d_nodes[x].bonds[0]].g_node;
+        if first_g(third) == first_g(d) {
+            return [a, b];
+        }
+        let partner = if d == a {
+            b
+        } else if d == b {
+            a
+        } else {
+            panic!("DCM2_star_node::partner_bond (0x9cd2b0) of a d node that is not an end of its star gives null")
+        };
+        [partner, third]
+    }
+
+    /// `DCM2_scalable_freedoms::add(applies_to(h), geometry of g, false)` (0x9580f0) of the bond `h` with the end
+    /// `g`. O(1).
+    ///
+    /// 1. Slot 19 of the geometry (`geometry`) gives null for a node that is not a geometry (the type bits
+    ///    0xA703800): then only the component 0x80000 adds the type 1 with the value 1.0.
+    /// 2. The position is slot 169 (`value(true)`) for a component with a position (`has_gm_value`), and the direction
+    ///    slot 172 (`direction(true, true)`) for the component 1024 or an odd component, in this sequence. A line with
+    ///    no cache reads its base point, then its direction.
+    /// 3. The value is `internal_freedom(0, true)` (0x5bbe80, [`Self::scalable_internal_freedom`]) for the
+    ///    components 2, 4, 9, 32, 514, 519, and 196640, and for the component 8 of a geometry of the type 16. Else it
+    ///    is 1.0 for a component with a bit of 0x333A7, and 0.0.
+    /// 4. `add(scalable_geometry_type(component, type 16), position, direction, value)`.
+    fn add_scalable_end(&self, freedoms: &mut ScalableFreedoms, h: Id<Bond>, g: Id<GNode>) {
+        let component = i32::try_from(self.applies_to(h).0).expect("a component of 31 bits");
+        let geometry = self.geometry(g);
+        if geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+            if component == NOT_GEOMETRY_COMPONENT {
+                let _ = freedoms.add(1, Vec2::ZERO, Vec2::ZERO, 1.0);
+            }
+            return;
+        }
+        let kind = geometry.kind.0;
+        let view = self.bond_globals().view;
+        let bond = self.bond_geometry(g);
+        let position = if has_gm_value(component) {
+            bond.value(&view)
+        } else {
+            Vec2::ZERO
+        };
+        let direction = if component == 1024 || component & 1 != 0 {
+            bond.direction(&view)
+        } else {
+            Vec2::ZERO
+        };
+        let internal = matches!(component, 2 | 4 | 9 | 32 | 514 | 519 | 196_640) || (component == 8 && kind == 16);
+        let value = if internal {
+            self.scalable_internal_freedom(g)
+        } else if component & 0x3_33A7 != 0 {
+            1.0
+        } else {
+            0.0
+        };
+        let _ = freedoms.add(
+            scalable_geometry_type(component, kind == 16),
+            position,
+            direction,
+            value,
+        );
+    }
+
+    /// `DCM2_geometry::internal_freedom(0, true)` (0x5bbe80) of the geometry of `g`: the radius of a circle (slot 54),
+    /// the major radius of an ellipse (slot 57), and 0.0 for the types 0, 1, 4 to 6, 8 to 11, 13 to 15, and 22 to 24.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 7, 16 to 21, and 25, whose slots are not ported.
+    fn scalable_internal_freedom(&self, g: Id<GNode>) -> f64 {
+        let view = self.bond_globals().view;
+        let bond = self.bond_geometry(g);
+        match self.geometry(g).kind.0 {
+            2 | 12 => bond.radius(&view),
+            3 => bond.ellipse_major_radius(&view, true),
+            kind @ (7 | 16..=21 | 25) => {
+                panic!("DCM2_geometry::internal_freedom (0x5bbe80) of the type {kind} comes with task N.3")
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// `DCM2_subdiagram::variable_is_scalable(v)` (0xaa3ae0, the part of 0xaaf1f0 after the byte +552) of the
+    /// variable `v`: `false` if an equation of `v` with a v record in the subdiagram (slot 103, `numeric_v`) has a
+    /// term of a different node with no record (+296). The cf list (+344) of `v` holds the cf nodes of its
+    /// equations and of its d node, and slot 69 of a d node gives no e node. O(e·t) in the equations and the terms.
+    fn variable_is_scalable(&self, s: &Subdiagram, v: Id<GNode>) -> bool {
+        let Some(public) = self.g_nodes[v].public_variable.as_ref() else {
+            return true;
+        };
+        public.equations.iter().filter(|e| s.equations.contains(e)).all(|&e| {
+            self.e_nodes[e]
+                .terms
+                .iter()
+                .all(|t| t.variable == v || s.record_of(t.variable).is_some())
+        })
+    }
+
+    /// The member loops of `correct_fix_scaling_freedom` (0xab0e50, from 0xab1376). v57 is 0 here, thus each return
+    /// of v57 gives `false`. O(n) in the members.
+    ///
+    /// 1. The first loop. A circle (the type 2) asks the geometry slot 59 (`allow_zero_radius`, [`Self::
+    ///    allow_zero_radius`]): `true` goes to the next member, and each circle sets v58. Each other member must be
+    ///    scale invariant (`DCM2_g_node::scale_invariant`, 0x591590), else the result is `true`. A circle that is not
+    ///    centre only (slot 115) with a fixed radius (`fixed_type(2)`) gives `false`. The circles, the types 16 and
+    ///    17, and the equal sizes (slot 267) set v55.
+    /// 2. With v55 clear: a subdiagram out of the diagnostic mode (+177) with the byte +368 or v58 gives `true`, and
+    ///    so does a subdiagram in the diagnostic mode, unless `scalable_subdiagram_resolved` (0xaaf230) gives `true`.
+    /// 3. The second loop gives the fixed type 2 to the first component that fixes the scale, and the result is then
+    ///    `true`: the radius of a circle (the types 2 and 12) with no fixed radius and no record at +112, the major
+    ///    radius (+112) or the minor radius (+120) of an ellipse, the component 0 of a variable (slot 309) with the
+    ///    byte +552, or the component 0 of an equal distance (slot 270) or of the type 16, after its slot 259
+    ///    (`initialise_variable`). With no such member, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a subdiagram in the diagnostic mode that gets to `scalable_subdiagram_resolved`, and for the panics of
+    /// `initialise_variable`.
+    fn correct_fix_scaling_members(&mut self, s: &mut Subdiagram) -> bool {
+        let mut v55 = false;
+        let mut v58 = false;
+        for r in &s.g {
+            let g = r.node;
+            let kind = self.geometry(g).kind.0;
+            if kind == 2 {
+                v58 = true;
+                if self.allow_zero_radius(g) {
+                    continue;
+                }
+            }
+            if !self.valid_scalable_subdiagram(g) {
+                return true;
+            }
+            if kind == 2 && !self.centre_only(g) {
+                if fixed_type(r, RADIUS) != 0 {
+                    return false;
+                }
+                v55 = true;
+            } else if (16..=17).contains(&kind) || self.g_nodes[g].equal_size.is_some() {
+                v55 = true;
+            }
+        }
+        if !v55 {
+            assert!(
+                !s.diagnostic,
+                "DCM2_subdiagram::scalable_subdiagram_resolved (0xaaf230) in correct_fix_scaling_freedom comes with \
+                 task N.3"
+            );
+            // The byte +368 is clear in the port (refer to `initialise_rigid_centres`).
+            if v58 {
+                return true;
+            }
+        }
+        for i in 0..s.g.len() {
+            let g = s.g[i].node;
+            let kind = self.geometry(g).kind.0;
+            match kind {
+                2 | 12 if fixed_type(&s.g[i], RADIUS) == 0 => {
+                    if s.g[i].radius_to == 0 {
+                        super::freedoms::set_fixed(&mut s.g[i], 2, SCALE_FIXED);
+                        return true;
+                    }
+                }
+                3 => {
+                    if s.g[i].radius_to == 0 {
+                        super::freedoms::set_fixed(&mut s.g[i], 3, SCALE_FIXED);
+                        return true;
+                    }
+                    if s.g[i].minor_radius_to == 0 {
+                        super::freedoms::set_fixed(&mut s.g[i], 4, SCALE_FIXED);
+                        return true;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            if self.is_variable_g(g) {
+                if self.variable_resolution_byte(g) {
+                    super::freedoms::set_fixed(&mut s.g[i], 0, SCALE_FIXED);
+                    return true;
+                }
+                continue;
+            }
+            if self.is_equal_dist(g) || kind == 16 {
+                let free = s.g[i].fixed.first().is_none_or(|&x| x == 0);
+                let in_subdiagram = |d| s.v.iter().any(|v| v.node == VNode::D(d));
+                let r_in_subdiagram = |x| s.v.iter().any(|v| v.node == VNode::R(x));
+                self.initialise_variable(g, free, &in_subdiagram, &r_in_subdiagram);
+                super::freedoms::set_fixed(&mut s.g[i], 0, SCALE_FIXED);
+                return true;
             }
         }
         false

@@ -25,7 +25,6 @@ use crate::branch::jbe;
 use crate::construct::circle_centre::then_offset_1;
 use crate::measure::correct_points::{PointTolerances, dm_distance};
 use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
-use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -353,7 +352,8 @@ impl<F: Application> System<F> {
     ///    a3 = `false`, the signs of the roots do not change m. Last, m changes its sign if
     ///    `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) is false (two points) and the data has the bit 0 of
     ///    the byte +122.
-    /// 5. An ANGLE (1) gives `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the flag is always true.
+    /// 5. An ANGLE (1) gives `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0): for two lines, the angle of the two
+    ///    directions ([`Self::dm_measured_angle`]). The flag is always true.
     /// 6. The types 3, 10, 11 (the switch at 0x415b6c), 35 (`v < 35`), and 43 (`v − 40 > 3`) give `false` and write
     ///    no value.
     ///
@@ -365,8 +365,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an offset and for a directed DISTANCE (task N.7, part h), for an ANGLE that [`dm_measured_value`] does not
-    /// measure, and for the panics of [`dm_distance`] and [`dm_distance_m_1d`].
+    /// For an offset and for a directed DISTANCE (task N.7, part h), and for the panics of [`dm_distance`] and
+    /// [`dm_distance_m_1d`].
     fn homotopy_measure_d(&self, d: Id<DNode>, m: f64) -> (bool, f64) {
         let node = &self.d_nodes[d];
         assert!(
@@ -403,12 +403,10 @@ impl<F: Application> System<F> {
                 let negate = points && data.flags & NEGATE_POINT_DISTANCE != 0;
                 (measured, if negate { -m } else { m })
             }
-            ConstraintKind::ANGLE => {
-                let ends = [g1, g2].map(|g| self.view_value(g));
-                let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular);
-                let m = m.expect("DCM2_dm_measured_value of an ANGLE in init_unsatisfied_dimensions has a value");
-                (true, m)
-            }
+            // The case of two lines (the alias 1) reads only slot 172 (`direction(true, true)`) of g1, then of g2.
+            // Measured with `gdb` in the ineq session 2155: a fixed line with no cache sends `line_direction` and no
+            // `line_point` in `init_unsatisfied_dimensions`.
+            ConstraintKind::ANGLE => (true, self.dm_measured_angle(g1, g2)),
             _ => (false, m),
         }
     }
