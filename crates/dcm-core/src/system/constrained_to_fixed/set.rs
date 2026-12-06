@@ -245,9 +245,14 @@ impl<F: Application> System<F> {
     /// of the other end (`DCM2_h_node::graph_node`, the set of a member) goes onto `solved` if it does not have all its
     /// components fixed. O(b) in the bonds of the identicals.
     ///
+    /// A star node S at the other end (slot 130, `star_node`) gives two nodes in its place, each with the same test:
+    /// for the third star d node of S (+544), `star_orig_gact` and `star_orig_goth` (slots 282 and 283, the ends
+    /// `gact_node` and `goth_node` of S). For each other star d node, the graph node of `DCM2_h_node::star_partner`
+    /// (the partner of `m` in S) and the graph node of `star_third_node` (slot 281).
+    ///
     /// # Panics
     ///
-    /// For a star node at the other end (slot 130, `star_node`): the star nodes of the walk come with task K.3.
+    /// If the end of a star d node that is not the third has no partner in the star.
     fn ctf_push_unfixed_partners(&self, m: Id<GNode>, solved: &mut Vec<Id<GNode>>) {
         let mut bonds = Vec::new();
         self.store_active_bonds(m, None, &mut bonds);
@@ -257,11 +262,25 @@ impl<F: Application> System<F> {
             }
             let other = self.other_node(h);
             let other = self.my_set(other).unwrap_or(other);
-            if self.g_nodes[other].star.is_some() {
-                not_ported("the star node of a bond of a set member in analyse_set", 0x4f_9420);
-            }
-            if !self.ctf_all_components_fixed(other) {
-                solved.push(other);
+            let Some(data) = self.g_nodes[other].star.as_ref() else {
+                if !self.ctf_all_components_fixed(other) {
+                    solved.push(other);
+                }
+                continue;
+            };
+            let d = self.bonds[h].d_node;
+            let pair = if data.d_nodes[2] == Some(d) {
+                (self.gact_node(other), self.goth_node(other))
+            } else {
+                let partner = self
+                    .star_partner_of(other, self.bonds[h].g_node)
+                    .expect("the end of a star d node has its partner (DCM2_h_node::star_partner)");
+                (self.graph_node(partner), self.graph_node(self.star_third_node(other)))
+            };
+            for g in [pair.0, pair.1] {
+                if !self.ctf_all_components_fixed(g) {
+                    solved.push(g);
+                }
             }
         }
     }

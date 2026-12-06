@@ -548,6 +548,7 @@ impl<F: Application> System<F> {
     /// |---|---|
     /// | 0 | 4 |
     /// | 1 thru 3 | 3 |
+    /// | 4, 5 | 9 |
     /// | 6, 7 | 6, 7 |
     /// | 8, 9 | 8 |
     /// | 10 | 9 |
@@ -555,12 +556,12 @@ impl<F: Application> System<F> {
     /// | 14 thru 16 | 0 |
     /// | other | no change |
     ///
+    /// The statuses 4 and 5 read the `DCM2_evaluation` object at the partition +3280 (slot 28, `idim_sys`): a null
+    /// object gives 9 (`LABEL_21`), else the case of the statuses 11 thru 13. Its only writer `set_evaluator`
+    /// (0x65dfd0) has no caller, thus the object is null.
+    ///
     /// `gdb` measured the free p node of `x2_comsol_spline` (`re_evaluate` 6 thru 8): the d node status 11 and the
     /// p node status 12 give 10.
-    ///
-    /// # Panics
-    ///
-    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port.
     pub fn g_set_p_node_statuses(&mut self, g: Id<GNode>) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
@@ -575,14 +576,10 @@ impl<F: Application> System<F> {
             let status = match self.d_nodes[d].s_status[k] {
                 0 => 4,
                 1..=3 => 3,
-                4 | 5 => not_ported(
-                    "DCM2_g_node::set_p_node_statuses with the d node status 4 or 5 (the partition +3280)",
-                    0x85_62b0,
-                ),
                 6 => 6,
                 7 => 7,
                 8 | 9 => 8,
-                10 => 9,
+                4 | 5 | 10 => 9,
                 11..=13 if node.fixed == FixedState::FROZEN => 2,
                 11..=13 if node.fixed == FixedState::FREE => g_node_status_of(node.s_status[k]),
                 11..=16 => 0,
