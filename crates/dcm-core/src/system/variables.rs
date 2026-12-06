@@ -60,6 +60,11 @@ pub struct PublicVariable {
     pub cf_clock: u64,
     /// The clock value of the last move of the cf node of the dimension (+528) in the cf list
     pub dimension_stamp: u64,
+    /// The angle status of the `DCM2_variable` (+136): the last result of `variable_angle_value`
+    /// (`update_angle_start_value`, 0xb7b790) of an angle variable. The constructor (0xb7b740) writes 0. With 1
+    /// (`DCM_VARIABLE_ANGLE_VALUE`), the answer of the callback is the start value, and `initialise_value` (0xb7b850)
+    /// keeps it.
+    pub angle_status: i32,
 }
 
 impl PublicVariable {
@@ -338,6 +343,7 @@ impl<F: Application> System<F> {
             undo_for_dynamic: true,
             cf_clock: 1,
             dimension_stamp: 1,
+            angle_status: 0,
         }));
         v
     }
@@ -385,8 +391,9 @@ impl<F: Application> System<F> {
     /// 3. A distance (`distance_variable`) with no half space and no dd alignment calls `initialise_start_sign`
     ///    (0xb7b960): the answer of `variable_dist_start_sign`, or for 2 (`KEEP`), 1 if the value (+56) is less than
     ///    0.0. With the start sign 1, the start value is −m.
-    /// 4. `DCM2_variable::initialise_value` (0xb7b850): the byte +132 is 0, thus `set_start_value` writes the start
-    ///    value.
+    /// 4. `DCM2_variable::initialise_value` (0xb7b850): for an angle variable (the byte +131, the kind 1) with the
+    ///    angle status 1, the start value of `variable_angle_value` stays (`store_in_cache` only). Else the byte +132 is
+    ///    0, thus `set_start_value` writes the start value.
     /// 5. The dimension data gets m (`set_value`).
     pub(crate) fn public_variable_initialise_value(&mut self, v: Id<GNode>, d: Id<DNode>) {
         self.set_root_number(d);
@@ -406,8 +413,26 @@ impl<F: Application> System<F> {
                 start = -start;
             }
         }
-        self.set_start_value(v, start);
+        let public = self.public_variable(v);
+        if !(public.kind == 1 && public.angle_status == 1) {
+            self.set_start_value(v, start);
+        }
         self.d_nodes[d].data.set_value(measured);
+    }
+
+    /// `DCM2_variable::update_angle_start_value()` (0xb7b790), the last step of `DCM2_variable_g_node::update_cache`
+    /// (0xb7f790). For an angle variable (the byte +131, the kind 1) with the frustum (+32 bit 0: a variable of the
+    /// application), the callback `variable_angle_value` gives the angle status (+136). The status 1 also gives the
+    /// start value. O(1).
+    pub(crate) fn update_angle_start_value(&mut self, v: Id<GNode>) {
+        if self.public_variable(v).kind != 1 || self.geometry(v).internal {
+            return;
+        }
+        let (status, value) = self.app.variable_angle_value(self.geometry(v).app);
+        self.public_variable_mut(v).angle_status = status.0;
+        if status.0 == 1 {
+            self.set_start_value(v, value);
+        }
     }
 
     /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a public variable of the r node `r`. O(1).

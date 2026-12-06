@@ -1346,6 +1346,7 @@ mod tests {
                 GeneratorProfile::Wide => "wide",
                 GeneratorProfile::Api => "api",
                 GeneratorProfile::Stubs => "stubs",
+                GeneratorProfile::Ineq => "ineq",
             };
             let prefix = format!("\"name\": \"{start}_{}_", group.smallest.seed);
             assert!(

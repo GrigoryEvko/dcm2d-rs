@@ -81,6 +81,7 @@ pub mod graph_rules;
 pub mod half_hotdogs;
 pub mod help_parameters;
 pub mod help_point;
+pub mod inequality;
 pub mod interface;
 pub mod internal_geometry;
 pub mod jiggle;

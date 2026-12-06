@@ -699,6 +699,11 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::check_set_resolvable`], [`Self::variable_radius_set`], and
     /// [`Self::equivalent_support_pair`].
     pub(super) fn resolvable_within_set(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
+        assert!(
+            !self.util_any_inequalities(u),
+            "DCM2_resolving_util::any_inequalities (0x923b50) in DCM2_g_node::resolvable_within_set (0x9014c0) comes \
+             with task C.1kz"
+        );
         let alt = u.alt.is_some();
         let t = self.geometry(g).kind.0;
         let member = |s: &Self, kind: i32| alt || s.resolvable_as_set_member(g, kind);

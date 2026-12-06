@@ -282,6 +282,7 @@ impl<F: Application> System<F> {
     ///    rows. Each other type gives 8.
     #[must_use]
     pub fn symmetric_pair_resolvable(&self, g: Id<GNode>) -> i32 {
+        self.stop_at_marked_partition(g, "DCM2_g_node::symmetric_pair_resolvable", 0x92_0ce0);
         let Some((partner, d40)) = self.pair_star_bond(g) else {
             return 0;
         };

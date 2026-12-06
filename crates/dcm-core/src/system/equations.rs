@@ -91,10 +91,13 @@ impl<F: Application> System<F> {
     pub(crate) fn stop_at_equation_solve(&self) {
         let near_zero = 1000.0 * self.globals.resolutions.linear;
         for (_, e) in self.e_nodes.iter() {
+            // The two inequality classes continue: the readers of their marks (`mark_inequality_dependents`) and of
+            // their rows stop at their first use. An inequality object in a plain e node does not.
             if !matches!(
                 e.equation.kind,
                 super::e_node::EType::LINEAR | super::e_node::EType::NON_LINEAR
-            ) {
+            ) && !e.class.inequality()
+            {
                 not_ported("the solve of an inequality", 0x45_b7d0, "B.2 (inequalities)");
             }
             let equation = &e.equation;

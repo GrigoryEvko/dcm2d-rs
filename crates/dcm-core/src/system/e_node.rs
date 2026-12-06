@@ -56,8 +56,38 @@ impl EClass {
     }
 }
 
-/// The equation object of an e node (+264): `DCM2_linear_equation` (0x30 bytes) or `DCM2_non_linear_equation` (0x30
-/// bytes). Each field gives its offset in the equation object.
+/// The bounds of a `DCM2_inequality` (0x40 bytes, the equation object of the type `DCM_INEQUALITY`): the results of the
+/// callbacks `inequality_minimum` and `inequality_maximum`. A callback that gives false writes no value, thus the
+/// value of a bound with no flag is the last value that a callback wrote (0.0 at the start).
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Bounds {
+    /// The minimum flag (+40): the result of `inequality_minimum`
+    pub has_minimum: bool,
+    /// The maximum flag (+41): the result of `inequality_maximum`
+    pub has_maximum: bool,
+    /// The minimum (+48)
+    pub minimum: f64,
+    /// The maximum (+56)
+    pub maximum: f64,
+}
+
+impl Bounds {
+    /// `DCM2_inequality` slot 18 (+144, `has_maximum`) and slot 16 (+128, `maximum`): the maximum, if it has one.
+    #[must_use]
+    pub const fn maximum(&self) -> Option<f64> {
+        if self.has_maximum { Some(self.maximum) } else { None }
+    }
+
+    /// `DCM2_inequality` slot 17 (+136, `has_minimum`) and slot 15 (+120, `minimum`): the minimum, if it has one.
+    #[must_use]
+    pub const fn minimum(&self) -> Option<f64> {
+        if self.has_minimum { Some(self.minimum) } else { None }
+    }
+}
+
+/// The equation object of an e node (+264): `DCM2_linear_equation` (0x30 bytes), `DCM2_non_linear_equation` (0x30
+/// bytes), `DCM2_inequality` (0x40 bytes, the type 2), or `DCM2_linear_inequality` (0x30 bytes, the type 4). Each field
+/// gives its offset in the equation object.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Equation {
     /// The type (+16)
@@ -71,6 +101,8 @@ pub struct Equation {
     pub app: AppPtr,
     /// The constant k (+40): the result of `equation_constant_value`, or the `double` of `add_e`
     pub constant: f64,
+    /// The bounds of a `DCM2_inequality` (the type 2). The other equation objects have no bounds
+    pub bounds: Bounds,
 }
 
 /// One term of an e node: a `DCM2_cf_node` (0x50 bytes) from a variable to the e node, with its
@@ -126,6 +158,14 @@ pub struct ENode {
     pub number: i32,
     /// The walk flag of `partition()` (a bit of +32), as for `GNode::walk`
     pub walk: bool,
+    /// The bit 0 of the flag word +228: the e node depends on an inequality. `mark_dependents` of the two inequality e
+    /// nodes (0x65afb0, 0x65b030) and `propagate_depends_on_inequality` (0xb7f250) set it
+    pub depends_on_inequality: bool,
+    /// The threshold of an inequality e node (+296): the linear resolution (manager globals +88) or the angular
+    /// resolution (+96) for an angle, or the value that `mark_dependents` writes
+    pub threshold: f64,
+    /// The flag +304 of an inequality e node: the threshold has a value
+    pub threshold_set: bool,
 }
 
 impl ENode {
@@ -254,14 +294,16 @@ impl<F: Application> System<F> {
     /// 4. The manager deletes the two checkers. Slot 31 (`new_v_node`) is the base function.
     ///
     /// The types 2 and 4 depend on option 10420 (`BLOCK_OLD_INEQUALITIES`): the type 2 (`DCM_INEQUALITY`) gives a
-    /// `DCM2_inequality_e_node` with the option off, and the type 4 (`DCM_RIGID_LINEAR_INEQUALITY`) gives a
-    /// `DCM2_linear_inequality_e_node` with the option on. In the other two cases the partition gives null: the
-    /// manager has called `next_idim_sys` before, and it deletes the two checkers after.
+    /// `DCM2_inequality_e_node` (0x65b8e0) with the option off, and the type 4 (`DCM_RIGID_LINEAR_INEQUALITY`) gives a
+    /// `DCM2_linear_inequality_e_node` (0x65bbd0) with the option on. In the other two cases the partition gives null:
+    /// the manager has called `next_idim_sys` before, and it deletes the two checkers after. The equation object of the
+    /// type 2 is a `DCM2_inequality` (0x45d340), whose `update_cache(true)` (0x45cb70) asks `inequality_minimum`, then
+    /// `inequality_maximum`. The type 4 has a `DCM2_linear_inequality` (0x45d380) with the flag word 2, whose
+    /// `update_cache(true)` (0x45cbd0) asks `equation_constant_value`.
     ///
     /// # Panics
     ///
-    /// For the two inequality e nodes (task C.1kw: the scenario `cb_inequalities` is the first target) and for a rigid
-    /// linear equation (the type 3), which come with a subsequent part of task B.2.
+    /// For a rigid linear equation (the type 3), which comes with a subsequent part of task B.2.
     pub fn add_equation(&mut self, ae: AppPtr) -> Option<Id<ENode>> {
         let p = self.next_idim_sys();
         let kind = EType(self.app.equation_type(ae).0);
@@ -274,12 +316,6 @@ impl<F: Application> System<F> {
             return None;
         }
         assert!(
-            !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-            "the inequality e node of the type {} of add_e (0x62cc90) comes with task C.1kw (the bounds, the resolve, \
-             and the compute of an inequality variable)",
-            kind.0
-        );
-        assert!(
             kind != EType::RIGID_LINEAR,
             "the rigid linear equation of add_e (0x62cc90) comes with task B.2 (rigid equations)"
         );
@@ -291,8 +327,14 @@ impl<F: Application> System<F> {
                 offset: 0.0,
                 app: ae,
                 constant: 0.0,
+                bounds: Bounds::default(),
             },
         );
+        self.e_nodes[e].class = match kind {
+            EType::INEQUALITY => EClass::Inequality,
+            EType::RIGID_LINEAR_INEQUALITY => EClass::LinearInequality,
+            _ => EClass::Equation,
+        };
         self.update_e_cache(e, true);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -324,6 +366,9 @@ impl<F: Application> System<F> {
             changed: NO_CHANGE,
             number: 0,
             walk: false,
+            depends_on_inequality: false,
+            threshold: 0.0,
+            threshold_set: false,
         });
         move_to_list(&mut self.e_nodes, &mut self.e_lists, e, Some(list), None);
         self.take_handle(super::delete::e_handle(e));
@@ -349,6 +394,7 @@ impl<F: Application> System<F> {
                 offset: 0.0,
                 app: AppPtr::NULL,
                 constant: value,
+                bounds: Bounds::default(),
             },
         );
         self.update_e_cache(e, true);
@@ -370,11 +416,15 @@ impl<F: Application> System<F> {
     /// 4. Slot 50 (`update_cache(true)`) reads no callback, because the constant is fixed. The manager deletes the two
     ///    checkers.
     ///
+    /// The type 4 (`DCM_RIGID_LINEAR_INEQUALITY`) gives a `DCM2_linear_inequality_e_node` (0x65bc10) with a
+    /// `DCM2_linear_inequality(ae, value)` (0x45d3c0): the flag word 3 and the fixed constant.
+    ///
     /// # Panics
     ///
-    /// For the types of the callback other than `DCM_LINEAR_EQUATION`: an inequality (the types 2 and 4) and a rigid
-    /// linear equation (the type 3) come with task B.2, and a non-linear equation (the type 1) gets no equation object
-    /// in the constructor, thus slot 50 of the original reads a null object.
+    /// For the types of the callback other than `DCM_LINEAR_EQUATION` and `DCM_RIGID_LINEAR_INEQUALITY`: a
+    /// `DCM2_e_node` with an inequality object (the type 2) and a rigid linear equation (the type 3) come with task
+    /// B.2, and a non-linear equation (the type 1) gets no equation object in the constructor, thus slot 50 of the
+    /// original reads a null object.
     pub fn add_e_pointer_value(&mut self, ae: AppPtr, value: f64) -> Id<ENode> {
         let p = self.next_idim_sys();
         let kind = if self.globals.options.flag(keys::BLOCK_OLD_INEQUALITIES) {
@@ -383,7 +433,7 @@ impl<F: Application> System<F> {
             EType::LINEAR
         };
         assert!(
-            kind == EType::LINEAR,
+            matches!(kind, EType::LINEAR | EType::RIGID_LINEAR_INEQUALITY),
             "the e node of the type {} of add_e(double, void *) (0x62ce20) comes with task B.2 (the type 1 has no \
              equation object)",
             kind.0
@@ -396,8 +446,12 @@ impl<F: Application> System<F> {
                 offset: 0.0,
                 app: ae,
                 constant: value,
+                bounds: Bounds::default(),
             },
         );
+        if kind == EType::RIGID_LINEAR_INEQUALITY {
+            self.e_nodes[e].class = EClass::LinearInequality;
+        }
         self.update_e_cache(e, true);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -499,11 +553,27 @@ impl<F: Application> System<F> {
         let p = (self.e_nodes[e].links.list()).and_then(|list| self.e_owner.get(&list).copied());
         self.update_partition_cache_status(p, 2);
         let equation = self.e_nodes[e].equation;
-        let read = equation.flags & 1 == 0
-            && equation.flags & 2 != 0
-            && (equation.kind == EType::LINEAR || (equation.kind == EType::RIGID_LINEAR && full));
-        if read {
-            self.e_nodes[e].equation.constant = self.app.equation_constant_value(equation.app);
+        if equation.kind == EType::INEQUALITY {
+            // `DCM2_inequality::update_cache(full)` (0x45cb70): a callback that gives false writes no value.
+            if full {
+                let minimum = self.app.inequality_minimum(equation.app);
+                let bounds = &mut self.e_nodes[e].equation.bounds;
+                bounds.has_minimum = minimum.is_some();
+                bounds.minimum = minimum.unwrap_or(bounds.minimum);
+                let maximum = self.app.inequality_maximum(equation.app);
+                let bounds = &mut self.e_nodes[e].equation.bounds;
+                bounds.has_maximum = maximum.is_some();
+                bounds.maximum = maximum.unwrap_or(bounds.maximum);
+            }
+        } else {
+            // `DCM2_linear_equation::update_cache` (0x45cdb0) and `DCM2_linear_inequality::update_cache` (0x45cbd0).
+            let read = equation.flags & 1 == 0
+                && equation.flags & 2 != 0
+                && (equation.kind == EType::LINEAR
+                    || (matches!(equation.kind, EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY) && full));
+            if read {
+                self.e_nodes[e].equation.constant = self.app.equation_constant_value(equation.app);
+            }
         }
         for index in 0..self.e_nodes[e].terms.len() {
             self.update_term_cache(e, index, full);
@@ -580,7 +650,9 @@ impl<F: Application> System<F> {
         let accepted_type = u32::try_from(kind).is_ok_and(|k| k <= 27 && (TERM_TYPES >> k) & 1 != 0);
         let variable = self.is_public_variable(g);
         let linear = self.e_nodes[e].equation.kind != EType::NON_LINEAR;
-        if !accepted_type || (linear && !variable) {
+        // `can_i_add` of the two inequality e nodes (0x65ae60, 0x65af30): a variable, and no term in the stack (+240).
+        let full = self.e_nodes[e].class.inequality() && !self.e_nodes[e].terms.is_empty();
+        if !accepted_type || (linear && !variable) || full {
             return 0;
         }
         // A geometry gets one `DCM2_gcf_node` for each freedom (+136), from the last component to the component 0.
@@ -754,6 +826,90 @@ mod tests {
         assert!(s.add_equation(AppPtr::from_addr(9)).is_none());
         assert_eq!(s.app.take_log(), vec!["equation_type(9) = 4"]);
         assert!(s.e_nodes.iter().next().is_none());
+    }
+
+    /// With option 10420 off, the type 2 gives a `DCM2_inequality_e_node` that reads the two bounds at the add and at
+    /// the add of its one variable, as the original does in `cb_inequalities`. A bound that the callback does not give
+    /// has no flag and keeps its last value. A second variable is refused (`can_i_add`, 0x65ae60).
+    #[test]
+    fn an_inequality_reads_its_bounds_and_takes_one_variable() {
+        let mut s = system();
+        s.app.equations.insert(8, (EType::INEQUALITY.0, -1.0));
+        s.app.bounds.insert(8, (Some(2.0), None));
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let v3 = s.add_free_variable(AppPtr::from_addr(3));
+        let _ = s.app.take_log();
+        let e = s.add_equation(AppPtr::from_addr(8)).expect("an inequality");
+        assert_eq!(
+            s.app.take_log(),
+            vec![
+                "equation_type(8) = 2",
+                "inequality_minimum(8) = Some(2.0)",
+                "inequality_maximum(8) = None"
+            ]
+        );
+        assert_eq!(s.e_nodes[e].class, EClass::Inequality);
+        let bounds = s.e_nodes[e].equation.bounds;
+        assert_eq!((bounds.minimum(), bounds.maximum()), (Some(2.0), None));
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, v2), 1);
+        assert_eq!(
+            s.app.take_log(),
+            vec!["inequality_minimum(8) = Some(2.0)", "inequality_maximum(8) = None"]
+        );
+        assert_eq!(s.add_term(AppPtr::from_addr(6), e, v3), 0);
+        assert!(s.app.take_log().is_empty());
+        assert_eq!(s.e_nodes[e].terms.len(), 1);
+        assert!(s.any_inequalities());
+    }
+
+    /// With option 10420 on, the type 4 gives a `DCM2_linear_inequality_e_node` whose `DCM2_linear_inequality` asks the
+    /// constant (flag word 2). Its term reads the coefficient. The value form of `add_e` gives the flag word 3.
+    #[test]
+    fn a_linear_inequality_reads_its_constant_and_its_coefficient() {
+        let mut s = system();
+        s.app.equations.insert(9, (EType::RIGID_LINEAR_INEQUALITY.0, -1.5));
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let _ = s.app.take_log();
+        let e = s.add_equation(AppPtr::from_addr(9)).expect("a linear inequality");
+        assert_eq!(
+            s.app.take_log(),
+            vec!["equation_type(9) = 4", "equation_constant_value(9) = -1.5"]
+        );
+        assert_eq!(
+            (s.e_nodes[e].class, s.e_nodes[e].equation.flags),
+            (EClass::LinearInequality, 2)
+        );
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, v2), 1);
+        assert_eq!(s.e_nodes[e].terms[0].value, 1.0);
+        let f = s.add_e_pointer_value(AppPtr::from_addr(9), 0.5);
+        assert_eq!(
+            (
+                s.e_nodes[f].class,
+                s.e_nodes[f].equation.flags,
+                s.e_nodes[f].equation.constant
+            ),
+            (EClass::LinearInequality, 3, 0.5)
+        );
+    }
+
+    /// `n_active_coefficients_collapsing_inequalities` (0xb7c610): two inequalities on one variable count 1, and a
+    /// linear equation counts 1 more.
+    #[test]
+    fn the_inequalities_of_a_variable_count_one() {
+        let mut s = system();
+        s.app.equations.insert(8, (EType::RIGID_LINEAR_INEQUALITY.0, 1.0));
+        s.app.equations.insert(9, (EType::RIGID_LINEAR_INEQUALITY.0, 2.0));
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let a = s.add_equation(AppPtr::from_addr(8)).expect("a linear inequality");
+        let b = s.add_equation(AppPtr::from_addr(9)).expect("a linear inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(5), a, v2), 1);
+        assert_eq!(s.add_term(AppPtr::from_addr(5), b, v2), 1);
+        assert_eq!(s.n_active_collapsing_inequalities(v2), 1);
+        let e = s.add_equation(AppPtr::from_addr(4)).expect("a linear equation");
+        assert_eq!(s.add_term(AppPtr::from_addr(5), e, v2), 1);
+        assert_eq!(s.n_active_collapsing_inequalities(v2), 2);
+        assert_eq!(s.active_cfs(v2).len(), 3);
     }
 
     #[test]

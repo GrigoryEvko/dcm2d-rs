@@ -62,6 +62,7 @@ impl<F: Application> System<F> {
     ///
     /// Where the functions of a set with members panic.
     pub(crate) fn set_resolvable(&mut self, g: Id<GNode>) -> i32 {
+        self.stop_at_marked_partition(g, "DCM2_set_g_node::resolvable", 0x95_f4e0);
         if self.g_status(g) == 2 {
             return 0;
         }

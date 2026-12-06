@@ -682,6 +682,10 @@ pub struct DNode {
     /// `DCM2_v_node::activate` (0xb85610) and `DCM2_v_node::initialise` (0xb85c00) clear it. A d node with the bit
     /// gets no second test in `passify_unusable_dimensions` (0x6305b0).
     pub unusable: bool,
+    /// Bit 0 of the v node flag word +228: the d node depends on an inequality.
+    /// `DCM2_variable_g_node::propagate_depends_on_inequality` (0xb7f250) sets it, and `DCM2_v_node::initialise`
+    /// (0xb85c00) clears it. `DCM2_resolving_util::any_inequalities` (0x923b50) reads it.
+    pub depends_on_inequality: bool,
     /// The two stored internal statuses (+84, +88), as for [`GNode::stored_status`]. The v node constructor
     /// (0xb85ef0) writes 16, and `DCM2_v_node::initialise` (0xb85c00) writes the status of the state before it
     /// writes the status 1. `DCM2_v_node::toggle_status` (0xb860b0) and `toggle_to_inter_status` (0xb86100) exchange
@@ -805,6 +809,9 @@ pub struct RNode {
     pub renormalise: Option<super::radius_freedom::Renormalise>,
     /// The public variable of the cf node at +128 (`DCM2_v_node::variable_g`), from `DCM_add_vr`, or `None`
     pub variable: Option<Id<GNode>>,
+    /// Bit 0 of the v node flag word +228: the r node depends on an inequality, as [`DNode::depends_on_inequality`].
+    /// `DCM2_g_node::internally_resolvable` (0x8fee40) reads it
+    pub depends_on_inequality: bool,
     /// The fields of a `DCM2_int_patt_val_r_node` (0x120 bytes, constructor 0x7aa0d0, vtable 0xe02f58), or `None` for
     /// each other r node. Refer to [`super::patterns::IntPattVal`].
     pub int_patt_val: Option<super::patterns::IntPattVal>,
