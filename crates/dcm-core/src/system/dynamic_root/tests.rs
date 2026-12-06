@@ -398,14 +398,19 @@ fn slot_317_runs_the_update_only_with_a_half_space_in_the_dimension_list() {
     assert_eq!(s.d_nodes[d].data.flags & 0x7_0000, 0);
 }
 
+/// A DISTANCE of an inverted circle with a minimum-distance root: `LABEL_70` (0x43a238) writes the root 0 in the
+/// form with the bit 0x40, then the root is not a minimum-distance root, and the inverted end flips its sign
+/// (`flip_circle_root(g1)`, 0x439fae).
 #[test]
-#[should_panic(expected = "the inverted circle branch")]
-fn an_inverted_circle_stops_the_update() {
+fn an_inverted_circle_rebuilds_and_flips_the_root() {
     let (mut s, d, [g1, _]) = constrained(CIRCLE, P0, DType::Distance);
     assert!(!s.geometry(g1).inverted());
     s.geometry_mut(g1).inversion_376 = 4;
-    assert!(s.geometry(g1).inverted());
+    s.d_nodes[d].circle_roots = [2, 2];
     s.d_dynamic_root_update(d);
+    let [s1, s2, s3] = CircleRoot(2).signs();
+    let expected = CircleRoot::build(true, s1, s2, s3).flip(1).0;
+    assert_eq!(s.d_nodes[d].circle_roots[1], expected);
 }
 
 #[test]

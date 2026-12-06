@@ -343,6 +343,46 @@ impl<'a> GeometrySolver<'a> {
         }
     }
 
+    /// The same solver with no borrow of a spline curve: [`BondData::detached`] of each bond and
+    /// [`BondGeometry::detached`] of the geometry (+1672). The other fields do not change. O(b) in the bonds.
+    ///
+    /// A caller that changes its system between two computes of one solver uses this form.
+    ///
+    /// # Panics
+    ///
+    /// If a geometry is a spline: `function` (at `address`) of a spline comes with task `task`.
+    #[must_use]
+    pub fn detached(self, function: &str, address: u32, task: &str) -> GeometrySolver<'static> {
+        let geometry = match self.geometry {
+            SolverGeometry::None => SolverGeometry::None,
+            SolverGeometry::Moving => SolverGeometry::Moving,
+            SolverGeometry::Other(g) => SolverGeometry::Other(Box::new(g.detached(function, address, task))),
+        };
+        GeometrySolver {
+            bonds: self
+                .bonds
+                .into_iter()
+                .map(|b| b.detached(function, address, task))
+                .collect(),
+            root: self.root,
+            flag: self.flag,
+            apply: self.apply,
+            translate_only: self.translate_only,
+            geometry,
+            preferred_centre: self.preferred_centre,
+            same_identity_class: self.same_identity_class,
+            internal_freedoms: self.internal_freedoms,
+            support_relationships: self.support_relationships,
+            zero_radius: self.zero_radius,
+            answers: self.answers,
+            invert_through_infinity: self.invert_through_infinity,
+            inversion_tested: self.inversion_tested,
+            inversion_strict: self.inversion_strict,
+            geometry_inversion: self.geometry_inversion,
+            circle_inversions: self.circle_inversions,
+        }
+    }
+
     /// Make a solver for two bonds: the constructor `DCM2_geometry_solver(const DCM2_bond_data &, const
     /// DCM2_bond_data &, bool *)` (0x58a640) with a null flag.
     ///

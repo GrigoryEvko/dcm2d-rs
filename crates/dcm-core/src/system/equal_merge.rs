@@ -174,6 +174,50 @@ impl<F: Application> System<F> {
         None
     }
 
+    /// `DCM2_equal_size::make_equal(a1, a2, a3)` (0x480f80), the base slot 368, which `DCM2_equal_para` does not
+    /// override: the merge of the equal size `a1` into `this`. The result is always null, and `a2` and `a3` are not
+    /// read in the port (the hes nodes of the port are d nodes, whose slot 3, `a_d_node`, gives `true` with no read of
+    /// the arguments). O(h²) in the hes nodes of the two sizes.
+    ///
+    /// 1. The same class (+544) gives the result at once.
+    /// 2. Each hes node of the list +528 of `a1`, from the head: slot 65 (`actual_d_node`, 0x287640) gives its d node,
+    ///    and `DCM2_d_node::original_d_node` (0x40b800) gives the d node of its handler +24 (the origin). An origin of
+    ///    the types 13 or 67 whose equal size (+336) is `a1`, or of the type 17 (EQUAL_PARAMETER) whose equal size
+    ///    (+344) is `a1`, gets `this`. Then the hes node goes to the list of `this` (`DCM2_ap_node::move_to_list`,
+    ///    0x61e270, [`Self::move_hes_node`]).
+    /// 3. Slot 21 of `a1` (`DCM2_equal_size::erase`, 0x488f00): the hes list is empty, thus the steps are those of
+    ///    [`Self::erase_equal_dist`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::erase_equal_dist`].
+    pub(crate) fn equal_size_make_equal(&mut self, this: Id<GNode>, a1: Id<GNode>) {
+        if self.equal_size(this).class == self.equal_size(a1).class {
+            return;
+        }
+        for x in self.equal_size(a1).hes.clone() {
+            let origin = match self.d_nodes[x].equal {
+                Some(EqualLink::Handler { origin, .. } | EqualLink::Derivative { origin, .. }) => Some(origin),
+                Some(EqualLink::Parameter { origin, .. }) => origin,
+                _ => None,
+            };
+            if let Some(o) = origin {
+                if let Some(EqualLink::Owner { size, .. }) = self.d_nodes[o].equal.as_mut()
+                    && *size == a1
+                {
+                    *size = this;
+                }
+                if let Some(equal) = self.p_nodes.equal_parameters.get_mut(&o)
+                    && equal.size == Some(a1)
+                {
+                    equal.size = Some(this);
+                }
+            }
+            self.move_hes_node(a1, this, x);
+        }
+        self.erase_equal_dist(a1);
+    }
+
     /// The external branch of [`Self::equal_dist_make_equal`] (decompiled lines 155 to 194): the IDENTICAL of `this`
     /// and the size of the application `a1`, the class merge, and the root of the new d node. O(n) in the nodes
     /// of the class walk.
@@ -228,7 +272,10 @@ impl<F: Application> System<F> {
             target.hes.push(x);
         }
         target.hes_sequence.extend(sequence);
-        if let Some(EqualLink::Handler { size, .. }) = self.d_nodes[x].equal.as_mut() {
+        if let Some(
+            EqualLink::Handler { size, .. } | EqualLink::Derivative { size, .. } | EqualLink::Parameter { size, .. },
+        ) = self.d_nodes[x].equal.as_mut()
+        {
             *size = to;
         }
     }

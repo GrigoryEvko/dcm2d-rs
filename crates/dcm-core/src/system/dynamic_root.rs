@@ -17,10 +17,9 @@
 //! - The blend flags of a d node (+300): only the profile code writes them, and `DCM2_directed_d_node::construct`
 //!   (0x413c20) and `construct_fixed_al_tan` (0x45fe70) copy them. The port has none of these, thus the word is 0,
 //!   and the code goes to 0x439f60.
-//! - `DCM2_geometry::inverted` (0x6637f0) reads bit 2 of geometry +376 ([`super::nodes::Geometry::inversion_376`]).
-//!   Each writer that sets the bit acts only on a circle, and the port has none of these writers. Thus the bit is 0,
-//!   the code goes to 0x439ce6, and the branch with `min_dist_bond`, `replaced_by`, and
-//!   `inverted_through_infinity` does not run. A set bit stops the update with a named panic.
+//! - With the blend flags 0, `replaced_by` (0x4082c0) does not run. An end with bit 2 of geometry +376
+//!   (`DCM2_geometry::inverted`, 0x6637f0, [`super::nodes::Geometry::inversion_376`]) goes to the branch with
+//!   `min_dist_bond` and `inverted_through_infinity` (`System::inverted_root_update`).
 //! - The auto-dimension list (partition +2912): it holds the candidate of the auto-dimension
 //!   (`DCM2_autodim_applier::add_dimension`, 0x2a8870), a plain d node.
 
@@ -490,7 +489,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an end with the inversion bit (task G.7), for the panics of [`dimension_root_changed`], for the old
+    /// For the panics of [`dimension_root_changed`], for the old
     /// flag 0x200000 (a PGM loop parametric, which the port does not have), and for the panics of
     /// [`Self::compute_dimension_data`].
     pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
@@ -501,7 +500,7 @@ impl<F: Application> System<F> {
             return;
         }
         let (t1, t2) = (geometry1.kind, geometry2.kind);
-        let inverted = geometry1.inverted() || geometry2.inverted();
+        let inverted = (geometry1.inverted(), geometry2.inverted());
         let apply = self.globals.root_writes;
         let node = &mut self.d_nodes[d];
         let locked = node.data.root_locked();
@@ -533,11 +532,9 @@ impl<F: Application> System<F> {
         }
         // The blend flags are 0, thus 0x439ca0 goes to 0x439f60. There an inverted end (0x439c66 and 0x439c70) goes to
         // 0x439f71 (`LABEL_40` of the decompiled text).
-        assert!(
-            !inverted,
-            "the inverted circle branch of DCM2_dynamic_root_update (0x439b20: min_dist_bond, replaced_by, and \
-             inverted_through_infinity) comes with task G.7"
-        );
+        if inverted.0 || inverted.1 {
+            self.inverted_root_update(d, (g1, g2), circle0, inverted);
+        }
         if flip_first {
             self.flip_circle_root(d, Some(g1));
         }
@@ -575,6 +572,60 @@ impl<F: Application> System<F> {
             old & flags::PGM_LOOP == 0,
             "find_current_loop_parametric_root (0x81fd30) of a PGM loop is not in the slice"
         );
+    }
+
+    /// The branch of `DCM2_dynamic_root_update` (0x439b20) for an inverted end, with the blend flags 0 (0x439f60 thru
+    /// 0x43a0da, `LABEL_39` thru `LABEL_43` of the decompiled text). `circle0` is `circle_root(0)` at the start of the
+    /// update, and `inverted` gives `DCM2_geometry::inverted` (0x6637f0) of g1 and of g2. O(1).
+    ///
+    /// 1. For the types 0, 6, and 7 (`LABEL_70`, 0x43a238): if the d node is a minimum-distance bond
+    ///    (`DCM2_d_node::min_dist_bond`, 0x4077a0: `circle_root(1)` with bit 6 clear), `circle_root(1)` becomes
+    ///    `circle0`, with the three signs of `circle0` in the form with the bit 0x40 if `circle0` is a
+    ///    minimum-distance root (`DCM2_dm_build_circle_root(1, …)`). The write has the root lock and the byte g2
+    ///    globals +138.
+    /// 2. An inverted g1 and a d node that is not a minimum-distance bond: slot 186 (`flip_circle_root(g1)`). Then, if
+    ///    g1 is inverted through infinity (bit 3 of +376), the bond of g2 is active, g2 has no two sides
+    ///    (`DCM2_gm_has_two_sides`, 0x5c83c0), and g2 has one active bond: `set_circle_root(int)` (0x405c60, the root
+    ///    lock only) with `DCM2_dm_flip_circle_root(circle_root(1), 3)`.
+    /// 3. The same for an inverted g2, with g1 and g2 in the opposite roles.
+    ///
+    /// The flags of the half spaces and of the swapped centres follow in the caller (0x439ce6).
+    fn inverted_root_update(
+        &mut self,
+        d: Id<DNode>,
+        (g1, g2): (Id<GNode>, Id<GNode>),
+        circle0: i32,
+        inverted: (bool, bool),
+    ) {
+        let min_dist_bond = |s: &Self| CircleRoot(s.d_nodes[d].circle_roots[1]).is_minimum_distance();
+        if matches!(self.d_nodes[d].kind.0, 0 | 6 | 7) && min_dist_bond(self) {
+            let root = CircleRoot(circle0);
+            let root = if root.is_minimum_distance() {
+                let [s1, s2, s3] = root.signs();
+                CircleRoot::build(true, s1, s2, s3)
+            } else {
+                root
+            };
+            if self.globals.root_writes {
+                let node = &mut self.d_nodes[d];
+                write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], root.0);
+            }
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        for (on, end, other, other_bond) in [(inverted.0, g1, g2, h2), (inverted.1, g2, g1, h1)] {
+            if !on || min_dist_bond(self) {
+                continue;
+            }
+            self.flip_circle_root(d, Some(end));
+            let single = !self.bonds[other_bond].passive
+                && !has_two_sides(self.geometry(other).kind)
+                && self.g_nodes[other].bond_counts.0[0] == 1;
+            if self.geometry(end).inverted_through_infinity() && single {
+                let node = &mut self.d_nodes[d];
+                let root = CircleRoot(node.circle_roots[1]).flip(3).0;
+                write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], root);
+            }
+        }
     }
 
     /// The step of the rigid sets after `compute(T)` (0x2fa020 and 0x2fad50, `and dh, 0EFh`): if the dimension flag
