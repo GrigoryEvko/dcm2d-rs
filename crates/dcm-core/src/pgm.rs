@@ -35,6 +35,7 @@ pub mod interface;
 pub mod loops;
 pub mod manager;
 pub mod positions;
+mod slots;
 
 pub use interface::Interface;
 pub use manager::ProfileManager;

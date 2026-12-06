@@ -54,6 +54,15 @@ pub trait Interface {
     /// Slot 62 `set_starting_positions(type, a3)` (0x8103b0).
     fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8;
 
+    /// A slot with no argument and a status: 67 `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
+    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 89 `regenerate_parametrics_and_splines` (0x810cf0), and
+    /// 112 `dynamically_update_roots` (0x811590).
+    ///
+    /// # Panics
+    ///
+    /// For another slot, with the text of [`super::slot_stop_text`].
+    fn plain_slot(&mut self, index: usize) -> u8;
+
     /// A slot that the solves of the profile manager call, and that has no port.
     ///
     /// # Panics
@@ -332,19 +341,7 @@ impl<F: Application> System<F> {
             }
         }
         self.pgm.positions = Some(caches);
-        if let Some((&first, rest)) = partitions.split_first() {
-            for p in rest.iter().copied().chain(core::iter::once(first)) {
-                self.use_g2(p);
-                if self.partitions[p].global_data.parametrics != 0 {
-                    not_ported(
-                        "regenerate_some_parametrics with a parametric in set_starting_positions \
-                         (DCM2_g_node_list::regenerate_parametrics)",
-                        0x63_5f70,
-                    );
-                }
-                ok &= self.regenerate_all_splines_and_conics(p, false, false);
-            }
-        }
+        ok &= self.regenerate_ring(false);
         if self.app.journaller().options().0 & 3 == 3 {
             let section = match kind {
                 2 | 3 => crate::journal_xmit::XmitSection::StartReEval,
@@ -442,5 +439,17 @@ impl<F: Application> Interface for System<F> {
 
     fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8 {
         status(self.set_starting_positions_of_manager(kind, None, a3))
+    }
+
+    fn plain_slot(&mut self, index: usize) -> u8 {
+        let ok = match index {
+            67 => self.reset_geometry_transforms(),
+            68 => self.reset_output_statuses(),
+            69 => self.ensure_dcm_internal_bonds(),
+            89 => self.regenerate_parametrics_and_splines(),
+            112 => self.dynamically_update_roots(),
+            _ => slot_not_ported(index),
+        };
+        status(ok)
     }
 }
