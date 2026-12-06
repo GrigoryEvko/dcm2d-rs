@@ -2056,16 +2056,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             let list = self.subdiagram_list(s, ListOwner::V(s.v[j].node));
-            // Found in the ineq session 739 (step 81, `evaluate`): the diagnostic resolve of a DISTANCE of two points
-            // with a simple inequality variable gives no row, and the later reads of the callbacks
-            // (`variable_start_value` before `dimension_parameter`) are in a different sequence.
-            assert!(
-                list.is_some() || !matches!(s.v[j].node, VNode::D(_)),
-                "the d record of a simple inequality variable with no list in the diagnostic mode \
-                 (DCM2_subdiagram::list, 0xaaa6c0) gives a different sequence of reads (task C.1le)"
-            );
-            if list.is_none() && matches!(s.v[j].node, VNode::R(_)) {
-                // `process_for_resolve` (0xac7e40, decompiled line 467): an r record with no list gets no row.
+            if list.is_none() {
+                // An r record with no list gets no row (`process_for_resolve`, 0xac7e40, decompiled line 467). A d
+                // record with no list gets no row either, after the reads of `pp_on_l_row`.
+                if let VNode::D(d) = s.v[j].node {
+                    self.d_record_without_list(s, j, d, compute);
+                }
                 continue;
             }
             let minimum = list == Some(RowList::Minimum);
@@ -2249,6 +2245,71 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The row of the d record `j` (the d node `d`) with no list (`DCM2_subdiagram::list`, 0xaaa6c0, gives null in
+    /// the diagnostic mode for the d node of a simple inequality variable that is a member). O(b1 · b2) in the
+    /// coincident bonds of the two ends.
+    ///
+    /// `d_node_diag_row` (0xac4b50) reads the list first. For a DISTANCE with no list, case 0 goes to LABEL_4: an
+    /// alias parametric end without the bit 4 of +296 makes a parametric row with no list, else `d_node_row`
+    /// (0xab1720). In `d_node_row`, two point ends and one constraint (`n_constraints`, +248) call `pp_on_l_row(d, k,
+    /// null)` (0x85e260): in the diagnostic mode it finds the common line and writes the root of the d node
+    /// ([`Self::pp_on_l_row`]), then the null list gives no row. Else an internal equal distance calls
+    /// `offset_circle_row` with option 1000560. A d node of a different case gives null at LABEL_15. With no list,
+    /// the dimension row of LABEL_16 does not occur, thus m does not change. An ANGLE goes from the default case of
+    /// `d_node_diag_row` to LABEL_4 and then to case 1 of `d_node_row`, which gives null with no list.
+    ///
+    /// Measured with `gdb` in the ineq session 2047 (step 10, `re_evaluate`): `list` gives null for the DISTANCE 3 of
+    /// the variable 4, `pp_on_l_row` gets the list null, and `d_node_diag_row` gives null.
+    ///
+    /// # Panics
+    ///
+    /// For the paths that the measure does not reach: `process_for_compute` (0xac8e20) and `d_node_overdef_row`
+    /// (0xac5090, the byte +374) with no list, one record at the two ends, a type other than DISTANCE, a parametric
+    /// row with no list, a minimum, and an internal equal distance.
+    fn d_record_without_list(&mut self, s: &mut Subdiagram, j: usize, d: Id<DNode>, compute: bool) {
+        assert!(
+            !compute && !s.params_374,
+            "the d record with no list of process_for_compute (0xac8e20) or of d_node_overdef_row (0xac5090) comes \
+             with task C.1le"
+        );
+        let [g1, g2] = self.d_ends(d);
+        assert!(
+            s.record(self.use_numericg(s, g1)).node != s.record(self.use_numericg(s, g2)).node,
+            "a d record with no list and one record at its two ends (d_node_diag_row, 0xac4b50) comes with task C.1le"
+        );
+        let node = &self.d_nodes[d];
+        assert!(
+            matches!(node.kind, ConstraintKind::DISTANCE | ConstraintKind::ANGLE),
+            "the d record of the type {} with no list (d_node_diag_row, 0xac4b50) comes with task C.1le",
+            node.kind.0
+        );
+        assert!(
+            effective_type(node.kind) != ConstraintKind::DISTANCE
+                || node.flags & 4 != 0
+                || !(self.an_alias_parametric(g1) || self.an_alias_parametric(g2)),
+            "the parametric row with no list of d_node_diag_row (0xac4b50) comes with task C.1le"
+        );
+        if node.kind == ConstraintKind::ANGLE {
+            // The default case of `d_node_diag_row` goes to LABEL_4 and then to `d_node_row`, whose case 1 gives null
+            // at once with no list.
+            return;
+        }
+        assert!(
+            !self.is_a_minimum(d),
+            "the minimum d node with no list of d_node_row (0xab1720) comes with task C.1le"
+        );
+        let points = [g1, g2].iter().all(|&g| self.geometry(g).kind == GeometryKind::POINT);
+        if points && node.rows == 1 {
+            let _ = self.pp_on_l_row(s, j);
+            return;
+        }
+        assert!(
+            !self.an_internal_equal_distance(d),
+            "offset_circle_row (d_node_row, 0xab1720) of an internal equal distance with no list comes with task \
+             C.1le"
+        );
+    }
+
     /// `DCM2_subdiagram::d_node_diag_row(d, first, flag, flag)` (0xac4b50) for the slice: the number of rows of the
     /// row of `d`, or `None` for no row. O(b) in the bonds.
     ///
@@ -2264,6 +2325,8 @@ impl<F: Application> System<F> {
     /// - A coincident (case 6) with the bit 0 or 2 of +296 goes to [`Self::allocate_equivalence_bond`].
     /// - The distance, the other coincidents, and the other types go through the tests of
     ///   [`Self::d_node_overdef_row`].
+    ///
+    /// A d record with no list goes to [`Self::d_record_without_list`] before this function.
     ///
     /// # Panics
     ///
