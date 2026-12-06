@@ -942,15 +942,12 @@ impl<F: Application> System<F> {
     /// The nodes of P go into the heap from the tail of P. In the modes other than 0, 4, and 5, and for a node with
     /// no depth, `set_s_index()` runs first. Then `best_level_1` gives the node to resolve.
     ///
-    /// # Panics
-    ///
-    /// In the modes 4 and 5: `localised_resolve_best_level_1` comes with task K.5.
+    /// The modes 4 and 5 take [`Self::localised_resolve_best_level_1`].
     fn resolve_best_level_1(&mut self, p: Id<Partition>, pending: Id<NodeList<GNode>>) -> bool {
         let mode = self.partitions[p].mode;
-        assert!(
-            !matches!(mode, 4 | 5),
-            "localised_resolve_best_level_1 comes with task K.5"
-        );
+        if matches!(mode, 4 | 5) {
+            return self.localised_resolve_best_level_1(p, pending);
+        }
         while let Some(head) = self.g_lists[pending].head() {
             let n = self.g_nodes[head].links.prev().unwrap_or(head);
             if mode != 0 || self.g_nodes[n].depth == -1 {
@@ -969,11 +966,12 @@ impl<F: Application> System<F> {
     /// insert it, and move the node to the head of the level-1 list (+64). O(log n).
     ///
     /// The key is the s value in the modes 1 to 3, or for a node with no depth. Else it is the double at +264. The
-    /// bias comes from the working record (+520, its +16). The midstar counts come from `level_1_midstar_counts`.
+    /// bias comes from the working record (+520, its +16). The midstar counts come from `level_1_midstar_counts`. In
+    /// the modes 4 and 5, the depth of the heap object is [`Self::effective_depth`], which can also change the key.
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5: `effective_depth` comes with task K.5.
+    /// Where [`Self::effective_depth`] panics.
     pub fn add_to_level_1(&mut self, p: Id<Partition>, n: Id<GNode>) {
         let (level_1, _) = self.plan_lists(p);
         let depth = self.g_nodes[n].depth;
@@ -986,7 +984,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5: `effective_depth` comes with task K.5.
+    /// Where [`Self::effective_depth`] panics.
     pub fn add_to_level_undesirable(&mut self, p: Id<Partition>, n: Id<GNode>, undesirable: Id<NodeList<GNode>>) {
         self.add_to_level_heap(p, n, LevelHeap::Undesirable, -1, undesirable);
     }
@@ -1003,13 +1001,21 @@ impl<F: Application> System<F> {
         list: Id<NodeList<GNode>>,
     ) {
         let mode = self.partitions[p].mode;
-        assert!(!matches!(mode, 4 | 5), "effective_depth comes with task K.5");
+        let localised = matches!(mode, 4 | 5);
         let midstar = self.level_1_midstar_counts(p, n);
         let node = &self.g_nodes[n];
-        let key = if (mode != 0) || node.depth == -1 {
+        let mut key = if (mode != 0 && !localised) || node.depth == -1 {
             node.s_index
         } else {
             node.heap_key
+        };
+        let s_index = node.s_index;
+        // The modes 4 and 5: `DCM2_g_node::effective_depth(&key)` (0x431b50) gives the depth of the heap object and can
+        // change the key.
+        let depth = if localised {
+            self.effective_depth(n, &mut key)
+        } else {
+            depth
         };
         let entry = Level1Entry::new(
             n,
@@ -1018,7 +1024,7 @@ impl<F: Application> System<F> {
             self.globals.resolutions.relative,
             self.bias_of(n),
             depth,
-            node.s_index,
+            s_index,
             key,
             midstar,
         );
@@ -1062,6 +1068,17 @@ impl<F: Application> System<F> {
     /// The body of `best_level_1` (0x63fbe0) and `best_level_undesirable` (0x63fdf0) for the heap `which` and its
     /// list `list`. O(k log n) for k stale objects.
     fn best_level_heap(&mut self, p: Id<Partition>, which: LevelHeap, list: Id<NodeList<GNode>>) -> Option<Id<GNode>> {
+        self.best_level_object(p, which, list).map(|entry| entry.node)
+    }
+
+    /// `best_level_1_object` (0x63fa60) for the heap `which` and its list `list`: the body of
+    /// [`Self::best_level_heap`] with the heap object of the node as the result. O(k log n) for k stale objects.
+    fn best_level_object(
+        &mut self,
+        p: Id<Partition>,
+        which: LevelHeap,
+        list: Id<NodeList<GNode>>,
+    ) -> Option<Level1Item> {
         let ctx = self.level_1_context(p);
         let (mut heap, mut items) = self.take_level_heap(p, which);
         let mut popped = Vec::new();
@@ -1070,11 +1087,11 @@ impl<F: Application> System<F> {
             let facts = Facts { system: self };
             let greater = |a: &Level1Item, b: &Level1Item| level_1_sort_criterion(&ctx, &facts, a, b);
             while let Some(root) = heap.remove_root(&mut items, greater) {
-                let node = items[root].node;
+                let entry = items[root];
                 items.remove(root);
-                popped.push(node);
-                if self.g_nodes[node].links.list() == Some(list) {
-                    found = Some(node);
+                popped.push(entry.node);
+                if self.g_nodes[entry.node].links.list() == Some(list) {
+                    found = Some(entry);
                     break;
                 }
             }
@@ -1084,9 +1101,68 @@ impl<F: Application> System<F> {
         for node in popped {
             table.remove(&node);
         }
-        let node = found?;
-        move_to_head(&mut self.g_nodes, &mut self.g_lists, node);
-        Some(node)
+        let entry = found?;
+        move_to_head(&mut self.g_nodes, &mut self.g_lists, entry.node);
+        Some(entry)
+    }
+
+    /// The return of a heap object to the level-1 heap in `localised_resolve_best_level_1` (0x47a8b0): the hash
+    /// table (+2832) gets the node again, and `DCM2_heap::insert` puts the object into the heap (+224). The node stays
+    /// in its list. O(log n).
+    fn reinsert_level_1(&mut self, p: Id<Partition>, entry: Level1Item) {
+        let ctx = self.level_1_context(p);
+        let (mut heap, mut items) = self.take_level_heap(p, LevelHeap::Level1);
+        let item = items.insert(Level1Entry {
+            heap_index: -1,
+            ..entry
+        });
+        {
+            let facts = Facts { system: self };
+            let greater = |a: &Level1Item, b: &Level1Item| level_1_sort_criterion(&ctx, &facts, a, b);
+            heap.insert(&mut items, item, greater);
+        }
+        self.put_level_heap(p, LevelHeap::Level1, heap, items);
+        self.level_table_mut(p, LevelHeap::Level1).insert(entry.node, item);
+    }
+
+    /// `DCM2_idimension_system::localised_resolve_best_level_1(P)` (0x47a8b0): the resolve of the level 1 in the modes
+    /// 4 and 5. The result is `false` if the heap gives no node. O(n log n).
+    ///
+    /// 1. The nodes of P go into the heap from the tail of P ([`Self::add_to_level_1`]).
+    /// 2. The first heap object `first` comes from `best_level_1_object` ([`Self::best_level_object`]).
+    /// 3. The objects that follow come out of the heap while each one has the depth (+88) of `first` that is not −1,
+    ///    and a key (+24) that differs from the key of `first` by not more than the linear resolution (manager globals
+    ///    +88). The first object that does not goes back into the heap ([`Self::reinsert_level_1`]). An equally local
+    ///    node of `first` (bit 0 of +472) stops the walk at once, but the port has no equally local pair.
+    /// 4. For `first` and then the other objects in the sequence of their removal: a node that is not resolved, that
+    ///    is in no set (`my_set(false)`), and that is in the level-1 list (+64) gets `resolve_node`: slot 174, and the
+    ///    unresolved list if it does not resolve.
+    fn localised_resolve_best_level_1(&mut self, p: Id<Partition>, pending: Id<NodeList<GNode>>) -> bool {
+        while let Some(head) = self.g_lists[pending].head() {
+            let n = self.g_nodes[head].links.prev().unwrap_or(head);
+            self.add_to_level_1(p, n);
+        }
+        let (level_1, _) = self.plan_lists(p);
+        let Some(first) = self.best_level_object(p, LevelHeap::Level1, level_1) else {
+            return false;
+        };
+        let linear = self.globals.resolutions.linear;
+        let mut equal = Vec::new();
+        while let Some(next) = self.best_level_object(p, LevelHeap::Level1, level_1) {
+            let differs = next.depth != first.depth || next.depth == -1 || (next.key - first.key).abs() > linear;
+            if differs {
+                self.reinsert_level_1(p, next);
+                break;
+            }
+            equal.push(next);
+        }
+        for entry in std::iter::once(first).chain(equal) {
+            let g = entry.node;
+            if !self.g_resolved(g) && self.my_set(g).is_none() && self.g_nodes[g].links.list() == Some(level_1) {
+                self.resolve_or_drop(p, g);
+            }
+        }
+        true
     }
 
     /// Take the heap `which` and its objects out of the plan of `p`. O(1).

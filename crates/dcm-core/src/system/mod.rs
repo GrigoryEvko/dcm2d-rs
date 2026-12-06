@@ -50,6 +50,7 @@ pub mod drag_trans_only;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
+pub mod effective_depth;
 pub mod effectively_fixed;
 pub mod ellipse;
 pub mod enquiries;

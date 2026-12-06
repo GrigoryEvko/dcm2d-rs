@@ -1706,6 +1706,64 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The bond of an end: the bond of its d node whose pair is on the other end. O(1).
+    fn end_bond(&self, e: End) -> Id<Bond> {
+        let [b0, b1] = self.d_nodes[e.d].bonds;
+        if self.other_node(b0) == e.other { b0 } else { b1 }
+    }
+
+    /// `level_0_tangent_supports(g, h1, h2)` (0x913810) of `resolve_level`: `true` if the two bonds of `g` hold
+    /// COINCIDENT (6) or TANGENT (7) d nodes whose other ends are in type classes that a TANGENT joins. O(b) in the
+    /// items of the class.
+    ///
+    /// 1. The two d nodes must have the types 6 or 7, and the identity class (+144) of the node of the two bonds must
+    ///    be more than 0 and the same.
+    /// 2. In the types table 0 (the global data +216 is 0 during the test): T1 and T2 are the type classes of the
+    ///    pairs of the two bonds (`DCM2_h_node::type_class`, [`Self::bond_type_class`]), or for a bond with none,
+    ///    slot 334 (`type_class(g_comp)`) of the node of the pair.
+    /// 3. With T1 and T2, `DCM2_type_class::constrained(T2, TANGENT, false, false, true)` of T1
+    ///    ([`Self::constrained_by`]) must give a bond. Then a point needs two COINCIDENT d nodes, and a line or a circle
+    ///    (the types 1 and 2) two TANGENT d nodes. Each other type gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::constrained_by`] stops (an `offset_constrained` of a COINCIDENT item, task B.5).
+    fn level_0_tangent_supports(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let (k1, k2) = (
+            self.d_nodes[self.bonds[h1].d_node].kind.0,
+            self.d_nodes[self.bonds[h2].d_node].kind.0,
+        );
+        if !matches!(k1, 6 | 7) || !matches!(k2, 6 | 7) {
+            return false;
+        }
+        let class = self.g_nodes[self.bonds[h1].g_node].identity_class;
+        if class <= 0 || self.g_nodes[self.bonds[h2].g_node].identity_class != class {
+            return false;
+        }
+        let type_class = |h: Id<Bond>| {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            self.bond_type_class(pair, 0).or_else(|| {
+                let other = self.bonds[pair].g_node;
+                self.type_classes
+                    .type_class(other, super::type_classes::GComp::of_kind(self.geometry(other).kind), 0)
+            })
+        };
+        let (Some(t1), Some(t2)) = (type_class(h1), type_class(h2)) else {
+            return false;
+        };
+        let constrained = self
+            .constrained_by(t1, t2, 7)
+            .unwrap_or_else(|cause| panic!("{cause} in level_0_tangent_supports (0x913810) comes with task B.5"));
+        if constrained.is_none() {
+            return false;
+        }
+        match self.geometry(g).kind.0 {
+            0 => k1 == 6 && k2 == 6,
+            1 | 2 => k1 == 7 && k2 == 7,
+            _ => false,
+        }
+    }
+
     /// The axis classes of the path k = 2 of `resolve_level` for a point or a circle that is not a variable circle
     /// (decompiled lines 756 thru 783 and 926 thru 943, from 0x914d37). The result is `true` for the level 0. O(1).
     ///
@@ -1828,9 +1886,25 @@ impl<F: Application> System<F> {
         if et1 | et2 != 0 {
             return self.level_divide(g, e1, e2, (et1, et2));
         }
-        // The tangent test needs g2 globals byte +8 (correct s indices), which is false outside the modes 4 and 5.
-        if self.globals.correct_s_indices_required {
-            not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
+        // 0x914e60 thru 0x914e80 and 0x916e6e: with the g2 globals byte +8 (correct s indices, the modes 4 and 5), two
+        // tangent supports whose ends do not coincide (`DCM2_geometries_coincident(g1, g2, L, A)`) give the s index case
+        // 4 and the level 1 (0x91696f).
+        if self.globals.correct_s_indices_required
+            && self.level_0_tangent_supports(g, self.end_bond(e1), self.end_bond(e2))
+        {
+            let globals = self.bond_globals();
+            let r = &self.globals.resolutions;
+            let coincident = super::effectively_fixed::geometries_coincident(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                r.linear,
+                r.angular,
+                &globals,
+            );
+            if !coincident {
+                self.set_s_index_case(g, SIndexCase::LARGE);
+                return 1;
+            }
         }
         let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
         let kept = self.read_bonds_between_supports(&b);
@@ -2162,11 +2236,17 @@ impl<F: Application> System<F> {
     ///
     /// In the singular mode, a level that is not 0 gets `ensure_s_index_set` ([`Self::set_s_index`] if the bit
     /// 0x20000000 of +488 is clear). Then a low s index ([`SIndex::low`]) marks the node with the flag of
-    /// `resolve_more` and gives 0, and a singular s index (with the angular resolution) or the case 0 gives 0.
+    /// `resolve_more` and gives 0. In the singular mode and in the localised modes 4 and 5, a singular s index (with
+    /// the angular resolution) or the case 0 gives 0. Then in the modes 4 and 5, the level 4 becomes 2, and an s index
+    /// that `bad_but_allowed_threshold_localised_solve` (0x96e220, [`SIndex::bad_but_allowed`]) gives gives 5.
+    ///
+    /// The partition object +3280 and `solving_for_foa` are null and `false` in the port. The test of
+    /// `x2d_operation` (option 1038100, or the object +3280) or the mode 5 comes first: the mode 5 needs option
+    /// 1038100, which stops in `prepare_for_resolve`.
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5 (task K.5).
+    /// For the mode 5: `singular_but_computable` (0x901f70) comes with task K.5.
     pub fn partition_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
         let level = self.mark_resolved(p, g, true, true);
         // Slot 19 (`reset_flag`) of the node: the bit of the flag of `resolve_more` goes.
@@ -2183,13 +2263,29 @@ impl<F: Application> System<F> {
                 return 0;
             }
         }
-        if matches!(self.partitions[p].mode, 4 | 5) {
-            not_in_slice("the localised corrections of the resolve level", 0x63_7bb0, "K.5");
+        let mode = self.partitions[p].mode;
+        if mode == 5 {
+            not_in_slice(
+                "singular_but_computable of the mode 5 in resolve_level",
+                0x90_1f70,
+                "K.5",
+            );
         }
-        if singular {
+        let localised = mode == 4;
+        if singular || localised {
+            self.ensure_s_index_set(g);
             let s = self.node_s_index(g);
             if s.singular(self.globals.resolutions.angular, false) || s.case == SIndexCase::NOT_RESOLVABLE {
                 return 0;
+            }
+        }
+        if level == 4 {
+            return if localised { 2 } else { 4 };
+        }
+        if localised {
+            self.ensure_s_index_set(g);
+            if self.node_s_index(g).bad_but_allowed() {
+                return 5;
             }
         }
         level

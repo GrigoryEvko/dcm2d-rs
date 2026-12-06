@@ -749,14 +749,21 @@ impl<F: Application> System<F> {
     /// EQUAL_DIRECTION on a spline gives 0 in `DCM2_two_point_data::d_hit` (0x26a8b0), thus the walk of a split
     /// marker does not go to the line.
     ///
+    /// With the manager globals byte +19 ("use best code", the localised modes), the loop of
+    /// `correct_non_rigid_bond` (0x40b500) takes the place of these tests: an internal d node of an equal derivative
+    /// gives `DCM2_equal_derivative_handler::correct_non_rigid_bond` (0x470210), `true` for the types 51 and 52 of its
+    /// d node (the d node of its hes node, slot 65 `actual_d_node`). Else the types 12, 17, and the bits of
+    /// 0x10D040F7E3010001 from the type 20 (20, 36, 44, 45, 49 thru 54, 56 thru 59, 66, 72, 74, 75, and 80) give `true`.
+    /// A PARAMETER_VALUE (46) continues with the d node of the bond (+112) of the p node of its first bond
+    /// (`DCM2_g_node::parameter_node`). Each other type gives `false`.
+    ///
     /// # Panics
     ///
-    /// For the manager globals byte +19 (the localised modes, task K.5).
+    /// For a PARAMETER_VALUE with no p node on its first bond (the original reads null).
     pub(crate) fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
-        assert!(
-            !self.globals.use_best_code,
-            "non_rigid_bond (0x40b3b0) with the manager globals byte +19 comes with task K.5"
-        );
+        if self.globals.use_best_code {
+            return self.correct_non_rigid_bond(d);
+        }
         let node = &self.d_nodes[d];
         let kind = node.kind.0;
         if self.an_internal_equal_derivative(d) {
@@ -767,6 +774,35 @@ impl<F: Application> System<F> {
             };
         }
         (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
+    }
+
+    /// The loop of `DCM2_d_node::correct_non_rigid_bond()` (0x40b500, also inline in 0x40b3b0): refer to
+    /// [`Self::non_rigid_bond`]. O(k) in the chain of the PARAMETER_VALUE d nodes.
+    fn correct_non_rigid_bond(&self, d: Id<DNode>) -> bool {
+        let mut d = d;
+        loop {
+            let kind = self.d_nodes[d].kind.0;
+            if self.an_internal_equal_derivative(d) {
+                return matches!(kind, 51 | 52);
+            }
+            if !(0..=80).contains(&kind) {
+                return false;
+            }
+            if kind <= 19 {
+                return kind == 12 || kind == 17;
+            }
+            if (0x10D0_40F7_E301_0001_u64 >> (kind - 20)) & 1 != 0 {
+                return true;
+            }
+            if kind != 46 {
+                return false;
+            }
+            let h = self.d_nodes[d].bonds[0];
+            let p = self
+                .parameter_node_of_bond(self.bonds[h].g_node, h)
+                .expect("a PARAMETER_VALUE in correct_non_rigid_bond (0x40b500) has a p node on its first bond");
+            d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        }
     }
 
     /// `true` if the dimension list or the system dimension list of the partition has an EQUAL_DISTANCE (the count at
