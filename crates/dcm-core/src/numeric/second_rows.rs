@@ -567,6 +567,11 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn second_row_geometries(&self, row: &MatrixRow) -> Option<[Id<GNode>; 3]> {
         if let Some(st) = &row.singular {
+            assert!(
+                st.class == super::singular_tangent_row::SingularClass::Tangent,
+                "the second derivatives of a DCM2_sing_tang_para_row (0x707a70, 0x704950) or a \
+                 DCM2_singular_parametric_row (0x7081b0, 0x7049d0) come with task N.3 (part s)"
+            );
             return Some(st.g);
         }
         // `DCM2_midstar_row::non_zero_2nd_derivative_entries` (0x704c20): gact, goth, and the centre.

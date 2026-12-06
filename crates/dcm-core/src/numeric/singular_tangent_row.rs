@@ -25,6 +25,7 @@ use dcm_frustum::app::Application;
 use dcm_matrix::Matrix;
 
 use super::process::MatrixRow;
+pub use super::sing_tang_para_row::SingularClass;
 use super::singular_tangent::SingTangData;
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -34,7 +35,10 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
+
+/// The type bits of a set (0x4000380), which `make_singular_tangent_row` (0x976c60) tests on the solve g nodes
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 
 /// The factor of the error of `DCM2_vec_2d::normalised_with_error` (0xb7ffd0): the double at 0xb883f0.
 const ERROR_FACTOR: f64 = 0.1;
@@ -53,7 +57,7 @@ pub const SINGULAR_TANGENT_ROW_TYPE: i32 = 9;
 
 /// The fields of a `DCM2_singular_tangent_row` after the fields of `DCM2_matrix_row`. The three mutable fields are
 /// cells, because the residual (slot 304) writes the error through a shared row.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct SingularTangentRow {
     /// The sing tang data (+72 thru +143)
     pub data: SingTangData,
@@ -65,6 +69,31 @@ pub struct SingularTangentRow {
     pub safe: Cell<bool>,
     /// The byte +71: `currently_in_singular_tangent_configuration` (0x6e2970)
     pub in_configuration: Cell<bool>,
+    /// The class of the row (the vtable), with the fields of a subclass
+    pub class: SingularClass,
+}
+
+/// The class of row that `make_singular_tangent_row` (0x976c60) makes for a sing tang data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SingularPlanKind {
+    /// A `DCM2_singular_tangent_row` (0x6e2e90)
+    Tangent,
+    /// A `DCM2_sing_tang_para_row` (0x6db000)
+    TangPara,
+    /// A `DCM2_singular_parametric_row` (0x6db1f0)
+    Parametric,
+}
+
+/// The decision of `make_singular_tangent_row` (0x976c60) for a sing tang data: the class, the data of the row (the
+/// data, or its copy with the two curves exchanged), and the flags that the function sets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SingularPlan {
+    /// The class of the row
+    pub kind: SingularPlanKind,
+    /// The data of the row
+    pub data: SingTangData,
+    /// LABEL_31: the second flag (a4) goes onto the d nodes of +8 and +16 of the data
+    pub second_flag: bool,
 }
 
 impl SingularTangentRow {
@@ -84,6 +113,9 @@ pub struct SingularRowState {
     pub flagged: Vec<Id<DNode>>,
     /// The row of the last d node, if `check_singular_tangent_row` (0x97a920) made one
     pub made: Option<SingularTangentRow>,
+    /// The constructor of a `DCM2_sing_tang_para_row` (0x6db000) sets the byte +178 of the subdiagram: `make_rows`
+    /// writes it
+    pub modified: bool,
     /// The last d node, if `d_node_overdef_row` (0xac5090) makes a `DCM2_parametric_row` for it. `make_rows` calls
     /// the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
     pub parametric: Option<Id<DNode>>,
@@ -197,35 +229,141 @@ pub fn singular_tangent_derivatives(
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_subdiagram::make_singular_tangent_row(first, data, flag, flag)` (0x976c60) for a line and a circle
-    /// with no alias parametric (`an_alias_parametric` of g2 and g3): the second flag goes onto the d nodes of +8 and
-    /// +16, and the result is a new `DCM2_singular_tangent_row` with one row ([`Self::new_singular_tangent_row`]).
-    /// O(v) in the v records.
-    ///
-    /// The tests of the identity classes of the three bonds (decompiled lines 84 to 122) and the `contains` calls
-    /// have an effect only with an alias parametric. `zero_radius_circle` of g2 and g3 gives a result that the
-    /// function does not read.
+    /// `DCM2_subdiagram::make_singular_tangent_row(first, data, flag, flag)` (0x976c60): the row of
+    /// [`Self::singular_row_plan`]. With the second flag of the plan, the d nodes of +8 and +16 of the data get the
+    /// second flag first. A `DCM2_singular_tangent_row` comes from [`Self::new_singular_tangent_row`], and a
+    /// `DCM2_sing_tang_para_row` from [`Self::new_sing_tang_para_row`], which can set the byte +178 of the subdiagram
+    /// (`state.modified`). `zero_radius_circle` of g2 and g3 before a `DCM2_singular_tangent_row` gives a result that
+    /// the function does not read. O(v) in the v records.
     ///
     /// # Panics
     ///
-    /// For an alias parametric g2 or g3: the rows `DCM2_sing_tang_para_row` and `DCM2_singular_parametric_row` (task
-    /// N.3, part s). Also for the panics of [`Self::new_singular_tangent_row`].
+    /// If the plan gives no row (`find_singular_tangent_row` gives only data with a row), for a
+    /// `DCM2_singular_parametric_row` (0x6db1f0, task N.3, part s), and for the panics of the constructors.
     pub fn make_singular_tangent_row(
         &self,
         s: &Subdiagram,
         data: &SingTangData,
         state: &mut SingularRowState,
     ) -> SingularTangentRow {
-        let [_, g2, g3] = data.g.map(|g| g.expect("the data of a row has three g nodes"));
-        assert!(
-            !self.an_alias_parametric(g2) && !self.an_alias_parametric(g3),
-            "the parametric rows of make_singular_tangent_row (0x976c60) come with task N.3 (part s)"
-        );
-        for h in [data.hcoi1, data.hcoi2] {
-            let d = self.bonds[h.expect("the data of a row has the two COINCIDENTs")].d_node;
-            state.flagged.push(d);
+        let plan = self
+            .singular_row_plan(s, data)
+            .expect("find_singular_tangent_row gives only a sing tang data with a row");
+        if plan.second_flag {
+            for h in [data.hcoi1, data.hcoi2] {
+                let d = self.bonds[h.expect("the data of a row has the two COINCIDENTs")].d_node;
+                state.flagged.push(d);
+            }
         }
-        self.new_singular_tangent_row(s, data)
+        match plan.kind {
+            SingularPlanKind::Tangent => self.new_singular_tangent_row(s, &plan.data),
+            SingularPlanKind::TangPara => {
+                let (row, modified) = self.new_sing_tang_para_row(s, &plan.data);
+                state.modified |= modified;
+                row
+            }
+            SingularPlanKind::Parametric => panic!(
+                "the DCM2_singular_parametric_row (0x6db1f0) of make_singular_tangent_row (0x976c60) comes with task \
+                 N.3 (part s)"
+            ),
+        }
+    }
+
+    /// The decision of `make_singular_tangent_row` (0x976c60) for the data `data`, or `None` for no row (null). O(n)
+    /// in the records.
+    ///
+    /// With h48, h56, and h64 the COINCIDENT, the other COINCIDENT, and the TANGENT of the data, and "same(a, b)" for
+    /// an identity class (+144) of `a` more than 0 that is the class of `b`:
+    ///
+    /// 1. v9 is the far node of h48 if same(far(h48), g2), else g2. v12 is the far node of h56 if same(far(h56), g3),
+    ///    else g3. If same(node(h64), v9), v9 becomes node(h64) and v19 is clear, else v19 = (v9 ≠ node(h64)). If
+    ///    same(far(h64), v12), v12 becomes far(h64).
+    /// 2. If v19, or g3 is not far(h64): with an alias parametric g2 or g3 no row, else a `DCM2_singular_tangent_row`.
+    /// 3. No alias parametric: a `DCM2_singular_tangent_row`.
+    /// 4. An alias g2 only: g2 must be far(h48). If the graph node of v9 is in the subdiagram (`contains(g, true,
+    ///    true)`: a member, its set, or a fixed neighbour), or v9 itself is in the subdiagram and fixed (+140 is 0), a
+    ///    `DCM2_sing_tang_para_row` of the data. Else no row.
+    /// 5. An alias g3 only: g3 must be far(h56). The same tests on v12 give a `DCM2_sing_tang_para_row` of the
+    ///    swapped data ([`Self::swapped_sing_tang_data`]).
+    /// 6. Two alias curves: g2 must be far(h48) and g3 far(h56), and the solve g nodes of g2 and g3 must not both be
+    ///    sets (the type bits 0x4000380). v9 and then v12 must pass the tests of step 4. Then, with c48 and c16 the v
+    ///    records of the d nodes of h48 and of +16: with the two, a `DCM2_singular_parametric_row` (and the first
+    ///    flag on the d node of +16). With c48 only, a `DCM2_sing_tang_para_row` of the data, and with c16 only, of
+    ///    the swapped data. These two rows get no second flag. With none, no row.
+    ///
+    /// The steps 2 to 5 set the second flag (LABEL_31).
+    #[must_use]
+    pub fn singular_row_plan(&self, s: &Subdiagram, data: &SingTangData) -> Option<SingularPlan> {
+        let [_, g2, g3] = data.g.map(|g| g.expect("the data of a row has three g nodes"));
+        let h48 = data.coincident.expect("the data of a row has the COINCIDENT (+48)");
+        let h56 = data.other.expect("the data of a row has the other COINCIDENT (+56)");
+        let h64 = data.tangent.expect("the data of a row has the TANGENT (+64)");
+        let h16 = data.hcoi2.expect("the data of a row has the COINCIDENT +16");
+        let (alias2, alias3) = (self.an_alias_parametric(g2), self.an_alias_parametric(g3));
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let same = |a: Id<GNode>, b: Id<GNode>| class(a) > 0 && class(a) == class(b);
+        let far48 = self.far_end(h48);
+        let mut v9 = if same(far48, g2) { far48 } else { g2 };
+        let far56 = self.far_end(h56);
+        let mut v12 = if same(far56, g3) { far56 } else { g3 };
+        let (node64, far64) = (self.bonds[h64].g_node, self.far_end(h64));
+        let v19 = if same(node64, v9) {
+            v9 = node64;
+            false
+        } else {
+            v9 != node64
+        };
+        if same(far64, v12) {
+            v12 = far64;
+        }
+        let plan = |kind: SingularPlanKind, data: SingTangData, second_flag: bool| SingularPlan {
+            kind,
+            data,
+            second_flag,
+        };
+        let plain = plan(SingularPlanKind::Tangent, *data, true);
+        if v19 || g3 != far64 {
+            return (!alias2 && !alias3).then_some(plain);
+        }
+        let contains = |g: Id<GNode>| self.contains_member(s, g) || s.fixed.iter().any(|r| r.node == g);
+        // The tests of the steps 4 to 6: the graph node in the subdiagram, else the node in the subdiagram and fixed.
+        let accepted =
+            |g: Id<GNode>| contains(self.graph_node(g)) || (contains(g) && self.g_nodes[g].fixed == FixedState::FIXED);
+        match (alias2, alias3) {
+            (false, false) => Some(plain),
+            (true, false) => (g2 == far48 && accepted(v9)).then(|| plan(SingularPlanKind::TangPara, *data, true)),
+            (false, true) => (g3 == far56 && accepted(v12))
+                .then(|| plan(SingularPlanKind::TangPara, self.swapped_sing_tang_data(data), true)),
+            (true, true) => {
+                if g2 != far48 || g3 != far56 {
+                    return None;
+                }
+                let set = |g: Id<GNode>| {
+                    let node = s.record(self.use_numericg(s, g)).node;
+                    self.geometry(node).type_bit & SET_TYPE_BITS != 0
+                };
+                if set(g2) && set(g3) {
+                    return None;
+                }
+                if !accepted(v9) || !accepted(v12) {
+                    return None;
+                }
+                let has_v = |h: Id<Bond>| {
+                    let d = self.bonds[h].d_node;
+                    s.v.iter().any(|v| v.node == VNode::D(d))
+                };
+                match (has_v(h48), has_v(h16)) {
+                    (true, true) => Some(plan(SingularPlanKind::Parametric, *data, true)),
+                    (true, false) => Some(plan(SingularPlanKind::TangPara, *data, false)),
+                    (false, true) => Some(plan(
+                        SingularPlanKind::TangPara,
+                        self.swapped_sing_tang_data(data),
+                        false,
+                    )),
+                    (false, false) => None,
+                }
+            }
+        }
     }
 
     /// `DCM2_singular_tangent_row::DCM2_singular_tangent_row(first, data, list, 1)` (0x6e2e90): the row of `data`.
@@ -249,6 +387,7 @@ impl<F: Application> System<F> {
             error: Cell::new(0.0_f64.to_bits()),
             safe: Cell::new(false),
             in_configuration: Cell::new(false),
+            class: SingularClass::Tangent,
         };
         row.in_configuration
             .set(self.currently_in_singular_tangent_configuration());
@@ -279,19 +418,29 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the two d nodes have no v record.
+    ///
+    /// The base constructor of the two parametric subclasses (0x6da900) takes the d node of +56 in place of +16.
     #[must_use]
     pub fn singular_matrix_row(&self, s: &Subdiagram, row: SingularTangentRow, first: i32) -> MatrixRow {
         let record = |h: Option<Id<Bond>>| {
             let d = self.bonds[h.expect("the data of a row has the two COINCIDENTs")].d_node;
             s.v.iter().position(|v| v.node == VNode::D(d)).map(|i| (i, d))
         };
+        let second = match row.class {
+            SingularClass::Tangent => row.data.hcoi2,
+            SingularClass::TangPara(_) | SingularClass::Parametric => row.data.other,
+        };
         let (v, d) = record(row.data.coincident)
-            .or_else(|| record(row.data.hcoi2))
+            .or_else(|| record(second))
             .expect("a singular tangent row (0x6e2e90) with no v record of its two COINCIDENTs is not in the slice");
+        let numbers = match row.class {
+            SingularClass::Parametric => vec![first, first + 1],
+            _ => vec![first],
+        };
         MatrixRow {
             v,
             d: VNode::D(d),
-            numbers: vec![first],
+            numbers,
             pp_on_l: None,
             singular: Some(row),
             pattern: None,
@@ -375,6 +524,13 @@ impl<F: Application> System<F> {
     /// For the safe equation (`dm_residual` of the COINCIDENT, task N.3, part s), and for the panics of the values.
     pub fn write_singular_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let st = row.singular.as_ref().expect("a singular tangent row");
+        match st.class {
+            SingularClass::Tangent => {}
+            SingularClass::TangPara(_) => return self.write_sing_tang_para_residual(s, row, r),
+            SingularClass::Parametric => {
+                panic!("DCM2_singular_parametric_row::write_residual (0x71bd90) comes with task N.3 (part s)")
+            }
+        }
         assert!(
             !self.use_safe_equation(s, st) && st.in_configuration.get(),
             "the safe residual of DCM2_singular_tangent_row::write_residual (0x71ad40) comes with task N.3 (part s)"
@@ -409,6 +565,13 @@ impl<F: Application> System<F> {
     /// of the types 7 to 10, `convert_to_set_derivatives`). The two come with task N.3 (part s).
     pub fn write_singular_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let st = row.singular.as_ref().expect("a singular tangent row");
+        match st.class {
+            SingularClass::Tangent => {}
+            SingularClass::TangPara(_) => return self.write_sing_tang_para_derivative(s, row, j, limits),
+            SingularClass::Parametric => {
+                panic!("DCM2_singular_parametric_row::write_derivative (0x70da60) comes with task N.3 (part s)")
+            }
+        }
         assert!(
             !self.use_safe_equation(s, st) && st.in_configuration.get(),
             "the safe derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) come with task N.3 (part s)"
@@ -445,6 +608,13 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn singular_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
         let st = row.singular.as_ref().expect("a singular tangent row");
+        match st.class {
+            SingularClass::Tangent => {}
+            SingularClass::TangPara(_) => return self.sing_tang_para_solved(row, r, tol1, tol2),
+            SingularClass::Parametric => {
+                panic!("DCM2_singular_parametric_row::solved (0x6cf720) comes with task N.3 (part s)")
+            }
+        }
         let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
         let size = r[number].abs();
         if !st.in_configuration.get() || self.use_safe_equation(s, st) {
@@ -548,9 +718,13 @@ impl<F: Application> System<F> {
     /// [`Self::currently_in_singular_tangent_configuration`], the byte +71 becomes 1. The result is `true` only if
     /// the byte was 0. O(1).
     #[must_use]
+    ///
+    /// `currently_in_singular_tangent_configuration` of a row of a type other than 9 (the two parametric subclasses)
+    /// gives 1 with no test.
     pub fn singular_post_iteration_check(&self, row: &MatrixRow) -> bool {
         let st = row.singular.as_ref().expect("a singular tangent row");
-        if !self.currently_in_singular_tangent_configuration() || st.in_configuration.get() {
+        let current = st.class != SingularClass::Tangent || self.currently_in_singular_tangent_configuration();
+        if !current || st.in_configuration.get() {
             return false;
         }
         st.in_configuration.set(true);

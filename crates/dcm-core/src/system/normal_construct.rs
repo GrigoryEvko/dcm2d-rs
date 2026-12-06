@@ -119,10 +119,23 @@ impl<F: Application> System<F> {
     /// For two ends that are not a line and a circle or a parametric curve (tasks B.3 and B.4), and for the panics of
     /// the two functions.
     pub(super) fn normal_get_help_points(&self, d: Id<DNode>, relax: bool) -> [EndHelp; 2] {
+        self.normal_get_help_points_with_result(d, relax).0
+    }
+
+    /// [`Self::normal_get_help_points`] with the result of `get_help_points` (0x73fa20): the result of
+    /// `DCM2_gm_normal_tp` for a line and a circle, and of [`Self::curve_normal_help_points_with_result`] for a line
+    /// and a curve. `None` for the paths of `relax` with `normal_rotation`, whose result the port does not have.
+    /// O(k) in the iterations of a solve.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::normal_get_help_points`].
+    pub(super) fn normal_get_help_points_with_result(&self, d: Id<DNode>, relax: bool) -> ([EndHelp; 2], Option<bool>) {
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1)) {
-            return self.normal_help_points(d, relax).map(EndHelp::Vector);
+            let (points, result) = self.normal_help_points(d, relax);
+            return (points.map(EndHelp::Vector), result);
         }
         assert!(
             line_and_curve(self, d).is_some(),
@@ -131,7 +144,7 @@ impl<F: Application> System<F> {
             k1.0,
             k2.0
         );
-        self.curve_normal_help_points(d, relax)
+        self.curve_normal_help_points_with_result(d, relax)
     }
 
     /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, relax)` (0x73fa20) for a line and a circle, in each sequence:
@@ -149,7 +162,10 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a circle end with no help point (task B.4).
-    fn normal_help_points(&self, d: Id<DNode>, relax: bool) -> [Vec2; 2] {
+    ///
+    /// The second result is the result of `DCM2_gm_normal_tp`, or `None` for the path of `relax` with
+    /// `normal_rotation` (`relax_normal_parameters`, whose result `prepare_for_resolve` does not read).
+    fn normal_help_points(&self, d: Id<DNode>, relax: bool) -> ([Vec2; 2], Option<bool>) {
         let [b1, b2] = self.d_nodes[d].bonds;
         let [g1, g2] = [b1, b2].map(|h| self.bonds[h].g_node);
         let circle_first = is_circle(self.geometry(g1).kind);
@@ -181,8 +197,8 @@ impl<F: Application> System<F> {
                 out1: &mut o1,
                 out2: &mut o2,
             };
-            let _ = gm_normal_tp(b1, b2, points, turning);
-            return [o1.vector(view.state, true), o2.vector(view.state, true)];
+            let result = gm_normal_tp(b1, b2, points, turning);
+            return ([o1.vector(view.state, true), o2.vector(view.state, true)], Some(result));
         }
         let (c, r) = (gc.value(view), gc.radius(view));
         let (q, dir) = (gl.line_base_point(view), gl.line_direction(view, true, true));
@@ -203,7 +219,7 @@ impl<F: Application> System<F> {
                 (o1.vector(view.state, true), o2.vector(view.state, true))
             }
         };
-        if circle_first { [hc, hl] } else { [hl, hc] }
+        (if circle_first { [hc, hl] } else { [hl, hc] }, None)
     }
 
     /// `DCM2_normal_d_node::prepare_for_resolve(true, null, null)` (slot 89, 0x743750) of the normal d node `d` of a
