@@ -784,8 +784,9 @@ impl<F: Application> System<F> {
     /// array +528 becomes active (`DCM2_h_node::activate`, [`Self::activate_bond`]). The other bond of each support
     /// d node stays passive. The slot of a plain node and of a `DCM2_ladder_resolved_set` (0x5e8270) does nothing.
     /// The function also walks the list of slot 26 (`glist`) of each node, and `DCM2_g_node::glist` (0x5e8270 too)
-    /// gives null. The classes `DCM2_arc_height`, `DCM2_min_dist_ineqs`, `DCM2_equally_local_pair`, and
-    /// `DCM2_equal_dist_chain_g_node` have their own slot 216, but the port does not make these nodes.
+    /// gives null. The slot of a `DCM2_equally_local_pair` (0x47c6c0) activates its supports and its bonds between.
+    /// The classes `DCM2_arc_height`, `DCM2_min_dist_ineqs`, and `DCM2_equal_dist_chain_g_node` have their own slot
+    /// 216, but the port does not make these nodes.
     ///
     /// `gdb` measured the CAD model of the seed 23095: the evaluate after `DCM_add_d(app#70)` resolves a set with
     /// two DISTANCE supports. `resolve_set` (0x912d70) makes the two bonds of each support passive, and this function
@@ -797,6 +798,8 @@ impl<F: Application> System<F> {
                 for h in self.set_data(g).supports.clone() {
                     self.activate_bond(h);
                 }
+            } else if self.g_nodes[g].equally_local_pair.is_some() {
+                self.elp_activate_computing_bonds(g);
             }
         }
     }
@@ -992,6 +995,8 @@ impl<F: Application> System<F> {
             self.set_passify_transient_bonds(g);
         } else if self.g_nodes[g].symmetric_pair.is_some() {
             self.pair_passify_transient_bonds(g);
+        } else if self.g_nodes[g].equally_local_pair.is_some() {
+            self.elp_passify_transient_bonds(g);
         } else if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_passify_transient_bonds(g);
         } else if self.g_nodes[g].scalable.is_some() {
@@ -1050,6 +1055,8 @@ impl<F: Application> System<F> {
             self.set_activate_transient_bonds(g);
         } else if self.g_nodes[g].symmetric_pair.is_some() {
             self.pair_activate_transient_bonds(g);
+        } else if self.g_nodes[g].equally_local_pair.is_some() {
+            self.elp_activate_transient_bonds(g);
         } else if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_activate_transient_bonds(g);
         } else if self.g_nodes[g].scalable.is_some() {

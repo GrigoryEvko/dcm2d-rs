@@ -1647,6 +1647,13 @@ impl<F: Application> System<F> {
             let supports = set.supports.clone();
             return self.lc_enter_supports(&supports, lc);
         }
+        if node.equally_local_pair.is_some() {
+            // `DCM2_equally_local_pair::enter_lc_subdiag` (0x670d00): g1 is the seed, then slot 221 of g1, g2, and the
+            // node at the other end of each support, with no seed. The first `false` gives `false`.
+            let nodes = self.elp_lc_nodes(g);
+            lc.sub.seed = nodes[0];
+            return nodes.into_iter().all(|n| self.enter_lc_subdiag(n, lc, false));
+        }
         if node.chain.is_some() {
             return self.lc_enter_chain(g, lc, seed);
         }
