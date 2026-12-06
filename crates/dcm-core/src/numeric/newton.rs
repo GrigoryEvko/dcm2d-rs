@@ -700,7 +700,8 @@ impl<F: Application> System<F> {
     /// subdiagram gets the size as its value. The slot of the radius, singular tangent, pattern, and symmetry rows is
     /// empty (0x6cf370, read in the vtables of the loaded library). The slot of a `DCM2_parametric_row` (0x6cf810) calls
     /// slot 10 of its two help parameters (+80, +88): [`Self::parametric_variables_at_compute_success`]. The slot of an
-    /// equal derivative row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0).
+    /// equal derivative row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0), and the slot of a
+    /// `DCM2_sing_tang_para_row` is [`Self::sing_tang_para_variables_at_compute_success`] (0x6d1bf0).
     ///
     /// The subdiagram has no row in the list +320 and no inequality
     /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
@@ -728,6 +729,19 @@ impl<F: Application> System<F> {
             }
             if let Some(p) = &row.parametric {
                 self.parametric_variables_at_compute_success(s, p);
+                continue;
+            }
+            if let Some(st) = &row.singular {
+                match st.class {
+                    super::singular_tangent_row::SingularClass::Tangent => {}
+                    super::singular_tangent_row::SingularClass::TangPara(_) => {
+                        self.sing_tang_para_variables_at_compute_success(s, row);
+                    }
+                    super::singular_tangent_row::SingularClass::Parametric => panic!(
+                        "DCM2_singular_parametric_row::variables_at_compute_success (0x6d1b50) comes with task N.3 \
+                         (part s)"
+                    ),
+                }
                 continue;
             }
             let dimension_row =
