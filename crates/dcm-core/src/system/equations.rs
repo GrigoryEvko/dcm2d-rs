@@ -336,7 +336,11 @@ impl<F: Application> System<F> {
     /// If `v` is not a public variable.
     #[must_use]
     pub fn variable_value(&self, v: Id<GNode>) -> f64 {
-        self.public_variable(v).value_in(self.globals.apply_state)
+        // `enquire_value` switches to the g2 globals of the scalar freedom of the variable (the freedom +8), which are
+        // the g2 globals of its partition, not the active ones. Measured with `gdb` in the ineq session 333: after a
+        // `DCM_d_satisfied` of a different partition, the read uses the state 0 of the partition of the variable.
+        let state = self.partition_g2(self.partition_of(v)).apply_state;
+        self.public_variable(v).value_in(state)
     }
 
     /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add the p node `p` to the equation `e`. O(n) in the partitions and

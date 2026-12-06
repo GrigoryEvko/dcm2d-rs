@@ -2423,8 +2423,7 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");
         }
         let old = self.g_nodes[g].resolvable_type;
-        let (code, mut stack) = self.resolvable(g, true, true);
-        // Slot 174 of a symmetry star (0xae23e0) and of a pattern star (0x7a5990) is `resolve_common` and
+        let (code, mut stack) = self.resolvable(g, true, true); // Slot 174 of a symmetry star (0xae23e0) and of a pattern star (0x7a5990) is `resolve_common` and
         // `move_supports`, with the result `true` and no resolvable test. The other stars use this function.
         let own = self.g_nodes[g].star.as_ref().map(|data| data.kind);
         assert!(
@@ -2838,7 +2837,21 @@ impl<F: Application> System<F> {
         g: Id<GNode>,
         supports: &[Id<Bond>],
         allowed: i32,
+        keep: Option<&mut bool>,
+    ) -> bool {
+        self.calculate_roots_for_all_combinations_with(g, supports, allowed, keep, Self::find_root_number)
+    }
+
+    /// The body of [`Self::calculate_roots_for_all_combinations`] with the slot 39 (`find_root_number`, the vtable
+    /// offset 312) of the node: `find_root` gives the root of one combination. A resolved set gives
+    /// [`Self::set_find_root_number_keep`]. O(2^k · s) for k inequality supports.
+    pub(crate) fn calculate_roots_for_all_combinations_with(
+        &mut self,
+        g: Id<GNode>,
+        supports: &[Id<Bond>],
+        allowed: i32,
         mut keep: Option<&mut bool>,
+        mut find_root: impl FnMut(&mut Self, Id<GNode>, &[Id<Bond>], Option<&mut bool>) -> i32,
     ) -> bool {
         if self.g_nodes[g].root_combinations.is_none() {
             let data = crate::system::root_combinations::RootCombinations::new(supports, |h| {
@@ -2859,7 +2872,7 @@ impl<F: Application> System<F> {
         roots.resize(combinations.len(), 0);
         let mut result = true;
         for (i, combination) in combinations.iter().enumerate() {
-            let root = self.find_root_number(g, combination, keep.as_deref_mut());
+            let root = find_root(self, g, combination, keep.as_deref_mut());
             if allowed == 2 {
                 if root & AMBIGUOUS_ROOT == 0 {
                     roots[i] = root;

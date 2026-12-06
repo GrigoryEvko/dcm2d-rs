@@ -500,6 +500,9 @@ mod tests {
             panic!("a variable has a v handle")
         };
         s.app.residual_terms.insert(9, vec![(handle, 1.0)]);
+        // A solve uses the g2 globals of the partition of its nodes, and `DCM_value` reads the apply state there.
+        let p = s.partition_of(v);
+        s.use_g2(p);
         let _ = s.app.take_log();
         (s, v, e)
     }
