@@ -541,6 +541,7 @@ impl<F: Application> System<F> {
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
         node.root_number = 0;
+        node.root_combinations = None;
         node.resolvable_type = 0;
         node.depth = -1;
         // The decompiled lines 67 and 70: the graph depth (+448) and its key (+456).
@@ -1083,6 +1084,10 @@ impl<F: Application> System<F> {
         } else if node.symmetric_pair.is_some() {
             // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
             self.erase_symmetric_pair(g);
+        } else if node.equally_local_pair.is_some() {
+            // Slot 55 of an equally local pair is the base function, and its geometry is internal: slot 37 erases
+            // it (slot 21, 0x47e800).
+            self.erase_equally_local_pair(g);
         } else if node.ladder_set.is_some() {
             // Slot 55 of a ladder resolved set (0xae4d80) gives 1, thus slot 37 erases it (0xae7100).
             self.erase_ladder_set(g);

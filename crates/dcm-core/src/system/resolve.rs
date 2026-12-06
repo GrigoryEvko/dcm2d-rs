@@ -45,8 +45,7 @@ pub const RESOLVED: i32 = 11;
 const STATUS_2: i32 = 2;
 /// The mask of +488 that tells that the node has an s index for this pass.
 pub const S_INDEX_SET: u32 = 0x2000_0000;
-/// The mask of +488 that `resolvable` clears first (the dangling resolve, byte +491 bit 0).
-const DANGLING: u32 = 0x0100_0000;
+use super::dangling::DANGLING;
 /// The mask of +488 that the equal parameter pruner sets.
 pub(crate) const PRUNED: u32 = 2;
 /// The bit of +296 of a d node that `n_constraints(true)` and `move_supports` skip.
@@ -156,6 +155,12 @@ pub struct ResolvingUtil {
     /// The offsets of the node of `resolvable` (not a field of the original util, the locals of 0x90a110):
     /// `unresolved_offsets` (line 194), and `true` if the last offset of the tree is fixed or frozen (line 218)
     pub offsets: (bool, bool),
+    /// `true` if the caller of `resolvable` gives the bonds (the argument a4 of 0x90a110, which `load_bonds` reads):
+    /// then the label WITHIN does not ask `resolvable_dangling`.
+    pub loaded: bool,
+    /// The stack of the caller of `resolvable` after `resolvable_dangling` (0x9052a0) in a localised mode, with the
+    /// bottom first, or `None` if the stack keeps the bonds of `stack_active`.
+    pub out_stack: Option<Vec<Id<Bond>>>,
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -1040,6 +1045,26 @@ impl<F: Application> System<F> {
         with_stack: bool,
         alt: bool,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        self.resolvable_from(g, want, with_stack, alt, None)
+    }
+
+    /// Slot 165 with the bonds of the caller: `resolvable(null, null, false, stack)`, as `resolvable_dangling`
+    /// (0x9052a0) calls it. `bonds` is in the sequence of the pushes of `load_bonds` (0x922cf0). The result is the
+    /// code. O(n) in the bonds.
+    pub(super) fn resolvable_of_loaded_bonds(&mut self, g: Id<GNode>, bonds: Vec<Id<Bond>>) -> i32 {
+        self.resolvable_from(g, false, false, false, Some(bonds)).0
+    }
+
+    /// The body of [`Self::resolvable_with`]: `loaded` holds the bonds of the argument a4 of 0x90a110, which replace
+    /// `stack_active`. O(n) in the bonds.
+    fn resolvable_from(
+        &mut self,
+        g: Id<GNode>,
+        want: bool,
+        with_stack: bool,
+        alt: bool,
+        loaded: Option<Vec<Id<Bond>>>,
+    ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].relative_transform.is_some() {
             // `DCM2_relative_transform_node::resolvable` (0x94b990) writes the node into the alt and fills no stack.
             return (self.relative_transform_resolvable(g), Vec::new(), g);
@@ -1107,7 +1132,13 @@ impl<F: Application> System<F> {
             };
             return (code, Vec::new(), g);
         }
-        let mut u = self.resolving_util(g);
+        let mut u = match loaded {
+            Some(bonds) => ResolvingUtil {
+                loaded: true,
+                ..self.resolving_util_of_bonds(g, bonds)
+            },
+            None => self.resolving_util(g),
+        };
         u.alt = alt.then_some(g);
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
@@ -1115,6 +1146,10 @@ impl<F: Application> System<F> {
         // The alt holds the last node that the tree wrote into it: the head of a set for the code 6
         // (`resolvable_within_set`), or the end of the chain of `star_set_resolvable` (0x921840), also for its code 0.
         let alt = u.alt.unwrap_or(g);
+        // `resolvable_dangling` empties the stack of the caller in a localised mode, and fills it for a dangling node.
+        if let Some(stack) = u.out_stack {
+            return (code, stack, alt);
+        }
         if code == 6 {
             // `enquire_bonds` (0x922e40) pushes the bonds of the util from its top.
             return (code, u.bonds.iter().rev().copied().collect(), alt);
@@ -1159,8 +1194,7 @@ impl<F: Application> System<F> {
         // Decompiled lines 268 thru 278: with a stack, a bond of a v node that depends on an inequality
         // (`DCM2_resolving_util::any_inequalities`, 0x923b50) gives 0, unless the manager globals byte +252 and option
         // 10420 permit the analytical resolve of the linear inequalities.
-        let analytical = self.globals.backdoor.linear_inequalities_analytical
-            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        let analytical = self.linear_inequalities_analytical();
         // The code 0 sends the node to the numeric resolve with the inequality rows.
         if (with_stack && self.util_any_inequalities(u) && !analytical) || (u.p2 > u.e2 && u.e2 > 0) {
             return 0;
@@ -1274,6 +1308,21 @@ impl<F: Application> System<F> {
         let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
             return r;
+        }
+        // `resolvable_dangling(alt, stack)` (0x9052a0), only if the caller gives no bonds (the argument a4).
+        if !u.loaded {
+            // Slot 28 (`idim_sys`): a split child is in no list of a partition.
+            let p = self.idim_sys(g);
+            let (code, stack) = self.resolvable_dangling(g, p);
+            if with_stack && let Some(stack) = stack {
+                u.out_stack = Some(stack);
+            }
+            if code != 0 {
+                if u.alt.is_some() {
+                    u.alt = Some(g);
+                }
+                return code;
+            }
         }
         let pair = self.star_set_resolvable(g, u.alt.as_mut());
         if pair != 0 {
@@ -2398,7 +2447,7 @@ impl<F: Application> System<F> {
             }
         }
         if self.g_nodes[g].flags & DANGLING != 0 {
-            not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
+            return self.dangling_resolve(p, g, unknown);
         }
         match self.g_nodes[g].resolvable_type {
             1 => match self.geometry(g).kind.0 {
@@ -2424,11 +2473,7 @@ impl<F: Application> System<F> {
             23 => return self.locally_numerical_resolve(p, g, unknown),
             7 => return self.resolve_partial_star_rearrangement(p, g, unknown),
             12 => return self.resolve_rigid_star_rearrangement(p, g, unknown),
-            5 => not_in_slice(
-                "DCM2_g_node::equally_local_pair_resolve (the DCM2_equally_local_pair of the code 5)",
-                0x47_a2d0,
-                "K.5",
-            ),
+            5 => return self.equally_local_pair_resolve(p, g, unknown),
             code @ (13..=15 | 22 | 25 | 26 | 30 | 31) => {
                 panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
@@ -2727,8 +2772,8 @@ impl<F: Application> System<F> {
     /// `DCM2_roots::calculate(+128, &keep, view mode 0, allowed)` (0x948440) with `support_h_nodes` (slot 38,
     /// 0x9081f0) and `find_root_number` (slot 39, 0x907f40). O(n).
     ///
-    /// No bond of the slice has an associated inequality, thus the path of the combinations does not run. The
-    /// support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
+    /// A support bond with an associated inequality ([`Self::bond_has_associated_inequality`]) needs the path of the
+    /// combinations, which is a named stop. The support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
     /// 15, and the types of the mask 0x308071F7E700843 from 24, and gives:
     ///
     /// - No bond: the root 0.
@@ -2763,28 +2808,11 @@ impl<F: Application> System<F> {
         } else {
             self.active_bonds(g)
         };
-        let kept: Vec<Id<Bond>> = supports
-            .into_iter()
-            .filter(|&h| {
-                let t = self.d_nodes[self.bonds[h].d_node].kind.0;
-                match t {
-                    12 | 15 => false,
-                    24..=81 => 0x0308_071F_7E70_0843_u64 & (1 << (t - 24)) == 0,
-                    _ => true,
-                }
-            })
-            .collect();
-        let root = match *kept.as_slice() {
-            [] => 0,
-            _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
-            [h] => self.g_g_root_keep(h, keep),
-            [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
-            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
-            _ => panic!(
-                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
-                kept.len()
-            ),
-        };
+        if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
+            return self.calculate_roots_for_all_combinations(g, &supports, allowed, keep);
+        }
+        self.g_nodes[g].root_combinations = None;
+        let root = self.find_root_number(g, &supports, keep);
         let keep_old = match allowed {
             0 => root < 0,
             2 => root & AMBIGUOUS_ROOT != 0,
@@ -2795,6 +2823,103 @@ impl<F: Application> System<F> {
         }
         self.g_nodes[g].root_number = root;
         true
+    }
+
+    /// The path of the combinations of `DCM2_roots::calculate` (0x948440): the byte +48 becomes 0, the
+    /// `DCM2_support_h_nodes` of the node (made from `supports` if the node has none), and
+    /// `calculate_for_all_combinations` (0x948290). Then `keep` becomes `false`. O(2^k · s) for k inequality supports.
+    ///
+    /// The vector of the roots gets the count of the combinations (new roots are 0). With `allowed` 2, the root of
+    /// each combination with no bit 0x200 goes into its place, and the result is `true`. Else a negative root with
+    /// `allowed` 0 resets the roots (`DCM2_roots::reset`, 0x948130: no combination and the root 0) and gives `false`;
+    /// each other root goes into its place, and the result is `true`.
+    fn calculate_roots_for_all_combinations(
+        &mut self,
+        g: Id<GNode>,
+        supports: &[Id<Bond>],
+        allowed: i32,
+        mut keep: Option<&mut bool>,
+    ) -> bool {
+        if self.g_nodes[g].root_combinations.is_none() {
+            let data = crate::system::root_combinations::RootCombinations::new(supports, |h| {
+                self.bond_has_associated_inequality(h)
+            });
+            self.g_nodes[g].root_combinations = Some(Box::new(data));
+        }
+        let combinations = self.g_nodes[g]
+            .root_combinations
+            .as_ref()
+            .map(|data| data.combinations.clone())
+            .unwrap_or_default();
+        let mut roots = self.g_nodes[g]
+            .root_combinations
+            .as_ref()
+            .map(|data| data.roots.clone())
+            .unwrap_or_default();
+        roots.resize(combinations.len(), 0);
+        let mut result = true;
+        for (i, combination) in combinations.iter().enumerate() {
+            let root = self.find_root_number(g, combination, keep.as_deref_mut());
+            if allowed == 2 {
+                if root & AMBIGUOUS_ROOT == 0 {
+                    roots[i] = root;
+                }
+                continue;
+            }
+            if allowed == 0 && root < 0 {
+                result = false;
+                break;
+            }
+            roots[i] = root;
+        }
+        if let Some(keep) = keep {
+            *keep = false;
+        }
+        if !result {
+            self.g_nodes[g].root_combinations = None;
+            self.g_nodes[g].root_number = 0;
+            return false;
+        }
+        let data = self.g_nodes[g]
+            .root_combinations
+            .as_deref_mut()
+            .expect("the combinations exist");
+        data.roots = roots;
+        let current = data.roots.get(data.current).copied().unwrap_or(0);
+        self.g_nodes[g].root_number = current;
+        true
+    }
+
+    /// `find_root_number(supports, keep, mode)` (slot 39, 0x907f40) of the g node `g`: refer to
+    /// [`Self::calculate_roots`]. O(s).
+    ///
+    /// # Panics
+    ///
+    /// For 4 support bonds (`DCM2_5g_root`, tasks G.6 and G.7), and where [`Self::g_g_g_g_root_keep`] panics.
+    fn find_root_number(&mut self, g: Id<GNode>, supports: &[Id<Bond>], keep: Option<&mut bool>) -> i32 {
+        let kept: Vec<Id<Bond>> = supports
+            .iter()
+            .copied()
+            .filter(|&h| {
+                let t = self.d_nodes[self.bonds[h].d_node].kind.0;
+                match t {
+                    12 | 15 => false,
+                    24..=81 => 0x0308_071F_7E70_0843_u64 & (1 << (t - 24)) == 0,
+                    _ => true,
+                }
+            })
+            .collect();
+        match *kept.as_slice() {
+            [] => 0,
+            _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
+            [h] => self.g_g_root_keep(h, keep),
+            [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
+            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
+            _ => panic!(
+                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
+                kept.len()
+            ),
+        }
     }
 
     /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask
@@ -3005,19 +3130,25 @@ impl<F: Application> System<F> {
     /// other code, the code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a
     /// bond whose d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and
     /// the bonds for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain
-    /// d node. The other bonds go on the stack in the order of the list. The mask 1 of +491 (`remove_dangling`) is
-    /// clear, because `resolvable` clears it first.
+    /// d node. The other bonds go on the stack in the order of the list. At the end, a node with the dangling flag
+    /// (the mask 1 of +491) gets `remove_dangling` (0x9056c0, of the module `dangling`).
     ///
     /// # Panics
     ///
-    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), for the mask 1 of +491 (task K.5), and for the
-    /// panics of [`Self::find_external_bonds`].
+    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), and for the panics of
+    /// [`Self::find_external_bonds`].
     #[must_use]
     pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
-        let node = &self.g_nodes[g];
-        if node.flags & DANGLING != 0 {
-            not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
+        let mut stack = self.get_active_bonds_of_code(g);
+        if self.g_nodes[g].flags & DANGLING != 0 {
+            self.remove_dangling(&mut stack);
         }
+        stack
+    }
+
+    /// The switch on the resolvable type of [`Self::get_active_bonds`]. O(n) in the active bonds.
+    fn get_active_bonds_of_code(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let node = &self.g_nodes[g];
         match node.resolvable_type {
             6 => return self.find_external_bonds(g, node.set_bond_type),
             8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),

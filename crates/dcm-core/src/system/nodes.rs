@@ -412,9 +412,14 @@ pub struct GNode {
     pub s_index_case: SIndexCase,
     /// The root number of the node: `DCM2_g_node::root_number` (0x5e4430), that is `DCM2_roots::current` of the
     /// roots at +128. `DCM2_roots::calculate` (0x948440) writes it in the node resolve, and the compute reads it.
-    /// The slice has no inequality, thus one combination of supports and one root. `DCM2_roots::reset` (0x948130)
-    /// in `initialise` writes 0.
+    /// With no support of an associated inequality, the roots have one combination and one root. Else the root of
+    /// the current combination: refer to [`Self::root_combinations`]. `DCM2_roots::reset` (0x948130) in `initialise`
+    /// writes 0.
     pub root_number: i32,
+    /// The combinations of the roots at +128 for the supports with an associated inequality: the
+    /// `DCM2_support_h_nodes` object (+8), the vector of the roots (+16), and the current index (+40). `None` is the
+    /// byte +48 of `DCM2_roots` (no inequality support). `root_number` is the root of the current index.
+    pub root_combinations: Option<Box<crate::system::root_combinations::RootCombinations>>,
     /// The change mark (+316): 0 "changed until `re_evaluate`", 1 "changed until `evaluate`", or 2 "no change". The
     /// constructor writes 2 (the qword at +312), and `initialise` does not write it. Only `changed()` (task K.4)
     /// writes 0 or 1. Refer to [`super::changes`].
@@ -480,6 +485,9 @@ pub struct GNode {
     /// The data of a symmetric pair g node (`DCM2_symmetric_pair`, +528 thru +561), or `None` for each other node.
     /// Refer to [`super::symmetric_pair`].
     pub symmetric_pair: Option<Box<super::symmetric_pair::SymmetricPairData>>,
+    /// The data of an equally local pair g node (`DCM2_equally_local_pair`, +528 thru +583), or `None` for each other
+    /// node. Refer to [`super::compute::local_pair`].
+    pub equally_local_pair: Option<Box<super::compute::local_pair::EquallyLocalPairData>>,
     /// The data of a public variable (a v node of `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`): a
     /// `DCM2_variable_g_node` with an application pointer. `None` for each other node, also for the variable of a
     /// chain ([`Self::variable`]). Refer to [`super::variables`].
@@ -608,6 +616,7 @@ impl GNode {
             set_bond_type: 0,
             s_index_case: SIndexCase::ZERO,
             root_number: 0,
+            root_combinations: None,
             changed: super::changes::NO_CHANGE,
             identity_class: 0,
             classes: [0; 4],
@@ -626,6 +635,7 @@ impl GNode {
             equal_size: None,
             rigid_star: None,
             symmetric_pair: None,
+            equally_local_pair: None,
             public_variable: None,
             rho_variable: None,
             pattern: None,
