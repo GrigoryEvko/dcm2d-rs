@@ -730,7 +730,7 @@ impl<F: Application> System<F> {
     ///
     /// The function returns `false` at once without `use_type_classes` (the manager globals byte +16, option 1038100,
     /// or option 10510 more than 0). With an object at the manager globals +344 and its slot 5 `true`, it also
-    /// returns `false`. The port has no such object. Then it walks the classes of the circles (the table +40) of the
+    /// returns `false`. That object is the profile manager of the PGM. Then it walks the classes of the circles (the table +40) of the
     /// active types tables, from the head. A class that is not empty and has no contradiction, with a position class
     /// (512) with no contradiction, walks the bond items of that class to the first passive item. A COINCIDENT item
     /// whose other end is in a line class (1025) with no contradiction is a point of a line L on the centre of a
@@ -758,7 +758,15 @@ impl<F: Application> System<F> {
     /// For a class or an item that a make erases, and for the panics of [`Self::circle_line_point_stacks`] and of
     /// [`Self::prune_excess_intersection_points`].
     fn strip_zero_circle_line_point_triangle(&mut self, p: Id<Partition>) -> bool {
-        if !self.use_type_classes() || !self.centre_point_on_line(p) {
+        if !self.use_type_classes() {
+            return false;
+        }
+        // The object at the manager globals +344 is the profile manager of the PGM (`register_profile_manager`, slot
+        // 2 of the interface): its slot 5 (`pgm.5`, the PGM is active) is asked here, and `true` gives `false`.
+        if self.pgm.manager().is_some_and(crate::pgm::ProfileManager::is_active) {
+            return false;
+        }
+        if !self.centre_point_on_line(p) {
             return false;
         }
         let tt = self.active_tt(p);

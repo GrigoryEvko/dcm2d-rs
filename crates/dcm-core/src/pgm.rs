@@ -31,6 +31,7 @@
 //!   own arena ([`Pgm::nodes`]). They are not d nodes of a partition with a type number: the kind is an enum, and the
 //!   list of the original is [`Pgm::order`].
 
+pub mod hub;
 pub mod interface;
 pub mod loops;
 pub mod manager;
@@ -289,7 +290,7 @@ pub const SLOTS: [Slot; 225] = [
 ];
 
 /// The task of the port of the PGM layer.
-pub const TASK: &str = "C.1lv";
+pub const TASK: &str = "C.1lx";
 
 /// Return the cause of a stop at the slot `index` of the interface, which has no port: the slot, its name, and its
 /// address.

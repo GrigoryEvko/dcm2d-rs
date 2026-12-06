@@ -582,6 +582,9 @@ pub struct GNode {
     /// The copies of an original: the `DCM2_copy_ref_node` objects of the list +200, in the order of their adds.
     /// `DCM2_g_node::add_copy` (0x31d820) puts each new node at the head of the list. Empty for a node with no copy.
     pub copies: Vec<Id<GNode>>,
+    /// The data of a hub g node of a PGM loop dimension (`DCM2_pgm_loop_hub_g_node` or `DCM2_pgm_centroid_hub_g_node`,
+    /// the type 24, +528 thru +679), or `None` for each other node. Refer to [`crate::pgm::hub`].
+    pub pgm_hub: Option<Box<crate::pgm::hub::HubData>>,
 }
 
 impl GNode {
@@ -672,6 +675,7 @@ impl GNode {
             original_set: None,
             copy_of: None,
             copies: Vec::new(),
+            pgm_hub: None,
         }
     }
 

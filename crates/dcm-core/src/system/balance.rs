@@ -685,7 +685,9 @@ impl<F: Application> System<F> {
             }
             sums.last = Some(g);
             let geometry = self.geometry(g);
-            let star = self.g_nodes[g].star.is_some();
+            // A hub of a PGM loop dimension (the type 24) takes the path of a star g node: it is not a geometry, and it
+            // is free with 0 freedoms.
+            let star = self.g_nodes[g].star.is_some() || self.g_nodes[g].pgm_hub.is_some();
             let equal = self.g_nodes[g].equal_size.is_some();
             let rho = self.g_nodes[g].rho_variable.is_some();
             let variable = self.is_public_variable(g) || rho;
