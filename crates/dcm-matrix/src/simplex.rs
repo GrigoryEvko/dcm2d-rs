@@ -760,23 +760,30 @@ impl<'a> Simplex<'a> {
     }
 
     /// `simplex::setup_minimise_variables()` (0x6c5390): the tableau of phase 3 with the objective `cost` (+24).
-    /// O(rows · cols + cols²).
+    /// O(rows · cols · (l + 1)) for l values of `lower` that are not 0.0.
     ///
-    /// The rows 1 and more keep their entries in the columns 1 and more. Row 0 is `[1, cost, 0]`, and then the
-    /// reduced costs as in [`Self::remove_artificial_variables`], for the columns 1 to c − 2.
+    /// The tableau gets one more row for each value of `lower` (+16) that is not 0.0, and the basis of the rows
+    /// (+608) gets the new rows with 0. The rows 1 and more keep their entries in the columns 1 and more. Then, for
+    /// each column c with `lower[c − 1]` not 0.0, in the sequence of c, the next new row r gets 1.0 in the column c:
     ///
-    /// # Panics
+    /// 1. A column c that is not basic becomes basic in the row r.
+    /// 2. A column c that is basic in a row b becomes basic in the row r: r takes the right-hand side of b, and b
+    ///    gets 0.0 in its right-hand side and in the column c. Then the row b has no basic column, and gets the
+    ///    column k that is not basic with the largest `|T(b, k)|` that is not 0.0 (a later column wins a tie). The
+    ///    row b is divided by T(b, k) in the sequence of the columns, and each other row i before r loses
+    ///    `T(b, m)·f` in each column m, with f = T(i, k). The original reads T(b, k) and T(i, k) again for each
+    ///    column (the scalar loops of 0x6c5390 that read through the pointer of the element), thus T(b, k) becomes
+    ///    1.0 and the columns after k keep their values, and f becomes 0.0 after the column k.
     ///
-    /// For a value of `lower` (+16) that is not 0.0: each such value adds a row (the minimum row of the subdiagram).
+    /// Row 0 is `[1, cost, 0]`. For each column c with `lower[c − 1]` not 0.0, each row other than the basic row of
+    /// c loses `T(basic, j)·T(i, c)` in each column j. Then the reduced costs as in
+    /// [`Self::remove_artificial_variables`], for the columns 1 to c − 2.
     pub fn setup_minimise_variables(&mut self) {
-        assert!(
-            self.lower.iter().all(|&v| v == 0.0),
-            "the rows of the nonzero values of +16 in simplex::setup_minimise_variables (0x6c5390) come with the \
-             minimum row of DCM2_simplex_solve"
-        );
-        let (rows, cols) = (self.tableau_rows(), self.tableau_cols());
+        let (old_rows, cols) = (self.tableau_rows(), self.tableau_cols());
+        let extra = self.lower.iter().filter(|&&v| v != 0.0).count();
+        let rows = old_rows + extra;
         let mut t = Matrix::zeros(rows, cols);
-        for j in 1..rows {
+        for j in 1..old_rows {
             for k in self.rows.column_range(j) {
                 let c = self.rows.row_indices()[k];
                 if c != 0 {
@@ -785,13 +792,90 @@ impl<'a> Simplex<'a> {
             }
         }
         self.row_basis.resize(rows, 0);
-        *t.get_mut(0, 0).expect("in the tableau") = 1.0;
+        let get = |t: &Matrix, r: usize, c: usize| t.get(r, c).expect("in the tableau");
+        let set = |t: &mut Matrix, r: usize, c: usize, v: f64| *t.get_mut(r, c).expect("in the tableau") = v;
+        let index = |i: usize| i32::try_from(i).expect("an index fits in i32");
+        let last = cols - 1;
+        let mut next = old_rows;
+        for (l, &v) in self.lower.iter().enumerate() {
+            if v == 0.0 {
+                continue;
+            }
+            let c = l + 1;
+            set(&mut t, next, c, 1.0);
+            let Ok(b) = usize::try_from(self.col_row[c]) else {
+                self.col_row[c] = index(next);
+                self.row_basis[next] = index(c);
+                next += 1;
+                continue;
+            };
+            let rhs = get(&t, b, last);
+            set(&mut t, next, last, rhs);
+            set(&mut t, b, last, 0.0);
+            set(&mut t, b, c, 0.0);
+            self.col_row[c] = index(next);
+            self.row_basis[next] = index(c);
+            let mut best = 0.0_f64;
+            let mut column = None;
+            for k in 0..cols {
+                if self.col_row[k] >= 0 {
+                    continue;
+                }
+                let a = get(&t, b, k);
+                if a != 0.0 {
+                    let size = a.abs();
+                    let take = best <= size;
+                    best = best.max(size);
+                    if take {
+                        column = Some(k);
+                    }
+                }
+            }
+            self.row_basis[b] = -1;
+            if let Some(k) = column {
+                for m in 0..cols {
+                    let value = get(&t, b, m) / get(&t, b, k);
+                    set(&mut t, b, m, value);
+                }
+                for i in (0..next).filter(|&i| i != b) {
+                    if get(&t, i, k) == 0.0 {
+                        continue;
+                    }
+                    let first = get(&t, i, 0) - get(&t, i, k) * get(&t, b, 0);
+                    set(&mut t, i, 0, first);
+                    for m in 1..cols {
+                        let value = get(&t, i, m) - get(&t, b, m) * get(&t, i, k);
+                        set(&mut t, i, m, value);
+                    }
+                }
+                self.row_basis[b] = index(k);
+                self.col_row[k] = index(b);
+            }
+            next += 1;
+        }
+        set(&mut t, 0, 0, 1.0);
         if cols > 2 {
             for j in 0..cols - 2 {
-                *t.get_mut(0, 1 + j).expect("in the tableau") = self.cost[j];
+                set(&mut t, 0, 1 + j, self.cost[j]);
             }
         }
-        *t.get_mut(0, cols - 1).expect("in the tableau") = 0.0;
+        set(&mut t, 0, last, 0.0);
+        for (l, &v) in self.lower.iter().enumerate() {
+            if v == 0.0 {
+                continue;
+            }
+            let basic = usize::try_from(self.col_row[l + 1]).expect("the column of a value of +16 is basic");
+            for i in (0..rows).filter(|&i| i != basic) {
+                let f = get(&t, i, l + 1);
+                if f == 0.0 {
+                    continue;
+                }
+                for j in 0..cols {
+                    let value = get(&t, i, j) - get(&t, basic, j) * f;
+                    set(&mut t, i, j, value);
+                }
+            }
+        }
         if cols > 2 {
             self.eliminate_row_0(&mut t, cols - 1);
         }

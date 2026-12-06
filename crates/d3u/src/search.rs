@@ -1,5 +1,6 @@
 //! The steps of the searches of one variable in `DCubed::dcm2::utility::v1` that need no subclass: the minimum of the
-//! parabola of `line_search_minimum` and the bracket of `brent_stepper`.
+//! parabola of `line_search_minimum` and the bracket of `brent_stepper`. [`Brent`] and [`LineSearchMinimum`] are the
+//! two searches for a problem of the DCM, with the virtual functions in a trait.
 //!
 //! The comparisons follow the jumps of the original: `jb` after `comisd` is true for "less than" and for an unordered
 //! pair (a NaN), and `jnb` is true only for an ordered "greater than or equal".
@@ -417,6 +418,216 @@ impl Brent {
     }
 }
 
+/// `0x3fe3c6ef372fe950`: the golden section step of `line_search_minimum::do_step`.
+const GOLDEN: f64 = 0.618_033_988_749_894_9;
+
+/// `maxsd a, b`: `a` if `a > b`, else `b` (also for a NaN).
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// The virtual functions of a `line_search_minimum` of the DCM. The crate `dcm-cpp` has the same search for an object
+/// of the application, in its memory (`line_search_doit`).
+pub trait LineSearchProblem {
+    /// Slot 0: `initial_bound(&x0, &f0, &x1, &f1)`. The result `None` is the result `false`, which ends the search.
+    fn initial_bound(&mut self) -> Option<[f64; 4]>;
+
+    /// Slot 1: `tolerance()`.
+    fn tolerance(&mut self) -> f64;
+
+    /// Slot 2: `function_value(x)`.
+    fn function_value(&mut self, x: f64) -> f64;
+}
+
+/// The fields of a `line_search_minimum` (0x70 bytes): the bracket and the three best points of the method of Brent
+/// for a minimum, with their values.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct LineSearchMinimum {
+    /// The low end of the bracket (+0x08)
+    pub x0: f64,
+    /// The high end of the bracket (+0x10)
+    pub x1: f64,
+    /// The last new point (+0x18)
+    pub u: f64,
+    /// The third best point (+0x20)
+    pub v: f64,
+    /// The second best point (+0x28)
+    pub w: f64,
+    /// The best point (+0x30)
+    pub x: f64,
+    /// The value at x0 (+0x38)
+    pub f0: f64,
+    /// The value at x1 (+0x40)
+    pub f1: f64,
+    /// The value at u (+0x48)
+    pub fu: f64,
+    /// The value at v (+0x50)
+    pub fv: f64,
+    /// The value at w (+0x58)
+    pub fw: f64,
+    /// The value at x (+0x60)
+    pub fx: f64,
+    /// The tolerance (+0x68)
+    pub tol: f64,
+}
+
+impl LineSearchMinimum {
+    /// `line_search_minimum::do_step()` (0xb67630): a parabola through x, w, and v ([`quadratic_minimum`]) if the
+    /// three points are far enough apart and its minimum is in the bracket, else a golden section step. Then the new
+    /// point u, its value, and the update of the bracket and of the three best points. The compares are the compares
+    /// of `line_search_do_step` of `dcm-cpp`. O(1) plus one call.
+    fn do_step(&mut self, p: &mut dyn LineSearchProblem) {
+        let tol = self.tol;
+        let parabola =
+            if (self.x - self.w).abs() > tol && (self.x - self.v).abs() > tol && (self.w - self.v).abs() > tol {
+                quadratic_minimum([self.v, self.w, self.x], [self.fv, self.fw, self.fx])
+                    .filter(|&t| t > self.x0 && self.x1 > t)
+            } else {
+                None
+            };
+        let u = if let Some(t) = parabola {
+            self.u = t;
+            if tol > (t - self.x0).abs() {
+                self.x0 + tol
+            } else if tol > (t - self.x1).abs() {
+                self.x1 - tol
+            } else if tol > (t - self.x).abs() {
+                if (self.x0 - self.x).abs() > (self.x1 - self.x).abs() {
+                    self.x - tol
+                } else {
+                    tol + self.x
+                }
+            } else {
+                t
+            }
+        } else {
+            let a0 = (self.x0 - self.x).abs();
+            let a1 = (self.x1 - self.x).abs();
+            if a0 > a1 {
+                a0 * GOLDEN + self.x0
+            } else {
+                a1 * GOLDEN + self.x
+            }
+        };
+        self.u = u;
+        let fu = p.function_value(u);
+        self.fu = fu;
+        let fx = self.fx;
+        // `comisd fx, fu; jnb`: fx >= fu, false for a NaN.
+        if fx >= fu {
+            let (v, w, fw) = (self.v, self.w, self.fw);
+            if v > self.x0 && u > v {
+                self.x0 = v;
+                self.f0 = self.fv;
+            }
+            if w > self.x0 && u > w {
+                self.x0 = w;
+                self.f0 = fw;
+            }
+            if self.x1 > v && v > u {
+                self.x1 = v;
+                self.f1 = self.fv;
+            }
+            if self.x1 > w && w > u {
+                self.x1 = w;
+                self.f1 = fw;
+            }
+            self.fv = fw;
+            self.fw = fx;
+            self.v = w;
+            self.w = self.x;
+            self.x = u;
+            self.fx = fu;
+        } else {
+            if self.fw >= fu {
+                self.fv = self.fw;
+                self.fw = fu;
+                self.v = self.w;
+                self.w = u;
+            }
+            if self.x > u {
+                self.x0 = u;
+                self.f0 = fu;
+            } else {
+                self.x1 = u;
+                self.f1 = fu;
+            }
+        }
+    }
+
+    /// `line_search_minimum::doit(n)` (0xb67970): slot 0 `initial_bound`, the tests of the bracket and of the
+    /// tolerance (slot 1), then halving steps of x from x1 until a value is less than f0 (a maximum of `n` steps;
+    /// with no such value, the largest point of a tie with f0, if one, gets its value), then a maximum of `n` minus
+    /// the halving steps of `do_step` (0xb67630) until the bracket is less than two tolerances, and a last value at x
+    /// if x is far from u. The result is the result of `initial_bound`. O(n) calls.
+    pub fn doit(&mut self, p: &mut dyn LineSearchProblem, n: i32) -> bool {
+        let Some([x0, f0, x1, f1]) = p.initial_bound() else {
+            return false;
+        };
+        (self.x0, self.f0, self.x1, self.f1) = (x0, f0, x1, f1);
+        if self.f0 > self.f1 {
+            return true;
+        }
+        self.tol = p.tolerance();
+        if self.tol > (self.x1 - self.x0).abs() {
+            return true;
+        }
+        self.x = self.x1;
+        let mut f = p.function_value(self.x1);
+        self.fx = f;
+        let mut i = 0;
+        let mut tie = -1.0_f64;
+        if n <= 0 {
+            // `comisd f, f0; jnb`.
+            if f >= self.f0 {
+                return true;
+            }
+        } else {
+            while self.f0 <= f || f.is_nan() || self.f0.is_nan() {
+                // `ucomisd`: an ordered equality.
+                if self.f0 == f {
+                    tie = maxsd(self.x, tie);
+                }
+                self.x *= 0.5;
+                i += 1;
+                f = p.function_value(self.x);
+                self.fx = f;
+                if i == n {
+                    if f < self.f0 || f.is_nan() {
+                        break;
+                    }
+                    if tie < 0.0 || tie.is_nan() {
+                        return true;
+                    }
+                    self.x = tie;
+                    self.fx = p.function_value(tie);
+                    return true;
+                }
+            }
+        }
+        let mut x = self.x;
+        self.fw = f;
+        self.fu = f;
+        self.fv = f;
+        self.w = x;
+        self.u = x;
+        self.v = x;
+        for _ in 0..n.saturating_sub(i).max(0) {
+            self.do_step(p);
+            x = self.x;
+            let reach = maxsd((self.x0 - x).abs(), (self.x1 - x).abs());
+            if self.tol + self.tol > reach {
+                break;
+            }
+        }
+        if (self.u - x).abs() > self.tol {
+            // The original discards the value.
+            let _ = p.function_value(x);
+        }
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,6 +654,53 @@ mod tests {
 
         fn tolerance(&mut self) -> f64 {
             1e-12
+        }
+    }
+
+    /// f(x) = (x − 0.3)² on the bracket [0, 1] with the tolerance 1e-6, and the count of the values.
+    struct Parabola(usize);
+
+    impl LineSearchProblem for Parabola {
+        fn initial_bound(&mut self) -> Option<[f64; 4]> {
+            Some([0.0, 0.09, 1.0, 0.49])
+        }
+
+        fn tolerance(&mut self) -> f64 {
+            1e-6
+        }
+
+        fn function_value(&mut self, x: f64) -> f64 {
+            self.0 += 1;
+            (x - 0.3) * (x - 0.3)
+        }
+    }
+
+    #[test]
+    fn the_line_search_finds_the_minimum_of_a_parabola() {
+        let mut search = LineSearchMinimum::default();
+        let mut p = Parabola(0);
+        assert!(search.doit(&mut p, 20));
+        assert!((search.x - 0.3).abs() < 1e-5);
+        assert!(p.0 <= 21);
+        // A value at x0 that is more than the value at x1 ends the search with no value.
+        let mut search = LineSearchMinimum::default();
+        assert!(search.doit(&mut Falling, 20));
+    }
+
+    /// A bound with f0 > f1: the search asks no value.
+    struct Falling;
+
+    impl LineSearchProblem for Falling {
+        fn initial_bound(&mut self) -> Option<[f64; 4]> {
+            Some([0.0, 1.0, 1.0, 0.5])
+        }
+
+        fn tolerance(&mut self) -> f64 {
+            1e-6
+        }
+
+        fn function_value(&mut self, _: f64) -> f64 {
+            unreachable!("the search asks no value")
         }
     }
 

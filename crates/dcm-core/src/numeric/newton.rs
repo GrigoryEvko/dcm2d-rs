@@ -76,7 +76,8 @@ pub struct NewtonLoop {
     pub dword_40: i32,
     /// The byte +44 of the state
     pub byte_44: bool,
-    /// The last norm of the step (+56 of the state)
+    /// The last norm of the step (+56 of the state). The minimisation of `DCM2_subdiagram_nr_simplex` keeps the
+    /// position along the step δ of its line search in the same field (`move_to`, 0xad38a0).
     pub last_step_norm: f64,
     /// The norm of the step (+64 of the state)
     pub step_norm: f64,
@@ -289,8 +290,8 @@ impl<F: Application> System<F> {
                     // `move_parameters_over_discontinuities` does nothing.
                     self.solve_inequalities_to_boundary(s, &mut nr);
                     if self.post_iteration_check(s, &nr.delta, false, true) {
-                        nr.residual = self.residuals(s, &mut nr.r);
-                        nr.last_residual = nr.residual;
+                        self.update_residual(s, &mut nr);
+                        Self::update_last_residual(s, &mut nr);
                     }
                 }
             }
@@ -353,16 +354,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the class `DCM2_subdiagram_nr_simplex` of a subdiagram with a minimum (+356): the minimisation of the
-    /// simplex has no port.
+    /// For the panics of [`Self::initialise_internal_data`].
     pub fn newton_build(&self, s: &mut Subdiagram) -> NewtonLoop {
         let class = s.nr_class();
         if class == NrClass::Simplex {
-            assert!(
-                !s.minimum,
-                "the minimisation (+186) of DCM2_subdiagram_nr_simplex (0xad18f0) for a subdiagram with a minimum \
-                 (+356) and linear inequalities comes with task C.1lr"
-            );
             Self::update_n_matrix(s);
         }
         let mut data = self.initialise_internal_data(s);
@@ -418,10 +413,56 @@ impl<F: Application> System<F> {
             skip_numerical_solve(s, nr, params)
         };
         if !skip {
-            nr.residual = self.residuals(s, &mut nr.r);
+            self.update_residual(s, nr);
         }
         self.subdiagram_statuses(s).increment(Stat::SubdiagramNumCalls, 1);
+        Self::update_last_residual(s, nr);
+    }
+
+    /// Slot 32 (`update_residual`) of the class: the residual (+8 of the state) gets `DCM2_subdiagram::residuals` of
+    /// the arrays +368. O(m·k).
+    ///
+    /// `DCM2_subdiagram_nr_simplex::update_residual` (0xad0e70) of a subdiagram with a minimum (+356) first writes the
+    /// drag residual (+168): slot 312 (`minimum_distance`, [`Self::minimum_distance`]) of the minimum row, if the
+    /// list +336 has one.
+    pub fn update_residual(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+        if nr.class == NrClass::Simplex && s.minimum && !s.min_rows.is_empty() {
+            nr.simplex.drag_residual = self.minimum_distance(s);
+        }
+        nr.residual = self.residuals(s, &mut nr.r);
+    }
+
+    /// Slot 40 (`update_last_residual`) of the class: the last residual (+16 of the state) gets the residual (+8).
+    /// `DCM2_subdiagram_nr_simplex::update_last_residual` (0xad0aa0) of a subdiagram with a minimum (+356) first
+    /// copies the drag residual (+168) into +176. O(1).
+    pub fn update_last_residual(s: &Subdiagram, nr: &mut NewtonLoop) {
+        if nr.class == NrClass::Simplex && s.minimum {
+            nr.simplex.last_drag_residual = nr.simplex.drag_residual;
+        }
         nr.last_residual = nr.residual;
+    }
+
+    /// Slot 88 (`solution_has_improved`) of the class: the last residual is not less than the residual (`comisd` with
+    /// `jnb`). O(m·k) for the convergence test.
+    ///
+    /// `DCM2_subdiagram_nr_simplex::solution_has_improved` (0xad0dc0) with the minimisation (+186, slot 64
+    /// `consider_minimum_row`): at the iteration 0, the last drag residual (+176) is not less than the drag residual
+    /// (+168). Else the convergence test (`DCM2_subdiagram::check_convergence(r, false, 0)`, its result into +187)
+    /// selects the drag residuals if it passes, and the residuals if it fails.
+    fn solution_has_improved(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+        if nr.class != NrClass::Simplex || !nr.simplex.minimisation {
+            return nr.last_residual >= nr.residual;
+        }
+        if nr.data.state.iteration == 0 {
+            return nr.simplex.last_drag_residual >= nr.simplex.drag_residual;
+        }
+        let converged = self.check_convergence(s, &nr.r, false);
+        nr.simplex.converged = converged;
+        if converged {
+            nr.simplex.last_drag_residual >= nr.simplex.drag_residual
+        } else {
+            nr.last_residual >= nr.residual
+        }
     }
 
     /// `DCM2_subdiagram_nr::update_equations(parameters)` (0xad1880). The result is `true` if the loop must skip the
@@ -455,20 +496,33 @@ impl<F: Application> System<F> {
         nr.simplex.changed = false;
         if self.update_inequalities(s, &nr.r, false) == 1 {
             nr.simplex.changed = true;
-            nr.residual = self.residuals(s, &mut nr.r);
-            nr.last_residual = nr.residual;
+            self.update_residual(s, nr);
+            Self::update_last_residual(s, nr);
         }
     }
 
     /// Slot 120 (`check_convergence(strict)`) of the class: `DCM2_subdiagram::check_convergence(r, strict, 0)`.
-    /// `DCM2_subdiagram_nr_simplex::check_convergence` (0xad0ca0) also writes the result into the byte +187 (the
-    /// minimum tests that follow need +356). O(m·k).
+    /// O(m·k).
+    ///
+    /// `DCM2_subdiagram_nr_simplex::check_convergence` (0xad0ca0) also writes the result into the byte +187. A pass
+    /// with a minimum (+356) needs one more test: after the iteration 0 or without the minimisation (+186), a_lin
+    /// (+272) must be more than the largest `|δᵢ|` (`fmax` from 0.0). At the iteration 0 with the minimisation, the
+    /// linear resolution (manager globals +88) must be more than |the drag residual (+168)|.
     pub fn nr_check_convergence(&self, s: &Subdiagram, nr: &mut NewtonLoop, strict: bool) -> bool {
         let result = self.check_convergence(s, &nr.r, strict);
-        if nr.class == NrClass::Simplex {
-            nr.simplex.converged = result;
+        if nr.class != NrClass::Simplex {
+            return result;
         }
-        result
+        nr.simplex.converged = result;
+        if !result || !s.minimum {
+            return result;
+        }
+        if nr.data.state.iteration != 0 || !nr.simplex.minimisation {
+            let largest = nr.delta.iter().fold(0.0, |a: f64, d| d.abs().max(a));
+            s.a_lin > largest
+        } else {
+            self.globals.resolutions.linear > nr.simplex.drag_residual.abs()
+        }
     }
 
     /// `DCM2_subdiagram_nr::pre_step()` (0xad21e0): the byte +47 of the state becomes 0. `pre_iteration_check`
@@ -478,8 +532,8 @@ impl<F: Application> System<F> {
     pub fn pre_step(&mut self, s: &Subdiagram, nr: &mut NewtonLoop) {
         nr.data.state.degenerate = false;
         if self.subdiagram_pre_iteration_check(s) {
-            nr.residual = self.residuals(s, &mut nr.r);
-            nr.last_residual = nr.residual;
+            self.update_residual(s, nr);
+            Self::update_last_residual(s, nr);
         }
         self.subdiagram_derivatives(s, &mut nr.j, &mut nr.limits);
     }
@@ -492,13 +546,13 @@ impl<F: Application> System<F> {
     /// column (+160) and no minimum (+356). Else, after the iteration 34 the minimisation (+186) stops
     /// (`deactivate_minimisation`, slot 10), and [`System::simplex_solve`] gives the step with the byte +186 and the
     /// byte +185.
-    pub fn solve_linear_system(&mut self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+    pub fn solve_linear_system(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
         if nr.class == NrClass::Simplex && (s.m_160 != 0 || s.minimum) {
             if nr.data.state.iteration > SIMPLEX_MINIMISATION_LIMIT {
                 nr.simplex.minimisation = false;
             }
-            let minimisation = nr.simplex.minimisation;
-            return self.simplex_solve(s, &nr.j, &nr.r, minimisation, &mut nr.delta);
+            let flags = (nr.simplex.minimisation, nr.simplex.toggle);
+            return self.simplex_solve(s, &nr.j, &nr.r, flags, &mut nr.delta);
         }
         let (m, n) = (
             usize::try_from(s.m).expect("m is not negative"),
@@ -539,13 +593,18 @@ impl<F: Application> System<F> {
         );
         if !self.check_step(s, &mut nr.delta, false) {
             if self.post_iteration_check(s, &nr.delta, false, false) {
-                nr.residual = self.residuals(s, &mut nr.r);
-                nr.last_residual = nr.residual;
+                self.update_residual(s, nr);
+                Self::update_last_residual(s, nr);
             }
             return false;
         }
-        if self.take_step_that_improves_solution(s, nr) {
-            nr.last_residual = nr.residual;
+        let improved = if nr.class == NrClass::Simplex {
+            self.simplex_take_step_that_improves_solution(s, nr)
+        } else {
+            self.take_step_that_improves_solution(s, nr)
+        };
+        if improved {
+            Self::update_last_residual(s, nr);
             return true;
         }
         false
@@ -570,7 +629,9 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the CAD session 2082: at the iteration 5 or 6 with 5 trials, the undo and then
     /// `change_conditions` give the status 0 and the byte +32, and `solve_numerically` gives the status 0.
     pub fn take_step_that_improves_solution(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
-        if nr.data.state.iteration == TRIALS_AT_5 {
+        // Slot 64 (`consider_minimum_row`) is the byte +186 for `DCM2_subdiagram_nr_simplex` (0xad7b60).
+        let consider_minimum_row = nr.class == NrClass::Simplex && nr.simplex.minimisation;
+        if nr.data.state.iteration == TRIALS_AT_5 && !consider_minimum_row {
             nr.data.state.trials = TRIALS_AT_5;
         }
         let mut trial = 0;
@@ -579,8 +640,8 @@ impl<F: Application> System<F> {
             nr.last_step_norm = nr.step_norm;
             let sum = nr.delta.iter().fold(0.0, |sum, d| sum + d * d);
             nr.step_norm = d3u::maths::sqrt(sum);
-            nr.residual = self.residuals(s, &mut nr.r);
-            if nr.last_residual >= nr.residual {
+            self.update_residual(s, nr);
+            if self.solution_has_improved(s, nr) {
                 return true;
             }
             let factor = if trial == 0 { -0.5 } else { 0.5 };
@@ -597,11 +658,131 @@ impl<F: Application> System<F> {
         if nr.residual > threshold {
             let undo: Vec<f64> = nr.delta.iter().map(|&d| d + d).collect();
             self.modify_geometries(s, &undo);
-            nr.residual = self.residuals(s, &mut nr.r);
+            self.update_residual(s, nr);
         }
         self.change_conditions_and_try_again_if_possible(s, nr, false);
         nr.ended = true;
         false
+    }
+
+    /// `DCM2_subdiagram_nr_simplex::take_step_that_improves_solution()` (slot 72, 0xad3eb0). The result is `true` if
+    /// the step is taken. O(n + trials · (n + m·k)).
+    ///
+    /// The position of the step (+56 of the state) becomes 0.0. Without the minimisation (+186, slot 64
+    /// `consider_minimum_row`), [`Self::take_step_that_improves_solution`]. Else:
+    ///
+    /// 1. If a_lin (+272) is more than the largest `|δᵢ|` (`fmax` from 0.0), `deactivate_minimisation` and `true`.
+    /// 2. [`Self::prepare_for_linear_search_minimum`], a copy of δ, and `line_search_minimum::doit(n)` on the
+    ///    functions of the class ([`MinimumLineSearch`]) with n = `(int)(log(largest / L) / ln 2 + 1.0)` (L the linear
+    ///    resolution, manager globals +88).
+    /// 3. A search that fails: δ gets its copy back, `update_residual`, and the base function.
+    /// 4. With the position p = 0.0 and the minimisation (always), `deactivate_minimisation` and `true` (LABEL_79).
+    ///    Else δ ← p·δ.
+    /// 5. If the iteration (+24) is not 0 or the last residual (+16) is not less than ε₁₀, the byte +184 is clear,
+    ///    and p < 1.0: a drag residual (+168) that is not less than the last drag residual (+176) gives
+    ///    `deactivate_minimisation` and `false`.
+    /// 6. If a_lin is not more than the largest `|δᵢ|`: the byte +185 toggles if the residual is more than the last
+    ///    residual, and `true`. Else `deactivate_minimisation` and `true`.
+    fn simplex_take_step_that_improves_solution(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
+        nr.last_step_norm = 0.0;
+        if !nr.simplex.minimisation {
+            return self.take_step_that_improves_solution(s, nr);
+        }
+        let largest = largest_size(&nr.delta);
+        if s.a_lin > largest {
+            nr.simplex.minimisation = false;
+            return true;
+        }
+        self.prepare_for_linear_search_minimum(s, nr);
+        let saved = nr.delta.clone();
+        let largest = largest_size(&nr.delta);
+        let n = cvttsd2si(d3u::maths::log(largest / self.globals.resolutions.linear) / core::f64::consts::LN_2 + 1.0);
+        let found = d3u::search::LineSearchMinimum::default().doit(
+            &mut MinimumLineSearch {
+                system: self,
+                s,
+                nr: &mut *nr,
+            },
+            n,
+        );
+        if !found {
+            nr.delta = saved;
+            self.update_residual(s, nr);
+            return self.take_step_that_improves_solution(s, nr);
+        }
+        let position = nr.last_step_norm;
+        if position == 0.0 {
+            nr.simplex.minimisation = false;
+            return true;
+        }
+        for d in &mut nr.delta {
+            *d *= position;
+        }
+        let relative = self.globals.resolutions.relative;
+        if (nr.data.state.iteration != 0 || relative <= nr.last_residual)
+            && !nr.simplex.changed
+            && position < 1.0
+            && nr.simplex.drag_residual >= nr.simplex.last_drag_residual
+        {
+            nr.simplex.minimisation = false;
+            return false;
+        }
+        if s.a_lin <= largest_size(&nr.delta) {
+            if nr.residual > nr.last_residual {
+                nr.simplex.toggle = !nr.simplex.toggle;
+            }
+            return true;
+        }
+        nr.simplex.minimisation = false;
+        true
+    }
+
+    /// `DCM2_subdiagram_nr_simplex::prepare_for_linear_search_minimum()` (0xad3c80). O(n + m·k).
+    ///
+    /// [`Self::move_to`] 1.0 and `update_residual`: r₁ is the residual. [`Self::move_to`] 0.0, `update_residual`, and
+    /// `update_last_residual`: r₀ is the residual. If ε₁₀ (manager globals +104) is more than r₀, the weight of the
+    /// drag residual (+160) becomes 1000.0 if r₁ < ε₁₀ (`cmpltsd` and `blendvpd`), else 1e-8. Else the weight gets
+    /// the value of +152, times 0.75 after the iteration 10, and +152 gets the weight.
+    fn prepare_for_linear_search_minimum(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) {
+        self.move_to(s, nr, 1.0);
+        self.update_residual(s, nr);
+        let at_one = nr.residual;
+        self.move_to(s, nr, 0.0);
+        self.update_residual(s, nr);
+        Self::update_last_residual(s, nr);
+        let at_zero = nr.residual;
+        let relative = self.globals.resolutions.relative;
+        if relative > at_zero {
+            nr.simplex.line_search[1] = if at_one < relative { 1000.0 } else { 1e-8 };
+            return;
+        }
+        let mut weight = nr.simplex.line_search[0];
+        if nr.data.state.iteration > 10 {
+            weight *= 0.75;
+        }
+        nr.simplex.line_search = [weight, weight];
+    }
+
+    /// `DCM2_subdiagram_nr_simplex::move_to(x)` (0xad38a0): the geometries move to the position x along δ. The
+    /// position is the field +56 of the state. O(n + m) for each move.
+    ///
+    /// Nothing changes if x is the position p. Else, with p not 0.0, `apply_inverse_step` of p·δ. Then the position
+    /// becomes x, and with x not 0.0, `modify_geometries` of x·δ with no step data.
+    fn move_to(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, x: f64) {
+        let position = nr.last_step_norm;
+        if x == position {
+            return;
+        }
+        if position != 0.0 {
+            let back: Vec<f64> = nr.delta.iter().map(|d| d * position).collect();
+            self.apply_inverse_step(s, &back);
+        }
+        nr.last_step_norm = x;
+        if x == 0.0 {
+            return;
+        }
+        let step: Vec<f64> = nr.delta.iter().map(|d| d * x).collect();
+        self.modify_geometries(s, &step);
     }
 
     /// `DCM2_subdiagram_nr::change_conditions_and_try_again_if_possible(jiggle)` (0xad2320). The result is `true`.
@@ -847,7 +1028,7 @@ impl<F: Application> System<F> {
             return;
         }
         if updated == 1 {
-            nr.residual = self.residuals(s, &mut nr.r);
+            self.update_residual(s, nr);
         }
         nr.status = if self.nr_check_convergence(s, nr, true) {
             SOLVED_LOOSE
@@ -1056,7 +1237,10 @@ const OFFSET_LOOP_JIGGLE: f64 = 0.1;
 /// 4. With m not equal to +156: `skip_if_active_inequalities(normal)` (slot 16, 0xad09f0), which gives 0 with no
 ///    inequality row.
 fn skip_numerical_solve(s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) -> bool {
-    if s.m == 0 {
+    // `DCM2_subdiagram_nr_simplex::skip_if_no_constraints` (slot 8, 0xad0a10) gives 0 for a subdiagram with a
+    // minimum (+356).
+    let minimum = nr.class == NrClass::Simplex && s.minimum;
+    if s.m == 0 && !minimum {
         nr.status = SOLVED_TIGHT;
         nr.data.state.limit = -1;
         return true;
@@ -1102,6 +1286,73 @@ const FIXED_NEIGHBOUR_BIT_21: u32 = 0x20_0000;
 /// The iteration after which `DCM2_subdiagram_nr_simplex::solve_linear_system` (0xad6c50) stops the minimisation:
 /// 34.
 const SIMPLEX_MINIMISATION_LIMIT: i32 = 34;
+
+/// The largest `|δᵢ|` as the simplex class gives it: `fmax(|δᵢ|, a)` from 0.0 in the index order. O(n).
+fn largest_size(delta: &[f64]) -> f64 {
+    delta.iter().fold(0.0, |a: f64, d| d.abs().max(a))
+}
+
+/// The conversion `cvttsd2si` of a `double` to an `int`: the value with no fraction, or `i32::MIN` (the integer
+/// indefinite value) for a NaN or a value out of the range. O(1).
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a value in the range of i32 only loses its fraction"
+)]
+fn cvttsd2si(x: f64) -> i32 {
+    if x.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&x) {
+        i32::MIN
+    } else {
+        x as i32
+    }
+}
+
+/// The interface of `DCM2_subdiagram_nr_simplex` at +40 for `line_search_minimum::doit` (0xb67970): the thunks of
+/// `lsm_initial_bound` (0xad4990), `lsm_tolerance` (0xad0ee0), and `lsm_function_value` (0xad48c0).
+struct MinimumLineSearch<'a, F: Application> {
+    /// The system
+    system: &'a mut System<F>,
+    /// The subdiagram
+    s: &'a mut Subdiagram,
+    /// The Newton loop of the class
+    nr: &'a mut NewtonLoop,
+}
+
+impl<F: Application> MinimumLineSearch<'_, F> {
+    /// `DCM2_subdiagram_nr_simplex::lsm_residual()` (0xad0af0): the weight (+160) times the drag residual (+168),
+    /// plus the residual (+8 of the state). O(1).
+    fn lsm_residual(&self) -> f64 {
+        self.nr.simplex.line_search[1] * self.nr.simplex.drag_residual + self.nr.residual
+    }
+}
+
+impl<F: Application> d3u::search::LineSearchProblem for MinimumLineSearch<'_, F> {
+    /// `lsm_initial_bound(&x0, &f0, &x1, &f1)` (0xad4680): `move_to(0.0)`, x0 = 0.0 and x1 = 1.0, f0 is
+    /// [`Self::lsm_residual`]. Then `modify_geometries` of δ with no step data, the position (+56) becomes 1.0,
+    /// `update_residual`, and f1 is [`Self::lsm_residual`]. The result is `true`.
+    fn initial_bound(&mut self) -> Option<[f64; 4]> {
+        self.system.move_to(self.s, self.nr, 0.0);
+        let f0 = self.lsm_residual();
+        let delta = self.nr.delta.clone();
+        self.system.modify_geometries(self.s, &delta);
+        self.nr.last_step_norm = 1.0;
+        self.system.update_residual(self.s, self.nr);
+        Some([0.0, f0, 1.0, self.lsm_residual()])
+    }
+
+    /// `lsm_tolerance()` (0xad0ba0): `fmax(ε₁₀, L / ‖δ‖)·10.0`, with ε₁₀ (+104) and L (+88) of the manager globals.
+    fn tolerance(&mut self) -> f64 {
+        let res = &self.system.globals.resolutions;
+        let sum = self.nr.delta.iter().fold(0.0, |sum, d| sum + d * d);
+        res.relative.max(res.linear / d3u::maths::sqrt(sum)) * 10.0
+    }
+
+    /// `lsm_function_value(x)` (0xad47f0): `move_to(x)`, `update_residual`, and [`Self::lsm_residual`].
+    fn function_value(&mut self, x: f64) -> f64 {
+        self.system.move_to(self.s, self.nr, x);
+        self.system.update_residual(self.s, self.nr);
+        self.lsm_residual()
+    }
+}
 
 /// `DCM2_subdiagram_nr_state::start_next_step()` (0xad1710): if the byte +32 is clear, the counter increments, and the
 /// result is `true` if the limit is more than the counter.
@@ -1199,7 +1450,7 @@ mod tests {
         s.pre_step(&sub, &mut nr);
         assert!(!nr.data.state.degenerate);
         assert!(nr.limits.iter().all(|&l| l > 0.0));
-        assert!(s.solve_linear_system(&sub, &mut nr));
+        assert!(s.solve_linear_system(&mut sub, &mut nr));
         // `start_next_step` stops at the limit, and the byte +32 stops it at once.
         nr.data.state.iteration = 38;
         assert!(start_next_step(&mut nr));
