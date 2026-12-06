@@ -228,6 +228,9 @@ struct LcWalk<'a> {
     first: bool,
     /// The byte +149: an artificially fixed support went onto the fixed stack
     artificial: bool,
+    /// The byte +150: the byte +21770 of the subdiagram at the start of the walk (`execute` sets it to free an
+    /// inequality variable of the fixed records)
+    free_inequalities: bool,
     /// The root of the subdiagram (+160)
     root: Id<GNode>,
     /// The drag minimum-distance mode (the dword at the pointer +152, the subdiagram +26056): a minimum d node of
@@ -340,6 +343,7 @@ impl<F: Application> System<F> {
                 towards: lc.flag_21769,
                 first: lc.first,
                 artificial: false,
+                free_inequalities: lc.flag_21770,
                 root: lc.root,
                 drag_mode: &mut lc.drag_mode,
                 dragged: &mut lc.dragged,
@@ -655,8 +659,7 @@ impl<F: Application> System<F> {
     /// 2. A passive cf node (+52 is 1) without the byte +147 gives `false`: slot 78 (`var_para_d_node`) of the owner
     ///    is the base 0x270ba0 for each d node class of the port, and for the four r node classes (read with `gdb` in
     ///    the vtables of `DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`, and `DCM2_renormalise_r_node`).
-    ///    `inequality_variable` (0xb7e380) with the byte +150 would go on, but the port has no inequality e node
-    ///    (`add_e` stops at the types 2 and 4).
+    ///    An inequality variable (`inequality_variable`, 0xb7e380) with the byte +150 goes on.
     /// 3. A variable that is under-defined (13), has the status 12, is unmovable, or is `lc_fixed` gives `true`.
     fn lc_variable_v_hit(&self, w: &LcWalk<'_>, v: Id<GNode>) -> bool {
         if self.g_nodes[v].flags & NO_LC_BOND != 0 {
@@ -667,7 +670,8 @@ impl<F: Application> System<F> {
             "variable_v_hit (0x66ec40) of the variable of a DCM2_var_para_d_node comes with task B.2 (part p, the p \
              nodes on curves)"
         );
-        if self.dimension_cf_passive(v) && !w.towards {
+        let free = self.inequality_variable(v) && w.free_inequalities;
+        if self.dimension_cf_passive(v) && !w.towards && !free {
             return false;
         }
         self.lc_support_like(v)
@@ -1025,8 +1029,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. Two passive bonds (+52) give `double_passive_allowed(h, true)`.
     /// 2. With two active bonds, a d node with a variable (+128) goes on (LABEL_10). With one passive bond, a d node
-    ///    whose variable is an inequality variable goes on (LABEL_12). The port has no inequality e node (`add_e`
-    ///    stops at the types 2 and 4), thus `inequality_variable` (0xb7e380) gives `false`.
+    ///    whose variable is an inequality variable (`inequality_variable`, 0xb7e380) goes on (LABEL_12).
     /// 3. Else (LABEL_14) `direction_irrelevant(h, C, false)` goes on, or the direction of `d_towards_this`: −1 goes
     ///    on, and 1 goes on only with the byte +147.
     ///
@@ -1040,7 +1043,11 @@ impl<F: Application> System<F> {
         if p1 && p2 {
             return self.lc_double_passive_allowed(h, true);
         }
-        if !p1 && !p2 && self.v_variable_g(VNode::D(d)).is_some() {
+        let variable = self.v_variable_g(VNode::D(d));
+        if !p1 && !p2 && variable.is_some() {
+            return true;
+        }
+        if p1 != p2 && variable.is_some_and(|v| self.inequality_variable(v)) {
             return true;
         }
         if self.lc_direction_irrelevant(h, w.sympatt, false) {
