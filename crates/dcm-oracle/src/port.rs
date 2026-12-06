@@ -119,6 +119,9 @@ pub const REGISTRATION: &str = "DCM_register_frustum_functions";
 /// The label of the library in the header of a log of the port.
 pub const PORT_LABEL: &str = "the Rust port (dcm-core)";
 
+/// The cause of the stop of the port at a step `pgm_setup` or `pgm`: the port has no PGM interface yet.
+pub const PGM_STOP: &str = "the PGM interface has no port (task C.1fm)";
+
 /// An object of the port that a log names with a pointer number: the system, a node, or a different pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum PortPointer {
@@ -1917,6 +1920,8 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::FileOutput { .. } => "file_output",
         Step::Backdoor { .. } => "backdoor",
         Step::CppObject { .. } => "cpp_object",
+        Step::PgmSetup { .. } => "pgm_setup",
+        Step::Pgm { .. } => "pgm",
     }
 }
 
@@ -2395,6 +2400,7 @@ impl PortPlay {
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
             Step::CppObject { class, node } => self.cpp_object(class, *node),
+            Step::PgmSetup { .. } | Step::Pgm { .. } => Err(PGM_STOP.to_owned()),
         })
     }
 

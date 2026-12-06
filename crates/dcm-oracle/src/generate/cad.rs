@@ -1389,6 +1389,7 @@ fn scenario_of(sketch: Sketch, seed: u64, size: usize, exact: bool) -> Scenario 
         variables: sketch.cad.variables,
         parameters: sketch.wide.parameters,
         equations: sketch.cad.equations,
+        loops: Vec::new(),
         steps: sketch.steps,
         all_numerical: false,
         task_order: Default::default(),

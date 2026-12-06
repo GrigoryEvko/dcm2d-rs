@@ -58,6 +58,7 @@ fn scenario(geometry: Vec<GeometrySpec>, dimensions: Vec<DimensionSpec>, steps: 
         variables: Vec::new(),
         parameters: Vec::new(),
         equations: Vec::new(),
+        loops: Vec::new(),
         steps,
         all_numerical: false,
         task_order: Default::default(),

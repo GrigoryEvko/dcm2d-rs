@@ -6,6 +6,7 @@
 
 mod api_steps;
 pub mod backdoors;
+mod pgm_steps;
 
 pub(crate) use api_steps::{
     CONIC_ARRAYS, CONIC_SCALARS, MAX_CONTROL_POINTS, SPLINE_ARRAYS, SPLINE_SCALARS, SPLINE_WEIGHTS, in_directory,
@@ -232,6 +233,7 @@ impl<'a> Runner<'a> {
             stop_at_stubs: self.stop_at_stubs,
             stopped: false,
             table,
+            pgm: None,
         };
         play.create(scenario.resolutions)?;
         let ds = play.ds;
@@ -588,6 +590,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                     need(*id, Accept::Geometry, "cpp_object")?;
                 }
             }
+            Step::Pgm { slot, args } => crate::pgm::validate(*slot, args, model)?,
             Step::OtherSystem { form } if !matches!(form, 0 | 2 | 4) => {
                 return Err(Error::new(format!(
                     "the step other_system has the form {form}. Give 0, 2, or 4"
@@ -617,6 +620,9 @@ struct Play<'a> {
     stopped: bool,
     /// A copy of the registered frustum table, for the step `enquire_frustum`
     table: ffi::DCM_frustum_functions,
+    /// The PGM interface and the profile manager of a step `pgm_setup`. The manager lives until the end of the run,
+    /// because the library calls it at the delete of the system
+    pgm: Option<(*mut c_void, Box<crate::pgm::mock::Manager>)>,
 }
 
 /// Add an entry to the session of this thread.
@@ -755,6 +761,7 @@ impl Play<'_> {
     fn step(&mut self, step: &Step) -> Result<(), Error> {
         let api = self.api;
         let ds = self.ds;
+        self.sync_pgm();
         match step {
             Step::Add { id } => self.add(*id),
             Step::AddAll => {
@@ -1077,6 +1084,8 @@ impl Play<'_> {
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
             Step::CppObject { class, node } => self.cpp_object(class, *node),
+            Step::PgmSetup { active, partitioning } => self.pgm_setup(*active, *partitioning),
+            Step::Pgm { slot, args } => self.pgm(*slot, args),
         }
         Ok(())
     }
