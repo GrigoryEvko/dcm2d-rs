@@ -2436,14 +2436,9 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
-            Some(PortNode::P(None)) => {
+            Some(PortNode::G(None) | PortNode::D(None) | PortNode::R(None) | PortNode::E(None) | PortNode::P(None)) => {
                 self.not_done("status", format!("the library gave a null node for {id}"));
                 return Ok(());
-            }
-            Some(_) => {
-                return Err(format!(
-                    "the C runner gives the null node of {id} to the status function, and the port has no null node"
-                ));
             }
             None => {
                 self.not_done("status", format!("the node {id} is not in the system"));
