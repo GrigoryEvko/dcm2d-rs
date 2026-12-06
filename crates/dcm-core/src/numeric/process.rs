@@ -2057,6 +2057,14 @@ impl<F: Application> System<F> {
                 continue;
             }
             let list = self.subdiagram_list(s, ListOwner::V(s.v[j].node));
+            // Found in the ineq session 739 (step 81, `evaluate`): the diagnostic resolve of a DISTANCE of two points
+            // with a simple inequality variable gives no row, and the later reads of the callbacks
+            // (`variable_start_value` before `dimension_parameter`) are in a different sequence.
+            assert!(
+                list.is_some() || !matches!(s.v[j].node, VNode::D(_)),
+                "the d record of a simple inequality variable with no list in the diagnostic mode \
+                 (DCM2_subdiagram::list, 0xaaa6c0) gives a different sequence of reads (task C.1le)"
+            );
             if list.is_none() && matches!(s.v[j].node, VNode::R(_)) {
                 // `process_for_resolve` (0xac7e40, decompiled line 467): an r record with no list gets no row.
                 continue;

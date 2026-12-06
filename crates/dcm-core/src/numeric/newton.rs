@@ -354,6 +354,18 @@ impl<F: Application> System<F> {
             "DCM2_subdiagram_nr_simplex (DCM2_subdiagram_nr::build, 0xad74a0) comes with the simplex (task C.1le, step \
              4)"
         );
+        if class == NrClass::OldInequalities {
+            // Measured with `gdb` in the ineq session 2047 (`DCM_old_transform_and_eval2_mode`, the command 3): the
+            // resolved list of the original holds the variable of the inequality before the moved point, and an
+            // internal point node after the numeric node. The port resolves the point first, thus the output sends
+            // `transform` before `variable_new_value`. The session 681 has the same order in a drag (the command 5).
+            // The same order difference occurs in evaluations of models with more partitions (the ineq sessions 2094
+            // and 4704: the original sends `transform` first).
+            panic!(
+                "the plan of a partition with the inequality rows of DCM2_subdiagram_nr_old_inequalities (0xad74a0) \
+                 gives the output of the variable and of the geometry in a different order (task C.1le)"
+            );
+        }
         let mut data = self.initialise_internal_data(s);
         if class == NrClass::OldInequalities {
             data.state.limit = super::old_inequalities::OLD_INEQUALITIES_LIMIT;
@@ -748,8 +760,8 @@ impl<F: Application> System<F> {
     /// equal derivative row is [`Self::equal_derivative_variables_at_compute_success`] (0x6d3bb0), and the slot of a
     /// `DCM2_sing_tang_para_row` is [`Self::sing_tang_para_variables_at_compute_success`] (0x6d1bf0).
     ///
-    /// The subdiagram has no row in the list +320 and no inequality
-    /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
+    /// Then the same slot of each matrix row of the list +320 from its head. The slot of an equation row and of an
+    /// inequality row is empty. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
     /// worst t status 1. The probe `the_numeric_compute_steps_agree` measures 0 at +360 after `resolve_more`. A point and
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 7 to 9 call slot 77
     /// (`set_t_statuses(1)`): each member that is not fixed, then the set, gets the worst t
