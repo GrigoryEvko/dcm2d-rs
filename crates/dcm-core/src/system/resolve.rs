@@ -515,12 +515,25 @@ impl<F: Application> System<F> {
     /// node (task B.3), and where the loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
+        self.resolving_util_of_bonds(g, self.active_bonds(g))
+    }
+
+    /// The util of [`Self::resolving_util`] with the bonds of `load_bonds(stack)` (0x922cf0) in place of
+    /// `stack_active`: `bonds` is in the sequence of the pushes onto the util stack, and the top of the stack is the
+    /// last item. `load_bonds` reads its argument from the top and pushes each bond, thus the sequence of the util is
+    /// the opposite of the sequence of the argument. O(n).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::resolving_util`].
+    #[must_use]
+    pub fn resolving_util_of_bonds(&self, g: Id<GNode>, bonds: Vec<Id<Bond>>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
         let kind = self.geometries[node.geometry].kind;
         let dof = i32::try_from(node.freedoms).unwrap_or(i32::MAX);
         let (ang, int) = (angular_freedoms(kind), internal_freedoms(kind));
         let mut u = ResolvingUtil {
-            bonds: self.active_bonds(g),
+            bonds,
             dof,
             pos: dof - ang - int,
             ang,
@@ -770,7 +783,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). The port has no radius
     /// nodes, thus the circle tests read only Ic and Er.
-    fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
+    pub(super) fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
         match self.geometry(g).kind.0 {
             12 => u.ic + u.er == 0,
             2 => u.ic + u.er <= 1,
@@ -1249,7 +1262,7 @@ impl<F: Application> System<F> {
         if pair != 0 {
             return pair;
         }
-        let partial = self.partial_star_resolvable(g);
+        let partial = self.partial_star_resolvable(g, u.alt.as_mut());
         if partial != 0 {
             return partial;
         }
@@ -1445,8 +1458,14 @@ impl<F: Application> System<F> {
             }
             // The port gives these codes only with the manager globals byte +19 ("use best code"), whose resolvable
             // tests stop first.
-            7 => not_in_slice("DCM2_g_node::partial_star_resolve_level", 0x91_97a0, "B.4"),
-            12 => not_in_slice("DCM2_g_node::rigid_star_rearrangement_resolve_level", 0x91_a310, "B.4"),
+            7 => {
+                let level = self.partial_star_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
+            12 => {
+                let level = self.rigid_star_rearrangement_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
             13 => not_in_slice("DCM2_g_node::find_offset_rearrangement_configuration", 0x90_6320, "B.4"),
             14 => not_in_slice("DCM2_g_node::rigid_dist_rearrangement_resolve_level", 0x91_b520, "B.4"),
             22 | 23 => self.local_subdiagram_level_want(g, code, want),
@@ -2386,7 +2405,9 @@ impl<F: Application> System<F> {
             9 => return self.position_only_symmetric_pair_resolve(p, g, unknown),
             10 | 11 => return self.ladder_resolved_set_resolve(p, g, unknown),
             23 => return self.locally_numerical_resolve(p, g, unknown),
-            code @ (5 | 7..=15 | 22 | 25 | 26 | 30 | 31) => {
+            7 => return self.resolve_partial_star_rearrangement(p, g, unknown),
+            12 => return self.resolve_rigid_star_rearrangement(p, g, unknown),
+            code @ (5 | 13..=15 | 22 | 25 | 26 | 30 | 31) => {
                 panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
             _ => {}
@@ -2877,7 +2898,17 @@ impl<F: Application> System<F> {
             // give the case 4 (`LABEL_23`). The code 24 without the byte takes the default path.
             15 => return SIndex::new(SIndexCase::LARGE),
             24 if self.globals.correct_s_indices_required => return SIndex::new(SIndexCase::LARGE),
-            5 | 7 | 12..=14 | 30 | 31 => {
+            7 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_partial_star_s_index(g));
+                return index;
+            }
+            12 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_rigid_star_rearrangement_s_index(g));
+                return index;
+            }
+            5 | 13 | 14 | 30 | 31 => {
                 not_in_slice(
                     &format!("the s index of the special resolve {}", node.resolvable_type),
                     0x90_fa80,
