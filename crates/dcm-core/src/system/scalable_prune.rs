@@ -12,6 +12,8 @@
 //! `false` at each call, and `prune_scalable_set_3` (0x933e80) gives `true` at each call (refer to
 //! [`System::guard_prune_scalable_set_3`]).
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, FixedState, GNode};
@@ -130,7 +132,7 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             match self.geometry(g).kind.0 {
                 7 => {
-                    self.guard_process_scalable_set_1(p, g);
+                    let _ = self.process_scalable_set_1(p, g, a2);
                     if !a2 {
                         self.guard_process_scalable_set_2(g);
                         self.guard_prune_symmetric_into_scalable(p, g);
@@ -147,18 +149,85 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The guard of `process_scalable_set_1(set, list, a3)` (0x93c340). The rule gives `false` at once with no member,
-    /// or if the count of the sets (+116 of the global data of the first member) is 0. It reads the identicals of the
-    /// members in the rigid sets (the type 10). Without `a3`, it also gives `false` if the partition +3280 is not null.
+    /// The walk of `process_scalable_set_1(set, list, a3)` (0x93c340) up to its first change of the graph. The rule
+    /// gives `false` at once with no member, or if the count of the sets (+116 of the global data of the first member)
+    /// is 0. Without `a3`, it also gives `false` if the system object +3280 is not null (always null in the port).
+    /// O(m² · n) in the members and their identicals.
+    ///
+    /// 1. Each member M from the head whose alias (slot 3) is 0 and that does not have the flag F1. M and its
+    ///    identicals get F1 (`set_flag_on_identicals`). A new flag F2.
+    /// 2. Each identical I of M (`stack_identicals`, from the top of the stack) whose graph node R is a set (the type
+    ///    10) without F2. R gets F2. The first line L1 of the members of `set` and the first line L2 of the members of
+    ///    R (each from the head, L2 in the inner loop) that are parallel (`DCM2_g_node::parallel`, the class +148)
+    ///    select a pair. With `a3`, a pair ends the step for I. Without `a3`, no pair ends it.
+    /// 3. A new flag F3. Each member N from M to the end of the member list whose alias is 0, that has no F3, and whose
+    ///    identity class (+144) is not the positive class of M. N and its identicals get F3. Each identical J of N
+    ///    (from the top of the stack) whose graph node is R gets to the change of the graph: without `a3`, the
+    ///    transform of M to I with the pair, and with `a3` (if M, I, N, and J are points) the lines parallel to M N and
+    ///    to I J (`get_or_make_line_parallel_to_points`, 0x936110). With `a3`, the first such J ends the walk of N.
     ///
     /// # Panics
     ///
-    /// For a scalable set with members in a partition with a set (the type 10).
-    fn guard_process_scalable_set_1(&self, p: Id<Partition>, set: Id<GNode>) {
-        assert!(
-            self.set_members(set).is_empty() || self.partitions[p].global_data.sets == 0,
-            "process_scalable_set_1 (0x93c340) of a scalable set with members and a set comes with task C.1ev"
-        );
+    /// At the change of the graph of step 3.
+    fn process_scalable_set_1(&self, p: Id<Partition>, set: Id<GNode>, a3: bool) -> bool {
+        let members = self.set_members(set);
+        if members.is_empty() || self.partitions[p].global_data.sets == 0 {
+            return false;
+        }
+        let alias_point = |g: Id<GNode>| self.geometry(g).kind.class_alias() == GeometryKind::POINT;
+        let lines = |s: Id<GNode>| {
+            self.set_members(s)
+                .into_iter()
+                .filter(|&g| self.geometry(g).kind == GeometryKind::LINE)
+        };
+        let mut f1: HashSet<Id<GNode>> = HashSet::new();
+        for (i, &m) in members.iter().enumerate() {
+            if !alias_point(m) || f1.contains(&m) {
+                continue;
+            }
+            f1.extend(self.stack_identicals(m));
+            let mut f2: HashSet<Id<GNode>> = HashSet::new();
+            for identical in self.stack_identicals(m).into_iter().rev() {
+                let r = self.graph_node(identical);
+                if self.geometry(r).kind != GeometryKind::SET || !f2.insert(r) {
+                    continue;
+                }
+                let pair = lines(set).find_map(|l1| lines(r).find(|&l2| self.g_parallel(l1, l2)).map(|l2| (l1, l2)));
+                if pair.is_some() == a3 {
+                    continue;
+                }
+                let class = self.g_nodes[m].identity_class;
+                let mut f3: HashSet<Id<GNode>> = HashSet::new();
+                for &n in &members[i..] {
+                    let own = self.g_nodes[n].identity_class;
+                    if (own > 0 && own == class) || !alias_point(n) || f3.contains(&n) {
+                        continue;
+                    }
+                    f3.extend(self.stack_identicals(n));
+                    let found = self
+                        .stack_identicals(n)
+                        .into_iter()
+                        .rev()
+                        .find(|&j| self.graph_node(j) == r);
+                    let Some(j) = found else {
+                        continue;
+                    };
+                    assert!(
+                        a3,
+                        "the transform of process_scalable_set_1 (0x93c340) of two members with identicals in a rigid \
+                         set with a parallel line comes with task C.1lb"
+                    );
+                    let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+                    assert!(
+                        !(point(m) && point(identical) && point(n) && point(j)),
+                        "the lines parallel to the points of process_scalable_set_1 (0x93c340, \
+                         get_or_make_line_parallel_to_points 0x936110) come with task C.1lb"
+                    );
+                    break;
+                }
+            }
+        }
+        false
     }
 
     /// The walk of `process_scalable_set_2(set, list)` (0x93b470) up to its first change of the graph. The result of
@@ -277,18 +346,55 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `prune_symmetric_into_scalable(set)` (0x9372f0). The rule gives `false` at once if the count of
-    /// the SYMMETRIC constraints (+52 of the global data) is 0, or if the set has no member.
+    /// The walk of `prune_symmetric_into_scalable(set)` (0x9372f0) up to the axes of the symmetries. The rule gives
+    /// `false` at once if the count of the SYMMETRIC constraints (+52 of the global data) is 0, or if the set has no
+    /// member. O(m² · i) in the members and the bond items of their classes.
+    ///
+    /// 1. Each member A from the head with constraints (slot 199, `n_constraints(true)`, is not 0) and a type class CA
+    ///    (`DCM2_g_node::type_class`, 0xb39120).
+    /// 2. Each member B after A with constraints. Its type class CB must have the kind of CA (+8, +44). Then
+    ///    `symmetric_about(CA, CB, true)` gives the classes of the axes of the symmetries of A and B.
+    /// 3. An axis class with no node in the set (`gnode_in_set`) and with bond items (+104) gets the walk of its items:
+    ///    `DCM2_calculate_symmetry_axis`, the move of the axis (`transform_to_coincide` between `save_transform` and
+    ///    `restore_transform`), and the prune of the satisfied d nodes. The guard stops at an axis class with bond
+    ///    items, also if it has a node in the set (the local types table of the set has no port).
     ///
     /// # Panics
     ///
-    /// For a scalable set with members in a partition with a SYMMETRIC constraint.
+    /// For an axis class with bond items.
     fn guard_prune_symmetric_into_scalable(&self, p: Id<Partition>, set: Id<GNode>) {
-        assert!(
-            self.partitions[p].global_data.symmetric == 0 || self.set_members(set).is_empty(),
-            "prune_symmetric_into_scalable (0x9372f0) of a scalable set with members and a SYMMETRIC constraint \
-             comes with task C.1ev"
-        );
+        if self.partitions[p].global_data.symmetric == 0 {
+            return;
+        }
+        let members = self.set_members(set);
+        let constrained = |g: Id<GNode>| self.n_constraints(g, true) != 0;
+        for (i, &a) in members.iter().enumerate() {
+            if !constrained(a) {
+                continue;
+            }
+            let Some(ca) = self.node_type_class(a) else {
+                continue;
+            };
+            for &b in &members[i + 1..] {
+                if !constrained(b) {
+                    continue;
+                }
+                let cb = self
+                    .node_type_class(b)
+                    .expect("prune_symmetric_into_scalable (0x9372f0) reads the type class of a constrained member");
+                if self.type_classes.class(cb).kind() != self.type_classes.class(ca).kind() {
+                    continue;
+                }
+                let axes = self.symmetric_about(ca, cb, true);
+                assert!(
+                    axes.into_iter()
+                        .flatten()
+                        .all(|c| self.type_classes.class(c).items.is_empty()),
+                    "prune_symmetric_into_scalable (0x9372f0) of two members of a scalable set that are symmetric \
+                     about an axis comes with task C.1lb"
+                );
+            }
+        }
     }
 
     /// The guard of `prune_scalable_set_3(set, system)` (0x933e80). The rule acts only with the type classes
@@ -463,11 +569,79 @@ mod tests {
         assert!(!s.process_scalable_sets(main, false));
     }
 
-    #[test]
-    #[should_panic(expected = "process_scalable_set_1 (0x93c340) of a scalable set with members and a set")]
-    fn a_scalable_set_with_members_and_a_rigid_set_stops_at_process_scalable_set_1() {
-        let (mut s, main, _, _) = scalable_set(false);
+    /// The scalable set 1 with the points 2 and 3 and the line 4, and the rigid set 5 with the points 6 and 7 and the
+    /// line 8. The identity COINCIDENT d nodes 10 (2 and 6) and 11 (3 and 7) give the identity classes 1 and 2. With
+    /// `parallel`, the two lines have the parallel class 1. Return the system, the main partition, and the scalable
+    /// set.
+    fn identicals_in_a_rigid_set(parallel: bool) -> (System<TestApp>, Id<Partition>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::ScalableSet));
+        app.shapes.insert(5, Shape::Set(GType::Set));
+        for (a, x) in [(2, 0.0), (3, 1.0), (6, 0.0), (7, 1.0)] {
+            app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        app.shapes.insert(4, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.shapes.insert(8, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [scalable, rigid] = [1, 5].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a set"));
+        let g = [2, 3, 4, 6, 7, 8].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        for (d, (a, b, class)) in [(10, (g[0], g[3], 1)), (11, (g[1], g[4], 2))] {
+            let d = s.add_d(AppPtr::from_addr(d), a, b).expect("a COINCIDENT");
+            s.d_nodes[d].flags |= super::D_IDENTITY;
+            s.g_nodes[a].identity_class = class;
+            s.g_nodes[b].identity_class = class;
+        }
+        for &m in &g[..3] {
+            s.add_to_set(m, scalable);
+        }
+        for &m in &g[3..] {
+            s.add_to_set(m, rigid);
+        }
+        if parallel {
+            s.g_nodes[g[2]].classes[0] = 1;
+            s.g_nodes[g[5]].classes[0] = 1;
+        }
+        let main = s.main;
         s.partitions[main].global_data.count_geometry(GeometryKind::SET);
-        let _ = s.process_scalable_sets(main, true);
+        (s, main, scalable)
+    }
+
+    #[test]
+    #[should_panic(expected = "the transform of process_scalable_set_1 (0x93c340)")]
+    fn identicals_in_a_rigid_set_with_a_parallel_line_get_to_the_transform() {
+        let (s, main, set) = identicals_in_a_rigid_set(true);
+        assert!(
+            !s.process_scalable_set_1(main, set, true),
+            "a parallel pair ends the rule pass"
+        );
+        let _ = s.process_scalable_set_1(main, set, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "get_or_make_line_parallel_to_points 0x936110")]
+    fn identical_points_in_a_rigid_set_with_no_parallel_line_get_to_the_lines() {
+        let (s, main, set) = identicals_in_a_rigid_set(false);
+        assert!(
+            !s.process_scalable_set_1(main, set, false),
+            "no parallel pair ends the late pass"
+        );
+        let _ = s.process_scalable_set_1(main, set, true);
+    }
+
+    #[test]
+    fn a_symmetry_with_no_constrained_member_does_not_read_the_type_classes() {
+        let (mut s, main, set, _) = scalable_set(false);
+        s.partitions[main].global_data.symmetric = 1;
+        s.guard_prune_symmetric_into_scalable(main, set);
+    }
+
+    #[test]
+    fn a_scalable_set_with_no_identical_in_a_rigid_set_gives_false() {
+        let (mut s, main, set, _) = scalable_set(false);
+        s.partitions[main].global_data.count_geometry(GeometryKind::SET);
+        assert!(!s.process_scalable_set_1(main, set, true));
+        assert!(!s.process_scalable_set_1(main, set, false));
     }
 }

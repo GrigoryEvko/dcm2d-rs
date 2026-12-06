@@ -255,11 +255,12 @@ mod tests {
     fn the_pin_rule_with_the_classes_gives_false() {
         let (mut s, ..) = pruned();
         let main = s.main;
-        assert!(!s.constraints_implied_by_pin(main), "no class: no diamond");
+        let fixed_ne = s.temporary_d_list(main);
+        assert!(!s.constraints_implied_by_pin(main, fixed_ne), "no class: no diamond");
         let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
         s.initialise_type_classes(main, 0, a1, a2);
         assert!(
-            !s.constraints_implied_by_pin(main),
+            !s.constraints_implied_by_pin(main, fixed_ne),
             "two turns of find_diamonds and no pin ladder"
         );
     }
@@ -270,7 +271,8 @@ mod tests {
         let (mut s, ..) = pruned();
         let main = s.main;
         s.write_type_classes_mark(main, 0, "a case of the test".to_owned());
-        let _ = s.constraints_implied_by_pin(main);
+        let fixed_ne = s.temporary_d_list(main);
+        let _ = s.constraints_implied_by_pin(main, fixed_ne);
     }
 
     #[test]
@@ -280,18 +282,23 @@ mod tests {
         let _ = s.globals.options.set_key(super::EQUIVALENCE_PROCESSING, 0, || false);
         assert!(!s.ert_diamonds(main), "no type classes");
         s.partitions[main].global_data.type_30 = 0;
-        assert!(!s.constraints_implied_by_pin(main), "no PATTERNED and no type 30");
+        let fixed_ne = s.temporary_d_list(main);
+        assert!(
+            !s.constraints_implied_by_pin(main, fixed_ne),
+            "no PATTERNED and no type 30"
+        );
         s.rt_spider(main);
     }
 
     #[test]
-    #[should_panic(expected = "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) on d_fixed_ne")]
-    fn the_pin_rule_with_closed_options_stops_at_the_simple_constraints_of_the_byte_19() {
+    fn the_pin_rule_with_closed_options_and_the_byte_19_reads_the_empty_d_fixed_ne() {
         let (mut s, ..) = pruned();
         let _ = s.globals.options.set_key(super::EQUIVALENCE_PROCESSING, 0, || false);
         assert!(!s.ert_diamonds(s.main));
         s.globals.use_best_code = true;
-        let _ = s.constraints_implied_by_pin(s.main);
+        let main = s.main;
+        let fixed_ne = s.temporary_d_list(main);
+        assert!(!s.constraints_implied_by_pin(main, fixed_ne));
     }
 
     #[test]

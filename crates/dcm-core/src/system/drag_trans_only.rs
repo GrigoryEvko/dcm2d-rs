@@ -319,8 +319,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_drag_translate()` (0x433e70) for a line (the type 1). O(b), as [`Self::make_drag_partner`].
     ///
     /// The line gets a point partner (`make_drag_partner(POINT, true)`), then the splittable state 2. With the manager
-    /// globals byte +245 (the soft drag), the original calls `add_minimum_constraint(null)` in place of the partner:
-    /// that byte is 0 in the port (the defaults at 0xb98680).
+    /// globals byte +245 (`DCM2_set_force_min_dist_drag`), `add_minimum_constraint(null)`
+    /// ([`Self::add_minimum_constraint`]) takes the place of the partner.
     ///
     /// An ellipse (the type 3) gets a point partner (`make_drag_partner(POINT, true)`) and the splittable state 2.
     /// Then a new `DCM2_depth_root_seed` of the partner goes into the seed list +2640, which the port does not keep
@@ -339,6 +339,10 @@ impl<F: Application> System<F> {
     /// For the types 4 to 6 (task B.3), and where `make_set_drag_partner` panics (a set in a localised mode).
     pub fn set_drag_translate(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
+            1 if self.globals.backdoor.force_min_dist_drag => {
+                self.add_minimum_constraint(g, g);
+                self.set_splittable_state(g, SPLITTABLE_2);
+            }
             1 | 3 => {
                 self.make_drag_partner(g, GeometryKind::POINT, true);
                 self.set_splittable_state(g, SPLITTABLE_2);

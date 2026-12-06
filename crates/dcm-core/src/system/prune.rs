@@ -669,7 +669,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
-        again(self.constraints_implied_by_pin(p))?;
+        again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
         self.aborts(3)?;

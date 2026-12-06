@@ -607,26 +607,21 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_drag_position(type)` (0x433db0) for a point and a circle. O(n + b), as
     /// [`Self::make_drag_partner`].
     ///
-    /// - A point with no set and the manager globals byte +245 clear becomes fixed (`set_fixed_state(0, 1)`).
+    /// - A point with the manager globals byte +245 (`DCM2_set_force_min_dist_drag`) gets
+    ///   `add_minimum_constraint(null)` ([`Self::add_minimum_constraint`]), with or without a set.
+    /// - A point with no set and the byte +245 clear becomes fixed (`set_fixed_state(0, 1)`).
     /// - A point in a set (`my_set(false)`) with the byte +245 clear, and a circle with a drag type other than 8, get
     ///   a point partner: `make_drag_partner(POINT, true)`. Then `DCM2_depth_root_seed_list::replace(node, partner)`
     ///   (0x35c130) on the seed list +2640. The port does not keep that list (refer to
     ///   [`Self::set_minimum_move_depths`]), thus the replace has no effect.
     /// - A circle with the drag type 8 becomes fixed (`set_fixed_state(0, 1)`).
     /// - The other geometry types do not change.
-    ///
-    /// # Panics
-    ///
-    /// For a point with the byte +245 (`add_minimum_constraint`, task K.5).
     pub fn set_drag_position(&mut self, g: Id<GNode>, kind: i32) {
         match self.geometry(g).kind.0 {
             0 => {
-                assert!(
-                    !self.globals.backdoor.force_min_dist_drag,
-                    "add_minimum_constraint (0x433b70) of set_drag_position (0x433db0) with the byte +245 comes with \
-                     task K.5"
-                );
-                if self.my_set(g).is_some() {
+                if self.globals.backdoor.force_min_dist_drag {
+                    self.add_minimum_constraint(g, g);
+                } else if self.my_set(g).is_some() {
                     self.make_drag_partner(g, GeometryKind::POINT, true);
                 } else {
                     self.set_fixed_state(g, FixedState::FIXED, 1);
