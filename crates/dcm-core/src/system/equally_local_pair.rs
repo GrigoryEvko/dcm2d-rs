@@ -270,7 +270,7 @@ impl<F: Application> System<F> {
         }
         let code = self.resolvable_code(q);
         if kind == 3 {
-            let p = self.partition_of(q);
+            let p = self.idim_sys(q);
             if self.resolvable_dangling(q, p).0 != 0 || !matches!(code, 23 | 4) {
                 return false;
             }

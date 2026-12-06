@@ -1312,7 +1312,8 @@ impl<F: Application> System<F> {
         }
         // `resolvable_dangling(alt, stack)` (0x9052a0), only if the caller gives no bonds (the argument a4).
         if !u.loaded {
-            let p = self.partition_of(g);
+            // Slot 28 (`idim_sys`): a split child is in no list of a partition.
+            let p = self.idim_sys(g);
             let (code, stack) = self.resolvable_dangling(g, p);
             if with_stack && let Some(stack) = stack {
                 u.out_stack = Some(stack);
