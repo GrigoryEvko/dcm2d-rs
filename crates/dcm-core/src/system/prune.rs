@@ -674,12 +674,20 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
+        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035): the guard stops where its q classes act.
+        self.guard_imply_alignments_from_symmetry_q_classes(p);
         again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
-        self.aborts(3)?;
+        // `DCM2_imply_pattern_misc` (line 1049) after the first test (a guard), and `DCM2_add_implied_parallels`
+        // (line 1055, no change in the measure) after the second.
+        self.aborts(1)?;
+        self.guard_imply_pattern_misc(p);
+        self.aborts(2)?;
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         again(self.imply_spline_control_constraints(unknown, system, false))?;
+        // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
+        // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
         self.aborts(6)?;
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
@@ -715,7 +723,10 @@ impl<F: Application> System<F> {
         again(self.prune_implied_circle_on_curve(p, true))?;
         self.aborts(1)?;
         again(self.replace_midpoints_with_symmetry(p))?;
-        self.aborts(2)?;
+        self.aborts(1)?;
+        // `DCM2_imply_from_midpoint_polygon` (line 1249, the module `graph_rules::midpoint_polygon`) gives `false`.
+        self.imply_from_midpoint_polygon(p);
+        self.aborts(1)?;
         again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
         again(self.imply_identical_patterns(p))?;

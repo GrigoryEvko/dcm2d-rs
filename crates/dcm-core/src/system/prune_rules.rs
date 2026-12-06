@@ -18,6 +18,7 @@
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size`. Measured with `gdb` in the step 538 of `x2_comsol_polygon` (one call at each line): `should_merge` (0x488440) gives 0 for the one pair of equal sizes, and the rule makes no change. The later steps are not measured |
+//! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | the shape guard `assert_measured_equal_size`. Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025), which the shape guard stops. Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
 //! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
@@ -30,7 +31,7 @@
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 849 | `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
-//! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
+//! | 834, 873, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
 //! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10), with a port up to its IDENTICAL in the module `graph_rules::concentric_points` | none |
 //! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | +80 plus +168 is not 0 |
@@ -38,11 +39,31 @@
 //! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
 //! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
 //! | 994, 1235 | `DCM2_imply_prune_circle_tan_from_rigid_dist` (0xa35df0), `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) | `use_type_classes` |
-//! | 1023 | `DCM2_imply_alignments_from_circular_pattern_q_classes` (0x8f48b0) | none |
-//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
+//! | 1023 | `DCM2_imply_alignments_from_circular_pattern_q_classes` (0x8f48b0) | the alignment counts +172 and +184 |
 //! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
-//! | 1085, 1102, 1134 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0), `_2` (0x92a5a0), and `_p2` (0x929370) | none |
-//! | 1232, 1249 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400) | none |
+//! | 1134 | `DCM2_rewrite_singular_cases_p2` (0x929370) | none |
+//!
+//! Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw, the files
+//! `runs/*.tsv` of `cargo xtask coverage --keep-runs`): the rules of the lines 1023, 1055, and 1134 make no constraint
+//! (the call sites of `make_constraint` and of the q class functions get no hit), and give `false` at their return
+//! sites in `prune_overconstrained`. These rules of the same region have a guard, a port, or an open state:
+//!
+//! | Line | Rule | State |
+//! |---|---|---|
+//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | guard (`guard_imply_alignments_from_symmetry_q_classes`): `q_class_collect_cluster` runs in 106 scenarios, the result is `true` in 88 |
+//! | 1049 | `DCM2_imply_pattern_misc` (0x7f8160) | guard (`guard_imply_pattern_misc`) of the circular pattern branch: the result is `true` in 33 scenarios, and the COINCIDENT of 0x7fa85e runs in 32. Open: `imply_prune_pattern_misc_case_5` (0x7f43d0) makes a constraint or prunes a d node (slot 58) in 7 scenarios, with no guard |
+//! | 1073 | `DCM2_imply_conic_coi` (0xa06300) | open: the result is `true` in the seed 471 |
+//! | 1085 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0) | open: `process_point_case_2` gives `replace_point_distances` (0x925650) a make (0x926018) in the seed 74, and the result is `true`. A guard on the type classes before the call stops 2480 CAD models that agree, because the walk gets to the function often. The function also forces contradictions of type classes (`force_contradicted`). The circle case 2 (`DCM2_rewrite_singular_circle_case_2::rewrite`, 0x92af60) runs in 759 scenarios and makes no constraint |
+//! | 1232 | `DCM2_prune_implied_circle_on_curve` (0x9f1920) | port (the module `graph_rules::circle_on_curve`) |
+//! | 1249 | `DCM2_imply_from_midpoint_polygon` (0x6ef400) | port (the module `graph_rules::midpoint_polygon`): the make runs in the seed 373, and the walk gets to `is_midpoint_on_line_and_circle` in 1129 CAD models |
+//!
+//! The same measure compares the hits of the `jnz` after each call site in `prune_overconstrained` with the hits of
+//! the next instruction: a difference in a scenario is a result `true` (a start of the rules again). These rules of
+//! the table above have such results in the `matrix` scenarios, and the port has no port and no guard of them
+//! (open, task C.1lw): `DCM2_replace_midpoint_with_identities` (line 623) in 122 scenarios,
+//! `DCM2_align_imply::imply_parallels_from_symmetries` (line 691) in 33, `DCM2_pin_implies_identical` (line 867) in
+//! 118, `DCM2_equivalent_and_patterned` (line 834) in 12, and `DCM2_pattern_implies_angle` (line 873) in 6. The rules
+//! of the lines 849, 879, 1011, 978, and 1169 give no `true` result there.
 //!
 //! The rules from the line 1283 are in the table of the section "The rules of the lines 1283 to 2308".
 //!
@@ -400,6 +421,7 @@ use super::e_node::EType;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
@@ -720,6 +742,110 @@ impl<F: Application> System<F> {
                 .iter()
                 .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
             "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
+        );
+    }
+
+    /// The guard of `DCM2_imply_alignments_from_symmetry_q_classes(unknown_list)` (0x8f3470, decompiled line 1035 of
+    /// `prune_overconstrained`). O(n·b) in the lines and their bonds.
+    ///
+    /// The entry test: the pp counter (global data +172) plus the symmetry counter (+180) is not 0. Then the rule
+    /// collects the lines of `unknown_list` and the lines of the member lists of the sets (the type bits 0x4000380).
+    /// For each line, the bonds whose d node has the type 41 (`DCM2_hn_is_ax_sym`, 0x8f4f70: the axis bond of a
+    /// symmetry star) give their SYMMETRIC d node (the origin of the star). If the first end of that d node is a line
+    /// or the type 3, and its dimension data has a specified alignment (+120 bit 0x40), the rule calls
+    /// `q_class_collect_cluster` (0x8f28a0), and the q class functions after it can change the graph:
+    /// `set_breakable_alignments_from_q_classes` (0x8efca0) gives d nodes to `DCM2_pp_alignment_handler::add_constraint`,
+    /// `unresolvable_loops` (0x8ee440) marks d nodes not resolvable, and the rule can make a PERPENDICULAR.
+    ///
+    /// Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw): the call of
+    /// `q_class_collect_cluster` at 0x8f3a98 runs in 106 scenarios, `add_constraint` (0x8efd51) in 86, and
+    /// `set_not_resolvable` (0x8ee4b5) in 17. The guard does not have the flag of the identicals of a line, thus it
+    /// can also stop where a line is an identical of a line before it.
+    ///
+    /// # Panics
+    ///
+    /// For a line with the axis bond of a SYMMETRIC with a specified alignment: the q classes of the rule come with
+    /// task B.4.
+    pub(crate) fn guard_imply_alignments_from_symmetry_q_classes(&self, p: Id<Partition>) {
+        let counts = self.partitions[p].global_data.alignments;
+        if counts.pp.wrapping_add(counts.symmetry) == 0 {
+            return;
+        }
+        let mut lines = Vec::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(g).kind == GeometryKind::LINE {
+                lines.push(g);
+            }
+            if self.geometry(g).type_bit & 0x0400_0380 != 0
+                && let Some(set) = self.g_nodes[g].app_set.as_ref()
+            {
+                let members = nodes_of(&self.g_nodes, &self.g_lists, set.members);
+                lines.extend(
+                    members
+                        .into_iter()
+                        .filter(|&m| self.geometry(m).kind == GeometryKind::LINE),
+                );
+            }
+        }
+        for g in lines {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind.0 != 41 {
+                    continue;
+                }
+                let Some(star) = self.star_of_d(d).and_then(|s| self.g_nodes[s].star.as_ref()) else {
+                    continue;
+                };
+                let symmetric = star.origin;
+                let first = self.bonds[self.d_nodes[symmetric].bonds[0]].g_node;
+                assert!(
+                    self.geometry(first).kind.0 & !2 != 1
+                        || self.d_nodes[symmetric].data.flags & flags::ALIGNMENT_SPECIFIED == 0,
+                    "the q classes of DCM2_imply_alignments_from_symmetry_q_classes (0x8f3470) for the axis of a \
+                     SYMMETRIC of lines with a specified alignment come with task B.4"
+                );
+            }
+        }
+    }
+
+    /// The guard of `DCM2_imply_pattern_misc(unknown_list, system_dimension_list)` (0x7f8160, decompiled line 1049 of
+    /// `prune_overconstrained`). O(n + d).
+    ///
+    /// The entry test: the PATTERNED count (global data +80) is not 0. Then the rule walks `unknown_list`, and makes a
+    /// pattern tree for each circular pattern (the type 17) and each linear pattern (the type 16). Measured with
+    /// `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw): the result is `true` in 33
+    /// scenarios, and the only `make_constraint` of the rule that runs is the one at 0x7fa85e (32 scenarios, with
+    /// `make_concentric_point` in 3). It is in the circular pattern branch (decompiled lines 1105 thru 1250,
+    /// "imply_sym_axes_pat_centre"): a member of the pattern with the bond of a symmetry star (the type 40) whose axis
+    /// line goes through the centre of the pattern gets a COINCIDENT of the axis and the centre. The case functions
+    /// `imply_pattern_misc_case_4` (0x7c72b0) and `imply_prune_pattern_misc_case_5` (0x7f43d0) run in 260 scenarios.
+    ///
+    /// The guard reads only the first part of that branch: a circular pattern in `unknown_list`, and a SYMMETRIC d
+    /// node with a star and a line axis in the partition.
+    ///
+    /// # Panics
+    ///
+    /// For a circular pattern and a SYMMETRIC with a line axis in one partition: the rule comes with task B.4.
+    pub(crate) fn guard_imply_pattern_misc(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.patterned == 0 {
+            return;
+        }
+        let pattern = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .any(|g| self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN);
+        if !pattern {
+            return;
+        }
+        let axis = self.prune_d_nodes(p).into_iter().any(|d| {
+            let node = &self.d_nodes[d];
+            node.kind == ConstraintKind::SYMMETRIC
+                && node.star.is_some()
+                && node.extra[0].is_some_and(|a| self.geometry(a).kind == GeometryKind::LINE)
+        });
+        assert!(
+            !axis,
+            "DCM2_imply_pattern_misc (0x7f8160) for a circular pattern and the line axis of a SYMMETRIC comes with task \
+             B.4"
         );
     }
 
