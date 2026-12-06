@@ -977,6 +977,127 @@ mod tests {
         assert_eq!(out, [3.0, 0.0]);
     }
 
+    /// The callbacks of a minimisation of `DCM2_simplex_solve` with m rows before the minimum rows: each of the m
+    /// values must not be more than `tolerance` in size, and the sum of the squares of the other values must be less
+    /// than `tolerance²` (the test of `constraints_satisfied`, 0xad1090, with a_lin as the tolerance of each row).
+    struct Minimum {
+        /// The count of the rows before the minimum rows
+        m: usize,
+        /// a_lin of the subdiagram
+        tolerance: f64,
+    }
+
+    impl SimplexCallbacks for Minimum {
+        fn constraints_satisfied(&mut self, _flag: bool, r: &[f64]) -> bool {
+            let sum = r[self.m..].iter().fold(0.0, |sum, v| sum + v * v);
+            sum < self.tolerance * self.tolerance && r[..self.m].iter().all(|v| v.abs() <= self.tolerance)
+        }
+
+        fn aborting(&mut self) -> bool {
+            false
+        }
+    }
+
+    /// The values of a list of bits.
+    fn values(bits: &[u64]) -> Vec<f64> {
+        bits.iter().map(|&b| f64::from_bits(b)).collect()
+    }
+
+    /// Solve the problem `(A, b, lower, cost)` of a minimisation and compare the solution with the bits `expected`.
+    fn solve_minimum(a: &Matrix, b: &[u64], lower: &[u64], cost: &[u64], callbacks: &mut Minimum, expected: &[u64]) {
+        let (b, lower, cost) = (values(b), values(lower), values(cost));
+        let mut s = Simplex::new(a, &b, &lower, &cost, -1, true);
+        let mut out = vec![0.0; a.cols()];
+        assert!(s.solve(callbacks, &mut out) <= 1);
+        assert_eq!(out.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), expected);
+    }
+
+    /// The fifth `simplex` of the ineq model 2709 (the first minimisation, measured with `gdb` at the constructor
+    /// 0x6c1420 and at the destructor 0x6bfc00): m = 0, n = 2, two slack columns, and one minimum row.
+    #[test]
+    fn the_minimum_row_alone_gives_the_step_of_the_original() {
+        let a = Matrix::from_column_major(
+            1,
+            8,
+            values(&[
+                0xbfd6_c7be_dbe4_6325,
+                0x3fd6_c7be_dbe4_6325,
+                0xbfed_e77d_d268_1d50,
+                0x3fed_e77d_d268_1d50,
+                0,
+                0x8000_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+            ]),
+        );
+        let one = 0x3ff0_0000_0000_0000;
+        let mut callbacks = Minimum {
+            m: 0,
+            tolerance: f64::from_bits(0x3d4f_9000_0000_0000),
+        };
+        solve_minimum(
+            &a,
+            &[0xbf81_e523_397e_cd09],
+            &[0, 0, 0, 0, 0, 0, one, one],
+            &[one, one, one, one, 0, 0x4054_0000_001a_ca64, 0, 0],
+            &mut callbacks,
+            &[0, 0, 0x3f83_2630_d1a5_49d1, 0, 0, 0, 0, 0],
+        );
+    }
+
+    /// The first `simplex` of the ineq model 3 (measured with `gdb` as in the model 2709): m = 2, n = 3, one slack
+    /// column, and one minimum row. The nonzero values of `lower` add a row in `setup_minimise_variables`.
+    #[test]
+    fn a_minimum_row_after_two_rows_gives_the_step_of_the_original() {
+        let a = Matrix::from_column_major(
+            3,
+            9,
+            values(&[
+                0,
+                0x3fe5_8c80_7df9_ea65,
+                0xbfeb_4343_7acb_505d,
+                0x8000_0000_0000_0000,
+                0xbfe5_8c80_7df9_ea65,
+                0x3feb_4343_7acb_505d,
+                0,
+                0xbfe7_a828_e357_eddd,
+                0xbfe0_c160_2c6f_5eb9,
+                0x8000_0000_0000_0000,
+                0x3fe7_a828_e357_eddd,
+                0x3fe0_c160_2c6f_5eb9,
+                0x3ff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0,
+                0xbff0_0000_0000_0000,
+                0x3ff0_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0,
+                0,
+                0,
+                0,
+                0x3ff0_0000_0000_0000,
+                0,
+                0,
+                0xbff0_0000_0000_0000,
+            ]),
+        );
+        let one = 0x3ff0_0000_0000_0000;
+        let weight = 0x4056_8000_0000_0000;
+        let mut callbacks = Minimum {
+            m: 2,
+            tolerance: f64::from_bits(0x3d50_ee12_f9b1_0b16),
+        };
+        solve_minimum(
+            &a,
+            &[0x3cf0_0000_0000_0000, 0x8000_0000_0000_0000, 0xbf6e_2e72_1b09_11b5],
+            &[0, 0, 0, 0, 0, 0, 0, one, one],
+            &[one, one, one, one, weight, weight, 0, 0, 0],
+            &mut callbacks,
+            &[0x3f66_b621_2e47_2d45, 0, 0x3f64_b009_f264_51c7, 0, 0, 0, 0, 0, 0],
+        );
+    }
+
     #[test]
     fn the_candidates_sort_by_pivot_then_improvement() {
         let info = |pivot, improvement, index| PivotInfo {

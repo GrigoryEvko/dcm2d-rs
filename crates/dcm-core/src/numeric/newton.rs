@@ -1564,6 +1564,21 @@ mod tests {
     }
 
     #[test]
+    fn the_steps_of_the_line_search_count_from_the_largest_value() {
+        assert_eq!(largest_size(&[0.5, -2.0, f64::NAN, 1.0]), 2.0);
+        assert_eq!(largest_size(&[]), 0.0);
+        assert_eq!(cvttsd2si(7.9), 7);
+        assert_eq!(cvttsd2si(-7.9), -7);
+        assert_eq!(cvttsd2si(f64::NAN), i32::MIN);
+        assert_eq!(cvttsd2si(3.0e9), i32::MIN);
+        // A step of 1.0 with L = 1e-8: log2(1e8) + 1 gives 27 steps.
+        assert_eq!(
+            cvttsd2si(d3u::maths::log(1.0 / 1e-8) / core::f64::consts::LN_2 + 1.0),
+            27
+        );
+    }
+
+    #[test]
     fn the_internal_data_has_the_limits_40() {
         let (s, mut sub) = resolved();
         let data = s.initialise_internal_data(&mut sub);
