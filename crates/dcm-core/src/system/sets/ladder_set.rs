@@ -987,8 +987,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an EQUAL_RADIUS d node, for "use best code", for a circle that can become inverted, and for the panics of
-    /// the loaders, the support objects, and the construction.
+    /// For an EQUAL_RADIUS d node, for "use best code", and for the panics of the loaders, the support objects, and the
+    /// construction.
     pub fn ladder_variable_circle_set_g_g_compute(
         &mut self,
         set: Id<GNode>,
@@ -1053,15 +1053,31 @@ impl<F: Application> System<F> {
         solver.root = root;
         solver.bonds[0].root_argument = self.d_nodes[d1].circle_roots[1];
         solver.bonds[1].root_argument = self.d_nodes[d2].circle_roots[1];
-        let r = solver.compute(t);
+        let mut r = solver.compute(t);
+        if r == TStatus::Failed {
+            // The loop of two tries: `DCM2_invert_circle(g, false)` after each failure, before the root updates. An
+            // inversion after the first failure gives the second try with the same solver: each bond gets the root
+            // `circle_root(1)` of its d node at +44 again, and it reads the dimension data after the root updates.
+            for second in [false, true] {
+                if !self.invert_circle(g, false) || second {
+                    break;
+                }
+                let owners = [writes[0].owner, writes[1].owner];
+                for ((b, x), owner) in solver.bonds.iter_mut().zip([d1, d2]).zip(owners) {
+                    b.root_argument = self.d_nodes[x].circle_roots[1];
+                    if b.dimension.is_some() {
+                        b.dimension = Some(self.d_nodes[owner].data);
+                    }
+                }
+                r = solver.compute(t);
+                if r != TStatus::Failed {
+                    break;
+                }
+            }
+        }
         let bonds = std::mem::take(&mut solver.bonds);
         drop(solver);
         let data = [bonds[0].dimension, bonds[1].dimension];
-        if r == TStatus::Failed {
-            // The loop of two tries: `DCM2_invert_circle(g, false)` after the first failure, before the root updates.
-            // A circle that cannot become inverted gives `Failed`. The port stops for the inversion.
-            let _ = self.invert_circle(g, false);
-        }
         self.store_bond_help_parameters(h1, data[0]);
         self.store_bond_help_parameters(h2, data[1]);
         for d in [d1, d2] {

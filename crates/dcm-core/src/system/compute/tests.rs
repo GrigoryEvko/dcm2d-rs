@@ -817,3 +817,42 @@ fn the_dynamic_root_update_of_a_renormalised_d_node_copies_the_roots_of_its_acti
     assert_eq!(data.root(1), data.root(0));
     assert_eq!((s.d_nodes[d1].data.root(0), s.d_nodes[d1].data.root(1)), (1, 0));
 }
+
+/// `toggle_inversion_flag` (0x6636e0) and `set_inverted_through_infinity` (0x6638e0) change the bits 2 and 3 of the
+/// word +376 of a circle only. Each toggle changes bit 2, and bit 3 gets the argument.
+#[test]
+fn the_inversion_bits_change_only_for_a_circle() {
+    let mut s = system();
+    let c = add(&mut s, 1, Shape::Circle([1.0, 1.0], 2.0));
+    let l = add(&mut s, 2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    for g in [c, l] {
+        let geometry = s.geometry_mut(g);
+        geometry.toggle_inversion_flag();
+        geometry.set_inverted_through_infinity(true);
+    }
+    let circle = s.geometry(c);
+    assert!(circle.inverted() && circle.inverted_through_infinity());
+    assert_eq!(circle.inversion_376, 12);
+    assert_eq!(s.geometry(l).inversion_376, 0);
+    let circle = s.geometry_mut(c);
+    circle.toggle_inversion_flag();
+    circle.set_inverted_through_infinity(false);
+    assert_eq!(circle.inversion_376, 0);
+}
+
+/// An inverted end that is not a minimum-distance bond flips the circle root of its end in
+/// `DCM2_dynamic_root_update` (0x439f95 thru 0x43a022): a TANGENT of a line and an inverted circle with the root
+/// 0x45 gets the root of `DCM2_dm_flip_circle_root(0x45, 2)`.
+#[test]
+fn an_inverted_circle_flips_the_root_of_its_end() {
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    let c = add(&mut s, 2, Shape::Circle([1.0, 2.0], 2.0));
+    s.app.dimensions.insert(10, (DType::Tangent, 0.0));
+    let d = s.add_d(AppPtr::from_addr(10), l, c).expect("a TANGENT");
+    s.d_nodes[d].circle_roots = [0x45, 0x45];
+    s.geometry_mut(c).toggle_inversion_flag();
+    s.d_dynamic_root_update(d);
+    let expected = crate::measure::roots::CircleRoot(0x45).flip(2).0;
+    assert_eq!(s.d_nodes[d].circle_roots[1], expected);
+}
