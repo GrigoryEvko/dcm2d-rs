@@ -804,14 +804,15 @@ impl<F: Application> System<F> {
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
     ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
     ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
-    ///   node) changes nothing if the g node of the bond is a member. Then a variable of the r node (+128) that is not a
-    ///   member (`DCM2_subdiagram::contains`) makes the cf node +128 passive.
+    ///   node): if the g node G of the bond and its graph node (`graph_node`, the set of a member) are not members
+    ///   (`contains(g, false, true)`), slot 56 of the r node (`make_readout`, [`Self::r_make_readout`]), and nothing
+    ///   more. Else a variable of the r node (+128) that is not a member (`DCM2_subdiagram::contains`) makes the cf
+    ///   node +128 passive.
     ///
     /// # Panics
     ///
-    /// For an r node of a g node that is not a member (slot 56 of the r node, task N.3).
+    /// For a renormalise r node outside the subdiagram: its slot 58 in `make_readout` (task N.3).
     pub fn numerical_resolve_star_or_r(&mut self, s: &Subdiagram, v: VNode) -> bool {
-        let member = |g: Id<GNode>| s.g.iter().any(|r| r.node == g);
         match v {
             VNode::D(d) => {
                 let Some(star) = self.star_of_d(d) else {
@@ -853,14 +854,21 @@ impl<F: Application> System<F> {
                     let k = crate::system::edit::status_slot(self.globals.apply_state.0);
                     self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
                 }
-                assert!(
-                    member(self.radius_bond_owner(n)),
-                    "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
-                     subdiagram comes with task N.3"
-                );
+                let owner = self.radius_bond_owner(n);
+                if !self.contains_member(s, owner) && !self.contains_member(s, self.graph_node(owner)) {
+                    // Slot 58 of a plain r node is `DCM2_r_node::prune` (read with `gdb` in the vtable of an r node
+                    // of `wide_13324_30`). A renormalise r node can override it.
+                    assert!(
+                        !self.r_renormalised(n),
+                        "DCM2_r_node::make_readout (0x9433b0) of a renormalise r node (slot 58) in \
+                         numerical_passify_all_active (0x93e130) comes with task N.3"
+                    );
+                    self.r_make_readout(n);
+                    return true;
+                }
                 // A variable (+128) that is not in the subdiagram: `DCM2_ap_node::passify` of the cf node +128.
                 if let Some(variable) = self.r_nodes[n].variable
-                    && !member(variable)
+                    && !self.contains_member(s, variable)
                 {
                     self.set_dimension_cf_passive(variable, true);
                 }
@@ -880,13 +888,13 @@ impl<F: Application> System<F> {
     /// - An r node with no variable: slot 101 (0x93e8a0) calls slot 63 (`move_dependent`, 0x93dd50), which changes
     ///   nothing. With a variable, slot 101 does nothing. Slot 101 of a renormalise r node is its slot 63 (0x943610,
     ///   [`Self::r_move_dependent`]), measured
-    ///   with `gdb` in the vtable 0xe0fff8. Slot 102 (0x93e920, of the two classes) changes nothing for a g node that
-    ///   is a member.
+    ///   with `gdb` in the vtable 0xe0fff8. Slot 102 (0x93e920, of the two classes) gives the graph node of the g node
+    ///   of the radius bond (the set of a member) to slot 177 (`move_now_resolvable_to_unknown_list`) if that graph
+    ///   node is not a member.
     ///
     /// # Panics
     ///
-    /// For a star that is not a member (`resolve_common`, task N.3), and for an r node of a g node that is not a
-    /// member.
+    /// For a star that is not a member (`resolve_common`, task N.3).
     pub fn numerical_move_supports_star_or_r(
         &mut self,
         p: Id<crate::system::Partition>,
@@ -924,11 +932,13 @@ impl<F: Application> System<F> {
                 if self.r_nodes[n].variable.is_none() {
                     self.r_move_dependent(p, n, unknown);
                 }
-                assert!(
-                    member(self.radius_bond_owner(n)),
-                    "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
-                     task N.3"
-                );
+                // `DCM2_r_node::numerical_move_supports` (0x93e920): the graph node of the g node of the radius bond
+                // gets slot 177 (`move_now_resolvable_to_unknown_list`) if it is not a member (`contains(g, false,
+                // true)`).
+                let graph = self.graph_node(self.radius_bond_owner(n));
+                if !self.contains_member(s, graph) {
+                    self.move_now_resolvable_to_unknown_list(p, graph, unknown);
+                }
                 true
             }
         }

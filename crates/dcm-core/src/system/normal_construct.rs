@@ -110,13 +110,37 @@ impl<F: Application> System<F> {
         self.d_nodes[d].links.list_field() == Some(self.partitions[p].system_dimensions)
     }
 
-    /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, true)` (0x73fa20) for a line and a circle, in each sequence:
+    /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, relax)` (0x73fa20) of the NORMAL `d`: the help points of the
+    /// two ends, in the sequence of the bonds. A line and a circle go to [`Self::normal_help_points`], and a line and
+    /// a parametric curve to [`Self::curve_normal_help_points`]. O(k) in the iterations of a solve.
+    ///
+    /// # Panics
+    ///
+    /// For two ends that are not a line and a circle or a parametric curve (tasks B.3 and B.4), and for the panics of
+    /// the two functions.
+    pub(super) fn normal_get_help_points(&self, d: Id<DNode>, relax: bool) -> [EndHelp; 2] {
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        if (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1)) {
+            return self.normal_help_points(d, relax).map(EndHelp::Vector);
+        }
+        assert!(
+            line_and_curve(self, d).is_some(),
+            "DCM2_normal_d_node::get_help_points (0x73fa20) of the geometry types {} and {} comes with tasks B.3 and \
+             B.4",
+            k1.0,
+            k2.0
+        );
+        self.curve_normal_help_points(d, relax)
+    }
+
+    /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, relax)` (0x73fa20) for a line and a circle, in each sequence:
     /// the foot points of the normal on the two ends. O(1).
     ///
     /// The help point of the circle end is `DCM2_dim_end::dm_help_point` of its end (the cached help point, projected
     /// onto the circle). The help point of the line end starts at the base point of the line (slot 169), and then
-    /// gets the projection of the help point of the circle onto the line (`DCM2_gm_projected_point`). With
-    /// `normal_rotation`, `relax_normal_parameters` (0x73d850) moves the two help points to the intersection of the
+    /// gets the projection of the help point of the circle onto the line (`DCM2_gm_projected_point`). With `relax`
+    /// and `normal_rotation`, `relax_normal_parameters` (0x73d850) moves the two help points to the intersection of the
     /// line and the circle nearest the help point of the circle (`DCM2_circ_line_intersection`), or, with no
     /// intersection, to the turning points (`DCM2_gm_turning_point`). Without it, `DCM2_gm_normal_tp` (the p node side
     /// is 2) with the two geometries in the sequence of the bonds gives them. The nr information of a line and a circle
@@ -125,7 +149,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a circle end with no help point (task B.4).
-    fn normal_help_points(&self, d: Id<DNode>) -> [Vec2; 2] {
+    fn normal_help_points(&self, d: Id<DNode>, relax: bool) -> [Vec2; 2] {
         let [b1, b2] = self.d_nodes[d].bonds;
         let [g1, g2] = [b1, b2].map(|h| self.bonds[h].g_node);
         let circle_first = is_circle(self.geometry(g1).kind);
@@ -144,7 +168,7 @@ impl<F: Application> System<F> {
             linear: globals.linear,
             flip: globals.circle_help_points,
         };
-        if !self.normal_rotation(d) {
+        if !(relax && self.normal_rotation(d)) {
             // `DCM2_gm_normal_tp(g1, h1, g2, h2, h1, h2, nr)` with the geometries in the sequence of the bonds.
             let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
             h1.new_vector(if circle_first { hc } else { hl });
@@ -219,11 +243,7 @@ impl<F: Application> System<F> {
             k2.0
         );
         self.normal_class_mut(d).supports = Some([None; 8]);
-        let [h1, h2] = if circle {
-            self.normal_help_points(d).map(EndHelp::Vector)
-        } else {
-            self.curve_normal_help_points(d, true)
-        };
+        let [h1, h2] = self.normal_get_help_points(d, true);
         let alignment = self.d_nodes[d].data.alignments[3];
         let mut stack = Vec::new();
         let first = self.construct_normal_half(d, g1, g2, h1, true, (unknown, list), &mut stack);
@@ -866,6 +886,22 @@ mod tests {
         assert!(s.d_node_satisfied(d));
         let (s, d) = line_at_and_ellipse(0.5);
         assert!(!s.d_node_satisfied(d));
+    }
+
+    /// `relax_help_points(true)` with no supports: the ellipse end gets the help parameter of `get_help_points(false)`,
+    /// the normal turning point 0 near the help parameter 0.3, and its help object stays open.
+    #[test]
+    fn the_update_with_no_support_writes_the_help_points_of_get_help_points() {
+        let (mut s, d) = line_at_and_ellipse(0.0);
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        let ellipse_end = usize::from(s.d_nodes[d].data.parameters[0].is_none());
+        let state = s.globals.apply_state;
+        let before = s.d_nodes[d].data.parameters[ellipse_end].expect("a help parameter");
+        assert!((before.help.parameter(state, true) - 0.3).abs() < 1.0e-12);
+        s.normal_update_help_points(d);
+        let after = s.d_nodes[d].data.parameters[ellipse_end].expect("a help parameter");
+        assert!(after.help.parameter(state, true).abs() < 1.0e-12, "{after:?}");
+        assert_eq!(after.help.dword_32, 0);
     }
 
     /// `l_pa_normal_satisfied` gives `true` with no help parameter on the curve end, or with a discontinuity side that
