@@ -404,6 +404,20 @@ impl<F: Application> System<F> {
             return self.regenerated_underdefined_statuses(g, f, at, false, (d, a));
         }
         let bits = self.underdefined_calculate(g, d, a, at, a5);
+        // Measured with `gdb` in the api seed 2382 (`DCM_evaluate_mode(0, 4)`, after `correct_fix_scaling_freedom`):
+        // the point app#11, with a DISTANCE to a fixed point and a help-parameter dimension to an ellipse, has the
+        // t status 1 in the two slots, and the original gives it the status 12. The jiggled compute of the port (the
+        // state 12, read in the state 13) puts it 1.5e-3 from its solved position, thus the port gives 13 with the
+        // bit 16.
+        assert!(
+            !(self.globals.use_best_code
+                && self.geometry(g).kind == crate::model::kinds::GeometryKind::POINT
+                && t0 == TStatus::Resolution
+                && t_at == TStatus::Resolution
+                && bits & 16 != 0),
+            "the jiggled compute of a point to the resolution with use best code (compute_jiggled_from_solved, \
+             0x64b630) moves it from its solved position: the measured difference of task C.1li (api 2382)"
+        );
         // An offset node with a regenerated parametric base (`a_regenerated_parametric(base, true)`, with the base of
         // slot 13 of the node data, which is the root of the offset tree) adds slot 103 of the base, with no bit 0x1000.
         if self.g_nodes[g].offset_parent.is_some() {

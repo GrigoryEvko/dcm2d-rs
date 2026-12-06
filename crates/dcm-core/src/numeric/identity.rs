@@ -24,8 +24,8 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::children::Record;
-use super::subdiagram::Subdiagram;
+use super::children::{Record, index_record};
+use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch::jbe;
 use crate::construct::circle_centre::then_offset_1;
 use crate::construct::geometry::BondGeometry;
@@ -89,18 +89,33 @@ pub(crate) fn then_offset_2(t: &mut Transform2d, delta: f64) {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_subdiagram::can_make_identical(a, b)` (0xaadd20) without "use best code": `false` only for a circle and
-    /// a fixed-radius circle (the types 2 and 12). O(1).
+    /// `DCM2_subdiagram::can_make_identical(a, b)` (0xaadd20). Without "use best code" (manager globals +19): `false`
+    /// only for a circle and a fixed-radius circle (the types 2 and 12). O(1), and O(k·d) with "use best code" in the
+    /// components and the depth of the parents.
     ///
-    /// # Panics
-    ///
-    /// With "use best code", which compares the owners of the components.
+    /// With "use best code", the records A and B of `a` and `b` (+296): each component c (the count +48 of A) that A
+    /// does not own (`ng_comp(A, c)`) must have the same owner in the two records, else the result is `false`. The
+    /// owner of a record with a parent (+60) is the owner of c of the last record of the walk through the owners of
+    /// c, to the first owner with no parent.
     #[must_use]
-    pub fn can_make_identical(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
-        assert!(
-            !self.globals.use_best_code,
-            "can_make_identical (0xaadd20) with \"use best code\" is not in the slice"
-        );
+    pub fn can_make_identical(&self, s: &Subdiagram, a: Id<GNode>, b: Id<GNode>) -> bool {
+        if self.globals.use_best_code {
+            let ra = s.record(self.numeric_geom_record(s, a));
+            let rb = s.record(self.numeric_geom_record(s, b));
+            let owner = |r: &NumericG, c: usize| -> i32 {
+                let mut r = r;
+                if r.children != 0 {
+                    loop {
+                        r = s.record(index_record(r.owners[c]));
+                        if r.children == 0 {
+                            break;
+                        }
+                    }
+                }
+                r.owners[c]
+            };
+            return (0..ra.owners.len()).all(|c| ra.owned[c] || owner(ra, c) == owner(rb, c));
+        }
         match self.geometry(a).kind.0 {
             2 => self.geometry(b).kind.0 != 12,
             12 => self.geometry(b).kind.0 != 2,
@@ -123,7 +138,7 @@ impl<F: Application> System<F> {
     pub fn identity_test(&self, s: &mut Subdiagram, a: Record, i: usize) -> bool {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let class = self.g_nodes[a_node].identity_class;
-        if class <= 0 || self.g_nodes[member].identity_class != class || !self.can_make_identical(member, a_node) {
+        if class <= 0 || self.g_nodes[member].identity_class != class || !self.can_make_identical(s, member, a_node) {
             return false;
         }
         if !self.equivalence_path_between(s, a_node, member, IDENTITY_BOND) {
@@ -759,9 +774,34 @@ mod tests {
     #[test]
     fn only_a_circle_and_a_fixed_radius_circle_cannot_become_identical() {
         let (mut s, [l1, c2, c3, p4], ..) = tangent_circles();
-        assert!(s.can_make_identical(l1, p4) && s.can_make_identical(c2, c3));
+        let sub = Subdiagram::new(l1, false);
+        assert!(s.can_make_identical(&sub, l1, p4) && s.can_make_identical(&sub, c2, c3));
         s.geometry_mut(c3).kind = GeometryKind(12);
-        assert!(!s.can_make_identical(c2, c3) && !s.can_make_identical(c3, c2));
+        assert!(!s.can_make_identical(&sub, c2, c3) && !s.can_make_identical(&sub, c3, c2));
+    }
+
+    /// With "use best code", a component that the first record does not own needs the same owner in the second
+    /// record. The type test of the two circles is not made.
+    #[test]
+    fn with_use_best_code_the_owners_of_the_components_decide() {
+        let (mut s, [l1, c2, c3, _], ..) = tangent_circles();
+        s.globals.use_best_code = true;
+        s.geometry_mut(c3).kind = GeometryKind(12);
+        let mut sub = Subdiagram::new(l1, false);
+        for (i, g) in [l1, c2, c3].into_iter().enumerate() {
+            let mut r = NumericG::new(g);
+            r.index = i32::try_from(i + 1).expect("a small index");
+            r.owners = vec![r.index; 3];
+            r.owned = vec![true; 3];
+            sub.g.push(r);
+        }
+        assert!(s.can_make_identical(&sub, c2, c3));
+        // The radius of c2 has the owner l1: c3 must have the same owner.
+        sub.g[1].owners[2] = 1;
+        sub.g[1].owned[2] = false;
+        assert!(!s.can_make_identical(&sub, c2, c3));
+        sub.g[2].owners[2] = 1;
+        assert!(s.can_make_identical(&sub, c2, c3));
     }
 
     #[test]

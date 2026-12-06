@@ -117,6 +117,7 @@ pub mod regeneration_cache;
 mod repeated_constraint;
 mod resolvable;
 pub mod row_lists;
+pub mod scalable_freedoms;
 pub mod scale_row;
 pub mod scales;
 pub mod scaling;

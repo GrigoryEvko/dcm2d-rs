@@ -29,7 +29,7 @@ use crate::branch;
 use crate::measure::roots::lines_relation;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
@@ -455,14 +455,59 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        assert!(
-            !self.globals.use_best_code,
-            "process_fixed_radius_circles (remove_equivalences, 0xac21a0) is not in the slice"
-        );
+        if self.globals.use_best_code {
+            self.process_fixed_radius_circles(s);
+        }
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
         for g in members {
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
                 self.d_dynamic_root_update(self.bonds[h].d_node);
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::process_fixed_radius_circles()` (0xaae5b0 with its part 0xaa3ef0), the "use best code" step
+    /// of `remove_equivalences`. O(n²) in the members.
+    ///
+    /// For each member F with the type 12 (a fixed radius circle), with O the owner of its radius (`ng_comp(F, 2)`):
+    ///
+    /// 1. If F owns its radius, the radius of F gets the fixed type 4.
+    /// 2. Else with r the radius of F with no transform (slot 54 with `false`): if the radius of O has no fixed type,
+    ///    each member C of the type 2 whose radius has the owner O gets `then_offset_1(r − R)` (`DCM2_geometry::
+    ///    then_offset_1`), with R the radius of C in the present view (slot 54 with `true`), and the fixed type 4 on
+    ///    its radius. Then the radius of F gets the fixed type 4.
+    /// 3. Else F gets `then_offset_1(r − R)` with its own radius R in the present view, and no fixed type.
+    pub fn process_fixed_radius_circles(&mut self, s: &mut Subdiagram) {
+        const RADIUS: usize = 2;
+        const FIXED_RADIUS: i32 = 4;
+        let view = self.bond_globals().view;
+        for f in 0..s.g.len() {
+            let g = s.g[f].node;
+            if self.geometry(g).kind != GeometryKind::FIXED_RADIUS_CIRCLE {
+                continue;
+            }
+            if s.g[f].owned[RADIUS] {
+                super::freedoms::set_fixed(&mut s.g[f], 2, FIXED_RADIUS);
+                continue;
+            }
+            let owner = s.g[f].owners[RADIUS];
+            let GeometryValue::Circle { radius, .. } = self.bond_geometry(g).value else {
+                panic!("a fixed radius circle has the value of a circle");
+            };
+            if super::scaling::fixed_type(s.record(index_record(owner)), RADIUS) == 0 {
+                for c in 0..s.g.len() {
+                    let circle = s.g[c].node;
+                    if self.geometry(circle).kind != GeometryKind::CIRCLE || s.g[c].owners[RADIUS] != owner {
+                        continue;
+                    }
+                    let present = self.bond_geometry(circle).radius(&view);
+                    self.then_offset_1(circle, radius - present);
+                    super::freedoms::set_fixed(&mut s.g[c], 2, FIXED_RADIUS);
+                }
+                super::freedoms::set_fixed(&mut s.g[f], 2, FIXED_RADIUS);
+            } else {
+                let present = self.bond_geometry(g).radius(&view);
+                self.then_offset_1(g, radius - present);
             }
         }
     }
@@ -1106,12 +1151,9 @@ impl<F: Application> System<F> {
         {
             return;
         }
+        // Without "use best code" (manager globals +19), a circle and a fixed radius circle do not become concentric.
         let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
-        assert!(
-            !self.globals.use_best_code,
-            "the concentric step of remove_equivalence_with (0xac0da0) with \"use best code\" is not in the slice"
-        );
-        if (ta == 2 && tm == 12) || (ta == 12 && tm == 2) {
+        if !self.globals.use_best_code && ((ta == 2 && tm == 12) || (ta == 12 && tm == 2)) {
             return;
         }
         if !self.equivalence_path_between(s, a_node, member, CONCENTRIC_BOND) {

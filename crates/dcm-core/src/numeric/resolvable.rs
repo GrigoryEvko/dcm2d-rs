@@ -250,12 +250,11 @@ impl<F: Application> System<F> {
         );
         let trial_cache = self.state_cache(s, false);
         self.trial_rows = self.trial_rows.wrapping_add_signed(i64::from(s.m));
-        // `use_large_system_diagnostics` runs only with "use best code" (manager globals +19).
-        assert!(
-            !self.globals.use_best_code,
-            "use_large_system_diagnostics (resolvable, 0xaca400) comes with task N.3"
-        );
-        if !self.jiggle_and_restart(s, 1.0, false) {
+        // `use_large_system_diagnostics` (0x75f9a0) runs only with "use best code" (manager globals +19). The g2
+        // globals byte +104 (the first-order analysis) is clear in the port, thus the function gives n > 210. A true
+        // result sets the byte 3 of the parameters, and the jiggle does not run.
+        let large = self.globals.use_best_code && s.n > LARGE_SYSTEM_N_DOF_THRESHOLD;
+        if large || !self.jiggle_and_restart(s, 1.0, false) {
             params.0[3] = true;
         }
         let mut pre = self.pre_solve(s, params.0[4]);

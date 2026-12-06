@@ -484,14 +484,21 @@ impl<F: Application> System<F> {
 
     /// Slot 125 of an e node (`DCM2_v_node::set_satisfied_and_exciting_caches`, 0xb857e0): the satisfied test (slot
     /// 107 with the option 1, [`Self::e_node_satisfied`]) in the view model mode of `satisfied_cached`, and the
-    /// exciting test `DCM2_e_node::exciting(false)` (slot 144, 0x4581a0): a test that is not satisfied, or no rigid
-    /// bit (+232 bit 0). An e node of the port has no rigid bit (the rigid linear equation stops in `add_e`), thus the
-    /// exciting test gives `true`. An e node is not passive (slot 106, 0x45be30). O(t) in the terms.
+    /// exciting test of `exciting_cached` (slot 128, 0xb85720) in a `DCM2_temp_view_model_mode(6, true)`, because an
+    /// e node is not passive (slot 106, 0x45be30). O(t) in the terms.
+    ///
+    /// The exciting test is `DCM2_e_node::exciting(false)` (slot 144, 0x4581a0): a satisfied test (slot 107 with the
+    /// option 1) that fails, or no rigid bit (+232 bit 0). An e node of the port has no rigid bit (the rigid linear
+    /// equation stops in `add_e`), thus the test gives `true`, but the satisfied test runs first and asks the
+    /// residual of the application. Measured with `gdb` in the api seed 4929: the two satisfied tests of an e node in
+    /// `collect_depth_seeds` give two `equation_residual` callbacks.
     fn e_set_caches(&mut self, e: Id<ENode>) -> Caches {
         let p = self.partition_of_e(e);
         let old = self.globals.apply_state;
         self.globals.apply_state = self.satisfied_view_state(p);
         let satisfied = self.e_node_satisfied(e);
+        self.globals.apply_state = view_state(ViewModelMode(6), old, false, 0);
+        let _ = self.e_node_satisfied(e);
         self.globals.apply_state = old;
         Caches {
             satisfied,
