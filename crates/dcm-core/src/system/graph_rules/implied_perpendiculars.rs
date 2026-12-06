@@ -221,9 +221,16 @@ impl<F: Application> System<F> {
     /// and `unresolved`). The original also reads slot 10 and slot 7 of the object at g +8 for a node in a part. The
     /// port has no part with its own walk here.
     ///
+    /// A node whose slot 26 (`g_list`) gives a member list with a head gets its class first, and then each member
+    /// from the head of the member list gets the same test. After the last member, the walk continues at the node
+    /// after the set. The original keeps only one set of the walk (the decompiled variable `v6`), thus it has no
+    /// correct walk of a set in a set. A relative transform node (the type 26) has the base slot 26
+    /// (`DCM2_g_node::glist`, 0x5f0fd0), which gives null: it has no member walk.
+    ///
     /// # Panics
     ///
-    /// For a node of a set (the types 7, 8, 9, and 26) in the walk: the children walk is not ported (task B.5).
+    /// For a set of the types 7 thru 9 with no member list in the port (task B.5), and for a set in the member list
+    /// of a set.
     pub(crate) fn update_parallel_class(&mut self, p: Id<Partition>, g: Id<GNode>, class: i32) {
         let old = self.g_nodes[g].classes[0];
         if old == 0 {
@@ -234,15 +241,29 @@ impl<F: Application> System<F> {
             return;
         }
         let q = &self.partitions[p];
-        let nodes: Vec<Id<GNode>> = [q.unknown, q.resolved, q.unresolved]
-            .into_iter()
-            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
-            .collect();
+        let lists = [q.unknown, q.resolved, q.unresolved];
+        let mut nodes = Vec::new();
+        for list in lists {
+            for x in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let kind = self.geometry(x).kind.0;
+                assert!(
+                    !matches!(kind, 7..=9) || self.is_app_set(x),
+                    "the walk of the children of a set with no member list (the geometry type {kind}) in \
+                     update_parallel_class (0x5e2850) comes with task B.5"
+                );
+                nodes.push(x);
+                if self.is_app_set(x) {
+                    for m in self.set_members(x) {
+                        assert!(
+                            !self.is_app_set(m),
+                            "the walk of a set in a set in update_parallel_class (0x5e2850) comes with task B.5"
+                        );
+                        nodes.push(m);
+                    }
+                }
+            }
+        }
         for x in nodes {
-            assert!(
-                !matches!(self.geometry(x).kind.0, 7 | 8 | 9 | 26),
-                "the walk of the children of a set in update_parallel_class (0x5e2850) comes with task B.5"
-            );
             let c = self.g_nodes[x].classes[0];
             if c == old {
                 self.g_nodes[x].classes[0] = class;
@@ -372,5 +393,28 @@ mod tests {
         s.g_nodes[line].classes[0] = -7;
         s.update_parallel_class(p, m, 4);
         assert_eq!((s.g_nodes[m].classes[0], s.g_nodes[line].classes[0]), (4, -4));
+    }
+
+    /// The walk of `update_parallel_class` (0x5e2850) also goes through the member list of a set: the member line
+    /// with the old class gets the new class, and the member line with the negative old class gets the negative new
+    /// class.
+    #[test]
+    fn the_new_parallel_class_goes_to_the_members_of_a_set() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(dcm_types::enums::GType::Set));
+        for id in 2..=4 {
+            app.shapes.insert(id, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let [outside, member, opposite] = [2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        s.add_to_set(member, set);
+        s.add_to_set(opposite, set);
+        s.g_nodes[outside].classes[0] = 5;
+        s.g_nodes[member].classes[0] = 5;
+        s.g_nodes[opposite].classes[0] = -5;
+        let p = s.main;
+        s.update_parallel_class(p, outside, 8);
+        assert_eq!([outside, member, opposite].map(|g| s.g_nodes[g].classes[0]), [8, 8, -8]);
     }
 }

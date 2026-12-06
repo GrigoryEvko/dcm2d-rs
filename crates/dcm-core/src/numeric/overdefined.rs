@@ -196,8 +196,9 @@ impl<F: Application> System<F> {
 
     /// Slot 408 of a row, `set_overdefined`. O(1).
     ///
-    /// - `DCM2_dimension_row::set_overdefined` (0x6d60f0): slot 232 with the status 3 for the g node of the first
-    ///   bond (+120), for the g node of its pair (+64), and for the d node. An internal equal dimension (+288) also
+    /// - `DCM2_dimension_row::set_overdefined` (0x6d60f0): slot 232 with the status 3 for the graph node
+    ///   (`DCM2_h_node::graph_node`, the set of a member) of the first bond (+120), for the graph node of its pair
+    ///   (+64), and for the d node. An internal equal dimension (+288) also
     ///   writes the status 3 into its equal size g node, if the node has a record in `s`.
     /// - `DCM2_star_row::set_overdefined` (0x6d1f50) for a pattern row: [`Self::star_row_set_overdefined`].
     /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
@@ -339,8 +340,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 232 with the status 3 (over-defined) for the d node of the bond `h`, then for the g node of `h`, then for
-    /// the g node of its pair (+64), as `DCM2_pp_on_l_row::set_overdefined` (0x6d3ea0) marks a COINCIDENT. O(1).
+    /// Slot 232 with the status 3 (over-defined) for the d node of the bond `h`, then for the graph node of `h`, then
+    /// for the graph node of its pair (+64), as `DCM2_pp_on_l_row::set_overdefined` (0x6d3ea0) marks a COINCIDENT.
+    /// The graph node (`DCM2_h_node::graph_node`) of a set member is its set. O(1).
     ///
     /// # Panics
     ///
@@ -348,8 +350,8 @@ impl<F: Application> System<F> {
     pub(super) fn bond_set_overdefined(&mut self, h: Id<Bond>) {
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         self.set_v_node_status(VNode::D(self.bonds[h].d_node), OVER_DEFINED);
-        self.set_node_status(self.bonds[h].g_node, OVER_DEFINED);
-        self.set_node_status(self.bonds[pair].g_node, OVER_DEFINED);
+        self.set_node_status(self.graph_node(self.bonds[h].g_node), OVER_DEFINED);
+        self.set_node_status(self.graph_node(self.bonds[pair].g_node), OVER_DEFINED);
     }
 
     /// `DCM2_dimension_row::set_overdefined` (0x6d60f0) of the d node `d`: refer to [`Self::row_set_overdefined`].
@@ -364,8 +366,16 @@ impl<F: Application> System<F> {
     /// `store_part_od_set` of `resolvable` gives it the status 3, but `set_od_statuses_from_row_dependence` of the
     /// partly over-defined node (its constructor and its compute) finds +296 null, and the status stays 10.
     pub(super) fn dimension_row_set_overdefined(&mut self, s: &Subdiagram, d: Id<DNode>) {
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        // `DCM2_h_node::graph_node` of the two bonds: the set of a member gets the status (measured with `gdb` in the
+        // drag of a member of an over-defined scalable set, the API seed 2509).
+        let (g1, g2) = (
+            self.graph_node(self.bonds[first].g_node),
+            self.graph_node(self.bonds[pair].g_node),
+        );
         self.set_node_status(g1, OVER_DEFINED);
         self.set_node_status(g2, OVER_DEFINED);
         self.set_v_node_status(VNode::D(d), OVER_DEFINED);
@@ -853,5 +863,34 @@ mod tests {
         assert_eq!(s.node_status(VNode::D(d[0])), UNRESOLVED);
         assert_eq!(s.s_status(other[0]), UNRESOLVED);
         assert_eq!((s.s_status(c2), s.s_status(other[1])), (OVER_DEFINED, OVER_DEFINED));
+    }
+
+    /// The row of a distance between two members of a scalable set gives the status 3 to the set (the graph node of
+    /// the two bonds) and to the d node. The members keep their status, as `gdb` measured in the drag of a member of
+    /// an over-defined scalable set (the API seed 2509).
+    #[test]
+    fn the_dimension_row_of_two_members_marks_their_set() {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::{DType, GType};
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::ScalableSet));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let p = [2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let d = s.add_d(AppPtr::from_addr(10), p[0], p[1]).expect("a dimension");
+        s.add_to_set(p[0], set);
+        s.add_to_set(p[1], set);
+        for g in [set, p[0], p[1]] {
+            s.set_node_status(g, UNRESOLVED);
+        }
+        let sub = Subdiagram::new(set, true);
+        s.dimension_row_set_overdefined(&sub, d);
+        assert_eq!(s.s_status(set), OVER_DEFINED);
+        assert_eq!(s.node_status(VNode::D(d)), OVER_DEFINED);
+        assert_eq!(p.map(|g| s.s_status(g)), [UNRESOLVED; 2]);
     }
 }
