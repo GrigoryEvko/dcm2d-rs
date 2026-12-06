@@ -547,7 +547,9 @@ impl<F: Application> System<F> {
     /// 2. The d node: refer to [`Self::new_internal_distance`]. Then slot 39 (`just_constructed`) and slot 51
     ///    (`initialise(false, true, false)`).
     /// 3. The half spaces +92 and +96 of its dimension data get `half`.
-    /// 4. Slot 253 (`add_implied_parallel(list, true, null, …)`, 0x408890) acts only on two lines.
+    /// 4. Slot 253 (`add_implied_parallel(list, true, null, false, NOT_SPECIFIED, false)`, 0x408890,
+    ///    [`Self::add_implied_parallel_slot`]) acts only on two lines: a PARALLEL of the two lines goes into
+    ///    `system_dimension_list`.
     /// 5. If a half space is set (`half_space_set`, 0x407c20), `DCM2_dynamic_root_update`.
     /// 6. `DCM2_g_node::find_equal_size(G2, d, hs1, hs2, d, &found)` (0x4646f0, `find_equal_size` of the module
     ///    `equal_merge`). With no found size, the result is `size`.
@@ -562,8 +564,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a help point (task G.7), two lines (the implied parallel, task B.4), a half space (the dynamic root
-    /// update, task B.4), and as `find_equal_size` and `equal_dist_make_equal`.
+    /// For a help point (task G.7), a half space (the dynamic root update, task B.4), and as
+    /// [`Self::add_implied_parallel_slot`], `find_equal_size`, and `equal_dist_make_equal`.
     pub fn make_eqd_and_merge(
         &mut self,
         p: Id<Partition>,
@@ -585,11 +587,9 @@ impl<F: Application> System<F> {
         self.just_constructed(d);
         self.initialise_d_node(d);
         self.d_nodes[d].data.half_spaces = half;
-        let kinds = [g1, g2].map(|x| self.geometry(x).kind);
-        assert!(
-            kinds != [GeometryKind::LINE; 2],
-            "add_implied_parallel (0x408890) of an internal distance of two lines comes with task B.4"
-        );
+        // Slot 253: `add_implied_parallel(system_dimension_list, true, null, false, NOT_SPECIFIED, false)` (0x46608a).
+        let list = self.partitions[p].system_dimensions;
+        let _ = self.add_implied_parallel_slot(d, list, true, false, false);
         assert!(
             half == [0, 0],
             "DCM2_dynamic_root_update of an internal distance with a half space in make_eqd_and_merge (0x465f10) \
