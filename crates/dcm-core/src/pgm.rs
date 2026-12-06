@@ -403,23 +403,6 @@ impl<F: dcm_frustum::app::Application> crate::system::System<F> {
             );
         }
     }
-
-    /// The stop of a solve with high-level PGM d nodes: the refresh (`DCM2_high_level_pgm_d_node_list::update_cache`,
-    /// 0x80dd20) and the solve of the loop dimensions (`DCM2_pgm_loop_d_node::construct`, 0x82b230, and the hub g nodes)
-    /// have no port yet.
-    ///
-    /// # Panics
-    ///
-    /// If the main partition has a high-level PGM d node.
-    pub fn pgm_loop_solve_test(&self) {
-        if self.pgm.has_nodes() {
-            not_ported(
-                "the refresh and the solve of the high-level PGM d nodes (DCM2_high_level_pgm_d_node_list::update_cache \
-                 and the hub g nodes)",
-                0x80_dd20,
-            );
-        }
-    }
 }
 
 #[cfg(test)]

@@ -101,7 +101,8 @@ impl<F: Application> System<F> {
     ///
     /// Bit 1 refreshes the geometry of the unknown list, the resolved list, and the unresolved list, in this
     /// order, each from its head. The cache optimiser updates each creation number once. Bit 2 refreshes the
-    /// dimension list, then the radius list (+160), each from its head. The PGM d list (+2392) is empty. Bit 4
+    /// dimension list, then the radius list (+160), each from its head, then the high-level PGM d list (+2392) of the
+    /// main partition. Bit 4
     /// refreshes the scaling centres of the scalable sets (`update_scaling_centre_cache`), and bit 8 the e
     /// nodes. If a bit of 15 is set, the cache status becomes 1 at the end. O(n) nodes.
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
@@ -144,6 +145,11 @@ impl<F: Application> System<F> {
                 for node in nodes_of(&self.r_nodes, &self.r_lists, list) {
                     self.update_r_cache(node, full);
                 }
+            }
+            // `DCM2_high_level_pgm_d_node_list::update_cache` (0x80dd20) on the list +2392. Only the main partition has
+            // high-level PGM d nodes: `move_nodes` (0x63c0d0) does not move the list.
+            if p == self.main {
+                self.update_high_level_cache(full);
             }
         }
         if mask & 4 != 0 {

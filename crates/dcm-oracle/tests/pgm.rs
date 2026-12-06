@@ -116,7 +116,7 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
     let port = PortRunner.run(&scenario).expect("run the scenario on the port");
     let stop = port.stop.as_ref().expect("the port stops at the solve of the loops");
     assert_eq!((stop.index, stop.op), (8, "evaluate"));
-    assert!(stop.cause.contains("high-level PGM d nodes"), "{}", stop.cause);
+    assert!(stop.cause.contains("process_pgm_loop_dimensions"), "{}", stop.cause);
     // The setup, the adds of the loops, and their edges give the entries of the original.
     let before = |entries: &[Entry]| -> Vec<Entry> {
         entries

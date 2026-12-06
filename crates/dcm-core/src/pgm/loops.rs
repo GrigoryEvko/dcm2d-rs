@@ -18,6 +18,9 @@ use crate::system::nodes::{DNode, GNode};
 /// The option 1000580: the adds of the interface give a label to the new node (`DCM2_idim_sys_manager::set_label`).
 const OPTION_LABEL: i32 = 1_000_580;
 
+/// The option 10430 (`INCREMENTAL_RIGID_DIMENSION_UPDATE`): the refresh reads the value of a rigid node too.
+const OPTION_INCREMENTAL_RIGID: i32 = 10_430;
+
 /// The kind of a high-level PGM d node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LoopKind {
@@ -72,6 +75,8 @@ pub struct HighLevelD {
     pub value: f64,
     /// The byte +344: the second argument of the constructor (0x80e080). The three adds give `false`
     pub flag_344: bool,
+    /// The rigidity bit (v node +232 bit 0): `set_rigidity` (slot 12 of the interface). The constructor writes 0
+    pub rigid: bool,
     /// The loop is closed (+392): the first flag of slot 18
     pub closed: bool,
     /// The byte +393: the second flag of slot 18
@@ -94,6 +99,7 @@ impl HighLevelD {
             frustum,
             value: 0.0,
             flag_344: false,
+            rigid: false,
             closed: false,
             flag_393: false,
             flag_394: false,
@@ -240,6 +246,50 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::update_cache(full)` (0x80dd20) on the high-level list of the main partition,
+    /// from its head. O(n) in the nodes.
+    ///
+    /// Each node of the three loop classes has slot 50 `DCM2_pgm_loop_d_node::update_cache` (0x828ee0): the cache
+    /// status 2 of the main partition (`update_cache_status`, 0x63a870), then `update_cache_for_PGM(full)` (0x80e160).
+    /// A centroid (the type word 70) reads no value. Another node reads the value from the frustum function
+    /// `dimension_value` of its frustum pointer if `full` is set, if the node is not rigid, or with the option 10430.
+    pub(crate) fn update_high_level_cache(&mut self, full: bool) {
+        for h in self.pgm.order.clone() {
+            self.update_cache_status(2);
+            self.update_cache_for_pgm(h, full);
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node::update_cache_for_PGM(full)` (0x80e160). O(1).
+    fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
+        let node = &self.pgm.nodes[h];
+        if matches!(node.kind, LoopKind::Centroid(_)) {
+            return;
+        }
+        if full || !node.rigid || self.globals.options.get(OPTION_INCREMENTAL_RIGID) != 0 {
+            let frustum = node.frustum;
+            self.pgm.nodes[h].value = self.app.dimension_value(frustum);
+        }
+    }
+
+    /// `DCM2_idimension_system::process_pgm_loop_dimensions` (0x82b960) of the main partition, step 12 of
+    /// `pre_process_constraints` (0x644050): each loop node of the high-level list with no hub g node gets
+    /// `DCM2_pgm_loop_d_node::construct` (0x82b230), which makes the hub g node, a spoke d node for each g node of the
+    /// edges, and for a centroid the variable of its value. O(1) with no node.
+    ///
+    /// # Panics
+    ///
+    /// With a node: the hub g nodes and the spoke d nodes have no port.
+    pub(crate) fn process_pgm_loop_dimensions(&mut self) {
+        if self.pgm.has_nodes() {
+            not_ported(
+                "DCM2_pgm_loop_d_node::construct of process_pgm_loop_dimensions: the hub g node \
+                 (DCM2_pgm_loop_hub_g_node) and the spoke d nodes of a loop",
+                0x82_b230,
+            );
+        }
     }
 
     /// `DCM2_pgm_loop_d_node::clear_edges` (0x82a0b0): the node leaves the application d list of the g nodes of its

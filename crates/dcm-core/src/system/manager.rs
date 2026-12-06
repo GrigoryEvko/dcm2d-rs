@@ -110,7 +110,6 @@ impl<F: Application> System<F> {
     /// distributor (`Run_in_parallel_predicate::operator()`, 0x796da0, the slot 2 of the vtable at 0xd98478) gives
     /// 0. Thus the original calls no `run_multiple_tasks` for it (measured in `cb_tasks`).
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
-        self.pgm_loop_solve_test();
         self.send_frustum_reads();
         // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
         // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
