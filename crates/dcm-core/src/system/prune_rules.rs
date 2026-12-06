@@ -15,9 +15,8 @@
 //! | 403, 666, 2013 | `DCM2_move_passive_in_set` and `DCM2_process_scalable_sets` | +104 thru +116 more than 0 | the guards of the module `scalable_prune` |
 //! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | `assert_counted_geometry` (module `prepare`) |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
-//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | its guard (`guard_identities_implied_by_equal_distances`): the three cases need an internal equal distance with a line at an end, which the shape guard `assert_measured_equal_size` also stops. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
-//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size`. Measured with `gdb` in the step 538 of `x2_comsol_polygon` (one call at each line): `should_merge` (0x488440) gives 0 for the one pair of equal sizes, and the rule makes no change. The later steps are not measured |
 //! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | the shape guard `assert_measured_equal_size`. Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025), which the shape guard stops. Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
@@ -28,12 +27,10 @@
 //!
 //! | Line | Rule | Entry test |
 //! |---|---|---|
-//! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 849 | `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
-//! | 834, 873, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
+//! | 834, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
 //! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10), with a port up to its IDENTICAL in the module `graph_rules::concentric_points` | none |
-//! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | +80 plus +168 is not 0 |
 //! | 879, 1011 | `DCM2_fixed_constraints_implied_by_midstars` (0x6ed320), `DCM2_constraints_implied_by_midstars` (0x6f02f0) | +92 is not 0 |
 //! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
 //! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
@@ -42,27 +39,36 @@
 //! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
 //! | 1134 | `DCM2_rewrite_singular_cases_p2` (0x929370) | none |
 //!
-//! Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw, the files
-//! `runs/*.tsv` of `cargo xtask coverage --keep-runs`): the rules of the lines 1023, 1055, and 1134 make no constraint
-//! (the call sites of `make_constraint` and of the q class functions get no hit), and give `false` at their return
-//! sites in `prune_overconstrained`. These rules of the same region have a guard, a port, or an open state:
+//! The measure of the `matrix` profile (tasks C.1lw and C.1lz): `cargo xtask coverage --keep-runs` runs the original
+//! under `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 and keeps a file of the instruction counts
+//! of each scenario. A call site of a function counts as a run of the function in a scenario with a hit on the
+//! instruction after the call. The rules of the lines 1023, 1055, and 1134 make no constraint (the call sites of
+//! `make_constraint` and of the q class functions get no hit), and give `false` at their return sites in
+//! `prune_overconstrained`. These rules have a guard, a port, or an open state:
 //!
 //! | Line | Rule | State |
 //! |---|---|---|
+//! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | port (the module `graph_rules::align_imply`): the result is `true` in 33 scenarios. The port gets to the rule in none of them, because it stops before |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | guard (`guard_identities_implied_by_equal_distances`) |
+//! | 834 | `DCM2_equivalent_and_patterned` (0x7f1ea0) | open: the result is `true` in 12 scenarios (the makes at 0x7f2832, 0x7f294e, 0x7f2b4e, 0x7f2b9a, and 0x7f2d9c). The rule also gives the status 2 and prunes pattern star d nodes (slot 58) with no result `true`. A guard on the entry of its loop (an active pattern star d node of a pattern node in the system dimension list) stops 16,131 CAD models that agree (task C.1lz) |
+//! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | open: the result is `true` in the seed 748. A guard on the type classes and a linear pattern stops 515 CAD models that agree (task C.1lz) |
+//! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | port (the module `graph_rules::pin_identical`) of `id_from_equal_mult` (its make runs in 13 scenarios) and of the pin loop. The result is `true` in 118 scenarios. Open: `DCM2_determine_closed_circular_patterns` (0x7d68a0), whose processor runs in 260 scenarios and acts in about 100. A guard on the entry test of the processor stops the recorded scenario `p4_circular_pattern`, where the processor does not act |
+//! | 873 | `DCM2_pattern_implies_angle` (0x7e5ba0) | port (the module `graph_rules::pattern_angle`) of `pattern_implies_parallel` (the seed 705). The closed circular makes (the seeds 87, 124, 255, 408, and 792) need the count +540 of `DCM2_determine_closed_circular_patterns`, which is open. Open: `pattern_imply_prune_angle_case_one` (0x7e4f00), whose makes do not run in the measure; a guard on its walk stops `p4_circular_pattern` |
+//! | 1434 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | open: the result is `true` in 14 scenarios, with the makes of `process_tangent_lines` (0x313220, at 0x313825 and 0x313abd) and its calls of `DCM2_prune_repeated_constraint` (0x313977 and 0x313a5d). A guard on a Bezier conic (slot 152) of the unknown list with an active COINCIDENT to a point or an active TANGENT to a line stops 90 `api` models that agree (for example `api_1038_30`), thus the rule needs its port (task C.1lz). The call of the line 1802 is not measured |
 //! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | guard (`guard_imply_alignments_from_symmetry_q_classes`): `q_class_collect_cluster` runs in 106 scenarios, the result is `true` in 88 |
 //! | 1049 | `DCM2_imply_pattern_misc` (0x7f8160) | guard (`guard_imply_pattern_misc`) of the circular pattern branch: the result is `true` in 33 scenarios, and the COINCIDENT of 0x7fa85e runs in 32. Open: `imply_prune_pattern_misc_case_5` (0x7f43d0) makes a constraint or prunes a d node (slot 58) in 7 scenarios, with no guard |
-//! | 1073 | `DCM2_imply_conic_coi` (0xa06300) | open: the result is `true` in the seed 471 |
+//! | 1073 | `DCM2_imply_conic_coi` (0xa06300) | guard (`guard_imply_conic_coi`): the result is `true` in the seed 471 |
 //! | 1085 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0) | open: `process_point_case_2` gives `replace_point_distances` (0x925650) a make (0x926018) in the seed 74, and the result is `true`. A guard on the type classes before the call stops 2480 CAD models that agree, because the walk gets to the function often. The function also forces contradictions of type classes (`force_contradicted`). The circle case 2 (`DCM2_rewrite_singular_circle_case_2::rewrite`, 0x92af60) runs in 759 scenarios and makes no constraint |
 //! | 1232 | `DCM2_prune_implied_circle_on_curve` (0x9f1920) | port (the module `graph_rules::circle_on_curve`) |
 //! | 1249 | `DCM2_imply_from_midpoint_polygon` (0x6ef400) | port (the module `graph_rules::midpoint_polygon`): the make runs in the seed 373, and the walk gets to `is_midpoint_on_line_and_circle` in 1129 CAD models |
 //!
 //! The same measure compares the hits of the `jnz` after each call site in `prune_overconstrained` with the hits of
-//! the next instruction: a difference in a scenario is a result `true` (a start of the rules again). These rules of
-//! the table above have such results in the `matrix` scenarios. `DCM2_replace_midpoint_with_identities` (line 623,
-//! 122 scenarios) has a port (the module `graph_rules::midpoint_identities`). These have no port and no guard (open,
-//! task C.1lw): `DCM2_align_imply::imply_parallels_from_symmetries` (line 691) in 33, `DCM2_pin_implies_identical` (line 867) in
-//! 118, `DCM2_equivalent_and_patterned` (line 834) in 12, and `DCM2_pattern_implies_angle` (line 873) in 6. The rules
-//! of the lines 849, 879, 1011, 978, and 1169 give no `true` result there.
+//! the next instruction: more hits on the `jnz` in a scenario is a result `true` (a start of the rules again). Each
+//! call site of the lines 535 to 1513 with such results in the `matrix` scenarios has a port or a guard, except the
+//! open rows of the table above. `DCM2_replace_midpoint_with_identities` (line 623, 122 scenarios) has a port (the
+//! module `graph_rules::midpoint_identities`), and `DCM2_merge_equal_distance` (line 1368, 76 scenarios) has a port
+//! (the module `equal_merge`). The rules of the lines 849, 879, 1011, 978, and 1169 give no `true` result there. A
+//! rule that changes the graph and gives `false` (for example the prunes of line 834) does not show in this measure.
 //!
 //! The rules from the line 1283 are in the table of the section "The rules of the lines 1283 to 2308".
 //!
@@ -333,13 +339,13 @@
 //! | 1340 | `DCM2_imply_spline_interp_point_constraints` (0x9a8550) | 0 | 0 | 0 | none |
 //! | 1348 | `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | 1: 13921 | 0 | 0 | port (the module `zero_radius_circles`, task C.1iz) |
 //! | 1361 | `DCM2_equal_distances_from_rigid_dimensions(.., 0, ..)` (0x8b9040), without the byte +19 | 0 | 0 | 0 | none |
-//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | 0 | 0 | 0 | none |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | 0 | 0 | 0 | port (`System::merge_equal_distance` of the module `equal_merge`, task C.1lz) |
 //! | 1378 | `DCM2_constraints_implied_by_circle_normals` (0xa13c70) | 0 | 0 | 0 | none |
 //! | 1390 | `DCM2_constraints_implied_by_circle_tangents` (0xa14450) | 0 | 0 | 0 | none |
 //! | 1402 | `DCM2_constraints_implied_by_parametric_tangents` (0xa1ca00) | 0 | 0 | 0 | none |
 //! | 1414 | `DCM2_imply_rt` (0x94ece0) | 0 | 0 | 0 | none |
 //! | 1425 | `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) | 0 | 0 | 0 | port |
-//! | 1434, 1802 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | 0 | 0 | 0 | none |
+//! | 1434, 1802 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | 0 | 0 | 0 | none (it acts in the `matrix` profile: refer to its row in the first tables) |
 //! | 1445, 2017 | `DCM2_imply_from_rigid_sets` (0xa16630) | 0 | 0 | 0 | none |
 //! | 1456 | `DCM2_imply_ert_angles` (0x94ed10) | 0 | 0 | 0 | none |
 //! | 1467 | `DCM2_imply_more_from_t_nodes` (0xb0f300) | 0 | 0 | 0 | none |
@@ -686,6 +692,70 @@ impl<F: Application> System<F> {
             assert!(
                 node.kind != ConstraintKind::DISTANCE || !node.rigid,
                 "DCM2_occ_circle_radius_distances (0xa10d50) for a rigid DISTANCE comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_identities_implied_by_equal_distances(unknown_list, system_dimension_list, global data)`
+    /// (0x8c9180, decompiled line 789 of `prune_overconstrained`). O(d).
+    ///
+    /// The rule returns at once if the EQUAL_DISTANCE count (global data +60) is 0. Its three cases need a line at an
+    /// end of an internal equal distance (`DCM2_d_node::an_internal_equal_distance`, a DISTANCE with an equal distance
+    /// handler):
+    ///
+    /// - `imply_ed_case_19` (0x8c16f0) on the two bonds of each such d node with an active first bond: the first end
+    ///   is a free line and the second end a fixed line. It can make an IDENTICAL of two lines (0x8c1c7c).
+    /// - `imply_ed_constraints_case_21` (0x8c8940): the count +92 is more than 1, and a line has two internal equal
+    ///   distances to lines.
+    /// - `imply_ed_case_26` (0x8bffd0), with the count +60 more than 1: a line and a point at the ends.
+    ///
+    /// Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lz): the make of
+    /// case 19 runs in the seeds 260, 515, and 748, and the make of case 26 in 427. Case 21 makes no d node.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance with a line at an end: the three cases come with task C.1lz.
+    pub(crate) fn guard_identities_implied_by_equal_distances(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.equal_distances == 0 {
+            return;
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            if !self.an_internal_equal_distance(d) {
+                continue;
+            }
+            let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+            assert!(
+                ends.iter().all(|&g| self.geometry(g).kind != GeometryKind::LINE),
+                "DCM2_identities_implied_by_equal_distances (0x8c9180) for an internal equal distance of a line comes \
+                 with task C.1lz"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_imply_conic_coi(dimension_list, system_dimension_list)` (0xa06300, decompiled line 1073 of
+    /// `prune_overconstrained`). O(d).
+    ///
+    /// The rule walks the dimension list (+104). Each COINCIDENT (the type 6) without the status 14 between two conics
+    /// (the geometry type 6) acts: with no valid conic identity (`valid_conic_identity`, 0x40bf70), or with conics
+    /// that cross a fixed node or that have a fixed node in common, the two conics, their sets, and the d node get the
+    /// status 2. Else the rule makes IDENTICAL d nodes of the control points (`make_constraint` with the type 8 at
+    /// 0xa065de and 0xa067ac), or `make_equal_rho` (0x30ddf0) of the two conics. Measured with `callgrind` on the 793
+    /// `matrix` scenarios of the seeds 0 thru 799 (task C.1lz): the result is `true` in the seed 471.
+    ///
+    /// # Panics
+    ///
+    /// For such a COINCIDENT: the rule comes with task C.1lz.
+    pub(crate) fn guard_imply_conic_coi(&self, p: Id<Partition>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if node.kind != ConstraintKind::COINCIDENT || self.d_status(d) == NodeStatus::Pruned as i32 {
+                continue;
+            }
+            assert!(
+                node.bonds
+                    .iter()
+                    .any(|&h| self.geometry(self.bonds[h].g_node).kind != GeometryKind::CONIC),
+                "DCM2_imply_conic_coi (0xa06300) for a COINCIDENT of two conics comes with task C.1lz"
             );
         }
     }

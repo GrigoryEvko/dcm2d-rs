@@ -625,9 +625,10 @@ impl<F: Application> System<F> {
         if self.prune_identical_equal_distances(p) {
             return Err(PassStop::AgainAfterEqualDistances);
         }
-        // `DCM2_process_rigid_inequalities` (line 694) after `imply_parallels_from_symmetries` (line 691, which needs a
-        // SYMMETRIC). A result `true` goes to the same label (LABEL_313) as the line 684.
-        if self.process_rigid_inequalities(p) {
+        // `DCM2_align_imply::imply_parallels_from_symmetries` (line 691, the module `graph_rules::align_imply`) and
+        // `DCM2_process_rigid_inequalities` (line 694). A result `true` goes to the same label (LABEL_313) as the line
+        // 684.
+        if self.imply_parallels_from_symmetries(p, handler) || self.process_rigid_inequalities(p) {
             return Err(PassStop::AgainAfterEqualDistances);
         }
         self.guard_occ_circle_radius_distances(p);
@@ -639,6 +640,7 @@ impl<F: Application> System<F> {
         }
         // `DCM2_effectively_fixed::process(unknown_list)` (line 787): the caller ignores the result.
         let _ = self.effectively_fixed_process(p);
+        self.guard_identities_implied_by_equal_distances(p);
         // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
         flags.last_result = false;
         // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
@@ -659,13 +661,22 @@ impl<F: Application> System<F> {
         again(self.imply_identical_ellipses(p))?;
         // The abort tests of the lines 831 and 840, `DCM2_imply_identical_concentric_points` (line 843), and the tests
         // of the lines 846 to 914.
-        self.aborts(2)?;
+        self.aborts(1)?;
+        self.aborts(1)?;
         again(self.imply_identical_concentric_points(p))?;
         // The abort tests of the lines 846 and 855, `DCM2_symmetry_implies_identical` (line 858, the module
         // `graph_rules::symmetry_implies_identical`), and the tests of the lines 864 to 906.
         self.aborts(2)?;
         again(self.symmetry_implies_identical(p))?;
-        self.aborts(4)?;
+        // The abort test of the line 864, `DCM2_pin_implies_identical` (line 867, the module
+        // `graph_rules::pin_identical`), the test of the line 870, `DCM2_pattern_implies_angle` (line 873, the module `graph_rules::pattern_angle`),
+        // the test of the line 876, `DCM2_fixed_constraints_implied_by_midstars` (line 879), and the test of the line
+        // 906.
+        self.aborts(1)?;
+        again(self.pin_implies_identical(p))?;
+        self.aborts(1)?;
+        again(self.pattern_implies_angle(p))?;
+        self.aborts(2)?;
         // A start again from here on writes the result into `[rbp−0x1AE8]` (lines 924 and 1556).
         flags.late_rules = true;
         // `DCM2_satisfied_in_parallel_with_dependence::collect` and `DCM2_imply_in_parallel_with_dependence` (line
@@ -708,7 +719,10 @@ impl<F: Application> System<F> {
         again(self.imply_spline_control_constraints(unknown, system, false))?;
         // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
         // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
-        self.aborts(6)?;
+        // The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi` (line 1073, a guard), and four tests.
+        self.aborts(2)?;
+        self.guard_imply_conic_coi(p);
+        self.aborts(4)?;
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
         if best {
@@ -773,7 +787,12 @@ impl<F: Application> System<F> {
         again(self.prune_offset_equal_distances(p, true))?;
         self.aborts(2)?;
         again(self.constraints_implied_by_zero_radius_circles(p))?;
-        self.aborts(6)?;
+        // The test of the line 1353, `DCM2_equal_distances_from_rigid_dimensions(.., 0, ..)` (line 1361, no change in
+        // the measure) without the byte +19, `DCM2_merge_equal_distance(system, false)` (line 1368, the module
+        // `equal_merge`), and the five tests of the lines 1371 to 1419.
+        self.aborts(1)?;
+        again(self.merge_equal_distance(p, false))?;
+        self.aborts(5)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
         // original calls it there only if `use_t_nodes` is true.
@@ -787,6 +806,8 @@ impl<F: Application> System<F> {
         again(self.imply_zero_radii(p))?;
         self.aborts(1)?;
         again(self.imply_half_hotdogs(p))?;
+        // `DCM2_merge_equal_distance(system, true)` (line 1501, the module `equal_merge`).
+        again(self.merge_equal_distance(p, true))?;
         // The apply of the line 1508, before `DCM2_separate_rigid_splines` (line 1513).
         self.apply_prune_move_transforms(p);
         Ok(counts)
