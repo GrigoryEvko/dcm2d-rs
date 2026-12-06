@@ -255,16 +255,23 @@ impl<F: Application> System<F> {
         let relative = self.globals.resolutions.relative;
         let mut inverse = Transform2d::IDENTITY;
         let _ = inverse.set_inverse(&t, relative);
-        let value = self.untransformed_position(g);
-        let position = match value {
-            Position::Point(p) => Position::Point(inverse.apply_with_tolerance(p, relative)),
-            Position::Line(p, d) => {
+        let read = self.untransformed_position(g);
+        // The value of a line keeps `D3U_dir2` of the direction of slot 416 (+248), and the ellipse turns `D3U_dir2` of
+        // the direction of slot 448 (+280): each normalises the normalised direction again.
+        let value = match read {
+            Position::Line(p, d) => Position::Line(p, d.normalised()),
+            Position::Ellipse(centre, d, major, minor) => Position::Ellipse(centre, d.normalised(), major, minor),
+            other => other,
+        };
+        let position = match (read, value) {
+            (Position::Point(p), _) => Position::Point(inverse.apply_with_tolerance(p, relative)),
+            (Position::Line(p, d), _) => {
                 let (c, s) = (inverse.c, inverse.s);
                 let turned = Vec2::new(d.y * s + d.x * c, d.y * c + d.x * (-s));
                 Position::Line(inverse.apply(p), turned.normalised())
             }
-            Position::Circle(centre, radius) => Position::Circle(inverse.apply(centre), radius + inverse.offset_1),
-            Position::Ellipse(centre, d, major, minor) => {
+            (Position::Circle(centre, radius), _) => Position::Circle(inverse.apply(centre), radius + inverse.offset_1),
+            (_, Position::Ellipse(centre, d, major, minor)) => {
                 let (c, s) = (inverse.c, inverse.s);
                 let turned = Vec2::new(c * d.x + s * d.y, c * d.y - s * d.x).normalised();
                 Position::Ellipse(
@@ -274,6 +281,7 @@ impl<F: Application> System<F> {
                     minor + inverse.offset_2,
                 )
             }
+            _ => unreachable!("the value of an ellipse is an ellipse"),
         };
         let inverted = matches!(value, Position::Circle(..)) && geometry.inversion_376 & 4 != 0;
         GeometryEntry {
