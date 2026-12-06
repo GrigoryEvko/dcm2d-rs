@@ -882,6 +882,30 @@ mod tests {
         assert!(s.g_nodes[node].flags & super::PRE_RESOLVED_FLAG == 0);
     }
 
+    /// In a localised mode, `pre_resolve` (0x864d40) takes the branch of `just_pre_resolve_patt2d_nodes`, which acts
+    /// only on the 2D pattern nodes. Thus the model of the test above, which has none, does not change: the star and
+    /// the free point stay in the unknown list, and the star d nodes stay in the system dimension list.
+    #[test]
+    fn a_localised_mode_does_not_pre_resolve_the_free_point() {
+        let (mut s, _, _, _) = super::prg::tests::scenario();
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.partitions[main].mode = 4;
+        let lists = |s: &System<TestApp>| {
+            let partition = &s.partitions[main];
+            (
+                crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, partition.resolved),
+                crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, partition.unknown),
+                crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, partition.system_dimensions),
+                partition.plan_counter,
+            )
+        };
+        let before = lists(&s);
+        s.pre_resolve(main);
+        assert_eq!(lists(&s), before);
+        assert_eq!(before.2.len(), 9, "the star d nodes stay in the system dimension list");
+    }
+
     /// The point A of the mirror model keeps its star bond and prunes its COINCIDENT to the line L, which has the
     /// mirror COINCIDENT of A' and L'.
     #[test]

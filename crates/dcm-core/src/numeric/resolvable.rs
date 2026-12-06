@@ -1091,7 +1091,7 @@ impl<F: Application> System<F> {
     ///    a set (the port has no set), and the result is `true`. For a G of the type 6, c 8 or 9 gives `true`.
     /// 3. A fixed state (+140) of G that is 0 or 1 (`jbe`), or a set of G: `true`.
     ///
-    /// Each `true` result of step 2 also writes 1 into the system byte +2534 (LABEL_85 and LABEL_81 of 0xab9bb0,
+    /// Each `true` result of steps 2 and 3 also writes 1 into the system byte +2534 (LABEL_85 and LABEL_81 of 0xab9bb0,
     /// [`Partition::dependence_unresolvable`](crate::system::Partition::dependence_unresolvable)).
     /// `DCM2_autodim_applier::apply_one_at_a_time` (0x2a8980) and `overdefined_due_to_angled_dependent_parametric`
     /// (0x2a6df0) read it.
@@ -1123,7 +1123,13 @@ impl<F: Application> System<F> {
             return true;
         }
         let fixed = u32::from_ne_bytes(self.g_nodes[dependent].fixed.0.to_ne_bytes());
-        fixed <= 1 || self.my_set(dependent).is_some()
+        let unresolvable = fixed <= 1 || self.my_set(dependent).is_some();
+        if unresolvable {
+            // LABEL_81 of 0xab9bb0 (0xaba238): the same write of the system byte +2534.
+            let p = self.subdiagram_partition(s);
+            self.partitions[p].dependence_unresolvable.set(true);
+        }
+        unresolvable
     }
 
     /// `DCM2_subdiagram::has_angle(g) const` (0xab9880): `true` if a node of `stack_children` of the original of `g`
@@ -1177,6 +1183,23 @@ mod tests {
         s.collect_members(&mut sub);
         assert!(!s.not_resolvable(&mut sub));
         assert!(!sub.minimum);
+    }
+
+    /// A dependent that is fixed or frozen makes the dependence path true (LABEL_81 of 0xab9bb0), and the path also
+    /// writes the system byte +2534. A free dependent with no set gives false and writes nothing.
+    #[test]
+    fn a_frozen_dependent_is_not_resolvable_and_sets_the_byte_2534() {
+        let (mut s, [_, l2, p3, _], d) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let distance = d[2];
+        assert_eq!(s.bonds[s.d_nodes[distance].bonds[0]].g_node, p3);
+        let main = s.main;
+        assert!(!s.dependence_not_resolvable(&sub, distance));
+        assert!(!s.partitions[main].dependence_unresolvable.get());
+        s.g_nodes[p3].fixed = crate::system::nodes::FixedState::FROZEN;
+        assert!(s.dependence_not_resolvable(&sub, distance));
+        assert!(s.partitions[main].dependence_unresolvable.get());
     }
 
     /// An r node record with the status 2 does not stop the test: the loop of `not_resolvable` skips it. Its rows

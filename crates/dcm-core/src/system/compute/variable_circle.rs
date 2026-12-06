@@ -20,6 +20,7 @@ use crate::measure::dimension_points::dm_measures_ok_with_points;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::System;
@@ -28,6 +29,10 @@ use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The option "strict chirality" (`DCM_OP_CHIRALITY_STRICT`): `DCM2_circle_centre_radius` reads it.
 const CHIRALITY_STRICT: i32 = 10150;
+
+/// Option 17301 (`FDCM_OPKEY_PROPAGATE_INVERSION_55064`, default 1): `DCM2_invert_circle` (0x4614b0) also inverts
+/// the split children.
+const PROPAGATE_INVERSION: i32 = 17_301;
 
 /// The flag 0x4000 of the dimension data (+120) that `var_circ_compute` (0x561180) changes for the first retry: the
 /// next `DCM2_dynamic_root_update` flips the circle root of the first end.
@@ -67,7 +72,7 @@ impl<F: Application> System<F> {
     /// 5. `process_t_value` of each bond reads the t node of its pair (+64, then +80). The port has no t node, thus it
     ///    does nothing.
     /// 6. Each bond gets the root `circle_root(1)` of its d node (+244) at +44, then `compute(T)` runs. A failure
-    ///    with no bond to the centre goes to `DCM2_invert_circle` ([`Self::invert_circle`]) and a second try.
+    ///    with no bond to the centre goes to `DCM2_invert_circle` and a second try (`variable_circle_second_try`).
     /// 7. A d node with the dimension flag 0x1000 loses it, and `DCM2_dynamic_root_update` runs.
     /// 8. A failure gives `Failed`. Else the tests of [`Self::variable_circle_checks`].
     /// 9. The result is the worse of the status of the compute and the status of step 3.
@@ -78,8 +83,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the inversion of step 6 ([`Self::invert_circle`]) and "use best code" for the copy. Also as the loader, the
-    /// construction, and the detach of the bonds for the flag 0x1000 (a spline partner, task B.3).
+    /// For "use best code" for the copy. Also as the loader, the construction, and the detach of the bonds for the
+    /// flag 0x1000 or for the second try of step 6 (a spline partner, task B.3).
     pub fn variable_circle_set_g_g_compute(
         &mut self,
         g: Id<GNode>,
@@ -140,20 +145,17 @@ impl<F: Application> System<F> {
         solver.bonds[0].root_argument = self.d_nodes[d1].circle_roots[1];
         solver.bonds[1].root_argument = self.d_nodes[d2].circle_roots[1];
         let r = solver.compute(t);
+        if r == TStatus::Failed && !centre[0] && !centre[1] {
+            let solver = solver.detached(
+                "the second try of DCM2_variable_circle_set_g_g_compute",
+                0x2f_c8a0,
+                "B.3",
+            );
+            let ends = [(h1, d1, writes[0].owner), (h2, d2, writes[1].owner)];
+            return self.variable_circle_second_try(g, solver, ends, centre, t, st);
+        }
         let data = [solver.bonds[0].dimension, solver.bonds[1].dimension];
         let flag = |s: &Self, d| s.d_nodes[d].data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0;
-        if r == TStatus::Failed && !centre[0] && !centre[1] {
-            // The loop of two tries: `DCM2_invert_circle(g, false)` after the first failure. A circle that cannot
-            // become inverted gives `Failed`. The port stops for the inversion, thus the second try does not occur.
-            drop(solver);
-            self.invert_circle(g, false);
-            self.store_bond_help_parameters(h1, data[0]);
-            self.store_bond_help_parameters(h2, data[1]);
-            for d in [d1, d2] {
-                self.root_update_after_flag_0x1000(d);
-            }
-            return TStatus::Failed;
-        }
         let status = if flag(self, d1) || flag(self, d2) {
             // The bonds of the original point to the dimension data of the d nodes: the measures read the data after
             // `DCM2_dynamic_root_update`.
@@ -174,6 +176,74 @@ impl<F: Application> System<F> {
             drop(solver);
             self.store_bond_help_parameters(h1, data[0]);
             self.store_bond_help_parameters(h2, data[1]);
+            status
+        };
+        if status == TStatus::Failed {
+            return status;
+        }
+        status.worse(st)
+    }
+
+    /// The loop of two tries of `DCM2_variable_circle_set_g_g_compute` (0x2fc8a0) after a failure with no bond to the
+    /// centre, then the steps 7 to 9 of [`Self::variable_circle_set_g_g_compute`]. O(1) plus the computes.
+    ///
+    /// `DCM2_invert_circle(g, false)` ([`Self::invert_circle`]) follows each failure. An inversion after the first
+    /// failure gives the second try with the same solver: each bond gets the root `circle_root(1)` of its d node at
+    /// +44 again, and it reads the dimension data of the loader after the root updates of the inversion. The result of
+    /// a second failure, or of a circle that cannot become inverted, is `Failed`.
+    ///
+    /// `ends` gives for each bond the bond, its d node, and the d node whose dimension data the loader gave.
+    ///
+    /// # Panics
+    ///
+    /// As the construction and [`Self::variable_circle_checks`].
+    fn variable_circle_second_try(
+        &mut self,
+        g: Id<GNode>,
+        mut solver: GeometrySolver<'static>,
+        ends: [(Id<Bond>, Id<DNode>, Id<DNode>); 2],
+        centre: [bool; 2],
+        t: &mut Transform2d,
+        st: TStatus,
+    ) -> TStatus {
+        let h = ends.map(|e| e.0);
+        let d = ends.map(|e| e.1);
+        let mut r = TStatus::Failed;
+        for second in [false, true] {
+            if !self.invert_circle(g, false) || second {
+                break;
+            }
+            for (b, &(_, x, owner)) in solver.bonds.iter_mut().zip(&ends) {
+                b.root_argument = self.d_nodes[x].circle_roots[1];
+                b.dimension = Some(self.d_nodes[owner].data);
+            }
+            r = solver.compute(t);
+            if r != TStatus::Failed {
+                break;
+            }
+        }
+        let data = [solver.bonds[0].dimension, solver.bonds[1].dimension];
+        let bonds = std::mem::take(&mut solver.bonds);
+        let store = |s: &mut Self| {
+            s.store_bond_help_parameters(h[0], data[0]);
+            s.store_bond_help_parameters(h[1], data[1]);
+        };
+        let flagged = d
+            .iter()
+            .any(|&x| self.d_nodes[x].data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0);
+        let status = if r == TStatus::Failed || flagged {
+            store(self);
+            for x in d {
+                self.root_update_after_flag_0x1000(x);
+            }
+            if r == TStatus::Failed {
+                return r;
+            }
+            let data = d.map(|x| Some(self.d_nodes[x].data));
+            self.variable_circle_checks(&bonds, h, centre, data, r, t)
+        } else {
+            let status = self.variable_circle_checks(&bonds, h, centre, data, r, t);
+            store(self);
             status
         };
         if status == TStatus::Failed {
@@ -266,7 +336,7 @@ impl<F: Application> System<F> {
     /// 4. The status of the values is the worse `value_t_status` (d node slot 96) of the three d nodes: `Exact` for a
     ///    d node with no value node. With no star set, the bonds keep the geometries of the loader.
     /// 5. Each bond gets the root `circle_root(1)` of its d node at +44, then `compute(T)` runs. A failure goes to
-    ///    `DCM2_invert_circle` ([`Self::invert_circle`]) and a second try.
+    ///    `DCM2_invert_circle` ([`Self::invert_circle`]), and an inversion gives a second try with the same solver.
     /// 6. A d node with the dimension flag 0x1000 loses it, and `DCM2_dynamic_root_update` runs.
     /// 7. After a success, T moves a copy of the geometry of the node of each bond (h +8, +24). Each bond that does not
     ///    go to the centre (+129) needs `dm_measures_ok` of its moved copy and its partner, with the root (+44) and the
@@ -275,7 +345,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 1 and 3 (task B.3), for the inversion of step 5, and as the loader and the construction.
+    /// For the steps 1 and 3 (task B.3), for a spline partner in the second try of step 5 (task B.3), and as the
+    /// loader and the construction.
     pub fn variable_circle_set_g_g_g_compute(
         &mut self,
         g: Id<GNode>,
@@ -319,28 +390,126 @@ impl<F: Application> System<F> {
         }
         solver.geometry_inversion = self.geometry(g).inversion_376;
         let (r, cache) = self.compute_answering(&mut solver, t, g);
-        let (strict, through_infinity) = (solver.inversion_strict, solver.invert_through_infinity);
-        let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
-        let flagged = d
-            .iter()
-            .any(|&x| self.d_nodes[x].data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0);
-        if r == TStatus::Failed || flagged {
+        if r != TStatus::Failed {
+            let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
+            let ok = !self.radius_inverts_alignment(d) && self.set_g_g_g_measures_ok(&solver.bonds, h, centre, t);
             drop(solver);
-            if let Some(word) = cache {
+            return self.set_g_g_g_finish(g, (h, d), data, cache, (r, ok), st);
+        }
+        // The loop of two tries (0x2fbf03 thru 0x2fbf3f): after a failure, the byte +1691 of the solver sets the
+        // flag 0x100000 of g (+488), and `DCM2_invert_circle(g, byte +1689)` runs. An inversion gives the second try
+        // with the same solver: each bond gets the root `circle_root(1)` of its d node at +44 again, and it reads
+        // the dimension data after the root updates of the inversion. A failure of the second try also calls
+        // `DCM2_invert_circle`, before the test of the count of the tries.
+        let mut solver = solver.detached(
+            "the second try of DCM2_variable_circle_set_g_g_g_compute",
+            0x2f_bad0,
+            "B.3",
+        );
+        if let Some(word) = cache {
+            self.geometry_mut(g).flags_372 = word;
+        }
+        let mut r = r;
+        let mut cache = None;
+        for second in [false, true] {
+            if solver.inversion_strict {
+                self.g_nodes[g].flags |= G_STRICT_INVERSION;
+            }
+            if !self.invert_circle(g, solver.invert_through_infinity) || second {
+                break;
+            }
+            for ((b, &x), w) in solver.bonds.iter_mut().zip(&d).zip(&writes) {
+                b.root_argument = self.d_nodes[x].circle_roots[1];
+                b.dimension = Some(self.d_nodes[w.owner].data);
+            }
+            solver.geometry_inversion = self.geometry(g).inversion_376;
+            (r, cache) = self.compute_answering(&mut solver, t, g);
+            if r != TStatus::Failed {
+                break;
+            }
+            if let Some(word) = cache.take() {
                 self.geometry_mut(g).flags_372 = word;
             }
-            if r == TStatus::Failed {
-                // The loop of two tries: the byte +1691 of the solver sets the flag 0x100000 of g (+488), and the
-                // byte +1689 is the argument of `DCM2_invert_circle`. A circle that can become inverted stops in
-                // `invert_circle`, thus the port has no second try.
-                if strict {
-                    self.g_nodes[g].flags |= G_STRICT_INVERSION;
-                }
-                self.invert_circle(g, through_infinity);
+        }
+        let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
+        let ok = r != TStatus::Failed
+            && !self.radius_inverts_alignment(d)
+            && self.set_g_g_g_measures_ok(&solver.bonds, h, centre, t);
+        drop(solver);
+        self.set_g_g_g_finish(g, (h, d), data, cache, (r, ok), st)
+    }
+
+    /// `true` if a d node of `d` has the dimension flag 0x1000 (+120). O(1).
+    fn radius_inverts_alignment(&self, d: [Id<DNode>; 3]) -> bool {
+        d.iter()
+            .any(|&x| self.d_nodes[x].data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0)
+    }
+
+    /// The measures of step 7 of [`Self::variable_circle_set_g_g_g_compute`] after a success: T moves a copy of the
+    /// geometry of the node of each bond (h +8, +24), and each bond that does not go to the centre (+129) needs
+    /// `dm_measures_ok` of its moved copy and its partner, with the root (+44), the dimension data, and the order byte
+    /// (+40) of the bond. O(1).
+    fn set_g_g_g_measures_ok(
+        &self,
+        bonds: &[BondData<'_>],
+        h: [Id<Bond>; 3],
+        centre: [bool; 3],
+        t: &Transform2d,
+    ) -> bool {
+        let view = *bonds[0].view();
+        h.iter().enumerate().all(|(i, &x)| {
+            if centre[i] {
+                return true;
             }
-            for (&x, dimension) in h.iter().zip(data) {
-                self.store_bond_help_parameters(x, dimension);
-            }
+            let b = &bonds[i];
+            let mut moved = self.bond_geometry(self.bonds[x].g_node);
+            moved.apply_transform(t, &view);
+            let dimension = b.dimension.expect("a bond of a d node has dimension data");
+            let points = PointTolerances {
+                linear: b.globals.linear,
+                accuracy: b.globals.accuracy,
+                prepare_undone: self.globals.prepare_undone,
+                circle_help_points: b.globals.circle_help_points,
+            };
+            dm_measures_ok_with_points(
+                &moved,
+                b.fixed(),
+                &dimension,
+                b.root_argument,
+                b.order,
+                false,
+                false,
+                &view,
+                (b.globals.linear, b.globals.angular),
+                Some(points),
+            )
+        })
+    }
+
+    /// The end of [`Self::variable_circle_set_g_g_g_compute`] after the tries: the cache of the inversion answer
+    /// (+372), the help parameters of the three bonds, and the steps 6 and 8. `ok` is the result of the measures of
+    /// step 7 after a success. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node with the dimension flag 0x1000 after a success: the measures after the root update (task G.7).
+    fn set_g_g_g_finish(
+        &mut self,
+        g: Id<GNode>,
+        (h, d): ([Id<Bond>; 3], [Id<DNode>; 3]),
+        data: [Option<crate::model::dimension::DimensionData>; 3],
+        cache: Option<u32>,
+        (r, ok): (TStatus, bool),
+        st: TStatus,
+    ) -> TStatus {
+        if let Some(word) = cache {
+            self.geometry_mut(g).flags_372 = word;
+        }
+        let flagged = self.radius_inverts_alignment(d);
+        for (&x, dimension) in h.iter().zip(data) {
+            self.store_bond_help_parameters(x, dimension);
+        }
+        if r == TStatus::Failed || flagged {
             for x in d {
                 self.root_update_after_flag_0x1000(x);
             }
@@ -353,50 +522,8 @@ impl<F: Application> System<F> {
                 "G.7",
             );
         }
-        let view = *solver.bonds[0].view();
-        for (i, &x) in h.iter().enumerate() {
-            if centre[i] {
-                continue;
-            }
-            let b = &solver.bonds[i];
-            let mut moved = self.bond_geometry(self.bonds[x].g_node);
-            moved.apply_transform(t, &view);
-            let dimension = data[i].expect("a bond of a d node has dimension data");
-            let points = PointTolerances {
-                linear: b.globals.linear,
-                accuracy: b.globals.accuracy,
-                prepare_undone: self.globals.prepare_undone,
-                circle_help_points: b.globals.circle_help_points,
-            };
-            let ok = dm_measures_ok_with_points(
-                &moved,
-                b.fixed(),
-                &dimension,
-                b.root_argument,
-                b.order,
-                false,
-                false,
-                &view,
-                (b.globals.linear, b.globals.angular),
-                Some(points),
-            );
-            if !ok {
-                drop(solver);
-                if let Some(word) = cache {
-                    self.geometry_mut(g).flags_372 = word;
-                }
-                for (&x, dimension) in h.iter().zip(data) {
-                    self.store_bond_help_parameters(x, dimension);
-                }
-                return TStatus::Failed;
-            }
-        }
-        drop(solver);
-        if let Some(word) = cache {
-            self.geometry_mut(g).flags_372 = word;
-        }
-        for (&x, dimension) in h.iter().zip(data) {
-            self.store_bond_help_parameters(x, dimension);
+        if !ok {
+            return TStatus::Failed;
         }
         r.worse(st)
     }
@@ -404,19 +531,43 @@ impl<F: Application> System<F> {
     /// `DCM2_invert_circle(g, through_infinity)` (0x4614b0): `DCM2_geometry::can_be_inverted` (0x5bbb40) of the
     /// geometry of `g`. The result `false` changes nothing. O(1) plus one callback at most.
     ///
-    /// After `can_be_inverted`, the original toggles the inversion flag and writes `through_infinity` with
-    /// `set_inverted_through_infinity`.
+    /// After `can_be_inverted`:
+    ///
+    /// 1. `toggle_inversion_flag` (0x6636e0) and `set_inverted_through_infinity(through_infinity)` (0x6638e0) of the
+    ///    geometry of `g`, then `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]) of the d node of each
+    ///    bond of `g` (the list +168 from the head, all bonds).
+    /// 2. With option 17301 (`FDCM_OPKEY_PROPAGATE_INVERSION_55064`), the same steps for each split child of `g`
+    ///    (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null child).
     ///
     /// # Panics
     ///
-    /// For a circle that can become inverted: `toggle_inversion_flag`, `set_inverted_through_infinity`, and
-    /// `DCM2_dynamic_root_update` of the bonds come with task G.7.
+    /// For the panics of [`Self::d_dynamic_root_update`].
     pub fn invert_circle(&mut self, g: Id<GNode>, through_infinity: bool) -> bool {
-        let _ = through_infinity;
         if !self.can_be_inverted(g) {
             return false;
         }
-        not_ported("toggle_inversion_flag of DCM2_invert_circle", 0x46_14b0, "G.7")
+        self.invert_one_circle(g, through_infinity);
+        if self.globals.options.flag(PROPAGATE_INVERSION) {
+            let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+            for child in children {
+                self.invert_one_circle(child, through_infinity);
+            }
+        }
+        true
+    }
+
+    /// The three steps of `DCM2_invert_circle` (0x4614b0) for one node: the toggle of the inversion bit, the bit of
+    /// the inversion through infinity, and the dynamic root update of the d nodes of all bonds of `g`. O(b) in the
+    /// bonds.
+    fn invert_one_circle(&mut self, g: Id<GNode>, through_infinity: bool) {
+        let geometry = self.geometry_mut(g);
+        geometry.toggle_inversion_flag();
+        geometry.set_inverted_through_infinity(through_infinity);
+        let list = self.g_nodes[g].bonds;
+        for h in nodes_of(&self.bonds, &self.bond_lists, list) {
+            let d = self.bonds[h].d_node;
+            self.d_dynamic_root_update(d);
+        }
     }
 
     /// The branch of `DCM2_g_g_g_compute(h1, h2, prop, b)` (0x5619a0, from 0x561d99) for a variable circle `n` whose
@@ -513,6 +664,10 @@ impl<F: Application> System<F> {
         }
         let circle = self.bonds[h1].g_node;
         if self.invert_circle(circle, false) {
+            // The inversion updates the roots of the d nodes of the circle (0x5612e0): the bond reads its data again,
+            // and its root (+44) becomes `circle_root(1)`, as after a flip.
+            b.dimension = Some(self.d_nodes[d].data);
+            b.root_argument = self.d_nodes[d].circle_roots[1];
             return self.circle_centre_radius(centre, h2, &mut b);
         }
         TStatus::Failed

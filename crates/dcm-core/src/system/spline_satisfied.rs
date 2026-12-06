@@ -9,10 +9,11 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::{DNode, GNode};
+use crate::construct::ellipse::dm_relax_parameter;
 use crate::construct::geometry::BondGeometry;
 use crate::construct::spline_root::{
-    dm_relax_parameter, help_parameter_point, point_spline_correct_dimension_points,
-    spline_line_correct_dimension_points, spline_line_dimension_points, spline_point_correct_dimension_points,
+    help_parameter_point, point_spline_correct_dimension_points, spline_line_correct_dimension_points,
+    spline_line_dimension_points, spline_point_correct_dimension_points,
 };
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
@@ -72,9 +73,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a helper object (+288), for no p node, for a specified discontinuity side, for a COINCIDENT c with a helper
-    /// object, of the type EQUAL or CURVE_LENGTH, and for a curve that is not a spline or a conic: task B.3. Also for
-    /// the panics
-    /// of the called functions.
+    /// object, or of the type EQUAL or CURVE_LENGTH: task B.3. Also for the panics of the called functions.
     pub(crate) fn parameter_value_satisfied(&self, d: Id<DNode>) -> bool {
         // Slot 8 of the helper object (+288) gives the equal parameter handler of an internal equal parameter value,
         // and its p node (+40) is the p node.
@@ -106,11 +105,6 @@ impl<F: Application> System<F> {
         let first = node.bonds[0] == h;
         let curve = self.bonds[h].g_node;
         let other = self.other_node(h);
-        assert!(
-            matches!(self.geometry(curve).kind, GeometryKind::SPLINE | GeometryKind::CONIC),
-            "DCM2_p_node::relaxed_parameter_value (0x853940) of the geometry type {} comes with task B.3",
-            self.geometry(curve).kind.0
-        );
         let globals = self.bond_globals();
         let (curve_geometry, other_geometry) = (self.satisfied_geometry(curve), self.satisfied_geometry(other));
         let (relaxed, r) = dm_relax_parameter(&node.data, first, &curve_geometry, &other_geometry, &globals);

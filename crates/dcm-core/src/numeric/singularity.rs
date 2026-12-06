@@ -18,7 +18,7 @@ use super::pp_on_l::PpOnL;
 use super::process::MatrixRow;
 use super::rank::{RowDependence, zero_matrix_values};
 use super::solve::RowAt;
-use super::subdiagram::{NumericG, Subdiagram};
+use super::subdiagram::{NumericG, Subdiagram, VRecord};
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::{DimensionData, flags};
@@ -327,12 +327,11 @@ impl<F: Application> System<F> {
             s.singular_count = info.singular_count();
             if s.singular_count > 0 {
                 for record in dependent {
-                    let Record::V(i) = record else {
-                        panic!(
-                            "an e node in the singular list of start_point_singularity_analysis (0x97ec20) is not in the slice"
-                        );
+                    let node = match record {
+                        Record::V(i) => VRecord::V(s.v[i].node),
+                        Record::Equation(i) => VRecord::E(s.equations[i]),
                     };
-                    s.singular_list.insert(0, s.v[i].node);
+                    s.singular_list.insert(0, node);
                 }
             }
         }

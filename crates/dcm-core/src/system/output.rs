@@ -78,9 +78,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circle with the status 11, 12, or 13 that is inverted or that the solve inverted: the frustum functions
-    /// `circle_inverted` and `circle_just_inverted` of `DCM2_apply_inversions` (task G.7). Also for the panics of
-    /// [`Self::d_dynamic_root_update`].
+    /// For the panics of [`Self::d_dynamic_root_update`].
     fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
         for g in self.g_list_tree(self.partitions[p].resolved) {
             let kind = self.geometry(g).kind;
@@ -88,11 +86,17 @@ impl<F: Application> System<F> {
                 continue;
             }
             if matches!(self.s_status(g), 11..=13) {
+                // `DCM2_apply_inversions` (0x461700): the application frustum of a geometry that is not internal
+                // (`DCM2_geometry_freedom::app_frustum`, bit 0 of +32). The PGM frustum is off in the port.
                 let geometry = self.geometry(g);
-                assert!(
-                    !geometry.inverted() && !geometry.just_inverted(sel),
-                    "circle_inverted and circle_just_inverted of DCM2_apply_inversions (0x461700) come with task G.7"
-                );
+                let (app, frustum) = (geometry.app, !geometry.internal);
+                let (inverted, just) = (geometry.inverted(), geometry.just_inverted(sel));
+                if inverted && frustum {
+                    self.app.circle_inverted(app);
+                }
+                if just && frustum {
+                    self.app.circle_just_inverted(app);
+                }
                 continue;
             }
             self.geometry_mut(g).revert_inversion_flag();

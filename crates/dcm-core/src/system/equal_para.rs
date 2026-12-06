@@ -87,13 +87,14 @@ impl<F: Application> System<F> {
     ///    `new_equal_size_class` (its result goes nowhere), then `DCM2_g_node::make_equal_parameter` of the first pair
     ///    and of the second pair ([`Self::make_equal_parameter`]).
     /// 4. With E1 and no E2, the second pair joins E1. With E2 and no E1, the first pair joins E2. With E1 = E2, the
-    ///    first pair joins it, and slot 58 (`prune(14)`) of its new internal d node follows.
+    ///    first pair joins it, and slot 58 (`prune(14)`) of its new internal d node follows. Two different equal
+    ///    parameters merge: slot 368 of E1 (`DCM2_equal_size::make_equal(E2, null, null)`,
+    ///    [`Self::equal_size_make_equal`]), and +344 becomes E1.
     /// 5. `make_passive`, and slot 29 (`set_status(15, false)`).
     ///
     /// # Panics
     ///
-    /// For two different equal parameters E1 and E2 (slot 368 of E1, the merge of the two classes), for the prune of
-    /// step 4 (task B.3), and for the panics of [`Self::make_equal_parameter`].
+    /// For the prune of step 4 (task B.3), and for the panics of [`Self::make_equal_parameter`] and of the merge.
     pub(crate) fn construct_equal_parameter(
         &mut self,
         d: Id<DNode>,
@@ -138,10 +139,11 @@ impl<F: Application> System<F> {
                 self.equal_parameter_d_mut(d).size = Some(b);
                 self.make_equal_parameter(p1, b, list, Some(d));
             }
-            (Some(_), Some(_)) => not_ported(
-                "the merge of two equal parameter classes (slot 368) in DCM2_equal_parameter_d_node::construct",
-                0x46_b750,
-            ),
+            (Some(a), Some(b)) => {
+                // Slot 368 of E1 (`DCM2_equal_size::make_equal(E2, null, null)`, 0x480f80), then +344 becomes E1.
+                self.equal_size_make_equal(a, b);
+                self.equal_parameter_d_mut(d).size = Some(a);
+            }
         }
         self.make_passive(d);
         self.set_d_status(d, CONSTRUCTED);
@@ -159,11 +161,11 @@ impl<F: Application> System<F> {
             .expect("the d node is an EQUAL_PARAMETER d node")
     }
 
-    /// The search of `construct` (0x46b750): the first bond of `g`, from the head of its bond list, whose d node
-    /// has an equal handler (`an_internal_equal_dimension`), whose other end is `other`, and whose p node
-    /// (`equal_para_pnode`) is `p`. Return its d node. O(b) in the bonds of `g`.
+    /// The search of `construct` (0x46b750): the first of the active bonds of `g` (the count +16 of the bond list
+    /// +168, from the head) whose d node has an equal handler (`an_internal_equal_dimension`), whose other end is
+    /// `other`, and whose p node (`equal_para_pnode`) is `p`. Return its d node. O(b) in the bonds of `g`.
     fn internal_equal_parameter(&self, g: Id<GNode>, other: Id<GNode>, p: Id<PNode>) -> Option<Id<DNode>> {
-        let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let bonds = self.active_bonds(g);
         bonds.into_iter().map(|h| (h, self.bonds[h].d_node)).find_map(|(h, x)| {
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             (self.an_internal_equal_dimension(x)
