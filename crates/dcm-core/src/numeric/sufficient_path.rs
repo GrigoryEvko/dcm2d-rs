@@ -306,7 +306,7 @@ impl<F: Application> System<F> {
         let root = if Self::quarter_turn(alignment) {
             Some(Self::quarter_turn_root(alignment))
         } else {
-            self.alignment_root(a1, a2)
+            self.alignment_root(s, a1, a2)
         };
         self.t_make_perpendicular(a1, a2, root, &mut rotation);
         let r = self.globals.resolutions;

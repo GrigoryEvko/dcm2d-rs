@@ -234,7 +234,7 @@ impl<F: Application> System<F> {
         let mode = if matches!(alignment, ALIGN | ANTI_ALIGN) {
             ParallelMode::Aligned(alignment == ANTI_ALIGN)
         } else {
-            self.alignment_root(a1, a2)
+            self.alignment_root(s, a1, a2)
                 .map_or(ParallelMode::Nearest, ParallelMode::Root)
         };
         self.t_make_parallel(a1, a2, mode, &mut rotation);
@@ -278,39 +278,78 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::alignment_root(a1, a2, &root)` (0xac0090): the root of the alignment walk from `a2` to
     /// `a1`, or `None` if no walk exists. The offset base (slot 104) of each node is the node itself. O(b) in the
     /// bonds of the walk.
-    pub(super) fn alignment_root(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
+    pub(super) fn alignment_root(&self, s: &Subdiagram, a1: Id<GNode>, a2: Id<GNode>) -> Option<i32> {
         if a1 == a2 {
             return Some(1);
         }
         let mut flagged = Vec::new();
         let mut stack = Vec::new();
-        self.alignment_path_between(a2, a1, &mut flagged, &mut stack)
+        self.alignment_path_between(s, a2, a1, &mut flagged, &mut stack)
             .then(|| self.alignment_root_of(&stack))
     }
 
-    /// `DCM2_subdiagram::alignment_path_between(from, to, flag, stack)` (0xaa48d0): a walk along the d nodes with
-    /// bit 3 of the property bits (+284). Each bond of the walk goes onto the stack, the last bond first. The port
-    /// has no children of a g node and no slot 384 node. O(b) in the bonds of the walk.
+    /// `DCM2_subdiagram::alignment_path_between(from, to, flag, stack)` (0xaa48d0): a walk from `from` to `to`. The
+    /// node gets the flag first. O(b) in the bonds of the walk.
+    ///
+    /// 1. Each bond from the head whose d node has bit 3 of the property bits (+284): the other node is `to`, or it has
+    ///    no flag and the walk from it finds `to`. Then the bond goes onto the stack (thus the last bond of the walk
+    ///    is the first), and the result is `true`.
+    /// 2. Each split child (`DCM2_g_node::child(i)`, from the index 0) with a record (+296) whose index +64 is not 0
+    ///    (a member or a fixed neighbour of the subdiagram): the child is `to`, or it has no flag and the walk from it
+    ///    finds `to`. These steps push no bond.
+    /// 3. The split parent (slot 48) with such a record: the parent is `to` (the result is `true`), or with no flag the
+    ///    walk continues from the parent. Else the result is `false`.
+    ///
+    /// Measured with `gdb` in the `wide` session 3453 (evaluate 10): the walk from the line 9 to an internal line goes
+    /// from the line 4 to its split child, which then has the bonds of the rest of the walk. The root of the walk is 2,
+    /// and `transform_for_make_parallel` turns the internal line by π.
     fn alignment_path_between(
         &self,
+        s: &Subdiagram,
         from: Id<GNode>,
         to: Id<GNode>,
         flagged: &mut Vec<Id<GNode>>,
         stack: &mut Vec<Id<Bond>>,
     ) -> bool {
-        flagged.push(from);
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
-            if (self.d_nodes[self.bonds[h].d_node].properties >> 3) & 1 == 0 {
-                continue;
+        let in_subdiagram = |g: Id<GNode>| s.g.iter().chain(&s.fixed).any(|r| r.node == g);
+        let mut from = from;
+        loop {
+            flagged.push(from);
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[from].bonds) {
+                if (self.d_nodes[self.bonds[h].d_node].properties >> 3) & 1 == 0 {
+                    continue;
+                }
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let other = self.bonds[pair].g_node;
+                if other == to
+                    || (!flagged.contains(&other) && self.alignment_path_between(s, other, to, flagged, stack))
+                {
+                    stack.push(h);
+                    return true;
+                }
             }
-            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-            let other = self.bonds[pair].g_node;
-            if other == to || (!flagged.contains(&other) && self.alignment_path_between(other, to, flagged, stack)) {
-                stack.push(h);
-                return true;
+            let children = self.split_nodes.children.get(&from).cloned().unwrap_or_default();
+            for child in children {
+                if in_subdiagram(child)
+                    && (child == to
+                        || (!flagged.contains(&child) && self.alignment_path_between(s, child, to, flagged, stack)))
+                {
+                    return true;
+                }
+            }
+            match self.split_parent(from) {
+                Some(parent) if in_subdiagram(parent) => {
+                    if parent == to {
+                        return true;
+                    }
+                    if flagged.contains(&parent) {
+                        return false;
+                    }
+                    from = parent;
+                }
+                _ => return false,
             }
         }
-        false
     }
 
     /// `DCM2_g_node_util::alignment_root(stack)` (0x6094b0): the root of the quarter turns of the bonds, from the
