@@ -61,6 +61,8 @@ pub(crate) struct Session {
     pub(crate) values: Option<ValueReader>,
     /// The function that `conic_update` calls as its answer, if the run gives one
     pub(crate) conics: Option<misc::ConicUpdater>,
+    /// The state of the profile manager of the PGM interface, after a step `pgm_setup`
+    pub(crate) pgm: Option<crate::pgm::mock::State>,
 }
 
 /// The function `DCM_value` of a run, its system, and the v node of each variable of the run.
@@ -97,6 +99,7 @@ impl Session {
             next_pointer: 0,
             values: None,
             conics: None,
+            pgm: None,
         }
     }
 
@@ -228,7 +231,7 @@ impl Drop for ActiveSession {
 }
 
 /// What one callback records.
-struct Record {
+pub(crate) struct Record {
     /// The input arguments, in the C sequence
     args: Vec<Value>,
     /// The values that the callback writes through output pointers
@@ -239,7 +242,7 @@ struct Record {
 
 impl Record {
     /// A record with arguments only.
-    const fn args(args: Vec<Value>) -> Self {
+    pub(crate) const fn args(args: Vec<Value>) -> Self {
         Self {
             args,
             out: Vec::new(),
@@ -248,13 +251,13 @@ impl Record {
     }
 
     /// Add the values that the callback writes through output pointers.
-    fn out(mut self, out: Vec<Value>) -> Self {
+    pub(crate) fn out(mut self, out: Vec<Value>) -> Self {
         self.out = out;
         self
     }
 
     /// Add the return value.
-    fn result(mut self, result: Value) -> Self {
+    pub(crate) fn result(mut self, result: Value) -> Self {
         self.result = Some(result);
         self
     }
@@ -272,7 +275,7 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 /// Run the body of a callback in the session, record it, and return its answer.
 ///
 /// No panic leaves this function, because a panic must not go through a C frame.
-fn callback<R: Copy>(
+pub(crate) fn callback<R: Copy>(
     name: &'static str,
     fallback: R,
     body: impl FnOnce(&mut Session) -> Result<(Record, R), String>,

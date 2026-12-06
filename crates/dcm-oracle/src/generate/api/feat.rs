@@ -1997,6 +1997,7 @@ fn empty(seed: u64) -> Scenario {
         variables: Vec::new(),
         parameters: Vec::new(),
         equations: Vec::new(),
+        loops: Vec::new(),
         steps: Vec::new(),
         all_numerical: false,
         task_order: TaskOrder::Forward,

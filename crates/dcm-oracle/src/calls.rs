@@ -214,6 +214,8 @@ pub enum Arg {
     Matrices(Vec<[[f64; 3]; 3]>),
     /// A list of enum values
     Enums(Vec<EnumValue>),
+    /// A list of C++ `bool` values, for the senses of the edges of the step `pgm`
+    Bools(Vec<bool>),
 }
 
 impl Arg {
@@ -225,6 +227,7 @@ impl Arg {
             Self::Doubles(list) => Some(list.len()),
             Self::Matrices(list) => Some(list.len()),
             Self::Enums(list) => Some(list.len()),
+            Self::Bools(list) => Some(list.len()),
             _ => None,
         }
     }
