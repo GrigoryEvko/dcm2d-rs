@@ -437,10 +437,7 @@ impl<F: Application> System<F> {
         if !args.status_only {
             // `DCM2_equal_size::non_incremental_compute` (0x47f7c0): slot 53 of the d node of an array +536 with one
             // hes node.
-            assert!(
-                self.equal_size(g).defining.as_ref().is_none_or(|a| a.len() != 1),
-                "non_incremental_compute (0x47f7c0) of a size with one defining hes node comes with task C.1ez"
-            );
+            self.non_incremental_compute(g);
         }
         let ok = self.equal_dist_compute_size(g);
         if args.incremental {
@@ -780,7 +777,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. `resolve_common(R)` (0x902ef0, `chain_resolve_common`).
     /// 2. With one active hes node, a new array +536 with the flag 1, `suspend_graph_depths`, the plan sequence
-    ///    counter of the hes node, and the slots 56 and 85 of its d node.
+    ///    counter of the hes node, and the slots 56 (`make_readout`, [`Self::d_make_readout`]) and 85
+    ///    (`move_supports`, [`Self::d_move_supports`]) of its d node.
     /// 3. Slot 181 (`passify_all_active`, 0x904990), slot 173 (`resolve_internal`, 0x8fed20), and slot 176 (the base
     ///    `move_supports`, 0x287580). The base calls slot 6 of the node data (+120). Measured in `x2_comsol_mirror` (n
     ///    = 5367): the vtable of the equal size has 0x904990, 0x8fed20, and 0x287580 at these slots, and slot 6 of its
@@ -788,17 +786,24 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the resolvable type 26 (slot 263) and for one active hes node: task B.4.
+    /// For the resolvable type 26 (slot 263): task B.4. Also for the panics of [`Self::d_make_readout`].
     pub fn equal_dist_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
         assert!(
             self.g_nodes[g].resolvable_type != 26,
             "slot 263 in DCM2_equal_dist::resolve (0x482250) of the resolvable type 26 comes with task B.4"
         );
         self.chain_resolve_common(p, g);
-        assert!(
-            self.equal_size(g).active != 1,
-            "DCM2_equal_size::resolve (0x4820e0) of an equal size with one active hes node comes with task B.4"
-        );
+        if self.equal_size(g).active == 1 {
+            // The array +536 of the active hes nodes with the flag 1, `suspend_graph_depths` (no state in the port),
+            // and the plan sequence counter (+2524) in the +68 of the hes node, which stays active.
+            let first = self.equal_size(g).hes[0];
+            self.equal_size_mut_for_resolve(g).defining = Some(vec![first]);
+            let counter = self.partitions[p].plan_counter;
+            self.partitions[p].plan_counter += 1;
+            self.equal_size_mut_for_resolve(g).hes_sequence.push((first, counter));
+            self.d_make_readout(p, first);
+            self.d_move_supports(p, first, unknown);
+        }
         self.passify_all_active(g);
         self.resolve_internal(g);
         self.move_supports(p, g, unknown);

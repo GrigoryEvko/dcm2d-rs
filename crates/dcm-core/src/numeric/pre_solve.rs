@@ -20,7 +20,7 @@ use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle}
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::nodes::{DNode, RNode, VNode};
+use crate::system::nodes::{DNode, GNode, RNode, VNode};
 
 mod case_5;
 
@@ -533,8 +533,8 @@ impl<F: Application> System<F> {
     ///
     /// A d node with a variable (+128) gives `false`. Without `flag`, a d node with an equal size (slot 77) gives
     /// `false`. Then the result is `true` if slot 94 (`unmovable(false)`) of the two ends (the first bond +120 and its
-    /// pair) is true. Else it is `true` only if the set of the first end (`my_set(true)`) is not null and is the set
-    /// of the second end.
+    /// pair) is true. Else it is `true` only if the set of the first end (`my_set(true)`: a set of the type 10, a
+    /// rigid set) is not null and is the set of the second end.
     #[must_use]
     pub fn d_between_rigid(&self, d: Id<DNode>, flag: bool) -> bool {
         if self.v_variable_g(VNode::D(d)).is_some() || (!flag && self.equal_size_of_d(d).is_some()) {
@@ -544,7 +544,9 @@ impl<F: Application> System<F> {
         if self.unmovable(g1) && self.unmovable(g2) {
             return true;
         }
-        self.my_set(g1).is_some_and(|set| self.my_set(g2) == Some(set))
+        // `DCM2_g_node::my_set(true)` (0x5f3c90) gives null for a set that is not of the type 10.
+        let rigid_set = |g: Id<GNode>| self.my_set(g).filter(|&set| self.geometry(set).kind.0 == 10);
+        rigid_set(g1).is_some_and(|set| rigid_set(g2) == Some(set))
     }
 
     /// `DCM2_subdiagram_pre_solve::jiggle_dimension_values()` (0x86dc80): add a small value to each dimension value

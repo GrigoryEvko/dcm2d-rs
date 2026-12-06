@@ -279,16 +279,18 @@ impl<F: Application> System<F> {
     /// of the help object becomes 0), then the support 2 (the first end) or 3 (the second end). A support whose
     /// `support_help_point` (slot 260) gives a help point writes it into the end (`DCM2_dim_end::set_help_point`,
     /// 0x389850: slot 28, `set_value(help_point)`, if +28 and +32 of the help object are not 1). A help vector gets the
-    /// vector, and a help parameter gets `parameter(true)` of the help point.
+    /// vector, and a help parameter gets `parameter(true)` of the help point. The first end with a help object and no
+    /// such support calls `get_help_points(h1, h2, null, false)` (0x73fa20, [`Self::normal_get_help_points`] with
+    /// no relax) one time, and each end with no support help point gets its help point of that call in the same way.
     ///
     /// # Panics
     ///
-    /// For an end with a help object and no such support: `get_help_points` (0x73fa20) with no supports comes with
-    /// task B.4. For a help point of a different kind than the end (task B.4). Also for the panics of
-    /// [`Self::support_help_point`].
+    /// For a help point of a different kind than the end (task B.4). Also for the panics of
+    /// [`Self::support_help_point`] and of [`Self::normal_get_help_points`].
     pub(crate) fn normal_update_help_points(&mut self, d: Id<DNode>) {
         let supports = self.normal_supports(d);
         let state = self.globals.apply_state;
+        let mut computed: Option<[super::normal_help::EndHelp; 2]> = None;
         for i in 0..2 {
             let data = &mut self.d_nodes[d].data;
             if !data.help_points[i] {
@@ -299,9 +301,16 @@ impl<F: Application> System<F> {
             } else if let Some(end) = data.parameters[i].as_mut() {
                 end.help.dword_32 = 0;
             }
-            let point = supports[2 + i].and_then(|s| self.support_help_point(s));
-            let Some(point) = point else {
-                panic!("get_help_points in relax_help_points (0x740240) with no support comes with task B.4");
+            let point = match supports[2 + i].and_then(|s| self.support_help_point(s)) {
+                Some(point) => point,
+                None => {
+                    // The first end with no support help point calls `get_help_points(h1, h2, null, false)`
+                    // (0x73fa20) one time, and each such end gets its local help point.
+                    if computed.is_none() {
+                        computed = Some(self.normal_get_help_points(d, false));
+                    }
+                    computed.as_ref().expect("the help points of get_help_points")[i]
+                }
             };
             let data = &mut self.d_nodes[d].data;
             match (point, data.vectors[i].as_mut(), data.parameters[i].as_mut()) {

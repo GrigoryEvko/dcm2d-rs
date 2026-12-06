@@ -442,15 +442,14 @@ impl<F: Application> System<F> {
     /// - A numeric node: `DCM2_numerical_g_node::non_incremental_compute` (0x35d650), that is
     ///   [`Self::subdiagram_non_incremental_compute`] of its subdiagram.
     /// - An equal size: `DCM2_equal_size::non_incremental_compute` (0x47f7c0) acts only for an array +536 with one hes
-    ///   node: slot 53 of the d node.
+    ///   node: slot 53 of the d node (`make_active`: the two bonds become active).
     ///
     /// The slot 78 of a t node (0xb01690) and of a partial resolve node (0x7975e0) are not in the port, because the
     /// port has no such node (measured in the vtables of the loaded library: the other g node classes have the base).
     ///
     /// # Panics
     ///
-    /// For an equal size with an array +536 of one hes node (task C.1ez), and for the panics of
-    /// [`Self::subdiagram_non_incremental_compute`].
+    /// For the panics of [`Self::subdiagram_non_incremental_compute`].
     pub fn non_incremental_compute(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].subdiagram.is_some() {
             let s = *self.g_nodes[g]
@@ -461,11 +460,12 @@ impl<F: Application> System<F> {
             self.g_nodes[g].subdiagram = Some(Box::new(s));
             return;
         }
-        if self.g_nodes[g].equal_size.is_some() {
-            assert!(
-                self.equal_size(g).defining.as_ref().is_none_or(|a| a.len() != 1),
-                "non_incremental_compute (0x47f7c0) of a size with one defining hes node comes with task C.1ez"
-            );
+        if self.g_nodes[g].equal_size.is_some()
+            && let Some(&[d]) = self.equal_size(g).defining.as_deref()
+        {
+            // Slot 53 (`DCM2_d_node::make_active`, 0x3ff160, read with `gdb` in the vtables of the d nodes of
+            // `wide_13324_30`) of the d node of the hes node.
+            self.make_active_internal(d);
         }
     }
 
