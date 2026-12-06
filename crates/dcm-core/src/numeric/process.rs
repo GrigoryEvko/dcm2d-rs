@@ -2036,11 +2036,18 @@ impl<F: Application> System<F> {
         // The e records of a local subdiagram are in the v array with the d and r records.
         let mut next_equation = 0;
         for j in 0..s.v.len() {
-            self.make_equation_rows(s, &mut next_equation, j);
+            self.make_equation_rows(s, &mut next_equation, j, compute);
             // A duplicate record (+48) gets no row: the r branch needs no mark, and the d branch then needs a d node
             // with no mark (0xac7e40, decompiled lines 437 and 439, and 0xac8e20, lines 458 and 489).
             if self.pattern_row_flagged(s, j) || !required(&s.v[j]) || s.v[j].duplicate {
                 continue;
+            }
+            let variable = match s.v[j].node {
+                VNode::D(d) => self.variable_of_dimension(d),
+                VNode::R(r) => self.r_nodes[r].variable,
+            };
+            if let Some(v) = variable {
+                self.stop_at_simple_inequality_row_list(s, &[v]);
             }
             let minimum = matches!(s.v[j].node, VNode::D(d) if self.minimum_row_list(s, d));
             if let VNode::D(d) = s.v[j].node
@@ -2187,7 +2194,7 @@ impl<F: Application> System<F> {
             s.rows.push(row);
         }
         let end = s.v.len();
-        self.make_equation_rows(s, &mut next_equation, end);
+        self.make_equation_rows(s, &mut next_equation, end, compute);
         // `DCM2_subdiagram::recalculate_scales` (0x75a400): slot 680 of each row of the list +304 from its head. Only
         // a `DCM2_equal_curvature_row` (0x6e35a0) and a `DCM2_equal_curvature_derivative_row` (0x6e35b0) act in the
         // port.

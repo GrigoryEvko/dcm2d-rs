@@ -118,6 +118,10 @@ impl<F: Application> System<F> {
             !s.last_chance,
             "set_od_statuses_from_row_dependence (0xac3570) of a last-chance subdiagram is not in the slice"
         );
+        assert!(
+            s.inequality_rows.is_empty(),
+            "set_od_statuses_from_row_dependence (0xac3570) of the inequality rows (+328) comes with task C.1lc"
+        );
         self.subdiagram_write_statuses(s, NOT_CHANGED, false);
         let dependent = |k: &i32| usize::try_from(*k).is_ok_and(|k| !s.dependence.independent(k));
         // Each write of slot 408 is the status 3 with no callback, thus the e records can go before the other rows.

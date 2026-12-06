@@ -27,6 +27,11 @@ use crate::system::prepare::Box2;
 use crate::system::set_node::SetKind;
 use crate::system::variable_solve::Cf;
 
+/// The value of [`Subdiagram::equation_row_after`] for an e record with no row in the list +304: `process_for_resolve`
+/// (0xac7e40) makes no row for an inequality (slot 160), and `process_for_compute` (0xac8e20) puts its row into the
+/// inequality list +328.
+pub const NO_EQUATION_ROW: usize = usize::MAX;
+
 /// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
 const BOX_TYPE_BITS: u32 = 0x0A70_3800;
 
@@ -340,7 +345,7 @@ pub struct Subdiagram {
     /// The byte +372: the subdiagram uses the simplex tracker of the inequality rows. The constructor sets it with the
     /// manager globals byte +388 ([`Self::with_simplex`]), and `resolvable` (0xaca400) and `compute` (0x762f50) set it
     /// if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`, 0xab0190). No function clears
-    /// it. The port has no inequality e node, thus only the byte +388 sets it.
+    /// it.
     pub linear_inequalities: bool,
     /// The byte +374: the byte 2 of the parameters of `resolvable`
     pub params_374: bool,
@@ -428,7 +433,8 @@ pub struct Subdiagram {
     /// [`Self::equations`], or −1 for a row that `omit_row` removed
     pub nl_rows: Vec<i32>,
     /// The position of the equation row of each e record in the row list +304: the number of rows of [`Self::rows`]
-    /// that come before it in the order of the construction
+    /// that come before it in the order of the construction, or [`NO_EQUATION_ROW`] for an e record with no row in
+    /// the list (an inequality)
     pub equation_row_after: Vec<usize>,
     /// The derivative entries of the rows of [`Self::nl_rows`] for the next `matrix_rank`: (row, column, factor, d).
     /// The finite difference changes the geometry, thus the port does it before the `matrix_rank` that reads it.
@@ -540,6 +546,10 @@ pub struct Subdiagram {
     /// the record (+136) holds the reference point and the scales of the member for its derivatives, which
     /// `convert_to_set_derivatives` (0x708ab0) changes into the derivatives of the set.
     pub set_members: Vec<NumericG>,
+    /// The rows of the inequality list +328 (`DCM2_inequality_list`), in the order of their construction: the head
+    /// of the list is the last row. `process_for_compute` (0xac8e20) makes them. Refer to
+    /// [`super::inequality_row`].
+    pub inequality_rows: Vec<super::inequality_row::InequalityRow>,
 }
 
 impl Subdiagram {
@@ -651,6 +661,7 @@ impl Subdiagram {
             fixed_hps: Vec::new(),
             fixed_hp_pass: false,
             set_members: Vec::new(),
+            inequality_rows: Vec::new(),
         }
     }
 

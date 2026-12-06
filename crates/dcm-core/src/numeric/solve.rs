@@ -16,7 +16,7 @@ use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 use super::dependence_row::ChildRow;
 use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
-use super::subdiagram::{NumericG, Subdiagram};
+use super::subdiagram::{NO_EQUATION_ROW, NumericG, Subdiagram};
 use crate::branch;
 use crate::construct::ellipse::dm_get_parameter;
 use crate::construct::geometry::BondGeometry;
@@ -142,6 +142,11 @@ impl Subdiagram {
         } else {
             (0..count).collect()
         };
+        // An e record with no equation row (an inequality, refer to `NO_EQUATION_ROW`) is not in the list.
+        let sequence: Vec<usize> = sequence
+            .into_iter()
+            .filter(|&e| self.equation_row_after[e] != NO_EQUATION_ROW)
+            .collect();
         let mut order = Vec::with_capacity(self.rows.len() + count);
         let mut next = 0;
         for i in 0..=self.rows.len() {
@@ -192,6 +197,12 @@ impl Subdiagram {
                     self.equation_order.push(e);
                     self.equation_row_after[e] = self.rows.len();
                 }
+            }
+        }
+        // The e records with no equation row keep their place in the sequence of the e records.
+        for e in 0..self.equation_row_after.len() {
+            if self.equation_row_after[e] == NO_EQUATION_ROW {
+                self.equation_order.push(e);
             }
         }
         for child in self.dependence_rows.iter_mut().flat_map(|row| row.children.iter_mut()) {
@@ -1039,10 +1050,17 @@ impl<F: Application> System<F> {
     /// O(s + m·k).
     ///
     /// The vector becomes zero. Each row from the head of the list +304 with an active row number writes its
-    /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next; the port has none (no
-    /// inequality e node), and the function does not read +372. The sum adds `r_i · r_i` to 0.0 in
-    /// the order of the index.
+    /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next, and the function does
+    /// not read +372. The sum adds `r_i · r_i` to 0.0 in the order of the index.
+    ///
+    /// # Panics
+    ///
+    /// For an inequality row (the list +328).
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
+        assert!(
+            s.inequality_rows.is_empty(),
+            "the residual of an inequality row in DCM2_subdiagram::residuals (0x75e3e0) comes with task C.1lc"
+        );
         r.fill(0.0);
         for at in s.rows_from_head() {
             let row = match at {
