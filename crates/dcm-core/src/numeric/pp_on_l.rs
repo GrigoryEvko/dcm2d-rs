@@ -495,9 +495,10 @@ impl<F: Application> System<F> {
     /// 1. The status 3 for the two ends and the d node, as `DCM2_dimension_row::set_overdefined` (0x6d60f0).
     /// 2. The COINCIDENT bonds onto the first point (+72, [`Self::collect_coincidents_onto`], from the top): the first
     ///    bond whose other node has the identity class (+144, more than 0) of the line (+88) gets the status 3 for
-    ///    its d node and its two nodes.
-    /// 3. The same for the second point (+80), but the classes are those of `original` (slot 496) of the other node
-    ///    and of the line.
+    ///    its d node and its two nodes. The other node and the two nodes are graph nodes (`DCM2_h_node::graph_node`:
+    ///    the set of a member).
+    /// 3. The same for the second point (+80), but the classes are those of `original` (slot 496) of the graph node
+    ///    of the other node and of the line.
     ///
     /// # Panics
     ///
@@ -506,14 +507,14 @@ impl<F: Application> System<F> {
         self.dimension_row_set_overdefined(s, d);
         let line = self.g_nodes[pp.line].identity_class;
         let first = self.collect_coincidents_onto(s, pp.p1).into_iter().rev().find(|&h| {
-            let c = self.g_nodes[self.bond_far_end(h)].identity_class;
+            let c = self.g_nodes[self.graph_node(self.bond_far_end(h))].identity_class;
             c > 0 && c == line
         });
         if let Some(h) = first {
             self.bond_set_overdefined(h);
         }
         let second = self.collect_coincidents_onto(s, pp.p2).into_iter().rev().find(|&h| {
-            let c = self.original_class(self.bond_far_end(h));
+            let c = self.original_class(self.graph_node(self.bond_far_end(h)));
             c > 0 && c == self.original_class(pp.line)
         });
         if let Some(h) = second {
