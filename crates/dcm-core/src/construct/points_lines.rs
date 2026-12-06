@@ -27,6 +27,8 @@ use d3u::geom::Vec2;
 use d3u::maths;
 
 use super::bond::BondData;
+use super::circle_centre;
+use crate::measure::dimension_points::HelpVector;
 use crate::model::kinds::ConstraintKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -48,20 +50,36 @@ fn moved_base(base: Vec2, other: Vec2, d: Vec2, linear: f64, angular: f64) -> Ve
 
 /// The root of a point and a point: `DCM2_r_p_p(DCM2_bond_data *)` (0xb25250).
 ///
-/// The result is always 0. A bond with no dimension data returns at once.
+/// The result is always 0. A bond with no dimension data returns at once. For two geometries with a radius (the type
+/// bits 0x404) and a specified alignment:
+///
+/// 1. h1 and h2 are the help points of the geometry that moves and of the partner (`DCM2_help_point(g, false)`,
+///    with zero vectors). `DCM2_bond_data::get_help_points(h1, h2)` (0x2be220) writes them. Its result is not read.
+/// 2. u = `!(p − h1)` and v = `!(q − h2)` (`D3U_vec2::operator!`, the perpendicular (y, −x)), with p and q the
+///    positions of the geometry that moves and of the partner, and the help vectors in the present apply state.
+/// 3. `set_alignment_on_dim_data(u·v > −L·L, false)`, with L the linear resolution (`comisd` with `ja`: a NaN gives
+///    `false`).
 ///
 /// # Panics
 ///
-/// For two geometries with a radius and a specified alignment. That branch measures the side from the help
-/// points of the two dimension ends (`DCM2_bond_data::get_help_points`), and comes with task G.7.
+/// For a geometry with a radius that has no help vector, and for the panics of [`circle_centre::get_help_points`].
 pub fn r_p_p(b: &mut BondData) -> i32 {
     if b.dimension.is_none() {
         return 0;
     }
-    assert!(
-        !(b.moving_has_radius() && b.f_a_circle() && b.alignment_specified()),
-        "DCM2_r_p_p (0xb25250) of two circles with a specified alignment reads the help points: task G.7"
-    );
+    if b.moving_has_radius() && b.f_a_circle() && b.alignment_specified() {
+        let (Some(mut h1), Some(mut h2)) = (HelpVector::new(b.moving().kind), HelpVector::new(b.fixed().kind)) else {
+            panic!("DCM2_r_p_p (0xb25250) of a geometry with a radius and no help vector comes with task G.7");
+        };
+        let _ = circle_centre::get_help_points(b, &mut h1, &mut h2);
+        let state = b.view().state;
+        // `D3U_vec2::operator!` (0xb5f1e0) gives (y, −x).
+        let perpendicular = |a: Vec2| Vec2::new(a.y, -a.x);
+        let u = perpendicular(b.gm_value() - h1.vector(state, true));
+        let v = perpendicular(b.gm_value_f() - h2.vector(state, true));
+        let linear = b.globals.linear;
+        b.set_alignment_on_dim_data(u.dot(v) > -linear * linear, false);
+    }
     0
 }
 
