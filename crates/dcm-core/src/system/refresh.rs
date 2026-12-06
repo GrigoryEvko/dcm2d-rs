@@ -101,7 +101,8 @@ impl<F: Application> System<F> {
     ///
     /// Bit 1 refreshes the geometry of the unknown list, the resolved list, and the unresolved list, in this
     /// order, each from its head. The cache optimiser updates each creation number once. Bit 2 refreshes the
-    /// dimension list, then the radius list (+160), each from its head. The PGM d list (+2392) is empty. Bit 4
+    /// dimension list, then the radius list (+160), each from its head, then the high-level PGM d list (+2392) of the
+    /// main partition. Bit 4
     /// refreshes the scaling centres of the scalable sets (`update_scaling_centre_cache`), and bit 8 the e
     /// nodes. If a bit of 15 is set, the cache status becomes 1 at the end. O(n) nodes.
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
@@ -127,7 +128,9 @@ impl<F: Application> System<F> {
                     // with no flagged object.
                     if let Some(data) = self.g_nodes[node].app_set.as_deref() {
                         for m in self.g_list_tree(data.members) {
-                            self.update_g_cache(m, full, opts);
+                            if self.update_cache_ok(m, self.pgm.update_type) {
+                                self.update_g_cache(m, full, opts);
+                            }
                         }
                     }
                 }
@@ -144,6 +147,11 @@ impl<F: Application> System<F> {
                 for node in nodes_of(&self.r_nodes, &self.r_lists, list) {
                     self.update_r_cache(node, full);
                 }
+            }
+            // `DCM2_high_level_pgm_d_node_list::update_cache` (0x80dd20) on the list +2392. Only the main partition has
+            // high-level PGM d nodes: `move_nodes` (0x63c0d0) does not move the list.
+            if p == self.main {
+                self.update_high_level_cache(full);
             }
         }
         if mask & 4 != 0 {
@@ -177,13 +185,34 @@ impl<F: Application> System<F> {
         self.partitions[p].full_update_done = full;
     }
 
-    /// The body of the loop of `DCM2_g_node_list::update_cache(full, 0, flagged, opts)` (0x725c50) for one node of
+    /// `DCM2_g_node::update_cache_ok(type)` (0x5e3e10) of the node `g` (the part parent of a listed node): the update
+    /// type 0 of the refreshes of the library refreshes each geometry, and so does a type bit (+28) in the mask
+    /// 0xa703800. Else a loop parametric of the PGM (slot 33 of the geometry) takes the types 1 and 3, and the port has
+    /// none. Another geometry takes each type but 3 for the types 16 and 17, and the types 2 and 3 for the other types.
+    /// O(1).
+    fn update_cache_ok(&self, g: Id<GNode>, update_type: u32) -> bool {
+        if update_type == 0 {
+            return true;
+        }
+        let geometry = self.geometry(g);
+        if geometry.type_bit & 0xa70_3800 != 0 {
+            return true;
+        }
+        if matches!(geometry.kind.0, 16 | 17) {
+            update_type != 3
+        } else {
+            matches!(update_type, 2 | 3)
+        }
+    }
+
+    /// The body of the loop of `DCM2_g_node_list::update_cache(full, type, flagged, opts)` (0x725c50) for one node of
     /// the list. O(f) in the flagged parents.
     ///
-    /// With the flagged object of the manager refresh ([`Self::flagged_parents`]), the node refreshes its part parent
-    /// p (slot 316): a parent with part children gets the flag at its first refresh, and a flagged parent gets no
-    /// second refresh. Thus the first partition of the call that holds the parent or one of its children reads the
-    /// parent. Without the flagged object, slot 45 of the node runs.
+    /// The update type of the refresh ([`crate::pgm::Pgm::update_type`]) selects the part parent p of the node
+    /// ([`Self::update_cache_ok`]). With the flagged object of the manager refresh ([`Self::flagged_parents`]), the node
+    /// refreshes p (slot 316): a parent with part children gets the flag at its first refresh, and a flagged parent
+    /// gets no second refresh. Thus the first partition of the call that holds the parent or one of its children reads
+    /// the parent. Without the flagged object, slot 45 of the node runs.
     fn update_listed_g_cache(&mut self, node: Id<GNode>, full: bool, opts: u32) {
         // `valid_type_for_update_cache` (0x5e3d60): slot 12 of the node data of an offset node (`offset_node`,
         // 0x76af20) is true, thus the walk skips it. Its parent reads it ([`Self::update_offset_tree_cache`]). Slot 304
@@ -191,11 +220,14 @@ impl<F: Application> System<F> {
         if self.g_nodes[node].offset_parent.is_some() || self.g_nodes[node].copy_of.is_some() {
             return;
         }
+        let p = self.g_nodes[node].part_parent.unwrap_or(node);
+        if !self.update_cache_ok(p, self.pgm.update_type) {
+            return;
+        }
         let Some(flagged) = &mut self.flagged_parents else {
             self.update_g_cache(node, full, opts);
             return;
         };
-        let p = self.g_nodes[node].part_parent.unwrap_or(node);
         if !self.g_nodes[p].part_children.is_empty() {
             if flagged.contains(&p) {
                 return;

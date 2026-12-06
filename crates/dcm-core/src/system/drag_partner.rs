@@ -161,6 +161,7 @@ impl<F: Application> System<F> {
     ///
     /// For the other pairs of a geometry type and a partner type, and for a node with no drag data (task K.5).
     pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
+        self.assert_no_positions_cache("store_in_cache of make_drag_partner");
         let own = self.geometry(g).kind;
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
@@ -767,6 +768,7 @@ impl<F: Application> System<F> {
     ///
     /// If `g` is not a line.
     pub fn convert_line_to_point(&mut self, g: Id<GNode>) {
+        self.assert_no_positions_cache("store_in_cache of convert_line_to_point");
         let GeometryValue::Line { point, direction } = self.bond_geometry(g).value else {
             panic!("convert_line_to_point (0x42f5a0) of a g node that is not a line");
         };

@@ -37,6 +37,7 @@ use std::rc::Rc;
 use dcm_core::journal;
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
+use dcm_core::pgm::loops::HighLevelD;
 use dcm_core::system::System;
 use dcm_core::system::conic::ConicInput;
 use dcm_core::system::curves::HelpDimension;
@@ -68,6 +69,7 @@ mod api_steps;
 mod auto;
 mod backdoors;
 mod call_steps;
+mod pgm_steps;
 
 /// The control g nodes of the data of a spline, in their sequence.
 type ControlNodes = Vec<Option<Id<GNode>>>;
@@ -119,9 +121,6 @@ pub const REGISTRATION: &str = "DCM_register_frustum_functions";
 /// The label of the library in the header of a log of the port.
 pub const PORT_LABEL: &str = "the Rust port (dcm-core)";
 
-/// The cause of the stop of the port at a step `pgm_setup` or `pgm`: the port has no PGM interface yet.
-pub const PGM_STOP: &str = "the PGM interface has no port (task C.1fm)";
-
 /// An object of the port that a log names with a pointer number: the system, a node, or a different pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum PortPointer {
@@ -143,6 +142,8 @@ enum PortPointer {
     Other(usize),
     /// A p node
     P(Id<PNode>),
+    /// A high-level PGM d node (a loop dimension)
+    L(Id<HighLevelD>),
 }
 
 /// The changed state of the application: the model, the entries of the log, and the pointer numbers.
@@ -2102,6 +2103,8 @@ enum PortNode {
     V(Id<GNode>),
     /// A p node from `parameter_node` or `parameter_node_at_end`
     P(Option<Id<PNode>>),
+    /// A high-level PGM d node from the slots 13 thru 15 of the PGM interface
+    L(Option<Id<HighLevelD>>),
 }
 
 /// The state of one run on the port.
@@ -2400,7 +2403,8 @@ impl PortPlay {
             Step::FileOutput { function, n } => self.file_output(function, *n)?,
             Step::Backdoor { function, args } => self.backdoor(function, args),
             Step::CppObject { class, node } => self.cpp_object(class, *node),
-            Step::PgmSetup { .. } | Step::Pgm { .. } => Err(PGM_STOP.to_owned()),
+            Step::PgmSetup { active, partitioning } => self.pgm_setup(*active, *partitioning),
+            Step::Pgm { slot, args } => self.pgm_step(*slot, args),
         })
     }
 
@@ -2442,6 +2446,12 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
+            Some(PortNode::L(_)) => {
+                return Err(format!(
+                    "DCM_status_d of a high-level PGM d node has no port (task {})",
+                    dcm_core::pgm::TASK
+                ));
+            }
             Some(PortNode::G(None) | PortNode::D(None) | PortNode::R(None) | PortNode::E(None) | PortNode::P(None)) => {
                 self.not_done("status", format!("the library gave a null node for {id}"));
                 return Ok(());
@@ -2510,6 +2520,12 @@ impl PortPlay {
             PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
             PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
             PortNode::P(p) => ("DCM_erase_p", p.map(PortPointer::P)),
+            PortNode::L(_) => {
+                return Err(format!(
+                    "DCM_erase_d of a high-level PGM d node has no port (task {})",
+                    dcm_core::pgm::TASK
+                ));
+            }
         };
         let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
         self.call(name, vec![argument]);

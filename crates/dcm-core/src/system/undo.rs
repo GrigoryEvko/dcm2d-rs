@@ -38,6 +38,7 @@ impl<F: Application> System<F> {
     /// callback. O(n) in the partitions and the nodes.
     pub fn undo_evaluation(&mut self, mode: UndoMode) {
         self.assert_no_frustum_reads();
+        self.pgm_solve_test(crate::pgm::Solve::UndoEvaluation);
         self.undo_evaluation_internal(mode, true);
         self.send_frustum_reads();
     }

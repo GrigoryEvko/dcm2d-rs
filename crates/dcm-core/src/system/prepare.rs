@@ -1189,7 +1189,7 @@ impl<F: Application> System<F> {
     ///
     /// A locked partition (byte +3275) does not change. Else:
     ///
-    /// 1. With `a1` and the manager globals byte +370 = 0 (no PGM compute, always in the port), the f nodes of the
+    /// 1. With `a1` and the manager globals byte +370 = 0 (no PGM compute, [`crate::pgm::Pgm::in_compute`]), the f nodes of the
     ///    list at +208 are erased ([`Self::erase_flips`]).
     /// 2. If `e_status` is not 0 or `a2` is set: `clean_up_nodes`, `e_status` 0, the byte +2428 = 0, and twelve new
     ///    `DCM2_dof_cache` objects.
@@ -1198,7 +1198,7 @@ impl<F: Application> System<F> {
         if self.partitions[p].reset_locked {
             return;
         }
-        if a1 {
+        if a1 && !self.pgm.in_compute {
             self.erase_flips(p);
         }
         if self.partitions[p].e_status != 0 || a2 {
