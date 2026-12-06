@@ -647,3 +647,44 @@ fn the_measure_of_a_radius_is_not_ported() {
     let globals = crate::construct::bond::tests::globals();
     let _ = dm_measure_dimension(&point(0.0, 0.0), &point(1.0, 0.0), 2, &globals);
 }
+
+/// The offset of the ellipse with the centre (188, −1), the direction (1, 0), and the radii 3 and 2, at the distance
+/// 0x3FD055E6FEACAE42 (slot 129), of the API seed 21.
+fn offset_ellipse() -> BondGeometry<'static> {
+    BondGeometry {
+        offset: Some(crate::construct::offset::OffsetCurve {
+            base_kind: GeometryKind::ELLIPSE,
+            base_slots: crate::model::view::TransformSlots::default(),
+            distance: f64::from_bits(0x3fd0_55e6_feac_ae42),
+            parent_is_base: true,
+            best_code: false,
+        }),
+        ..BondGeometry::new(
+            GeometryKind::OFFSET_ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(188.0, -1.0),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 3.0,
+                minor_radius: 2.0,
+            },
+        )
+    }
+}
+
+/// The case 19 of `DCM2_gm_near_point` (0x5ccef0) for a point and the offset ellipse of the API seed 21, measured with
+/// `gdb` (the first call with an offset ellipse, the state 0): q is the point, and the near point on the offset is
+/// the near point on the base ellipse plus the offset vector.
+#[test]
+fn the_near_point_of_an_offset_ellipse_agrees_with_the_original() {
+    let globals = crate::construct::bond::tests::globals();
+    let p = Vec2::new(
+        f64::from_bits(0x4067_e7d7_0229_5e77),
+        f64::from_bits(0xbfea_3b2a_8bec_879a),
+    );
+    let (on_offset, q, failed) = gm_near_point_with_globals(&point(p.x, p.y), &offset_ellipse(), 1.0e-8, &globals);
+    let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
+    assert_eq!(bits(on_offset), (0x4067_e7d7_0229_5e77, 0xbfea_3b2a_8bec_84ff));
+    assert_eq!((bits(q), failed), (bits(p), false));
+    // The type 19 has no direction of its own: slot 172 gives the direction of the base ellipse.
+    assert_eq!(offset_ellipse().direction(&globals.view), Vec2::new(1.0, 0.0));
+}

@@ -167,9 +167,12 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension` base too, and its slot 9 gives the type 1 and its vector to the read of step 3 (refer to
     /// [`crate::model::dimension::DimensionData::internal_direction`]).
     ///
+    /// The type 18 makes a `DCM2_normal_d_node` (0x73ea00) in place of a plain d node: refer to
+    /// [`Self::idim_check_with_value`].
+    ///
     /// # Panics
     ///
-    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), and for the panics of [`Self::check_d_node`].
+    /// For the panics of [`Self::check_d_node`].
     pub(crate) fn idim_check(
         &mut self,
         p: Id<Partition>,
@@ -207,11 +210,8 @@ impl<F: Application> System<F> {
         value: f64,
         help: [Option<HelpEnd>; 2],
     ) -> i32 {
-        assert!(
-            kind != ConstraintKind::NORMAL,
-            "the DCM2_normal_d_node (0x73ea00) of DCM2_idimension_system::check (0x2dcf90) comes with task CC.2"
-        );
         let list = self.partitions[p].system_dimensions;
+        let app = matches!(dimension, super::check::CheckDimension::App(_));
         let d = if let super::check::CheckDimension::App(ad) = dimension {
             // `DCM_check_dimension` gives a null dimension and the application pointer: the constructor makes the
             // dimension data of an application d node, with the callbacks of `DCM2_encode_help_points`.
@@ -222,6 +222,15 @@ impl<F: Application> System<F> {
             self.d_nodes[d].data.internal_source = Some(value);
             d
         };
+        if kind == ConstraintKind::NORMAL {
+            // The constructor of `DCM2_normal_d_node` (0x73ea00) after the base constructor: +312 is null, and +320 is
+            // the node itself. With a `DCM2_dimension`, the data +84 gets its slot 26, `DCM2_dimension::norm_alignment`
+            // (0x388de0, also the slot of a `DCM2_help_point_dimension`, measured with `gdb` in the API seed 4824): 3.
+            self.d_nodes[d].normal = Some(super::normal::NormalPart::Normal(Default::default()));
+            if !app {
+                self.d_nodes[d].data.alignments[3] = 3;
+            }
+        }
         if let super::check::CheckDimension::Directed(vector) = dimension {
             self.d_nodes[d].data.internal_direction = Some(vector);
         }
@@ -488,6 +497,15 @@ impl<F: Application> System<F> {
                 let r2 = self.bond_geometry(g2).radius(&view);
                 Some((r1 - r2).abs())
             }
+            // NORMAL: two new help points of the ends (`DCM2_help_point(g, false)`), then
+            // `DCM2_normal_d_node::get_help_points(h1, h2, null, false)` (0x73fa20) of a node with no supports, and m is
+            // |h1 − h2| (the vector of h2 first). The result is the result of `get_help_points`.
+            18 => panic!(
+                "DCM2_normal_d_node::get_help_points (0x73fa20) with no supports of the geometry types {} and {} in \
+                 the slot 93 (0x415ac0) of check_d_node comes with task CC.2",
+                self.geometry(g1).kind.0,
+                self.geometry(g2).kind.0
+            ),
             t => panic!("the slot 93 (0x415ac0) of the type {t} in check_d_node (0x2db8a0) comes with task CC.2"),
         }
     }
@@ -505,10 +523,15 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the CAD seed 16185: the node is a spline, `a_regenerated_parametric` gives 1, and the
     /// original calls `set_from_computed` and `zero_transform(false)` of the spline.
     ///
+    /// A regenerated parametric of the application (the type 4) gets the shape change of its node data
+    /// ([`Self::apply_shape_change`] with (false, 0, true, false): the application makes the curve again), and then
+    /// `DCM2_g_node::zero_transforms(flag, true, false)` (0x8fd790): `zero_transform(false)` of each node of its split
+    /// family.
+    ///
     /// # Panics
     ///
-    /// For a parametric (the type 4: `apply_shape_change` and `zero_transforms`) and for a split child that is a
-    /// regenerated parametric (`zero_transform(true)`): task CC.2.
+    /// For a split child that is a regenerated parametric (`zero_transform(true)`): task CC.2. Also for the stops of
+    /// [`Self::apply_shape_change`].
     pub(crate) fn regenerate_for_check(&mut self, g: Option<Id<GNode>>) {
         let Some(g) = g else {
             return;
@@ -535,7 +558,16 @@ impl<F: Application> System<F> {
                 spline.update_limits();
             }
             GeometryKind::CONIC => self.conic_set_from_computed(original),
-            _ => panic!("regenerate_for_check (0x2dad10) of a parametric (the type 4) comes with task CC.2"),
+            _ => {
+                // Slot 295 of the g node is the base `apply_shape_change`, thus slot 21 of the node data with (false,
+                // 0, true, false). Then `zero_transforms(flag, true, false)` with a new flag of the controller (global
+                // data +140): `zero_transform(false)` of each node of the split family.
+                let _ = self.apply_shape_change(g, false, 0, true, false);
+                for x in self.split_family(g) {
+                    self.zero_transform(x);
+                }
+                return;
+            }
         }
         self.zero_transform(original);
     }
