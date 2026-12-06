@@ -608,23 +608,29 @@ impl<F: Application> System<F> {
     /// [`Self::make_drag_partner`].
     ///
     /// - A point with no set and the manager globals byte +245 clear becomes fixed (`set_fixed_state(0, 1)`).
-    /// - A circle with a drag type other than 8 gets a point partner: `make_drag_partner(POINT, true)`. Then
-    ///   `DCM2_depth_root_seed_list::replace(node, partner)` (0x35c130) on the seed list +2640. The port does not keep
-    ///   that list (refer to [`Self::set_minimum_move_depths`]), thus the replace has no effect.
+    /// - A point in a set (`my_set(false)`) with the byte +245 clear, and a circle with a drag type other than 8, get
+    ///   a point partner: `make_drag_partner(POINT, true)`. Then `DCM2_depth_root_seed_list::replace(node, partner)`
+    ///   (0x35c130) on the seed list +2640. The port does not keep that list (refer to
+    ///   [`Self::set_minimum_move_depths`]), thus the replace has no effect.
     /// - A circle with the drag type 8 becomes fixed (`set_fixed_state(0, 1)`).
     /// - The other geometry types do not change.
     ///
     /// # Panics
     ///
-    /// For a point with a set or with the byte +245 (`add_minimum_constraint`).
+    /// For a point with the byte +245 (`add_minimum_constraint`, task K.5).
     pub fn set_drag_position(&mut self, g: Id<GNode>, kind: i32) {
         match self.geometry(g).kind.0 {
             0 => {
                 assert!(
-                    self.my_set(g).is_none(),
-                    "set_drag_position (0x433db0) of a point in a set comes with task B.5"
+                    !self.globals.backdoor.force_min_dist_drag,
+                    "add_minimum_constraint (0x433b70) of set_drag_position (0x433db0) with the byte +245 comes with \
+                     task K.5"
                 );
-                self.set_fixed_state(g, FixedState::FIXED, 1);
+                if self.my_set(g).is_some() {
+                    self.make_drag_partner(g, GeometryKind::POINT, true);
+                } else {
+                    self.set_fixed_state(g, FixedState::FIXED, 1);
+                }
             }
             2 if kind == DRAG_OLD_RADIUS => self.set_fixed_state(g, FixedState::FIXED, 1),
             2 => {
@@ -732,7 +738,7 @@ impl<F: Application> System<F> {
     /// Where [`Self::unfix_point_partner`] panics.
     fn unfix_point_position(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.g_nodes[g].fixed != FixedState::FIXED {
-            return self.unfix_point_partner(g, unknown);
+            return self.unfix_point_partner(g, last, unknown);
         }
         self.set_fixed_state(g, FixedState::FREE, 0);
         // `DCM2_s_node::resolved` (0x9d6ff0): the status of the state is 6 thru 15.
@@ -754,9 +760,14 @@ impl<F: Application> System<F> {
     }
 
     /// The path of `unfix_point_position` (0xb40e30) for a point that is not fixed: the release of its drag partner.
-    /// The result is 0 or 2. O(b) in the bonds of the partner.
+    /// The result is 0, 1, or 2. O(b) in the bonds of the partner.
     ///
-    /// 1. A COINCIDENT of the partner ([`Self::drag_partner_bond`]) that is not resolved: the original erases it.
+    /// 1. A COINCIDENT of the partner ([`Self::drag_partner_bond`], the partner of a point in a set from
+    ///    `set_drag_position`) that is not resolved goes (slot 21). The graph node G of its first bond
+    ///    (`DCM2_h_node::graph_node`: the set of a member) then goes to the head of `U` (slot 20). With `last`,
+    ///    [`Self::add_minimum_constraint`] comes before that move, and the result is 1. Else the partner goes to the
+    ///    head of `U` after G, gets the identity class (+144) +2508 + 1 of the partition, `set_partner(null)`, and
+    ///    the result 2.
     /// 2. Else the DISTANCE of the partner (the minimum d node of [`Self::add_minimum_constraint`]) that is not
     ///    renormalised (slot 82, `false` in the port) and not resolved goes (slot 21). Then slot 177
     ///    ([`Self::move_now_resolvable_to_unknown_list`]) of the g node of its first bond, slot 20 of the partner (the
@@ -766,13 +777,30 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the step 1 (task K.5), and where [`Self::move_now_resolvable_to_unknown_list`] panics.
-    pub fn unfix_point_partner(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
-        if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT) {
-            assert!(
-                self.d_resolved(d),
-                "the COINCIDENT of the partner of a point in unfix_point_position (0xb40e30) comes with task K.5"
-            );
+    /// Where [`Self::add_minimum_constraint`] and [`Self::move_now_resolvable_to_unknown_list`] panic.
+    pub fn unfix_point_partner(&mut self, g: Id<GNode>, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
+        if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT)
+            && !self.d_resolved(d)
+        {
+            let partner = self
+                .drag_partner(g)
+                .expect("unfix_point_position (0xb40e30) needs the drag partner of the point");
+            let graph = self.graph_node(self.bonds[self.d_nodes[d].bonds[0]].g_node);
+            self.erase_between_fixed(d);
+            if last {
+                self.add_minimum_constraint(g, g);
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(unknown), None);
+                return 1;
+            }
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, graph, Some(unknown), None);
+            let p = self.partition_of(g);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+            let plan = &mut self.partitions[p].plan;
+            plan.identity_count += 1;
+            let identity = plan.identity_count;
+            self.g_nodes[partner].identity_class = identity;
+            self.set_partner(g, None);
+            return 2;
         }
         let Some(d) = self.drag_partner_bond(g, ConstraintKind::DISTANCE) else {
             return 0;
@@ -1180,7 +1208,7 @@ mod tests {
         assert!(!s.d_nodes.contains(d));
         assert_eq!(s.g_lists[unknown].head(), Some(partner));
         // With no partner bond, the result is 0.
-        assert_eq!(s.unfix_point_partner(g1, unknown), 0);
+        assert_eq!(s.unfix_point_partner(g1, false, unknown), 0);
     }
 
     #[test]

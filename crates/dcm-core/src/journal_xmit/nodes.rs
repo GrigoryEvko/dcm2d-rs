@@ -198,14 +198,49 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.source == Source::Query
     }
 
-    /// The apply-transforms state of the reads of a node of the partition `p`: the state 0 for the query (the port
-    /// keeps the state 0 for each partition), else the state of the g2 globals of `p` (the dword +0 that the reads of
-    /// the geometry, `DCM2_geometry::transform` 0x5b4480, and of the statuses, `DCM2_s_node::status` 0x9d6f90, take
-    /// through the pointer of the node). O(1).
+    /// The apply-transforms state of the reads of a node of the partition `p`: the state of the g2 globals of `p`.
+    /// The reads of a geometry (`DCM2_geometry::transform`, 0x5b4480) take the g2 globals through the geometry +8, and
+    /// the reads of the statuses (`DCM2_s_node::status`, 0x9d6f90) through the global data of the node (+56).
+    /// `DCM2_g_node::update_globals` (0x5e36f0) writes the two pointers each time that the node goes into a list of a
+    /// different partition (`DCM2_s_node::move_to_list`, 0x9d7780), thus they always give the g2 globals of the
+    /// partition of the node. Only the g2 globals of the main partition get the state of a walk
+    /// ([`Self::with_walk_state`]). O(1).
     fn state_of(&self, p: Id<crate::system::Partition>) -> ApplyState {
-        match self.source {
-            Source::Query => ApplyState(0),
-            Source::Present => self.s.partition_g2(p).apply_state,
+        self.s.partition_g2(p).apply_state
+    }
+
+    /// Run `walk` with the state of the g2 globals of the main partition that `xmit_gnodes` (0x348be0), `xmit_rnodes`
+    /// (0x33ef30), and `xmit_enodes` (0x3449d0) give with `DCM2_apply_transforms(state, globals, true)` (0x5a6a30):
+    /// `debug_xmit_ostream` (0x694160) gives them the g2 globals of the main partition (main +2400, then +256). The
+    /// state is 0 for a query, else the present state. The destructor gives the old state back. The nodes of the
+    /// other partitions keep the states of their own g2 globals: in api 1514 the circular pattern of a partition with
+    /// the state 1 (after `DCM_degree_of_singularity`) writes the value of the state 1 in the query of
+    /// `DCM_debug_xmit_opts2`. O(1) and the cost of `walk`.
+    pub(super) fn with_walk_state(&mut self, walk: impl FnOnce(&mut Self)) {
+        let main = self.s.main;
+        let saved = self.s.partition_g2(main).apply_state;
+        if self.asks() {
+            self.s.set_partition_apply_state(main, ApplyState(0));
+        }
+        walk(self);
+        self.s.set_partition_apply_state(main, saved);
+    }
+
+    /// `true` if a value read of the geometry of `g` gives the cached value with no transform: the query with the
+    /// state 0 of the g2 globals of the partition of `g`. Else the read applies the transform of that state.
+    fn reads_cache(&self, g: Id<GNode>) -> bool {
+        self.asks() && self.view(g).state.0 == 0
+    }
+
+    /// The value `raw` of the application (the frustum read of the geometry of `g`) after the transform of the state
+    /// of `g`: `DCM2_geometry::point_value` (0x5b70b0), `line_base_point` (0x5b71c0), `circle_centre` (0x5b72d0), and
+    /// `ellipse_centre` (0x43e9d0) call `apply_transform_to` (0x5b6f50) after the frustum read in a state that is not 0.
+    fn transformed_application_point(&self, g: Id<GNode>, raw: Vec2) -> Vec2 {
+        let view = self.view(g);
+        if view.state.0 == 0 {
+            raw
+        } else {
+            self.s.bond_geometry(g).apply_transform_to(raw, &view)
         }
     }
 
@@ -363,8 +398,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.asks() && !self.s.geometry_internal(g) && self.s.geometry(g).app != dcm_types::AppPtr::NULL
     }
 
-    /// The value of a geometry with no frustum for the query: the cached value in the apply state 0, with no
-    /// transform.
+    /// The value of a geometry with no frustum for the query in the state 0: the cached value with no transform.
     fn cached(&self, g: Id<GNode>) -> crate::model::geometry::GeometryValue {
         self.s
             .cached_value(g)
@@ -375,9 +409,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn point(&self, g: Id<GNode>) -> Vec2 {
         if self.reads_application(g) {
             let [x, y] = self.s.app.point_point(self.s.geometry(g).app);
-            return Vec2::new(x, y);
+            return self.transformed_application_point(g, Vec2::new(x, y));
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.value(&view);
         }
@@ -391,9 +425,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn line_point(&self, g: Id<GNode>) -> Vec2 {
         if self.reads_application(g) {
             let [x, y] = self.s.app.line_point(self.s.geometry(g).app);
-            return Vec2::new(x, y);
+            return self.transformed_application_point(g, Vec2::new(x, y));
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.line_base_point(&view);
         }
@@ -403,13 +437,21 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// `line_direction(true, true)` (slot 52) of a line: the direction after `D3U_normalise`.
+    /// `line_direction(true, true)` (slot 52) of a line: the direction after `D3U_normalise`. The frustum read of
+    /// `DCM2_geometry::line_direction` (0x5b99e0) turns the direction with the rotation of a state that is not 0
+    /// (`apply_tr_rotation_to`), then normalises it.
     fn line_direction(&self, g: Id<GNode>) -> Vec2 {
         if self.reads_application(g) {
             let [x, y] = self.s.app.line_direction(self.s.geometry(g).app);
-            return Vec2::new(x, y).normalised();
+            let view = self.view(g);
+            let direction = if view.state.0 == 0 {
+                Vec2::new(x, y)
+            } else {
+                self.s.bond_geometry(g).apply_rotation_to(Vec2::new(x, y), &view)
+            };
+            return direction.normalised();
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.line_direction(&view, true, true);
         }
@@ -423,9 +465,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn centre(&self, g: Id<GNode>) -> Vec2 {
         if self.reads_application(g) {
             let [x, y] = self.s.app.circle_center(self.s.geometry(g).app);
-            return Vec2::new(x, y);
+            return self.transformed_application_point(g, Vec2::new(x, y));
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.value(&view);
         }
@@ -435,12 +477,19 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
-    /// `circle_radius(true)` (slot 54) of a circle.
+    /// `circle_radius(true)` (slot 54) of a circle. The frustum read of `DCM2_geometry::circle_radius` (0x5b87d0) adds
+    /// the offset 1 of a state that is not 0 (`apply_tr_offset_1_to`).
     fn radius(&self, g: Id<GNode>) -> f64 {
         if self.reads_application(g) {
-            return self.s.app.circle_radius(self.s.geometry(g).app);
+            let radius = self.s.app.circle_radius(self.s.geometry(g).app);
+            let view = self.view(g);
+            return if view.state.0 == 0 {
+                radius
+            } else {
+                self.s.bond_geometry(g).apply_offset_1_to(radius, &view)
+            };
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.radius(&view);
         }
@@ -586,10 +635,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///    `FTRANSFORM TYPE` of the code of the geometry (slot 184, `relative_transform_type`, 0x94a180), the integer,
     ///    the partition, the handle, and the separator.
     fn relative_transform_node(&mut self, g: Id<GNode>) {
-        if !self.asks() && self.view(g).state.0 != 0 {
+        if self.view(g).state.0 != 0 {
             not_ported(
                 "the relative transform (0x94a6a0) in a state that is not 0 (the transform of the state applies) in a \
-                 transmit section of the journal",
+                 transmit file",
             );
         }
         let geometry = self.s.geometry(g);
@@ -704,7 +753,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             // true)`) of the geometry: `external_aniso_scal_set_dir(true, true)` (0x5bb850), which does not test the
             // byte +146. An internal geometry (slot 6) gives (1, 0), else the application answers
             // (`DCM_scale_direction`). A state that is not 0 turns the direction with the rotation of the state
-            // (`apply_tr_rotation_to`); the query is in the state 0. Then `D3U_vec2::normalise`.
+            // (`apply_tr_rotation_to`). Then `D3U_vec2::normalise`.
             //
             // A set geometry with a cached direction (`DCM2_uni_scalable_set` 0x273e70 and `DCM2_bi_scalable_set`
             // 0x272fb0) gives the cache (+392) with no callback when the manager globals byte +146 is clear (no
@@ -730,7 +779,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                     Vec2::new(raw[0], raw[1])
                 };
                 let view = self.view(g);
-                let direction = if self.asks() || view.state.0 == 0 {
+                let direction = if view.state.0 == 0 {
                     direction
                 } else {
                     self.s.bond_geometry(g).apply_rotation_to(direction, &view)
@@ -913,8 +962,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///
     /// With the manager globals byte +146 set, a geometry of the application asks the frustum
     /// (`DCM2_geometry::ellipse_centre` and the others): `ellipse_center`, `ellipse_direction` (then
-    /// `D3U_normalise`), `ellipse_major_radius`, and `ellipse_minor_radius`. Else the cached values, and the cached
-    /// direction after `D3U_normalise`.
+    /// `D3U_normalise`), `ellipse_major_radius`, and `ellipse_minor_radius`. In a state that is not 0, the frustum
+    /// reads (0x43ebc0, 0x43eee0, 0x43f000) apply the rotation, the offset 1, and the offset 2 of the state. Else the
+    /// cached values, and the cached direction after `D3U_normalise`.
     fn ellipse_node(&mut self, g: Id<GNode>) {
         let tag = self.next_tag();
         self.lines.entry_int("CLASS ELLIPSE", tag);
@@ -923,11 +973,18 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let (direction, major, minor) = if self.reads_application(g) {
             let app = self.s.geometry(g).app;
             let [x, y] = self.s.app.ellipse_direction(app);
-            let direction = Vec2::new(x, y).normalised();
-            let major = self.s.app.ellipse_major_radius(app);
-            let minor = self.s.app.ellipse_minor_radius(app);
-            (direction, major, minor)
-        } else if !self.asks() {
+            let mut direction = Vec2::new(x, y);
+            let mut major = self.s.app.ellipse_major_radius(app);
+            let mut minor = self.s.app.ellipse_minor_radius(app);
+            let view = self.view(g);
+            if view.state.0 != 0 {
+                let geometry = self.s.bond_geometry(g);
+                direction = geometry.apply_rotation_to(direction, &view);
+                major = geometry.apply_offset_1_to(major, &view);
+                minor = geometry.apply_offset_2_to(minor, &view);
+            }
+            (direction.normalised(), major, minor)
+        } else if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             (
                 geometry.ellipse_direction(&view, true, true),
@@ -961,13 +1018,13 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     }
 
     /// `ellipse_centre(true)` (slot 55, 0x43ea70) of an ellipse: with the manager globals byte +146 set, a geometry of
-    /// the application asks `ellipse_center`, else the cached centre.
+    /// the application asks `ellipse_center`, else the cached centre. The transform of a state that is not 0 applies.
     fn ellipse_centre(&self, g: Id<GNode>) -> Vec2 {
         if self.reads_application(g) {
             let [x, y] = self.s.app.ellipse_center(self.s.geometry(g).app);
-            return Vec2::new(x, y);
+            return self.transformed_application_point(g, Vec2::new(x, y));
         }
-        if !self.asks() {
+        if !self.reads_cache(g) {
             let (geometry, view) = self.present(g);
             return geometry.ellipse_centre(&view, true);
         }
@@ -1020,14 +1077,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         self.lines.entry_int("CLASS COPY_PARAMETRIC_GEOMETRY", geometry_tag);
         self.lines.entry_int("FPARENT TAG", parent_tag);
         let partition = self.s.partition_of(copy);
-        let view = if self.asks() {
-            crate::construct::geometry::ViewContext {
-                state: ApplyState(0),
-                ..self.view(copy)
-            }
-        } else {
-            self.view(copy)
-        };
+        let view = self.view(copy);
         let (_, transform) = self.s.bond_geometry(copy).copy_transform(&view, true);
         let accuracy = self.s.partition_g2(partition).linear_accuracy;
         let (m, ..) = transform.output(self.s.globals.resolutions.relative, accuracy);
@@ -1188,8 +1238,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// The linear pattern of `xmit_gnodes` (case 16): `CLASS LINEAR_PATTERN` with the position of the reference
     /// (slot 169 of its geometry, `value(true)`), the value (slot 86, `pattern_value(true)`), the flag
     /// `app_supplies_value` (+400), and the direction (slot 94, `pattern_direction(true, true)`). The pattern
-    /// geometry has no frustum read: the writer runs in the state 0, thus the value and the axis are the cached
-    /// fields, and the direction is the axis after `D3U_normalise`.
+    /// geometry has no frustum read: in the state 0 the value and the axis are the cached fields, and the direction
+    /// is the axis after `D3U_normalise`.
     fn linear_pattern_node(&mut self, g: Id<GNode>) {
         let tag = self.next_tag();
         self.lines.entry_int("CLASS LINEAR_PATTERN", tag);
@@ -1197,7 +1247,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let position = self.position_of(reference);
         self.lines.entry_vector("FPOSITION", [position.x, position.y]);
         let data = self.pattern_data(g);
-        let (value, direction) = if self.asks() {
+        let (value, direction) = if self.reads_cache(g) {
             (data.value, data.axis.normalised())
         } else {
             let (geometry, view) = self.present(g);
@@ -1221,7 +1271,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let tag = self.next_tag();
         self.lines.entry_int("CLASS CIRCULAR_PATTERN", tag);
         let data = self.pattern_data(g);
-        let (centre, value) = if self.asks() {
+        let (centre, value) = if self.reads_cache(g) {
             (data.axis, data.value)
         } else {
             let (geometry, view) = self.present(g);
@@ -1249,7 +1299,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             .geometry(g)
             .pattern_2d
             .unwrap_or_else(|| not_ported("a 2D pattern node with no 2D pattern geometry"));
-        let values = if self.asks() {
+        let values = if self.reads_cache(g) {
             data.values
         } else {
             let (geometry, view) = self.present(g);
@@ -1286,7 +1336,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn direction_of(&self, g: Id<GNode>) -> Vec2 {
         match self.s.geometry(g).kind {
             GeometryKind::LINE => self.line_direction(g),
-            GeometryKind::LINEAR_PATTERN if !self.asks() => {
+            GeometryKind::LINEAR_PATTERN if !self.reads_cache(g) => {
                 let (geometry, view) = self.present(g);
                 geometry.pattern_direction(&view, true, true)
             }
@@ -1336,11 +1386,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let value = if self.reads_application(v) {
             self.s.app.variable_start_value(app)
         } else {
-            let state = if self.asks() {
-                ApplyState(0)
-            } else {
-                self.state_of(self.s.partition_of(v))
-            };
+            let state = self.state_of(self.s.partition_of(v));
             self.s.public_variable(v).value_in(state)
         };
         self.lines.entry_double("FVALUE", value);
@@ -1366,14 +1412,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         i32::try_from(index + 1).unwrap_or(i32::MAX)
     }
 
-    /// `write_entry("STATUS", g, status)` (0x339cc0): the public status and the internal status of the apply state 0.
-    /// The public status `G_UNDER_DEFINED` adds the line of its bits.
+    /// `write_entry("STATUS", g, status)` (0x339cc0): the public status and the internal status of the state of the
+    /// partition of `g`. The public status `G_UNDER_DEFINED` adds the line of its bits.
     fn write_g_status(&mut self, g: Id<GNode>) {
-        let slot = if self.asks() {
-            status_slot(0)
-        } else {
-            self.status_slot_of(self.s.partition_of(g))
-        };
+        let slot = self.status_slot_of(self.s.partition_of(g));
         let node = &self.s.g_nodes[g];
         let (status, internal, underdefined) = (node.status, node.s_status[slot], node.underdefined);
         let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
@@ -1392,15 +1434,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 
     /// `write_entry("STATUS", p, status)` (0x33a2d0, the overload of a `DCM2_p_node`) of the p node of a help point
     /// (`xmit_help_point`, 0x33a550): the public status of the p node (+256) with the long text of
-    /// `DCM2_enum_to_string(g_node_status)` (0x652020, for example `G_FIXED`) and its internal status of the apply
-    /// state 0 with the short text. The statuses 6 to 8 with option 10060 at 0 give `STATUS G_NOT_CONSISTENT (` and
-    /// the internal status, then ` )` and a line end with no space. This overload writes no under-defined bits.
+    /// `DCM2_enum_to_string(g_node_status)` (0x652020, for example `G_FIXED`) and its internal status of the state of
+    /// its partition with the short text. The statuses 6 to 8 with option 10060 at 0 give `STATUS G_NOT_CONSISTENT (`
+    /// and the internal status, then ` )` and a line end with no space. This overload writes no under-defined bits.
     fn write_p_status(&mut self, p: Id<PNode>) {
-        let slot = if self.asks() {
-            status_slot(0)
-        } else {
-            self.status_slot_of(self.s.partition_of_p(p))
-        };
+        let slot = self.status_slot_of(self.s.partition_of_p(p));
         let node = &self.s.p_nodes.nodes[p];
         let (status, internal) = (node.status, node.s_status[slot]);
         let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
@@ -1648,7 +1686,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         match self.s.geometry(g).kind {
             GeometryKind::SPLINE | GeometryKind::CONIC => {
                 let view = if self.asks() {
-                    self.s.bond_globals().view
+                    crate::construct::geometry::ViewContext {
+                        state: self.view(g).state,
+                        ..self.s.bond_globals().view
+                    }
                 } else {
                     self.view(g)
                 };
@@ -1732,25 +1773,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         if vectors.is_none() && parameters.is_none() {
             return None;
         }
-        // The help objects read the g2 globals of the partition of the d node. The port has only the active g2
-        // globals, those of the main partition here (refer to `d_nodes`).
-        let partition = self.s.partition_of(g);
-        let state = if self.asks() {
-            let own = self.s.partitions[partition]
-                .g2
-                .as_ref()
-                .map_or(ApplyState(0), |g2| g2.apply_state);
-            if partition != self.s.main && own != self.s.globals.apply_state {
-                not_ported(
-                    "the help point of a d node of a partition with an other state than the main partition \
-                     (xmit_dnodes, 0x33dda0)",
-                );
-            }
-            self.s.globals.apply_state
-        } else {
-            // With no query, each partition keeps its own state (the main partition has the state of `d_nodes`).
-            self.s.partition_g2(partition).apply_state
-        };
+        // The help objects read the g2 globals of the partition of the d node: the main partition has the state of
+        // `d_nodes`, and each other partition keeps its own state.
+        let state = self.state_of(self.s.partition_of(g));
         let (vector, parameter) = match (vectors, parameters) {
             (Some(end), _) => (end.help.vector(state, true), None),
             (None, Some(end)) => (
@@ -1813,11 +1838,22 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// For the other types (task B.7, part b).
     fn help_parameter_point(&self, g: Id<GNode>, help: &crate::model::help_parameter::HelpParameter) -> Vec2 {
         let view = if self.asks() {
-            self.s.bond_globals().view
+            crate::construct::geometry::ViewContext {
+                state: self.view(g).state,
+                ..self.s.bond_globals().view
+            }
         } else {
             self.view(g)
         };
-        match self.s.geometry(g).kind {
+        let kind = self.s.geometry(g).kind;
+        let frustum = matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) && self.reads_application(g);
+        if frustum && view.state.0 != 0 {
+            not_ported(
+                "the frustum evaluator of a help parameter in a partition with a state that is not 0 in the query \
+                 (xmit_help_point, 0x33a550)",
+            );
+        }
+        match kind {
             GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
                 let geometry = self.s.bond_geometry(g);
                 crate::construct::spline_root::help_parameter_point(&geometry, help, &view)
@@ -2595,11 +2631,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 
     /// `write_entry("STATUS", v, status)` (0x33a0b0): the public status and the internal status of a d node.
     fn write_d_status(&mut self, d: Id<DNode>) {
-        let slot = if self.asks() {
-            status_slot(0)
-        } else {
-            self.status_slot_of(self.s.partition_of_d(d))
-        };
+        let slot = self.status_slot_of(self.s.partition_of_d(d));
         let node = &self.s.d_nodes[d];
         let (status, internal) = (node.status, node.s_status[slot]);
         self.write_v_status(status, internal);
@@ -2635,11 +2667,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// the geometry of its g node, +240) or a `CLASS CONSTRAINT`, with its status, its handle, the tag of the end
     /// (`FEND_1 TAG`, or `FEND_SET TAG` after the partition for a set), its labels, and its integers.
     fn r_constraint_node(&mut self, r: Id<RNode>) {
-        let slot = if self.asks() {
-            status_slot(0)
-        } else {
-            self.status_slot_of(self.s.partition_of_r(r))
-        };
+        let slot = self.status_slot_of(self.s.partition_of_r(r));
         let node = &self.s.r_nodes[r];
         let (number, g, data, app, kind) = (node.number, node.g_node, node.data, node.app, node.kind.0);
         let (status, internal) = (node.status, node.s_status[slot]);
@@ -2942,11 +2970,7 @@ impl<F: Application> Writer<'_, '_, F> {
 
     /// The slot of the internal statuses of the e node `e`: refer to [`Self::status_slot_of`].
     fn e_status_slot(&self, e: Id<ENode>) -> usize {
-        if self.asks() {
-            status_slot(0)
-        } else {
-            self.status_slot_of(self.s.partition_of_e(e))
-        }
+        self.status_slot_of(self.s.partition_of_e(e))
     }
 
     /// The number of a geometry in the names of a non-linear equation (`write_non_linear_equation` and
@@ -3191,5 +3215,39 @@ mod tests {
         );
         let long = underdefined_text(1 | 8 | 16 | 32);
         assert!(long.contains("\n "), "{long}");
+    }
+
+    /// The states that `with_walk_state` gives to the main partition (state 3) and to a second partition (state 1)
+    /// for `source`, and the state of the main partition after the walk.
+    fn walk_states(source: Source) -> ((ApplyState, ApplyState), ApplyState) {
+        use crate::system::test_app::TestApp;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        let other = s
+            .partitions
+            .insert(crate::system::Partition::new(&mut s.g_lists, &mut s.d_lists));
+        s.set_partition_apply_state(main, ApplyState(3));
+        s.set_partition_apply_state(other, ApplyState(1));
+        let mut out = Vec::new();
+        let mut lines = Lines::new(&mut out, false);
+        let mut seen = (ApplyState(-1), ApplyState(-1));
+        let mut writer = Writer::new(&mut s, &mut lines, Vec::new(), Box2::UNSET, 0, source);
+        writer.with_walk_state(|w| seen = (w.state_of(main), w.state_of(other)));
+        drop(writer);
+        (seen, s.partition_g2(main).apply_state)
+    }
+
+    #[test]
+    fn the_query_gives_the_state_0_only_to_the_main_partition() {
+        // `DCM2_apply_transforms` of `xmit_gnodes` writes the state 0 into the g2 globals of the main partition. A
+        // node of a different partition reads its own g2 globals (api 1514).
+        assert_eq!(
+            walk_states(Source::Query),
+            ((ApplyState(0), ApplyState(1)), ApplyState(3))
+        );
+        assert_eq!(
+            walk_states(Source::Present),
+            ((ApplyState(3), ApplyState(1)), ApplyState(3))
+        );
     }
 }

@@ -148,14 +148,18 @@ impl<F: Application> System<F> {
     /// (the bits 1 to 4 of the v node flag word +228). The port keeps no such cache, and no reader of the port reads
     /// them.
     ///
+    /// The case 0 of a point (a point in a set from `set_drag_position`, 0x433db0): the partner is a point at the
+    /// position of the point (slot 169), and `make_constraint(point, partner, COINCIDENT, +144, ...)` with no implied
+    /// PARALLEL. The partner gets the splittable state 2, and the identity class (+144) and the concentric class
+    /// (+152) of the point. The COINCIDENT gets the drag construction bit, bit 19, slot 125, and bit 20.
+    ///
     /// With `a2` = `false` (the call of `add_minimum_constraint`, 0x433b70), the function stops after the step 3 and
-    /// gives `point_in_set`, which is null for a node with no set. The port gives the partner. A point gets a point
-    /// partner at its position (slot 169) only in this way (measured in `c8_over_defined`).
+    /// gives `point_in_set`, which is null for a node with no set. The port gives the partner (measured in
+    /// `c8_over_defined`).
     ///
     /// # Panics
     ///
-    /// For the other pairs of a geometry type and a partner type, for the point partner of a point with `a2`
-    /// (`make_constraint` of the case 0), and for a node with no drag data (task K.5).
+    /// For the other pairs of a geometry type and a partner type, and for a node with no drag data (task K.5).
     pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
         let own = self.geometry(g).kind;
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
@@ -168,10 +172,6 @@ impl<F: Application> System<F> {
             "make_drag_partner (0x432c20) of the geometry type {} with the partner type {} comes with task K.5",
             own.0,
             kind.0
-        );
-        assert!(
-            !a2 || own != GeometryKind::POINT,
-            "the case 0 of make_drag_partner (0x432c20) with constraints (a2 true) comes with task K.5"
         );
         let drag_kind = self.g_nodes[g]
             .drag
@@ -212,6 +212,18 @@ impl<F: Application> System<F> {
         self.g_nodes[partner].depth = self.g_nodes[g].depth;
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
         if !a2 {
+            return partner;
+        }
+        if own == GeometryKind::POINT {
+            // The case 0: a COINCIDENT of the point and its partner with no implied PARALLEL, the splittable state 2,
+            // and the identity class (+144) and the concentric class (+152) of the point.
+            let coincident = self.make_unpruned_constraint(g, partner, ConstraintKind::COINCIDENT, list);
+            self.set_splittable_state(partner, SPLITTABLE_2);
+            let (identity, concentric) = (self.g_nodes[g].identity_class, self.g_nodes[g].classes[1]);
+            self.g_nodes[partner].identity_class = identity;
+            self.g_nodes[partner].classes[1] = concentric;
+            self.set_drag_construction(coincident);
+            self.d_nodes[coincident].flags |= D_PARTNER_BIT_19 | D_PARTNER_BIT_20;
             return partner;
         }
         if own != GeometryKind::LINE {
@@ -1016,6 +1028,40 @@ mod tests {
             .collect();
         assert_eq!(flags, [(2, 0x19_0100)]);
         assert_eq!(s.drag_partner_bond(circle, ConstraintKind::CONCENTRIC), Some(dims[0]));
+    }
+
+    #[test]
+    fn the_partner_of_a_point_takes_its_classes_and_a_coincident() {
+        // The case 0 of `make_drag_partner` (0x432c20), as `set_drag_position` (0x433db0) calls it for a point in a
+        // set: a COINCIDENT with no implied PARALLEL, and the identity and concentric classes of the point.
+        let (mut s, [_, _, point]) = drag_line();
+        s.init_drag(point, 0);
+        s.g_nodes[point].identity_class = 5;
+        s.g_nodes[point].classes[1] = 4;
+        let p = s.partition_of(point);
+        let partner = s.make_drag_partner(point, GeometryKind::POINT, true);
+        let node = &s.g_nodes[partner];
+        assert_eq!(
+            (node.fixed, node.identity_class, node.classes[1]),
+            (FixedState::FIXED, 5, 4)
+        );
+        assert_eq!(node.drag.expect("the drag data of the partner").splittable, 2);
+        assert_eq!(
+            s.geometry(partner).cached,
+            Some(GeometryValue::Point {
+                position: d3u::geom::Vec2::new(1.5, 2.5)
+            })
+        );
+        assert_eq!(bond_kinds(&s, partner), [6]);
+        let d = s
+            .drag_partner_bond(point, ConstraintKind::COINCIDENT)
+            .expect("the COINCIDENT of the partner");
+        assert_eq!(
+            s.d_nodes[d].flags & (D_PARTNER_BIT_19 | D_PARTNER_BIT_20),
+            D_PARTNER_BIT_19 | D_PARTNER_BIT_20
+        );
+        let dims = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
+        assert_eq!(dims, [d]);
     }
 
     #[test]
