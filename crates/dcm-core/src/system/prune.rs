@@ -135,6 +135,17 @@ impl RuleFlags {
         self.equivalents = true;
         self.late_rules = false;
     }
+
+    /// The writes of the flags before the jump to the start of the rules (0x6447d0) after
+    /// `DCM2_replace_midpoint_with_identities` (line 623) gives `true`. O(1).
+    ///
+    /// The call site (0x644b9c) writes the result into `[rbp−0x1AD0]` and jumps to 0x6447d0 at 0x644ba4. The bytes
+    /// `[rbp−0x1AC0]` and `[rbp−0x1AE4]`, the register r14, and `[rbp−0x1AE8]` keep their values. The rule comes
+    /// before the line 909, thus [`Self::late_rules`] is false.
+    pub(crate) fn start_again_after_midpoints(&mut self) {
+        self.simple_constraints = true;
+        self.late_rules = false;
+    }
 }
 
 /// The stop of one pass of the rules of `prune_overconstrained` (0x644410) before the end of the loop.
@@ -150,6 +161,9 @@ pub(crate) enum PassStop {
     /// `DCM2_imply_equal_radii_from_rigid_radii` (line 635) gave `true`: the rules start again at 0x6447d0, after
     /// [`RuleFlags::start_again_after_equal_radii`]
     AgainAfterEqualRadii,
+    /// `DCM2_replace_midpoint_with_identities` (line 623) gave `true`: the rules start again at 0x6447d0, after
+    /// [`RuleFlags::start_again_after_midpoints`]
+    AgainAfterMidpoints,
 }
 
 /// The result of a part of one pass of the rules.
@@ -319,6 +333,7 @@ impl<F: Application> System<F> {
                 Err(PassStop::Again) => flags.start_again(),
                 Err(PassStop::AgainAfterEqualDistances) => flags.start_again_after_equal_distances(),
                 Err(PassStop::AgainAfterEqualRadii) => flags.start_again_after_equal_radii(),
+                Err(PassStop::AgainAfterMidpoints) => flags.start_again_after_midpoints(),
             }
         };
         // The reset of the line 1562, the test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the
@@ -577,6 +592,11 @@ impl<F: Application> System<F> {
         self.prune_identical_parameter_equations(p);
         self.prune_identical(p, false);
         self.aborts(1)?;
+        // `DCM2_replace_midpoint_with_identities` (line 623, the module `graph_rules::midpoint_identities`): the
+        // result `true` starts the rules again.
+        if self.replace_midpoint_with_identities(p) {
+            return Err(PassStop::AgainAfterMidpoints);
+        }
         if !flags.equivalents {
             self.add_equivalents(fixed_eq);
             self.add_equivalents_to_sets(fixed_eq);
@@ -674,12 +694,20 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
+        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035): the guard stops where its q classes act.
+        self.guard_imply_alignments_from_symmetry_q_classes(p);
         again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
-        self.aborts(3)?;
+        // `DCM2_imply_pattern_misc` (line 1049) after the first test (a guard), and `DCM2_add_implied_parallels`
+        // (line 1055, no change in the measure) after the second.
+        self.aborts(1)?;
+        self.guard_imply_pattern_misc(p);
+        self.aborts(2)?;
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         again(self.imply_spline_control_constraints(unknown, system, false))?;
+        // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
+        // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
         self.aborts(6)?;
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
@@ -715,7 +743,10 @@ impl<F: Application> System<F> {
         again(self.prune_implied_circle_on_curve(p, true))?;
         self.aborts(1)?;
         again(self.replace_midpoints_with_symmetry(p))?;
-        self.aborts(2)?;
+        self.aborts(1)?;
+        // `DCM2_imply_from_midpoint_polygon` (line 1249, the module `graph_rules::midpoint_polygon`) gives `false`.
+        self.imply_from_midpoint_polygon(p);
+        self.aborts(1)?;
         again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
         again(self.imply_identical_patterns(p))?;

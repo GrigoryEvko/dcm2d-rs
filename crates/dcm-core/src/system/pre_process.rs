@@ -662,7 +662,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::passive()` (slot 106, 0x281430): `true` if the two bonds are passive. O(1).
-    fn d_passive(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn d_passive(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         self.bonds[h1].passive && self.bonds[h2].passive
     }

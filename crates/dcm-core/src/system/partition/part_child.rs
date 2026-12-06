@@ -22,7 +22,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::erase::remove_first;
-use crate::system::nodes::{FixedState, GNode, Geometry};
+use crate::system::nodes::{DNode, FixedState, GNode, Geometry};
 use crate::system::{Partition, System};
 
 /// The types of `replace_ref` in `partition_nodes` (0x6ab700, the decompiled lines 558 thru 572): the types 0, 1, 2,
@@ -123,15 +123,7 @@ impl<F: Application> System<F> {
                 replaces_ref(kind),
                 "a part child of a d node of type {kind} keeps the reference to its parent (0x6ab700): task K.3"
             );
-            if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
-                // `DCM2_symmetric_d_node::replace_ref` (0x403370): the axis (+312) of the parent becomes the child,
-                // then the base function.
-                if self.d_nodes[d].extra[0] == Some(g) {
-                    self.d_nodes[d].extra[0] = Some(child);
-                }
-            } else {
-                self.stop_at_override(d, 306);
-            }
+            self.replace_ref(d, g, child);
         }
         let number = self.g_nodes[g].number;
         let node = &mut self.g_nodes[child];
@@ -247,10 +239,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::move_refs(T)` (0x5f5be0) of the node `c`: each bond of `c`, from the head, moves to `t`. Then each
     /// application v node of `c`, from the first, leaves the origins of `c`, goes into the origins of `t`, and gets
-    /// `replace_ref(c, t)` (slot 306). The port keeps the references of the base function in the g node of the bond,
-    /// and the axis of a SYMMETRIC (`DCM2_symmetric_d_node::replace_ref`, 0x403370) in the third node. Then each g origin of `c`, from
-    /// the first, moves to `t` ([`Self::move_g_origin`]). O(b + v + k) in the bonds, the v nodes, and the g origins of
-    /// `c`.
+    /// `replace_ref(c, t)` (slot 306, [`Self::replace_ref`]). Then each g origin of `c`, from the first, moves to `t`
+    /// ([`Self::move_g_origin`]). O(b + v + k) in the bonds, the v nodes, and the g origins of `c`.
     ///
     /// # Panics
     ///
@@ -268,10 +258,7 @@ impl<F: Application> System<F> {
             if !origins.contains(&d) {
                 origins.push(d);
             }
-            // `DCM2_symmetric_d_node::replace_ref` (0x403370): the axis (+312) that is `c` becomes `t`.
-            if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC && self.d_nodes[d].extra[0] == Some(c) {
-                self.d_nodes[d].extra[0] = Some(t);
-            }
+            self.replace_ref(d, c, t);
         }
         assert!(
             self.g_nodes[c].app_r_nodes.is_empty(),
@@ -279,6 +266,49 @@ impl<F: Application> System<F> {
         );
         while let Some(&x) = self.g_nodes[c].app_g_nodes.first() {
             self.move_g_origin(c, x, t);
+        }
+    }
+
+    /// Slot 306 of the d node `d` (`replace_ref(from, to)`): the references of `d` that are `from` become `to`. O(1),
+    /// plus the read of a directed distance.
+    ///
+    /// The overrides, read in the vtables of the classes (slot 306, offset 0x990):
+    ///
+    /// - `DCM2_symmetric_d_node::replace_ref` (0x403370, SYMMETRIC): the axis g3 (+312, `extra[0]`)
+    /// - `DCM2_equal_dimension_d_node::replace_ref` (0x4659e0, the classes of EQUAL_DISTANCE, of the equal angle, and
+    ///   of the instance marker): g3 (+312) and g4 (+320), then `DCM2_dimension_data::replace_ref` (0x384a40) of the
+    ///   internal data (+328), which writes a geometry pointer that the port does not keep. The hx node of g4 (+360,
+    ///   slot 173) moves to `to`
+    /// - `DCM2_midpoint_d_node::replace_ref` (0x6e3660, MIDPOINT): the third point (+320, `extra[0]`)
+    /// - `DCM2_equal_parameter_d_node::replace_ref` (0x46aac0): g3 (+312) and g4 (+320) of [`EqualParameterD`]
+    ///
+    /// Each override then calls the base `DCM2_d_node::replace_ref` (0x403150), as each other class does. The base
+    /// function writes the references +256 and +264, which the port keeps in the g node of the bond. For a d node of
+    /// the type 0 or 38 that is not directed (slot 166), it reads `directed_distance` ([`Self::d_directed_distance`],
+    /// which stops for a reference line). The dimension data and the hx node of g3 (+304, slot 172) also move. The
+    /// port keeps an hx node as the d node in the application d nodes of its g node, and the caller moves them.
+    ///
+    /// [`EqualParameterD`]: crate::system::p_node::EqualParameterD
+    pub(crate) fn replace_ref(&mut self, d: Id<DNode>, from: Id<GNode>, to: Id<GNode>) {
+        let kind = self.d_nodes[d].kind;
+        if let Some(equal) = self.p_nodes.equal_parameters.get_mut(&d) {
+            for g in &mut equal.geometries {
+                if *g == from {
+                    *g = to;
+                }
+            }
+        } else if matches!(
+            kind,
+            ConstraintKind::SYMMETRIC | ConstraintKind::EQUAL_DISTANCE | ConstraintKind::MIDPOINT
+        ) {
+            for g in &mut self.d_nodes[d].extra {
+                if *g == Some(from) {
+                    *g = Some(to);
+                }
+            }
+        }
+        if matches!(kind.0, 0 | 38) {
+            let _ = self.d_directed_distance(d);
         }
     }
 
