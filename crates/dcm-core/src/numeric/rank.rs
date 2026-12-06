@@ -262,7 +262,8 @@ impl<F: Application> System<F> {
     ///    a parametric row: [`Self::parametric_write_derivative`], 0x70bfe0, an equal direction row:
     ///    [`Self::equal_direction_write_derivative`], 0x710590, and a parameter row:
     ///    [`Self::parameter_write_derivative`], 0x70f440 and 0x70f470).
-    /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
+    /// 4. The inequality rows (+328) with a count of rows of 0 or more ([`Self::write_inequality_derivative`]), then
+    ///    the dependence rows (+344).
     ///
     /// The first loop of the original pushes the d node of each v record onto a flagged list. Only
     /// `box_geometry_except_lines` of the fixed neighbours reads the list, and the box has an effect only in the
@@ -335,8 +336,18 @@ impl<F: Application> System<F> {
                 (VNode::R(n), _) => self.write_radius_derivative(s, row, n, j),
             }
         }
-        // The inequality rows of the list +328 come next. The port has none (no inequality e node), and the function
-        // does not read +372.
+        // The inequality rows of the list +328 come next, from the head, each with a count of rows (+64) of 0 or more
+        // (decompiled lines 101 thru 117). The function does not read +372.
+        assert!(
+            !s.inequality_rows.iter().any(|row| row.linear),
+            "the derivative of a DCM2_linear_inequality_row in DCM2_subdiagram::derivatives (0xabd360) comes with the \
+             simplex (task C.1le, step 4)"
+        );
+        for row in s.inequality_rows.iter().rev() {
+            if row.num_rows >= 0 {
+                self.write_inequality_derivative(s, row, j);
+            }
+        }
         // The dependence rows of the list +344 from its head: first `zero_derivatives_in_parallel_with_dependence`
         // (0x7142f0) of each row, then slot 280 of each row.
         for row in s.dependence_rows.iter().rev() {

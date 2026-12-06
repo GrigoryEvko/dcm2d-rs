@@ -575,7 +575,7 @@ impl<F: Application> System<F> {
                 continue;
             };
             if compute && counts.0 != 0 {
-                self.estimate_size(&mut lc.sub);
+                self.estimate_size_in_view_mode(&mut lc.sub);
                 if self.globals.use_best_code {
                     self.re_order_nodes(&mut lc.sub);
                 }

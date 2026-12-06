@@ -54,6 +54,43 @@ impl<F: Application> System<F> {
         Some((partner, Some(d)))
     }
 
+    /// `DCM2_g_node::symmetric_to(axis, false, &d, true, false)` (0xae0730) of `g`: the same walk as
+    /// [`Self::symmetric_to`], but the pops of the stack (decompiled lines 194 thru 210) skip each bond whose star
+    /// (slot 324, slot 279, then slot 131) has no active centre (`DCM2_rigid_star_node::active_centre`, 0x9319d0).
+    /// The result is the node and the d node that the original writes into `d`. O(n + b) in the identicals of `g`.
+    ///
+    /// 1. If `g` is symmetric to itself about `axis`, the result is `(g, None)`.
+    /// 2. Else the first bond from the top of the stack with an active centre gives its d node and its star partner,
+    ///    which can be `None`. With no such bond, the result is `(None, None)`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::self_symmetric`], and for a bond of the stack whose star is not a rigid star.
+    pub(crate) fn symmetric_to_active_centre(
+        &self,
+        g: Id<GNode>,
+        axis: Id<GNode>,
+    ) -> (Option<Id<GNode>>, Option<Id<DNode>>) {
+        if self.self_symmetric(g, axis) {
+            return (Some(g), None);
+        }
+        let mut stack = Vec::new();
+        self.symmetry_to_axis_walk(g, None, axis, &mut stack);
+        for &h in stack.iter().rev() {
+            let d = self.bonds[h].d_node;
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a SYMMETRY d node (the type 40) is a star d node of a symmetry star");
+            let rigid = self.g_nodes[star]
+                .rigid_star
+                .expect("the star of a SYMMETRY d node is a rigid star (slot 131)");
+            if rigid.active_centre() {
+                return (self.star_partner_of(star, self.bonds[h].g_node), Some(d));
+            }
+        }
+        (None, None)
+    }
+
     /// The walk of [`Self::symmetric_to`] (0xae0730, decompiled lines 263 thru 579) on the node `n`, without the d
     /// node `skip` (the identity bond of the level before). O(n + b) in the identicals.
     ///

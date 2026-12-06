@@ -366,8 +366,9 @@ impl<F: Application> System<F> {
         );
         self.subdiagram_initialise_accuracies(s);
         let limit = if s.m == 0 { -1 } else { ITERATION_LIMIT };
-        // The original ignores the result of `update_inequalities(v, true)` here.
-        let _ = self.update_inequalities(s);
+        // The original ignores the result of `update_inequalities(v, true)` here. With `keep`, the tracker reads no
+        // residual.
+        let _ = self.update_inequalities(s, &[], true);
         let n = usize::try_from(s.n).expect("n is not negative");
         let m = usize::try_from(s.m).expect("m is not negative");
         let mut j = Matrix::zeros(m, n);
@@ -511,8 +512,22 @@ impl<F: Application> System<F> {
         at_limit: bool,
     ) -> MinimiseResult {
         Self::minimise_last_chance_cost(s);
-        // The result 1 (a call of `residuals`) needs an inequality row.
-        let too_many_rows = at_limit && self.update_inequalities(s) == 2;
+        // LABEL_73: the result 1 (a row changed) gives new residuals, and the result 2 the status 0.
+        let updated = if at_limit {
+            self.update_inequalities(s, r, false)
+        } else {
+            0
+        };
+        let new_residuals;
+        let r = if updated == 1 {
+            let mut v = r.to_vec();
+            let _ = self.residuals(s, &mut v);
+            new_residuals = v;
+            &new_residuals[..]
+        } else {
+            r
+        };
+        let too_many_rows = updated == super::ie_tracker::TOO_MANY_ROWS;
         let converged =
             !too_many_rows && self.check_convergence(s, r, true) && self.check_minimised(s, g, x, last_distance, true);
         let status = if converged {
@@ -585,34 +600,6 @@ impl<F: Application> System<F> {
             }
             trial += 1;
         }
-    }
-
-    /// `DCM2_subdiagram::update_inequalities(v, flag)` (0x75a240) with no inequality row (the list +328 is empty). The
-    /// result is 2 (more rows than unknowns), 3, or the dword +24 of the tracker.
-    /// O(1).
-    ///
-    /// `make_ie_row_tracker` (0x75a150) makes the tracker of the inequality rows. Slot 5 of the tracker
-    /// (`update_inequality_rows`, 0x651710 and 0x6518c0) does nothing with no inequality row. Then:
-    /// - With +372 clear, `DCM2_ie_row_tracker_not_simplex` (0x651c30) has the count +16 = 0, thus m (+152) becomes
-    ///   +156. The result is 2 for m > n, else 3 with the byte +28 of the tracker (0), else the dword +24 (0).
-    /// - With +372, `DCM2_ie_row_tracker_simplex` (0x651c60) has the count +16 = m − +156 and +20 = +160. Thus m and
-    ///   +160 keep their values, and the result is the dword +24, 0. The function does not compare m with n.
-    ///
-    /// # Panics
-    ///
-    /// For an inequality row: slot 5 of the trackers (`update_inequality_rows`) comes with task C.1lc.
-    #[must_use]
-    pub fn update_inequalities(&self, s: &mut Subdiagram) -> i32 {
-        assert!(
-            s.inequality_rows.is_empty(),
-            "update_inequality_rows (0x651710, 0x6518c0) of an inequality row in update_inequalities (0x75a240) \
-             comes with task C.1lc"
-        );
-        if s.linear_inequalities {
-            return 0;
-        }
-        s.m = s.m_156;
-        if s.m > s.n { 2 } else { 0 }
     }
 
     /// `DCM2_subdiagram::pre_iteration_check()` (0x75a310): the OR of slot 320 of each row of the list +304. Slot 320
@@ -1299,15 +1286,18 @@ mod tests {
         let distance = s.minimum_distance(&sub);
         assert!(s.check_minimised(&sub, &[1.0, 0.0], &[0.0, 0.0, 5.0], distance, true));
         assert!(!s.subdiagram_pre_iteration_check(&sub));
-        assert_eq!(s.update_inequalities(&mut sub), 0);
+        assert_eq!(s.update_inequalities(&mut sub, &[], false), 0);
         assert_eq!(sub.m, 1);
         // The simplex tracker (+372) keeps m and does not compare it with n.
         sub.m = 9;
         sub.linear_inequalities = true;
-        assert_eq!(s.update_inequalities(&mut sub), 0);
+        assert_eq!(s.update_inequalities(&mut sub, &[], false), 0);
         assert_eq!(sub.m, 9);
         sub.linear_inequalities = false;
-        assert_eq!(s.update_inequalities(&mut sub), i32::from(sub.m_156 > sub.n) * 2);
+        assert_eq!(
+            s.update_inequalities(&mut sub, &[], false),
+            i32::from(sub.m_156 > sub.n) * 2
+        );
         assert_eq!(sub.m, sub.m_156);
         assert!(s.prune_equivalences(&mut sub).is_empty());
     }

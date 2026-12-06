@@ -151,7 +151,7 @@ impl<F: Application> System<F> {
             return 0;
         }
         self.regenerate_required_parametrics(s);
-        self.estimate_size(s);
+        self.estimate_size_in_view_mode(s);
         self.re_order_nodes(s);
         self.store_transform_substitutions(s);
         // Slot 226 (+1808, `regenerate_parametrics`) of each member of the types 7 to 9: `DCM2_set_g_node::

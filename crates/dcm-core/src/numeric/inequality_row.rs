@@ -14,10 +14,14 @@
 
 use dcm_frustum::app::Application;
 
+use super::row_lists::{RecordRow, RowPlace, VariableRow};
+use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::system::System;
 use crate::system::e_node::{EClass, ENode};
+use crate::system::nodes::{GNode, VNode};
+use crate::system::variable_solve::Cf;
 
 /// `DCM2_inequality_row::type()` (0x6cee10): 6.
 pub const INEQUALITY_ROW_TYPE: i32 = 6;
@@ -86,7 +90,32 @@ impl InequalityRow {
             INEQUALITY_ROW_TYPE
         }
     }
+
+    /// `update_included_in_matrix(included)` (slot 4 of the interface): the byte +88 gets `included`, and the result
+    /// is `true` if it changed. O(1).
+    ///
+    /// `DCM2_inequality_row` (0x6d4d90) also counts the changes in the dword +100: a change adds 1, and no change
+    /// writes 0. `DCM2_linear_inequality_row` (0x6d4df0) has no count.
+    pub const fn update_included_in_matrix(&mut self, included: bool) -> bool {
+        let changed = self.included != included;
+        if !self.linear {
+            self.changes = if changed { self.changes + 1 } else { 0 };
+        }
+        self.included = included;
+        changed
+    }
+
+    /// `looping()` (slot 5 of the interface): `DCM2_inequality_row::looping` (0x6cfea0) gives `true` if the byte +96
+    /// is clear and the count of the changes (+100) is more than 10. `DCM2_linear_inequality_row` has the base
+    /// function (0x6e3100), which gives `false`. O(1).
+    #[must_use]
+    pub const fn looping(&self) -> bool {
+        !self.linear && !self.byte_96 && self.changes > LOOPING_CHANGES
+    }
 }
+
+/// The count of the changes of +88 that `DCM2_inequality_row::looping` (0x6cfea0) permits: 10.
+const LOOPING_CHANGES: i32 = 10;
 
 /// The class of the Newton loop of a subdiagram (`DCM2_subdiagram_nr::build`, 0xad74a0).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -149,6 +178,307 @@ impl<F: Application> System<F> {
         s.equations
             .iter()
             .any(|&e| self.e_nodes[e].class == EClass::LinearInequality)
+    }
+
+    /// The variable of the newest term of the inequality e node `e` (the index 0 of the stack +240, slot 2472), or
+    /// `None` with no term. O(1).
+    #[must_use]
+    pub fn inequality_term_variable(&self, e: Id<ENode>) -> Option<Id<GNode>> {
+        self.e_nodes[e].terms.first().map(|term| term.variable)
+    }
+
+    /// `DCM2_inequality_e_node::variable_value()` (0x65bac0): the value of the variable of the newest term in the
+    /// present state (`DCM2_variable::value(var, 1)`), or 0.0 with no term. O(1).
+    #[must_use]
+    pub fn inequality_variable_value(&self, e: Id<ENode>) -> f64 {
+        self.inequality_term_variable(e)
+            .map_or(0.0, |v| self.public_variable(v).value_in(self.globals.apply_state))
+    }
+
+    /// `DCM2_inequality_e_node::threshold()` (0x65ba10): the threshold +296. O(1).
+    ///
+    /// With the flag +304 clear, the function sets it and writes the angular resolution (manager globals +96) for an
+    /// angle equation (slot 153, [`Self::inequality_angle_equation`]), else the linear resolution (+88). The port
+    /// writes no flag: no reader of +296 skips the test of +304, and the value of the test does not change in a
+    /// solve. `mark_dependents` (0x65afb0) writes +296 with the flag clear, thus the first call replaces that value.
+    #[must_use]
+    pub fn inequality_threshold(&self, e: Id<ENode>) -> f64 {
+        let node = &self.e_nodes[e];
+        if node.threshold_set {
+            return node.threshold;
+        }
+        let r = &self.globals.resolutions;
+        if self.inequality_angle_equation(e) {
+            r.angular
+        } else {
+            r.linear
+        }
+    }
+
+    /// `DCM2_inequality_row::active()` (0x6d3420, read in the disassembly). O(1).
+    ///
+    /// The byte +96 gives `true`. With a maximum (slot 18 of the equation object), the variable value v more than
+    /// max + t (`comisd` with `jbe`, t the threshold) gives `true`. Else, with a minimum (slot 17), the result is
+    /// min − t > v (`comisd` with `setnbe`). The decompiled text drops t.
+    ///
+    /// # Panics
+    ///
+    /// For a `DCM2_linear_inequality_row` (`at_or_outside_bounds`, 0x65bce0, with the simplex).
+    #[must_use]
+    pub fn inequality_row_active(&self, row: &InequalityRow) -> bool {
+        assert!(
+            !row.linear,
+            "DCM2_linear_inequality_row::active (0x6d2e80) comes with the simplex (task C.1le, step 4)"
+        );
+        if row.byte_96 {
+            return true;
+        }
+        let bounds = self.e_nodes[row.e].equation.bounds;
+        if bounds.has_maximum {
+            let v = self.inequality_variable_value(row.e);
+            let maximum = bounds.maximum;
+            let t = self.inequality_threshold(row.e);
+            if !crate::branch::jbe(v, maximum + t) {
+                return true;
+            }
+        }
+        if bounds.has_minimum {
+            let v = self.inequality_variable_value(row.e);
+            let minimum = bounds.minimum;
+            let t = self.inequality_threshold(row.e);
+            return minimum - t > v;
+        }
+        false
+    }
+
+    /// `DCM2_inequality_e_node::residual(subdiagram)` (slot 83, 0x65b240, read in the disassembly). O(1).
+    ///
+    /// With v the variable value: a maximum with v − max > 0.0 (`comisd` with `jbe`) gives v − max. Else a minimum
+    /// with min − v > 0.0 gives min − v. Else 0.0.
+    #[must_use]
+    pub fn inequality_residual(&self, e: Id<ENode>) -> f64 {
+        let v = self.inequality_variable_value(e);
+        let bounds = self.e_nodes[e].equation.bounds;
+        if bounds.has_maximum && !crate::branch::jbe(v - bounds.maximum, 0.0) {
+            return v - bounds.maximum;
+        }
+        if bounds.has_minimum && !crate::branch::jbe(bounds.minimum - v, 0.0) {
+            return bounds.minimum - v;
+        }
+        0.0
+    }
+
+    /// `DCM2_inequality_e_node::satisfied(option, k, flag)` (slot 107, 0x65b630). O(1).
+    ///
+    /// With v the variable value and t the threshold: a maximum with (v − max) − t > 0.0 gives `false`. Then a
+    /// minimum gives (min − t) − v ≤ 0.0, and no minimum gives `true`.
+    #[must_use]
+    pub fn inequality_satisfied(&self, e: Id<ENode>) -> bool {
+        let v = self.inequality_variable_value(e);
+        let bounds = self.e_nodes[e].equation.bounds;
+        if bounds.has_maximum && (v - bounds.maximum) - self.inequality_threshold(e) > 0.0 {
+            return false;
+        }
+        if !bounds.has_minimum {
+            return true;
+        }
+        (bounds.minimum - self.inequality_threshold(e)) - v <= 0.0
+    }
+
+    /// `DCM2_inequality_row::solved(r, tol1, tol2)` (slot 384, 0x6d4750, read in the disassembly). O(1).
+    ///
+    /// With a slack column (+92 not negative): `tol1 > |r[row]|` (`comisd` with `setnbe`). Else the e node must be
+    /// satisfied ([`Self::inequality_satisfied`]), and its threshold must be more than the absolute residual
+    /// ([`Self::inequality_residual`]).
+    #[must_use]
+    pub fn inequality_row_solved(&self, row: &InequalityRow, r: &[f64], tol1: f64) -> bool {
+        assert!(
+            !row.linear,
+            "DCM2_linear_inequality_row::solved (0x6d47e0) comes with the simplex (task C.1le, step 4)"
+        );
+        if row.dword_92 >= 0 {
+            let number = usize::try_from(row.number).expect("an inequality row with a slack has a row number");
+            return tol1 > r[number].abs();
+        }
+        if !self.inequality_satisfied(row.e) {
+            return false;
+        }
+        let residual = self.inequality_residual(row.e);
+        self.inequality_threshold(row.e) > residual.abs()
+    }
+
+    /// `DCM2_equation_row::residual_scaling()` (slot 86, 0x71a790, read in the disassembly) of an inequality row: the
+    /// angle scale +400 for an angle equation (slot 153), else 1.0, times the scale +48 of the numeric geometry of the
+    /// first variable term with a record (+296). The inequality e node is not a rho equation. O(t·n).
+    #[must_use]
+    pub fn inequality_residual_scaling(&self, s: &Subdiagram, e: Id<ENode>) -> f64 {
+        let start = if self.inequality_angle_equation(e) {
+            s.scales.scales[0]
+        } else {
+            1.0
+        };
+        let first = self.e_nodes[e].terms.iter().find_map(|t| {
+            self.is_variable_g(t.variable)
+                .then(|| s.g.iter().chain(&s.fixed).find(|r| r.node == t.variable))
+                .flatten()
+        });
+        first.map_or(start, |r| start * r.parameter_scale)
+    }
+
+    /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of an inequality row: `r[row]` gets the residual
+    /// (slot 83, [`Self::inequality_residual`]), then `r[row]` times [`Self::inequality_residual_scaling`]. The slot 154
+    /// of an inequality e node is false, thus the angle path does not run. O(t·n).
+    pub fn write_inequality_residual(&self, s: &Subdiagram, row: &InequalityRow, r: &mut [f64]) {
+        let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
+        r[number] = self.inequality_residual(row.e);
+        let scale = self.inequality_residual_scaling(s, row.e);
+        r[number] *= scale;
+    }
+
+    /// `DCM2_inequality_e_node::derivative_value(v)` (0x65bb10, read in the disassembly): 1.0 for a maximum with v >
+    /// max (`comisd` with `ja`), else −1.0 for a minimum with min > v, else 0.0. O(1).
+    #[must_use]
+    pub fn inequality_derivative_value(&self, e: Id<ENode>, v: f64) -> f64 {
+        let bounds = self.e_nodes[e].equation.bounds;
+        if bounds.has_maximum && v > bounds.maximum {
+            return 1.0;
+        }
+        if bounds.has_minimum && bounds.minimum > v {
+            return -1.0;
+        }
+        0.0
+    }
+
+    /// `DCM2_inequality_row::write_derivative(J, limits)` (slot 280, 0x70aa60, read in the disassembly). O(n) in the
+    /// records.
+    ///
+    /// The variable of the newest term must have a record (+296) whose component 0 is free (fixed type 0). With the
+    /// column c of that component and the row number k: with a slack (+92 not negative), `J[k][c]` = 1.0 for a maximum
+    /// (slot 18), else −1.0. Else `J[k][c]` adds [`Self::inequality_derivative_value`] of the variable value, and if
+    /// the angular resolution (manager globals +96) is more than `|J[k][c]|` (`comisd` with `jbe`), `J[k][c]` adds 1.0.
+    pub fn write_inequality_derivative(&self, s: &Subdiagram, row: &InequalityRow, j: &mut dcm_matrix::Matrix) {
+        let Some(v) = self.inequality_term_variable(row.e) else {
+            return;
+        };
+        let Some(record) = s.g.iter().chain(&s.fixed).find(|r| r.node == v) else {
+            return;
+        };
+        if record.fixed_type(0) != 0 {
+            return;
+        }
+        let column = usize::try_from(record.comp(0)).expect("a free component has a column");
+        let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
+        if row.dword_92 >= 0 {
+            let value = if self.e_nodes[row.e].equation.bounds.has_maximum {
+                1.0
+            } else {
+                -1.0
+            };
+            *j.get_mut(number, column).expect("in J") = value;
+            return;
+        }
+        let value = self.public_variable(v).value_in(self.globals.apply_state);
+        let d = self.inequality_derivative_value(row.e, value);
+        let entry = j.get_mut(number, column).expect("in J");
+        // `addsd xmm0, [rax]`: d + J, the same bits as J + d.
+        *entry += d;
+        if !crate::branch::jbe(self.globals.resolutions.angular, entry.abs()) {
+            *entry += 1.0;
+        }
+    }
+
+    /// `DCM2_inequality_row::variable_g_row(&v)` (0x6d2740) of the inequality row `k` of `s`: the row of the other
+    /// constraint of its simple inequality variable, and the variable. O(t log t + m) in the cf nodes and the rows.
+    ///
+    /// The variable v of the newest term must be a simple inequality variable ([`Self::simple_inequality_variable`]).
+    /// The cf node at the head of the cf list (+344) of v, or the next one if the head belongs to this e node, gives
+    /// the owner. Its numeric v (slot 103) and its matrix row (+8) give the row. No record, no row, or a parametric
+    /// row (the type 11) gives `None`. `DCM2_linear_inequality_row::variable_g_row` (0x6d2830) has the same steps.
+    ///
+    /// # Panics
+    ///
+    /// For an owner whose row is a minimum row (+336) or a dependence row (+344).
+    #[must_use]
+    pub fn inequality_variable_g_row(&self, s: &Subdiagram, k: usize) -> Option<(RowPlace, Id<GNode>)> {
+        let row = &s.inequality_rows[k];
+        let v = self.inequality_term_variable(row.e)?;
+        if !self.simple_inequality_variable(v) {
+            return None;
+        }
+        let cfs = self.public_cf_list(v);
+        let mut owner = cfs.first().map(|&(cf, _)| cf)?;
+        if owner == Cf::Equation(row.e) {
+            owner = cfs.get(1).map(|&(cf, _)| cf)?;
+        }
+        let record = match owner {
+            Cf::Equation(e) => RecordRow::Equation(s.equations.iter().position(|&x| x == e)?),
+            Cf::Dimension(d) => RecordRow::Matrix(s.v.iter().position(|r| r.node == VNode::D(d))?),
+            Cf::Radius(n) => RecordRow::Matrix(s.v.iter().position(|r| r.node == VNode::R(n))?),
+        };
+        if let RecordRow::Matrix(j) = record {
+            assert!(
+                !s.min_rows.iter().any(|row| row.attaches(j)) && !s.dependence_rows.iter().any(|row| row.v == j),
+                "the minimum row or the dependence row of a simple inequality variable (variable_g_row, 0x6d2740) is \
+                 not in the slice"
+            );
+        }
+        let place = s.find_record_row(record)?;
+        let parametric = match place {
+            RowPlace::Main(RowAt::Matrix(i)) => s.rows[i].parametric.is_some(),
+            RowPlace::Variable(i) => {
+                matches!(&s.variable_rows[i], VariableRow::Matrix(row) if row.parametric.is_some())
+            }
+            RowPlace::Main(RowAt::Equation(_)) => false,
+        };
+        (!parametric).then_some((place, v))
+    }
+
+    /// Slot 424 (`measure_variable_g(v)`) of the row at `place`. O(t) in the terms.
+    ///
+    /// - `DCM2_dimension_row::measure_variable_g` (0x6d2490): `DCM2_variable_g_node::measure` (0xb7cf50,
+    ///   [`Self::variable_measure`]), and with a value, slot 369 (`set_value(value, 0, 0)`).
+    /// - `DCM2_equation_row::measure_variable_g` (0x6cfb30): the active cf node of v whose owner is the e node of the
+    ///   row gives the value of slot 94 (`required_value`, [`Self::required_value`]), and 0.0 if no cf node or no
+    ///   value. Then slot 369 with that value.
+    ///
+    /// # Panics
+    ///
+    /// For a radius row (`DCM2_radius_row::measure_variable_g`, 0x6cfaf0) and for a row of another class.
+    pub fn row_measure_variable_g(&mut self, s: &Subdiagram, place: RowPlace, v: Id<GNode>) {
+        let owner = match place {
+            RowPlace::Main(RowAt::Matrix(i)) => Some(&s.rows[i]),
+            RowPlace::Variable(i) => match &s.variable_rows[i] {
+                VariableRow::Matrix(row) => Some(&**row),
+                VariableRow::Equation { .. } => None,
+            },
+            RowPlace::Main(RowAt::Equation(_)) => None,
+        };
+        if let Some(row) = owner {
+            assert!(
+                matches!(row.d, VNode::D(_)) && row.singular.is_none() && row.parametric.is_none(),
+                "measure_variable_g (slot 424) of a radius row or of a special row is not in the slice"
+            );
+            if let Some(value) = self.variable_measure(v) {
+                self.public_variable_set_value(v, value);
+            }
+            return;
+        }
+        let record = match place {
+            RowPlace::Main(RowAt::Equation(e)) => e,
+            RowPlace::Variable(i) => match &s.variable_rows[i] {
+                VariableRow::Equation { record, .. } => *record,
+                VariableRow::Matrix(_) => unreachable!("a matrix row has its owner"),
+            },
+            RowPlace::Main(RowAt::Matrix(_)) => unreachable!("a matrix row has its owner"),
+        };
+        let e = s.equations[record];
+        let term = self.active_cfs(v).contains(&Cf::Equation(e));
+        let value = if term {
+            self.required_value(e, v).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        self.public_variable_set_value(v, value);
     }
 }
 

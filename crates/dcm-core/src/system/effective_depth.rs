@@ -134,13 +134,12 @@ impl<F: Application> System<F> {
     /// have a bit of 0xF047F walks its active bonds from the head: a d node that includes the equivalence of `comp`
     /// (`includes_equivalence(comp, false)`) or that is a set bond of the type 5 (`resolvable_set_bond(5, false)`)
     /// continues the walk at the other end, unless the resolvable type (+288) of the set of the other end (slots 10
-    /// and 7 of its list), or else of the other end, is 4 or 23.
+    /// and 7 of its list), or else of the other end, is 4 or 23. Else a rigid star d node (slot 325) that is not a
+    /// midstar d node (47 and 48) gives `rigid_star_equivalent_fully_defined`.
     ///
     /// # Panics
     ///
-    /// For a star d node (slot 325, `star_d_node`) that is not a midstar d node (47 and 48) and that does not include
-    /// the equivalence: the walk of the rigid star (slot 280, `rigid_star_node`) comes with task K.5. Also for the
-    /// panics of `includes_equivalence`.
+    /// For the panics of `includes_equivalence` and of the type classes.
     pub fn stack_equivalent_fully_defined(
         &self,
         g: Id<GNode>,
@@ -163,13 +162,51 @@ impl<F: Application> System<F> {
                 if !matches!(self.g_nodes[owner].resolvable_type, 4 | 23) {
                     self.stack_equivalent_fully_defined(other, comp, flagged, out);
                 }
-            } else if !matches!(self.d_nodes[d].kind.0, 47 | 48) && self.star_of_d(d).is_some() {
-                not_ported(
-                    "the rigid star walk of stack_equivalent_fully_defined (0x5f8580)",
-                    0x5f_8580,
-                    "K.5",
-                );
+            } else if !matches!(self.d_nodes[d].kind.0, 47 | 48)
+                && let Some(star) = self.star_of_d(d).filter(|&s| self.g_nodes[s].rigid_star.is_some())
+            {
+                self.rigid_star_equivalent_fully_defined(g, star, comp, flagged, out);
             }
+        }
+    }
+
+    /// The rigid star branch of `stack_equivalent_fully_defined` (0x5f8580, decompiled lines 47 thru 78) for the
+    /// node `g` and the rigid star `star` of its bond (slot 280). O(n + b), as the walk.
+    ///
+    /// 1. With c the rigid star component (`DCM2_rigid_star_node::g_comp`, [`Self::rigid_star_g_comp`]): `comp`
+    ///    without the bits 0x11E (0xFFFFFEE1) must not be 0 and must be a sub component of c, or `comp` without the
+    ///    bits 0x11F (0xFFFFFEE0) must not be 0 and must be a sub component of c.
+    /// 2. The partner P of `g` in the star (`DCM2_star_node::partner`) must not be null.
+    /// 3. The type class of the third end of the star (slot 334 with the full component of its type,
+    ///    `DCM2_g_node::g_comp`) must have the state 3 (fixed).
+    /// 4. Then the walk continues at P (slot 347), unless the resolvable type (+288) of the graph node of P is 4 or
+    ///    23.
+    fn rigid_star_equivalent_fully_defined(
+        &self,
+        g: Id<GNode>,
+        star: Id<GNode>,
+        comp: GComp,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<Id<GNode>>,
+    ) {
+        let sub = |mask: u32| {
+            let m = comp.0 & mask;
+            m != 0 && m & self.rigid_star_g_comp(star).0 == m
+        };
+        if !sub(0xFFFF_FEE1) && !sub(0xFFFF_FEE0) {
+            return;
+        }
+        let Some(partner) = self.star_partner_of(star, g) else {
+            return;
+        };
+        let third = self.star_third_node(star);
+        let tt = self.active_tt(self.partition_of(third));
+        let fixed = self
+            .type_classes
+            .type_class(third, GComp::of_kind(self.geometry(third).kind), tt)
+            .is_some_and(|c| self.type_classes.classes[c].state == super::type_classes::FcState::Fixed);
+        if fixed && !matches!(self.g_nodes[self.graph_node(partner)].resolvable_type, 4 | 23) {
+            self.stack_equivalent_fully_defined(partner, comp, flagged, out);
         }
     }
 }

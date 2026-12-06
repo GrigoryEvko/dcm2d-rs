@@ -240,7 +240,8 @@ pub fn singular_index(a1: &BondData, a2: &BondData) -> SIndex {
 /// - Two circles (the type bits 0x404 of the two geometries that move): a COINCIDENT relationship, for a TANGENT
 ///   bond to a circle or a line and a COINCIDENT bond to a point, in each order.
 ///
-/// Else the result is the case of v (`LABEL_54`). [`BondData::support_relationship`] gives `false` in the slice.
+/// Else the result is the case of v (`LABEL_54`). [`BondData::support_relationship`] reads the entries of
+/// `add_support_relationships` (the correct s indices of `calculate_s_index`).
 fn point_index(a1: &BondData, a2: &BondData) -> SIndex {
     let (alias_1, alias_2) = (a1.gm_alias_f().0, a2.gm_alias_f().0);
     let (circle_1, circle_2) = (a1.f_a_circle(), a2.f_a_circle());
@@ -547,8 +548,9 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// # Panics
     ///
-    /// For the types 0, 6, and 7 (task L.6), for the type 42 with a pattern node that moves (`DCM2_s_t` and
-    /// `DCM2_s_o`, task B.4), and if `i` is not a bond of the solver.
+    /// For an offset geometry of the types 0, 6, and 7 (task B.3), for the type 42 with a pattern node that moves
+    /// (`DCM2_s_t` and `DCM2_s_o`, task B.4), and if `i` is not a bond of the solver. The types 0 and 6 use
+    /// `distance_s_index_from_one`, and the type 7 uses `tangent_s_index_from_one`.
     pub fn s_index_from_one(&mut self, i: usize) -> SIndex {
         let result = SIndex::new(SIndexCase::LARGE);
         let b = &mut self.bonds[i];
@@ -569,14 +571,11 @@ impl<'a> GeometrySolver<'a> {
         if b.kind.0 == 41 {
             return axis_symmetry_s_index(b, result);
         }
-        if matches!(b.kind.0, 0 | 6 | 7) {
-            not_ported(
-                &format!("DCM2_geometry_solver::s_index_from_one of the type {}", b.kind.0),
-                0x58_aab0,
-                "L.6",
-            );
+        match b.kind.0 {
+            7 => tangent_s_index_from_one(b, result),
+            0 | 6 => distance_s_index_from_one(b, result),
+            _ => result,
         }
-        result
     }
 
     /// The s index of two bonds: `DCM2_geometry_solver::s_index_from_two()` (0x58b650).
@@ -656,7 +655,7 @@ impl<'a> GeometrySolver<'a> {
         {
             return self.s_index_row(c0, c1, far);
         }
-        // `LABEL_70`: [`BondData::support_relationship`] gives `false` in the slice, thus the code goes to
+        // `LABEL_70`: an ANGLE support relationship of two line partners of a point. Else the code goes to
         // `LABEL_64`.
         if point
             && b0.gm_type_f() == GeometryKind::LINE
@@ -680,8 +679,8 @@ impl<'a> GeometrySolver<'a> {
     /// | 58, 70, 82, 84, 112 | the stars and the patterns | `DCM2_s_1np_1c`, `DCM2_gm_rigid_body_freedoms`, `DCM2_s_t_2np`, `DCM2_s_o_2np`, `DCM2_s_rt_2ert` |
     /// | other | | v |
     ///
-    /// The test of a point in the row 0 is true only with a COINCIDENT support relationship, which does not exist in
-    /// the slice.
+    /// The test of a point in the row 0 is true only with a COINCIDENT support relationship
+    /// ([`BondData::support_relationship`]).
     ///
     /// # Panics
     ///
@@ -804,6 +803,86 @@ fn axis_symmetry_s_index(b: &BondData, start: SIndex) -> SIndex {
 /// `DCM2_geometry_solver::s_index_from_one_star_bond_plus_one()` (0x58aea0) of the bonds b0 and b1, one of them
 /// with a third end (+48). O(1).
 ///
+/// The type bits of the offset geometries that `base_from_offset` (0x2be7a0) and `offset_from_common_base`
+/// (0x2be730) test (+28 of the geometry).
+const OFFSET_TYPE_BITS: u32 = 0xF_0000;
+
+/// `DCM2_bond_data::base_from_offset()` (0x2be7a0) and `offset_from_common_base()` (0x2be730) of `b` for a bond with
+/// no offset geometry: the two give `false` unless the geometry that moves or the partner has a type bit of
+/// [`OFFSET_TYPE_BITS`]. O(1).
+///
+/// # Panics
+///
+/// For an offset geometry (the base nodes of slots 114, 115, and 177): task B.3.
+fn assert_no_offset_bond(b: &BondData) {
+    let offset = |g: Option<&BondGeometry>| g.is_some_and(|g| g.type_bit() & OFFSET_TYPE_BITS != 0);
+    if offset(b.moving.as_ref()) || offset(b.fixed.as_ref()) {
+        not_ported(
+            "base_from_offset and offset_from_common_base of an offset geometry in s_index_from_one",
+            0x58_aab0,
+            "B.3",
+        );
+    }
+}
+
+/// The case 0 (`DISTANCE`) and 6 (`COINCIDENT`) of `DCM2_geometry_solver::s_index_from_one` (0x58aab0) for the bond
+/// `b`, with the start value `result` (the case 4). L is the linear resolution (the manager globals +88). O(1).
+///
+/// 1. A COINCIDENT whose partner has the type of the geometry that moves (+140), or whose geometry that moves has
+///    a radius (the type bits 0x404) with a circle partner (`f_a_circle`), gives `result`.
+/// 2. A point that moves (+140 is 0) with a singular vector shorter than L gives the value 0.0
+///    (`define_from_single_double`).
+/// 3. With no offset geometry, a singular vector of the length L or more gives `result`, and a shorter one gives
+///    the value 0.0.
+///
+/// # Panics
+///
+/// For an offset geometry ([`assert_no_offset_bond`]) and for the panics of [`singular_vector`].
+fn distance_s_index_from_one(b: &BondData, result: SIndex) -> SIndex {
+    if b.kind == ConstraintKind::COINCIDENT
+        && (b.gm_type_f() == b.moving_kind || (b.moving().type_bit() & 0x404 != 0 && b.f_a_circle()))
+    {
+        return result;
+    }
+    let l = b.globals.linear;
+    let zero = || {
+        let mut s = SIndex::new(SIndexCase::LARGE);
+        s.define_from_single_double(0.0);
+        s
+    };
+    // `comisd L, |v|` with `ja` (0x58abc6) and with `jbe` (0x58ac2f): only L > |v| gives 0.0, a NaN length does not.
+    if b.moving_kind.0 == 0 && l > singular_vector(b).length() {
+        return zero();
+    }
+    assert_no_offset_bond(b);
+    if l > singular_vector(b).length() {
+        zero()
+    } else {
+        result
+    }
+}
+
+/// The case 7 (`TANGENT`) of `DCM2_geometry_solver::s_index_from_one` (0x58aab0) for the bond `b`, with the start
+/// value `result` (the case 4). O(1).
+///
+/// With no offset geometry, the correct s indices (the g2 globals byte +8, [`super::bond::BondGlobals`]) give the
+/// test of the singular vector: the length L or more gives `result`, and a shorter vector gives the value 0.0.
+/// Without the byte, the result is `result`.
+///
+/// # Panics
+///
+/// For an offset geometry ([`assert_no_offset_bond`]) and for the panics of [`singular_vector`].
+fn tangent_s_index_from_one(b: &BondData, result: SIndex) -> SIndex {
+    assert_no_offset_bond(b);
+    // `comisd L, |v|` with `jbe` (0x58ace7): only L > |v| gives 0.0, a NaN length does not.
+    if !b.globals.correct_s_indices || branch::jbe(b.globals.linear, singular_vector(b).length()) {
+        return result;
+    }
+    let mut s = SIndex::new(SIndexCase::LARGE);
+    s.define_from_single_double(0.0);
+    s
+}
+
 /// The types 15 and 46 give the case 4. For each bond with a third end, its alias (+144) gives its parts: 0 or no
 /// third end gives the count of constraints (+124), 1 and 17 give the distance part (+121) and the angle part
 /// (+122), and 16 needs the distance part. An angle bond with an alias that is not 0 counts as an angle. Then the
@@ -1069,6 +1148,56 @@ mod tests {
         let mut solver = GeometrySolver::from_two(a, b);
         assert!(solver.apply && solver.translate_only);
         assert_eq!(solver.s_index(true), s);
+    }
+
+    #[test]
+    fn one_distance_or_tangent_bond_gives_0_only_for_a_short_singular_vector() {
+        let solve = |b: BondData<'static>| GeometrySolver::new(vec![b]).s_index_from_one(0);
+        let mut zero = SIndex::new(SIndexCase::LARGE);
+        zero.define_from_single_double(0.0);
+        // A point at the distance 5 from its partner: the singular vector has the length 1.
+        let far = bond(point(3.0, 4.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 5.0);
+        assert_eq!(solve(far), LARGE);
+        // A point on its partner: the singular vector is the zero vector.
+        let on = bond(point(0.0, 0.0), point(0.0, 0.0), ConstraintKind::DISTANCE, 0.0);
+        assert_eq!(solve(on), zero);
+        // A COINCIDENT to a partner of the same type keeps the start value.
+        let same = bond(point(0.0, 0.0), point(0.0, 0.0), ConstraintKind::COINCIDENT, 0.0);
+        assert_eq!(solve(same), LARGE);
+        // A TANGENT keeps the start value without the correct s indices.
+        let tangent = bond(
+            line((0.0, 0.0), (1.0, 0.0)),
+            circle(0.0, 1.0, 1.0),
+            ConstraintKind::TANGENT,
+            0.0,
+        );
+        assert_eq!(solve(tangent), LARGE);
+        let mut correct = tangent;
+        correct.globals.correct_s_indices = true;
+        assert_eq!(solve(correct), LARGE, "a line has a singular vector of the length 1");
+    }
+
+    #[test]
+    fn a_support_relationship_needs_the_key_of_the_other_bond_and_the_type() {
+        let a = bond(point(0.0, 0.0), point(1.0, 0.0), ConstraintKind::COINCIDENT, 0.0);
+        let mut b1 = a;
+        let mut b2 = a;
+        assert!(!b1.support_relationship(&b2, ConstraintKind::COINCIDENT), "no entry");
+        b1.support_key = Some(1);
+        b2.support_key = Some(2);
+        b1.add_support_relationship(2, ConstraintKind::COINCIDENT, 0.0);
+        assert!(b1.support_relationship(&b2, ConstraintKind::COINCIDENT));
+        assert!(!b1.support_relationship(&b2, ConstraintKind::TANGENT), "another type");
+        assert!(
+            !b2.support_relationship(&b1, ConstraintKind::COINCIDENT),
+            "b2 has no entry"
+        );
+        let mut copy = b1;
+        copy.support_key = None;
+        assert!(
+            !b2.support_relationship(&copy, ConstraintKind::COINCIDENT),
+            "a bond with no key"
+        );
     }
 
     #[test]

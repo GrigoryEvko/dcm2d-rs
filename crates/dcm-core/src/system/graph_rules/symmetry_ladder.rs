@@ -953,7 +953,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `fixed_and_moved` gives 1 for a solved copy: the direction test is not ported (task B.4).
-    fn axis_supported_for_laddering(&self, axis: Id<GNode>) -> bool {
+    pub(crate) fn axis_supported_for_laddering(&self, axis: Id<GNode>) -> bool {
         use crate::system::no_cache::LineRead;
         use crate::system::type_classes::FcState;
         let p = self.partition_of(axis);

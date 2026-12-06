@@ -1053,15 +1053,31 @@ impl<F: Application> System<F> {
     /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next, and the function does
     /// not read +372. The sum adds `r_i · r_i` to 0.0 in the order of the index.
     ///
+    /// With a head of the type 6, each inequality row from the head with a count of rows (+64) of 0 or more writes its
+    /// residual ([`Self::write_inequality_residual`]). With a head of the type 59, each linear inequality row with the
+    /// count 0 or more and the byte +88.
+    ///
     /// # Panics
     ///
-    /// For an inequality row (the list +328).
+    /// For a linear inequality row (the simplex, task C.1le step 4).
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
-        assert!(
-            s.inequality_rows.is_empty(),
-            "the residual of an inequality row in DCM2_subdiagram::residuals (0x75e3e0) comes with task C.1lc"
-        );
         r.fill(0.0);
+        self.write_main_residuals(s, r);
+        assert!(
+            !s.inequality_rows.iter().any(|row| row.linear),
+            "the residual of a DCM2_linear_inequality_row in DCM2_subdiagram::residuals (0x75e3e0) comes with the \
+             simplex (task C.1le, step 4)"
+        );
+        for row in s.inequality_rows.iter().rev() {
+            if row.num_rows >= 0 {
+                self.write_inequality_residual(s, row, r);
+            }
+        }
+        r.iter().fold(0.0, |sum, x| sum + x * x)
+    }
+
+    /// The residuals of the rows of the list +304 from its head in [`Self::residuals`]. O(m·k).
+    fn write_main_residuals(&self, s: &Subdiagram, r: &mut [f64]) {
         for at in s.rows_from_head() {
             let row = match at {
                 RowAt::Matrix(i) => &s.rows[i],
@@ -1078,7 +1094,6 @@ impl<F: Application> System<F> {
                 None => self.write_residual(s, row, r),
             }
         }
-        r.iter().fold(0.0, |sum, x| sum + x * x)
     }
 
     /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of the equation row of the e record `index`, if
@@ -1625,35 +1640,7 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            let solved = if let Some(p) = &row.parametric {
-                self.parametric_row_solved(row, p, r, tol1, tol2)
-            } else if row.scale.is_some() {
-                // The base `DCM2_matrix_row::solved` (0x6cf380): each active residual with |r| more than tol1 (`ja`,
-                // thus a NaN is solved) gives `false`.
-                row.numbers
-                    .iter()
-                    .filter_map(|&x| usize::try_from(x).ok())
-                    .all(|x| r[x].abs() <= tol1 || r[x].is_nan())
-            } else if row.singular.is_some() {
-                self.singular_row_solved(s, row, r, tol1, tol2)
-            } else if row.pattern.is_some() {
-                self.pattern_row_solved(s, row, r, tol1, tol2)
-            } else if row.midstar.is_some() {
-                Self::midstar_row_solved(row, r, tol1)
-            } else if Self::is_equal_curvature_row(row) {
-                self.equal_curvature_row_solved(s, row, r, tol1)
-            } else if Self::is_equal_curvature_derivative_row(row) {
-                self.equal_curvature_derivative_row_solved(s, row, r, tol1)
-            } else if Self::is_equal_vector_row(row) {
-                Self::equal_vector_row_solved(row, r, tol1)
-            } else if row.equal_derivative.is_some() {
-                Self::equal_direction_row_solved(row, r, tol2)
-            } else if row.parameter.is_some() {
-                Self::parameter_row_solved(row, r, tol1)
-            } else {
-                self.row_solved(row, r, tol1, tol2)
-            };
-            if !solved {
+            if !self.matrix_row_solved(s, row, r, tol1, tol2) {
                 return false;
             }
         }
@@ -1667,18 +1654,21 @@ impl<F: Application> System<F> {
         }
         // The equation rows are in the same list. The test has no side effect, thus the order does not change the
         // result.
-        for (index, &e) in s.equations.iter().enumerate() {
+        for index in 0..s.equations.len() {
             let Ok(row) = usize::try_from(s.nl_rows[index]) else {
                 continue;
             };
             // `process_for_compute` (0xac8e20) makes a `DCM2_nl_equation_row` (vtable 0xde9a98) for a non-linear
             // equation (slot 1248). Its slot 384 is 0x6cf4d0: `tol1 > |r|`, with no accuracy factor.
-            let solved = if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
-                tol1 > r[row].abs()
-            } else {
-                self.equation_row_solved(e, r[row], tol1, tol2)
-            };
-            if !solved {
+            if !self.equation_record_solved(s, index, row, r, tol1, tol2) {
+                return false;
+            }
+        }
+        // Decompiled lines 45 thru 80 of 0x759e10: each inequality row of the list +328 from its head, with slot 10 of
+        // the interface (`solved`) and the tolerances (a_lin, a_ang) for each test. The third argument of the
+        // function is 0 for each caller, thus a row that is not in the matrix also gets the test.
+        for row in s.inequality_rows.iter().rev() {
+            if !self.inequality_row_solved(row, r, s.a_lin) {
                 return false;
             }
         }
@@ -1708,6 +1698,60 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// Slot 384 (`solved(r, tol1, tol2)`) of the matrix row `row` of each class of the port. O(k) in the components.
+    #[must_use]
+    pub fn matrix_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+        if let Some(p) = &row.parametric {
+            self.parametric_row_solved(row, p, r, tol1, tol2)
+        } else if row.scale.is_some() {
+            // The base `DCM2_matrix_row::solved` (0x6cf380): each active residual with |r| more than tol1 (`ja`, thus
+            // a NaN is solved) gives `false`.
+            row.numbers
+                .iter()
+                .filter_map(|&x| usize::try_from(x).ok())
+                .all(|x| r[x].abs() <= tol1 || r[x].is_nan())
+        } else if row.singular.is_some() {
+            self.singular_row_solved(s, row, r, tol1, tol2)
+        } else if row.pattern.is_some() {
+            self.pattern_row_solved(s, row, r, tol1, tol2)
+        } else if row.midstar.is_some() {
+            Self::midstar_row_solved(row, r, tol1)
+        } else if Self::is_equal_curvature_row(row) {
+            self.equal_curvature_row_solved(s, row, r, tol1)
+        } else if Self::is_equal_curvature_derivative_row(row) {
+            self.equal_curvature_derivative_row_solved(s, row, r, tol1)
+        } else if Self::is_equal_vector_row(row) {
+            Self::equal_vector_row_solved(row, r, tol1)
+        } else if row.equal_derivative.is_some() {
+            Self::equal_direction_row_solved(row, r, tol2)
+        } else if row.parameter.is_some() {
+            Self::parameter_row_solved(row, r, tol1)
+        } else {
+            self.row_solved(row, r, tol1, tol2)
+        }
+    }
+
+    /// Slot 384 (`solved(r, tol1, tol2)`) of the equation row of the e record `index` with the row number `number`:
+    /// a `DCM2_nl_equation_row` (vtable 0xde9a98) has the slot 0x6cf4d0, `tol1 > |r|`, and a `DCM2_equation_row` has
+    /// [`Self::equation_row_solved`]. O(t) in the terms.
+    #[must_use]
+    pub fn equation_record_solved(
+        &self,
+        s: &Subdiagram,
+        index: usize,
+        number: usize,
+        r: &[f64],
+        tol1: f64,
+        tol2: f64,
+    ) -> bool {
+        let e = s.equations[index];
+        if self.e_nodes[e].equation.kind == crate::system::e_node::EType::NON_LINEAR {
+            tol1 > r[number].abs()
+        } else {
+            self.equation_row_solved(e, r[number], tol1, tol2)
+        }
     }
 
     /// Slot 384 (`solved(r, tol1, tol2)`) of a row. O(k) in the components.

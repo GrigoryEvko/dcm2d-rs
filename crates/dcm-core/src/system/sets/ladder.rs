@@ -852,38 +852,6 @@ impl<F: Application> System<F> {
         (found, found.then_some(g), bonds)
     }
 
-    /// `DCM2_g_node::rigid_star_rearrangement_resolvable(alt)` (0x91a500). O(1).
-    ///
-    /// The result is 0 if the manager globals byte +19 ("use best code") is 0.
-    ///
-    /// # Panics
-    ///
-    /// With the byte +19: `internal_freedoms`, `find_rigid_star_rearrangement_configuration`, and the s index come with
-    /// task B.4.
-    #[must_use]
-    pub fn rigid_star_rearrangement_resolvable(&self, g: Id<GNode>) -> i32 {
-        let _ = g;
-        if !self.globals.use_best_code {
-            return 0;
-        }
-        not_ported("rigid_star_rearrangement_resolvable", 0x91_a500, "B.4")
-    }
-
-    /// `DCM2_g_node::partial_star_resolvable(alt)` (0x919740), the second call of `locally_resolvable` (0x9095e0). O(1).
-    ///
-    /// The result is 0 if the manager globals byte +19 ("use best code") is 0, or if `g` is not a line.
-    ///
-    /// # Panics
-    ///
-    /// For a line with the byte +19: `find_partial_star_configuration` and the code 7 come with task B.4.
-    #[must_use]
-    pub fn partial_star_resolvable(&self, g: Id<GNode>) -> i32 {
-        if !self.globals.use_best_code || self.geometry(g).kind != GeometryKind::LINE {
-            return 0;
-        }
-        not_ported("partial_star_resolvable", 0x91_9740, "B.4")
-    }
-
     /// The bond type and the set kind of the ladder test of a node (0x921840): a line follows the bond type 0 with
     /// the set kind 3, and the other types follow the bond type 1 with the set kind 0. O(1).
     #[must_use]

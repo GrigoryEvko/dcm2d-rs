@@ -515,12 +515,25 @@ impl<F: Application> System<F> {
     /// node (task B.3), and where the loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
+        self.resolving_util_of_bonds(g, self.active_bonds(g))
+    }
+
+    /// The util of [`Self::resolving_util`] with the bonds of `load_bonds(stack)` (0x922cf0) in place of
+    /// `stack_active`: `bonds` is in the sequence of the pushes onto the util stack, and the top of the stack is the
+    /// last item. `load_bonds` reads its argument from the top and pushes each bond, thus the sequence of the util is
+    /// the opposite of the sequence of the argument. O(n).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::resolving_util`].
+    #[must_use]
+    pub fn resolving_util_of_bonds(&self, g: Id<GNode>, bonds: Vec<Id<Bond>>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
         let kind = self.geometries[node.geometry].kind;
         let dof = i32::try_from(node.freedoms).unwrap_or(i32::MAX);
         let (ang, int) = (angular_freedoms(kind), internal_freedoms(kind));
         let mut u = ResolvingUtil {
-            bonds: self.active_bonds(g),
+            bonds,
             dof,
             pos: dof - ang - int,
             ang,
@@ -768,15 +781,29 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). The port has no radius
-    /// nodes, thus the circle tests read only Ic and Er.
-    fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
+    /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). O(r) in the radius nodes.
+    ///
+    /// A circle (type 2) needs Ic + Er ≤ 1, and with Ic = 1 the r node of the radius bond at the head of the list +176
+    /// must not depend on an inequality (the bit 0 of +228).
+    pub(super) fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
         match self.geometry(g).kind.0 {
             12 => u.ic + u.er == 0,
-            2 => u.ic + u.er <= 1,
+            2 => u.ic + u.er <= 1 && (u.ic != 1 || !self.head_radius_depends_on_inequality(g)),
             3 => self.ellipse_internally_resolvable(g, u),
             _ => true,
         }
+    }
+
+    /// The bit 0 of +228 of the r node of the radius bond at the head of the list +176 of `g`
+    /// (`DCM2_hr_node::radius_node`). O(1).
+    fn head_radius_depends_on_inequality(&self, g: Id<GNode>) -> bool {
+        let list = self.g_nodes[g]
+            .radius_bonds
+            .expect("a circle with an internal constraint has radius nodes (+176)");
+        let head = self.radius_bond_lists[list]
+            .head()
+            .expect("a circle with an internal constraint has a radius bond");
+        self.r_nodes[self.radius_bonds[head].r_node].depends_on_inequality
     }
 
     /// The case of an ellipse of `DCM2_g_node::internally_resolvable` (0x8fee40). O(r) for r radius nodes.
@@ -784,9 +811,7 @@ impl<F: Application> System<F> {
     /// Er (+1112) gives `false`. Ic (+1148) = 1 gives `true`, and Ic = 2 gives `true` if the radius nodes (g node +176)
     /// are one MAJOR_RADIUS (10) and one MINOR_RADIUS (11). Other values of Ic give `Ic == 0`.
     ///
-    /// The original also gives `false` for a radius node with the bit 0 of its flag word +228. The port keeps no such
-    /// word for an r node. `DCM2_v_node::initialise` clears that bit, and no step of the port sets it (an
-    /// interpretation).
+    /// With Ic = 2, a radius node that depends on an inequality (the bit 0 of +228) gives `false` in the walk.
     fn ellipse_internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
         if u.er != 0 {
             return false;
@@ -799,6 +824,9 @@ impl<F: Application> System<F> {
                     .expect("an ellipse with two internal constraints has radius nodes (+176)");
                 let (mut major, mut minor) = (0, 0);
                 for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                    if self.r_nodes[self.radius_bonds[h].r_node].depends_on_inequality {
+                        return false;
+                    }
                     match self.r_nodes[self.radius_bonds[h].r_node].kind.0 {
                         10 => major += 1,
                         11 => minor += 1,
@@ -1079,15 +1107,6 @@ impl<F: Application> System<F> {
             return (code, Vec::new(), g);
         }
         let mut u = self.resolving_util(g);
-        // `internally_resolvable` (0x8fee40) reads the bit 0 of +228 of the radius nodes of a circle or an ellipse.
-        assert!(
-            !self
-                .r_nodes
-                .iter()
-                .any(|(_, r)| r.g_node == g && r.depends_on_inequality),
-            "DCM2_g_node::internally_resolvable (0x8fee40) of a radius node that depends on an inequality comes with \
-             task C.1kz"
-        );
         u.alt = alt.then_some(g);
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
@@ -1249,7 +1268,7 @@ impl<F: Application> System<F> {
         if pair != 0 {
             return pair;
         }
-        let partial = self.partial_star_resolvable(g);
+        let partial = self.partial_star_resolvable(g, u.alt.as_mut());
         if partial != 0 {
             return partial;
         }
@@ -1445,8 +1464,14 @@ impl<F: Application> System<F> {
             }
             // The port gives these codes only with the manager globals byte +19 ("use best code"), whose resolvable
             // tests stop first.
-            7 => not_in_slice("DCM2_g_node::partial_star_resolve_level", 0x91_97a0, "B.4"),
-            12 => not_in_slice("DCM2_g_node::rigid_star_rearrangement_resolve_level", 0x91_a310, "B.4"),
+            7 => {
+                let level = self.partial_star_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
+            12 => {
+                let level = self.rigid_star_rearrangement_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
             13 => not_in_slice("DCM2_g_node::find_offset_rearrangement_configuration", 0x90_6320, "B.4"),
             14 => not_in_slice("DCM2_g_node::rigid_dist_rearrangement_resolve_level", 0x91_b520, "B.4"),
             22 | 23 => self.local_subdiagram_level_want(g, code, want),
@@ -2386,7 +2411,9 @@ impl<F: Application> System<F> {
             9 => return self.position_only_symmetric_pair_resolve(p, g, unknown),
             10 | 11 => return self.ladder_resolved_set_resolve(p, g, unknown),
             23 => return self.locally_numerical_resolve(p, g, unknown),
-            code @ (5 | 7..=15 | 22 | 25 | 26 | 30 | 31) => {
+            7 => return self.resolve_partial_star_rearrangement(p, g, unknown),
+            12 => return self.resolve_rigid_star_rearrangement(p, g, unknown),
+            code @ (5 | 13..=15 | 22 | 25 | 26 | 30 | 31) => {
                 panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
             _ => {}
@@ -2859,12 +2886,13 @@ impl<F: Application> System<F> {
             1 | 2 | 3 | 26 => {
                 let kind = self.geometry(g).kind.0;
                 if node.resolvable_type != 1 || kind == 1 || (4..=6).contains(&kind) {
-                    assert!(
-                        node.resolvable_type != 1 || !self.globals.correct_s_indices_required,
-                        "DCM2_g_node::position_only_s_index (0x90fa80, the case 1) comes with task L.6"
-                    );
+                    let value = if node.resolvable_type == 1 && self.globals.correct_s_indices_required {
+                        self.position_only_s_index(g)
+                    } else {
+                        1.0
+                    };
                     let mut index = SIndex::new(SIndexCase::LARGE);
-                    index.define_from_single_double(1.0);
+                    index.define_from_single_double(value);
                     return index;
                 }
             }
@@ -2877,7 +2905,17 @@ impl<F: Application> System<F> {
             // give the case 4 (`LABEL_23`). The code 24 without the byte takes the default path.
             15 => return SIndex::new(SIndexCase::LARGE),
             24 if self.globals.correct_s_indices_required => return SIndex::new(SIndexCase::LARGE),
-            5 | 7 | 12..=14 | 30 | 31 => {
+            7 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_partial_star_s_index(g));
+                return index;
+            }
+            12 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_rigid_star_rearrangement_s_index(g));
+                return index;
+            }
+            5 | 13 | 14 | 30 | 31 => {
                 not_in_slice(
                     &format!("the s index of the special resolve {}", node.resolvable_type),
                     0x90_fa80,
@@ -2907,7 +2945,13 @@ impl<F: Application> System<F> {
         match *stack.as_slice() {
             [] => SIndex::new(SIndexCase::LARGE),
             [_] if !self.globals.correct_s_indices_required => SIndex::new(SIndexCase::LARGE),
-            [_] => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
+            // The case 1 with the correct s indices (decompiled lines 355 to 378): slot 326 of the d node loads the
+            // bond with the node and no value (`load_into_bond(b, h, g, false)`), and a solver of that bond gives
+            // `s_index(true)`.
+            [h] => {
+                let (b, _) = self.load_into_bond_with_node(h, g, false);
+                GeometrySolver::new(vec![b]).s_index(true)
+            }
             [h2, h1] => self.two_bond_s_index(g, h1, h2, radial),
             [h3, h2, h1] => self.three_bond_s_index(g, [h1, h2, h3]),
             // Decompiled lines 776 to 868: the type of the geometry of the node (+208, +24) selects the path.
@@ -2976,6 +3020,47 @@ impl<F: Application> System<F> {
         stack
     }
 
+    /// `DCM2_g_node::position_only_s_index()` (0x905bc0) of the line `g` with the code 1, which `calculate_s_index`
+    /// calls with the correct s indices (the g2 globals byte +8). O(n) in the active bonds.
+    ///
+    /// 1. The types 4 to 6 give 1.0.
+    /// 2. The stack of [`Self::get_active_bonds`], from the top: the first d node that is not an angle (slot 204) and
+    ///    that has an active centre component (slot 304). With no such d node, or with a d node of a type other than
+    ///    41 (`AXIS_SYMMETRY`), the result is 1.0.
+    /// 3. With gact and goth the two ends of its star: a gact that is not a line gives 1.0.
+    /// 4. Else, with the directions d1 of gact, d2 of goth, and d of `g` (geometry slot 172, `direction(true,
+    ///    true)`), and s = −1.0 if the root 1 of the dimension data of the d node (slot 40, +104) is 2, else 1.0: the
+    ///    result is |(d1 + s·d2) · d| · 0.5 (`D3U_vec2::operator%`, the scalar product).
+    fn position_only_s_index(&self, g: Id<GNode>) -> f64 {
+        if (4..=6).contains(&self.geometry(g).kind.0) {
+            return 1.0;
+        }
+        let stack = self.get_active_bonds(g);
+        let Some(&h) = stack.iter().rev().find(|&&h| {
+            let d = self.bonds[h].d_node;
+            !self.slot_204_angle(d) && self.active_centre_component(d)
+        }) else {
+            return 1.0;
+        };
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind.0 != 41 {
+            return 1.0;
+        }
+        let star = self
+            .star_of_d(d)
+            .expect("an AXIS_SYMMETRY d node is a star d node (slot 279)");
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        if self.geometry(gact).kind != GeometryKind::LINE {
+            return 1.0;
+        }
+        let view = self.bond_globals().view;
+        let d1 = self.bond_geometry(gact).direction(&view);
+        let d2 = self.bond_geometry(goth).direction(&view);
+        let sign = if self.d_nodes[d].data.roots[1] == 2 { -1.0 } else { 1.0 };
+        let direction = self.bond_geometry(g).direction(&view);
+        (d1 + d2 * sign).dot(direction).abs() * 0.5
+    }
+
     /// The case 2 of the bond count in `DCM2_g_node::calculate_s_index` (decompiled lines 379 to 655). h1 is the
     /// top of the stack (`*src[1]`), and h2 is the bond below it. `radial` is the flag of the dropped types 12 and
     /// 75. O(n) in the bonds.
@@ -2990,8 +3075,10 @@ impl<F: Application> System<F> {
     ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
     ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
     ///    geometries again.
-    /// 3. Two `DCM2_copy_geometry` objects. With the correct s indices, `map_set_resolve_bond` (code 6) and
-    ///    `add_support_relationships` use them.
+    /// 3. Two `DCM2_copy_geometry` objects, which only `map_set_resolve_bond` (the code 6) uses. With the correct s
+    ///    indices (the g2 globals byte +8), `add_support_relationships(h1, h2, b1, b2)` (0x904cf0,
+    ///    [`Self::add_support_relationships`]) gives b1 an entry for b2 and b2 an entry for b1
+    ///    ([`crate::construct::bond::BondData::add_support_relationship`]), which the s index functions read.
     /// 4. The solver of the two bonds ([`GeometrySolver::from_two`]). The byte +1657 becomes `code == 1`.
     /// 5. A point between two perpendicular lines gives the case 4, with no more steps
     ///    ([`Self::point_on_perpendicular_directed_lines`]).
@@ -3004,25 +3091,37 @@ impl<F: Application> System<F> {
     ///    [`GeometrySolver::set_geometry`] with the geometry of the node ([`SolverGeometry::Moving`] if the node is the
     ///    g node of h1, else [`SolverGeometry::Other`]), and the byte +1656 becomes 0. For the code 6,
     ///    [`Self::variable_radius_set`] with the kind +292 is also necessary.
-    /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
-    ///    with `disconnector_s_index` (task K.5).
+    /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 and not below
+    ///    sin 5 degrees can change with `disconnector_s_index` (task K.5).
     ///
     /// # Panics
     ///
-    /// For the correct s indices (task K.5), and for the panics of
-    /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
+    /// For `map_set_resolve_bond` of the code 6 and for `disconnector_s_index` (task K.5), for an error of
+    /// [`Self::add_support_relationships`], and for the panics of [`Self::load_into_bond_of_node`] and
+    /// [`GeometrySolver::s_index`].
     fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
         let node = &self.g_nodes[g];
-        if self.globals.correct_s_indices_required {
-            // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): `map_set_resolve_bond` for the code 6
-            // and `add_support_relationships`.
-            not_in_slice(
-                "map_set_resolve_bond, add_support_relationships, and the correct s indices of calculate_s_index",
-                0x90_4cf0,
-                "K.5",
-            );
+        let correct = self.globals.correct_s_indices_required;
+        // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
+        // (0x90f7b0) maps a bond whose partner has a position (the type bits 0xF047F) into the frame of the set.
+        if correct && node.resolvable_type == 6 {
+            let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
+            if position(h2) || position(h1) {
+                not_in_slice(
+                    "map_set_resolve_bond of the code 6 in calculate_s_index",
+                    0x90_f7b0,
+                    "K.5",
+                );
+            }
         }
+        let relationship = if correct {
+            self.add_support_relationships(h1, h2).unwrap_or_else(|reason| {
+                panic!("{reason}: add_support_relationships (0x904cf0) of calculate_s_index comes with task K.5")
+            })
+        } else {
+            None
+        };
         let mut bonds = [(h1, &writes[0]), (h2, &writes[1])].map(|(h, w)| {
             self.load_written_into_bond_with_node(h, self.bonds[h].g_node, true, w)
                 .0
@@ -3040,6 +3139,15 @@ impl<F: Application> System<F> {
                 b.load_geom(self.bond_geometry(self.bonds[h].g_node), false);
                 b.load_geom_f(self.bond_geometry(self.other_node(h)));
             }
+        }
+        // `add_support_relationships(h1, h2, b1, b2)` (0x904cf0): b1 gets the entry for b2, then b2 for b1. The keys
+        // stand for the partner geometries (+8) that `support_relationship` compares.
+        if let Some((kind, value)) = relationship {
+            let [k1, k2] = [h1, h2].map(|h| u32::try_from(self.other_node(h).slot()).expect("a slot fits in 32 bits"));
+            bonds[0].support_key = Some(k1);
+            bonds[1].support_key = Some(k2);
+            bonds[0].add_support_relationship(k2, kind, value.unwrap_or(0.0));
+            bonds[1].add_support_relationship(k1, kind, value.unwrap_or(0.0));
         }
         let [b1, b2] = bonds;
         let code = node.resolvable_type;
@@ -3072,7 +3180,22 @@ impl<F: Application> System<F> {
                 solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
             }
         }
-        solver.s_index(true)
+        let mut s = solver.s_index(true);
+        // Decompiled lines 625 to 641: in a localised mode (4 or 5), a result that is not the case 4 and not below
+        // the threshold of `below_localised_solving_threshold` (0x637dd0, sin 5 degrees) goes to
+        // `disconnector_s_index` with the stack of the two supports. Its value replaces the value of the result, and
+        // `set_case_from_value` runs two times.
+        if s.case != SIndexCase::LARGE
+            && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5)
+            // A NaN is not below the threshold.
+            && s.value.partial_cmp(&crate::resolve::s_index::BAD_BUT_ALLOWED) != Some(std::cmp::Ordering::Less)
+            && let Some(v) = self.disconnector_s_index(g, &[h1, h2])
+        {
+            s.value = v;
+            s.set_case_from_value();
+            s.set_case_from_value();
+        }
+        s
     }
 
     /// The test of a point between two perpendicular lines in `calculate_s_index` (decompiled lines 466 to 489,
