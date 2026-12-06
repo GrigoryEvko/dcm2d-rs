@@ -576,18 +576,60 @@ pub fn t_2d_translate(a: &mut BondData, b: &mut BondData, root: i32, t: &mut Tra
 /// Move a point to two point distances: `t_pp_pp(A, B, int root, T, bool, const double &)` (0xb25410).
 ///
 /// If the two bonds move positions that are nearer than L (`comisd` with `ja`), the function is
-/// `t_pp_pp_translate`. The two bonds of one node move the same geometry, thus this is the path of the slice.
+/// `t_pp_pp_translate`. The two bonds of one node move the same geometry, thus this is the usual path.
+///
+/// Two different geometries that move (two points of a rigid set) first get `t_pp_pp_translate(A, B, root, T1,
+/// false, 0.0)` with T1 the identity:
+///
+/// 1. The status 2 gives T = T1 ∘ T (`DCM2_transform_2d::apply` with A and E of the manager globals, and `false`).
+/// 2. Else, with f = `gm_value_f(A)` − `gm_value_f(B)` and m = `gm_value(A)` − `gm_value(B)`, u = `D3U_normalise(f)`,
+///    or −u if |f| ≤ |vA| + |vB| for the values (+64) of the two bonds. R = `set_rotation((0, 0), u × n, u · n, L)`
+///    with n = `D3U_normalise(m)`. Copies of the two geometries that move get R (`DCM2_gm_transform`), T = R ∘ T,
+///    and the result is `t_pp_pp_translate(A′, B′, root, T, false, 0.0)` of copies of the bonds with these geometries
+///    (`load_geom(copy, false)`).
 ///
 /// # Panics
 ///
-/// For two different geometries that move: the rigid sets (task B.5). That path turns the copies of the two
-/// geometries with the five-argument `set_rotation`, which this port does not have.
+/// As [`t_pp_pp_translate`] and [`Transform2d::set_rotation_about`].
 pub fn t_pp_pp(a: &BondData, b: &BondData, root: i32, t: &mut Transform2d, radius: Option<f64>) -> TStatus {
-    if a.globals.linear > (a.gm_value() - b.gm_value()).length() {
-        t_pp_pp_translate(a, b, root, t, radius)
-    } else {
-        not_ported("t_pp_pp with two different geometries that move", 0xb2_5410, "B.5")
+    let g = a.globals;
+    if g.linear > (a.gm_value() - b.gm_value()).length() {
+        return t_pp_pp_translate(a, b, root, t, radius);
     }
+    let mut local = Transform2d::IDENTITY;
+    let status = t_pp_pp_translate(a, b, root, &mut local, None);
+    if status == TStatus::Exact {
+        local.compose_onto(t, g.angular, g.epsilon, false);
+        return status;
+    }
+    let f = a.gm_value_f() - b.gm_value_f();
+    let m = a.gm_value() - b.gm_value();
+    let (nf, nm) = (f.normalised(), m.normalised());
+    let u = if f.length() <= a.value.abs() + b.value.abs() {
+        -nf
+    } else {
+        nf
+    };
+    let mut r = Transform2d::IDENTITY;
+    r.set_rotation_about(Vec2::ZERO, u.cross(nm), u.dot(nm), g.linear);
+    let view = g.view;
+    let (mut ga, mut gb) = (
+        BondGeometry {
+            copy: true,
+            ..*a.moving()
+        },
+        BondGeometry {
+            copy: true,
+            ..*b.moving()
+        },
+    );
+    ga.apply_transform(&r, &view);
+    gb.apply_transform(&r, &view);
+    r.compose_onto(t, g.angular, g.epsilon, false);
+    let (mut ca, mut cb) = (*a, *b);
+    ca.load_geom(ga, false);
+    cb.load_geom(gb, false);
+    t_pp_pp_translate(&ca, &cb, root, t, None)
 }
 
 /// The radius target of a bond with a specified alignment between two circles, for `t_pp_pp_translate`.
