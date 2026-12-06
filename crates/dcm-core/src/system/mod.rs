@@ -37,6 +37,7 @@ pub mod depth_propagation;
 pub mod derived;
 pub mod dimension_edit;
 pub mod directed;
+pub mod disconnector;
 pub mod dof;
 pub mod dormant;
 pub mod drag;
