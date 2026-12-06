@@ -134,11 +134,14 @@ impl<F: Application> System<F> {
         let solved_t = match freedoms {
             2 => {
                 let (h1, h2) = (top(bonds, 0), top(bonds, 1));
-                // Decompiled lines 562 thru 720: with the byte "use best code", `s_index_ok` (0x4d8930) false gives 0.
-                // Else the root and the compute follow, with no test of `prune_occ_point_case` (`LABEL_173`), and a
-                // singular s index perturbs the two nodes first. A port of the path with no perturbation (measured
-                // with `gdb` in the api seed 558: the same s index, root, and compute as the original) moved 3 api
-                // models to a difference and 1 to "agree" (task C.1ll), thus the path stays a stop.
+                // Decompiled lines 562 thru 720: with the byte "use best code", `s_index_ok` (0x4d8930) false gives 0
+                // (`LABEL_128`). Else the root −1 gives a failure, and the compute follows with no test of
+                // `prune_occ_point_case` (`LABEL_173`). A singular s index perturbs the two nodes first. A port of the
+                // path with no perturbation (`s_index_ok` with its solver of two bonds) moved 1 api model to "agree"
+                // (2386) and 2 to a difference (task C.1ln): in the api seeds 558 and 2003, `s_index_ok`, the roots,
+                // and the results of the simultaneous cases are those of the original (measured with `gdb`), but the
+                // refresh of the next `DCM_re_evaluate` reads the fixed geometries in a different order (the
+                // point app#8 before the circle app#7 in 2003). Thus the path stays a stop.
                 if self.globals.use_best_code {
                     not_ported(
                         "s_index_ok and the perturbation of the root of use_best_code in solve_simultaneous_case",

@@ -480,6 +480,9 @@ pub struct GNode {
     /// The data of a symmetric pair g node (`DCM2_symmetric_pair`, +528 thru +561), or `None` for each other node.
     /// Refer to [`super::symmetric_pair`].
     pub symmetric_pair: Option<Box<super::symmetric_pair::SymmetricPairData>>,
+    /// The data of an equally local pair g node (`DCM2_equally_local_pair`, +528 thru +583), or `None` for each other
+    /// node. Refer to [`super::compute::local_pair`].
+    pub equally_local_pair: Option<Box<super::compute::local_pair::EquallyLocalPairData>>,
     /// The data of a public variable (a v node of `DCM_add_v`, `DCM_add_vd`, or `DCM_add_vr`): a
     /// `DCM2_variable_g_node` with an application pointer. `None` for each other node, also for the variable of a
     /// chain ([`Self::variable`]). Refer to [`super::variables`].
@@ -626,6 +629,7 @@ impl GNode {
             equal_size: None,
             rigid_star: None,
             symmetric_pair: None,
+            equally_local_pair: None,
             public_variable: None,
             rho_variable: None,
             pattern: None,
