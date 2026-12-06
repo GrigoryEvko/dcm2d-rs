@@ -556,7 +556,8 @@ impl<F: Application> System<F> {
     ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
     ///
-    /// With [`Self::chain_solving`], [`Self::chain_finder_find`] runs after the second abort test. The
+    /// With [`Self::chain_solving`], [`Self::chain_finder_find`] runs after the second abort test. Then the localised
+    /// modes 4 and 5 call [`Self::set_depths_for_localised_solving`]. The
     /// function does three abort tests (0x64ec23, 0x64efdc, and 0x64f123): after `prune_overconstrained`, after the
     /// drag steps, and at the end (step 18).
     ///
@@ -613,6 +614,13 @@ impl<F: Application> System<F> {
         }
         if self.chain_solving(p) {
             self.chain_finder_find(p);
+        }
+        // 0x64f0f6: `collection_of_partial_resolving_allowed` is false, thus the localised modes 4 and 5 call
+        // `set_depths_for_localised_solving` with `a3` for a move (the last command 4 or 7).
+        let partition = &self.partitions[p];
+        if matches!(partition.mode, 4 | 5) {
+            let a3 = matches!(partition.last_command, 4 | 7);
+            self.set_depths_for_localised_solving(p, list, a3);
         }
         // Step 18: the third abort test (0x64f123). The result is `true` if no abort occurs.
         !self.user_abort(false)
@@ -700,11 +708,11 @@ impl<F: Application> System<F> {
     ///
     /// The mode 3 writes `n − i` into the depth of the node i of the list, each after an abort test (an abort ends the
     /// walk, and the result stays `true`). The modes 1 and 2 write no depth. The mode 0 gives the depths of
-    /// `set_depth` ([`Self::set_minimum_move_depths`]).
+    /// `set_depth`, and the modes 4 and 5 collect the depth root seeds ([`Self::set_minimum_move_depths`]).
     ///
     /// # Panics
     ///
-    /// For the localised modes 4 and 5 (task K.5), and where [`Self::set_minimum_move_depths`] panics.
+    /// Where [`Self::set_minimum_move_depths`] panics.
     pub fn set_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         match self.partitions[p].mode {
             3 => {

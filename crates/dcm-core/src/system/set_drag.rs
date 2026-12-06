@@ -309,8 +309,8 @@ impl<F: Application> System<F> {
     /// 2. With no C, the DISTANCE of the partner. No DISTANCE: B that is not null and not resolved goes, the graph node
     ///    of its first bond and then the translation-only line go to the head of `U`, and the result is 2. Else 0. A
     ///    resolved DISTANCE gives 0. Else the DISTANCE goes, the graph node of its first bond goes to the head of `U`,
-    ///    and the step 3 follows. The replace of the partner in the depth root seeds (+2640) and
-    ///    `suspend_graph_depths` have no state in the port.
+    ///    then the g node seed of the partner gets the set ([`Self::replace_depth_seed`]), and the step 3 follows.
+    ///    `suspend_graph_depths` has no state in the port.
     /// 3. The partner goes to the head of `U`, and `g` has no partner (`set_partner(null)`). The result is 1 with B,
     ///    else 2.
     ///
@@ -344,6 +344,12 @@ impl<F: Application> System<F> {
                 return 0;
             }
             release(self, d);
+            // 0x434d4b: `DCM2_depth_root_seed_list::replace(partner, set)` (`suspend_graph_depths` follows, which
+            // acts only if `collection_of_partial_resolving_allowed`).
+            let partner = self
+                .drag_partner(g)
+                .expect("unfix_set_translate (0x434bc0) needs the drag partner of the set");
+            self.replace_depth_seed(self.partition_of(g), partner, g);
         } else {
             let Some(b) = line_bond.filter(|&b| !self.d_resolved(b)) else {
                 return 0;

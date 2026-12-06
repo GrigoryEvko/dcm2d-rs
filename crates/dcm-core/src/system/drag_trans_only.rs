@@ -323,13 +323,11 @@ impl<F: Application> System<F> {
     /// ([`Self::add_minimum_constraint`]) takes the place of the partner.
     ///
     /// An ellipse (the type 3) gets a point partner (`make_drag_partner(POINT, true)`) and the splittable state 2.
-    /// Then a new `DCM2_depth_root_seed` of the partner goes into the seed list +2640, which the port does not keep
-    /// (refer to [`Self::set_minimum_move_depths`]).
+    /// Then a new `DCM2_g_node_seed` of the partner goes into the seed list +2640 ([`Self::add_depth_seed`]).
     ///
     /// The types 7 to 10 (the sets) get a point partner (`make_set_drag_partner` in the module `set_drag`), and the
-    /// partner gets the
-    /// splittable state 0. Then `DCM2_depth_root_seed_list::replace(set, partner)` on the seed list +2640, which the
-    /// port does not keep.
+    /// partner gets the splittable state 0. Then `DCM2_depth_root_seed_list::replace(set, partner)` on the seed list
+    /// +2640 ([`Self::replace_depth_seed`]).
     ///
     /// The other cases of the switch on the geometry type: the types 4 to 6 (the parametric curves) get a point
     /// partner with the splittable state 2 and a depth root seed. The types 0 and 2 do not change.
@@ -343,13 +341,20 @@ impl<F: Application> System<F> {
                 self.add_minimum_constraint(g, g);
                 self.set_splittable_state(g, SPLITTABLE_2);
             }
-            1 | 3 => {
+            1 => {
                 self.make_drag_partner(g, GeometryKind::POINT, true);
                 self.set_splittable_state(g, SPLITTABLE_2);
+            }
+            3 => {
+                let partner = self.make_drag_partner(g, GeometryKind::POINT, true);
+                self.set_splittable_state(g, SPLITTABLE_2);
+                let p = self.partition_of(g);
+                self.add_depth_seed(p, super::depth_propagation::DepthSeed::Node(partner));
             }
             7..=10 => {
                 let partner = self.make_set_drag_partner(g);
                 self.set_splittable_state(partner, 0);
+                self.replace_depth_seed(self.partition_of(g), g, partner);
             }
             kind @ 4..=6 => panic!(
                 "set_drag_translate (0x433e70) of the geometry type {kind} (make_drag_partner and the depth root seed) \

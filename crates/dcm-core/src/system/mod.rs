@@ -33,6 +33,7 @@ pub mod decomposition;
 pub mod deduce;
 pub mod delete;
 pub mod depth;
+pub mod depth_propagation;
 pub mod derived;
 pub mod dimension_edit;
 pub mod directed;
@@ -515,6 +516,13 @@ pub struct Partition {
     /// The model changes of a move (+2664): the move form of `prepare` (0x6fee30) makes them, and
     /// `reset_drag_and_move_arrays` (0x437ef0) deletes them
     pub model_changes: Option<move_evaluate::ModelChanges>,
+    /// The depth root seeds (`DCM2_depth_root_seed_list` "depth_roots" at +2640), from the head: the newest seed
+    /// first, because the constructor of a seed (`DCM2_node::DCM2_node`, 0x730330) puts it at the head of the list.
+    /// `clean_up_nodes` (0x640850) erases them. Refer to [`depth_propagation`].
+    pub depth_seeds: Vec<depth_propagation::DepthSeed>,
+    /// The byte +2661 of `collect_depth_seeds` (0x6398e0): the mode 5, or the mode 4 with option 1000400 off. The
+    /// constructor writes 0.
+    pub minimum_move_seeds: bool,
     /// The byte +2537: `apply_move_transforms` (0x701400) writes 1. The type class merge (0x6ff650) reads it.
     pub move_transforms_applied: bool,
     /// The byte +2538: the move form of `prepare` writes 0, and `solved_exactly` (0x700550) gives `false` with it.
@@ -662,6 +670,8 @@ impl Partition {
             satisfied_in_parallel: None,
             equal_para_implied: Vec::new(),
             model_changes: None,
+            depth_seeds: Vec::new(),
+            minimum_move_seeds: false,
             move_transforms_applied: false,
             move_inexact: false,
             soft_references: Vec::new(),

@@ -535,6 +535,9 @@ impl<F: Application> System<F> {
         node.root_number = 0;
         node.resolvable_type = 0;
         node.depth = -1;
+        // The decompiled lines 67 and 70: the graph depth (+448) and its key (+456).
+        node.graph_depth = -1;
+        node.graph_key = -1.0;
         node.array_index = -1;
         // `set_s_index_by_value(0.0)` (0x901ee0) also sets bit 29 of +488. The mask of +488 that follows clears it.
         let mut s = SIndex {
@@ -929,6 +932,8 @@ impl<F: Application> System<F> {
     pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
         self.clean_up_type_classes(p);
+        // Slot 21 of each depth root seed of the list +2640 (the decompiled lines 49 and 50).
+        self.partitions[p].depth_seeds.clear();
         self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
