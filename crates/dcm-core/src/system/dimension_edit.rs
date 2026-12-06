@@ -558,11 +558,17 @@ impl<F: Application> System<F> {
     /// steps of [`Self::activate_roots`], and the help point class. No callback.
     ///
     /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
-    /// `DCM2_v_node::activate(true)` (0xb85610) clears the unusable bit (0x40 of +228). `DCM2_h_node::activate`
+    /// `DCM2_v_node::activate(true)` (0xb85610) clears the unusable bit (0x40 of +228) and activates the cf node of the
+    /// variable of the d node (+128, `DCM2_ap_node::activate`, 0x61dab0, [`Self::set_dimension_cf_passive`]). Thus in
+    /// `initialise_nodes` (0x640540) the cf node of the d node goes to the head before the e node terms do: measured
+    /// with `gdb` in the ineq session 2945, the cf list of the distance variable is the term and then the d node. `DCM2_h_node::activate`
     /// (0x61dbf0) runs on the bond +120 and then on its pair bond (+64), thus a bond that the last plan made passive
     /// goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global data of the partition of
     /// the node (d node +56).
     pub(crate) fn activate(&mut self, d: Id<DNode>) {
+        if let Some(&v) = self.dimension_variables.get(&d) {
+            self.set_dimension_cf_passive(v, false);
+        }
         if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
             self.activate_symmetric(d);
             return;
