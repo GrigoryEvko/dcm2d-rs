@@ -935,7 +935,9 @@ impl<F: Application> System<F> {
                     self.mark_type_classes_unported(p, tt, reason);
                 }
             }
-            other => self.mark_type_classes_unported(
+            // The components 9 and 520 (the pattern freedoms), and 647, 4353, 4481, 8193, 8321, and 16385 (the t
+            // values, `merge_t_values`) have more steps. Each other component returns after the merge.
+            other @ (9 | 520 | 647 | 4353 | 4481 | 8193 | 8321 | 16385) => self.mark_type_classes_unported(
                 p,
                 tt,
                 format!(
@@ -943,6 +945,7 @@ impl<F: Application> System<F> {
                      DCM2_d_node::update_type_classes (0x2802a0, task B.5, part t)"
                 ),
             ),
+            _ => {}
         }
     }
 

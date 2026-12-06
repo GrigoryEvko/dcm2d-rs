@@ -840,7 +840,9 @@ impl<F: Application> System<F> {
     /// spline `g` after the read of its geometry, before its resolving bias. O(n) in the control points.
     ///
     /// 1. Without the bit 1 of `opts`, nothing occurs. The add gives the options 0, and the manager refresh gives 3.
-    /// 2. The flag 0x20 of g node +488 (`move_and_evaluate`) asks `will_call_application_spline_update` (0x999410).
+    /// 2. With the flag 0x20 of g node +488 (`move_and_evaluate`), `will_call_application_spline_update(1)`
+    ///    (0x999410) is `true` for a spline that is not a system node (slot 55) and whose shape is rigid
+    ///    (`shape_is_rigid`). Then only step 4 occurs.
     /// 3. With option 17701 (`FV77_CP_VECTORS`, 1 by default), the geometry +32 not 8 (the port writes only 0 and 1),
     ///    and a spline that is not a system node, the function makes the update mask of `spline_update_int`
     ///    (0x997ff0). A spline that is not rigid (`shape_is_rigid`) adds the bits of
@@ -856,17 +858,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the flag 0x20 of g node +488: `will_call_application_spline_update` comes with task B.3. The partition
-    /// object +3280 is not read: the port assumes that it is null.
+    /// The partition object +3280 is not read: the port assumes that it is null. And as
+    /// [`Self::synchronise_control_points`].
     pub(crate) fn update_spline_cache(&mut self, g: Id<GNode>, all: bool, opts: u32) {
         if opts & 1 == 0 {
             return;
         }
-        assert!(
-            self.g_nodes[g].flags & 0x20 == 0,
-            "will_call_application_spline_update (0x999410) in DCM2_spline_g_node_data::update_cache (0x999e80) comes \
-             with task B.3"
-        );
+        // `will_call_application_spline_update(1)` (0x999410): false for a system node (slot 55), else
+        // `shape_is_rigid`. The partition object +3280 is null.
+        if self.g_nodes[g].flags & 0x20 != 0 && !self.system_node(g) && self.spline_shape_is_rigid(g) {
+            self.synchronise_control_points(g, all, opts);
+            return;
+        }
         if self.globals.options.flag(CP_VECTOR_RULES) && !self.system_node(g) {
             let mut update = 0;
             if !self.spline_shape_is_rigid(g) {
@@ -1631,12 +1634,24 @@ mod tests {
         assert_eq!(s.spline(g).curve.points[1], [1.0, -3.0, 2.0]);
     }
 
+    /// With the flag of `move_and_evaluate`, a rigid spline only gets the refresh of its control points, and a spline
+    /// that is not rigid gets the same refresh as with no flag.
     #[test]
-    #[should_panic(expected = "will_call_application_spline_update (0x999410)")]
-    fn the_flag_of_move_and_evaluate_stops_the_refresh() {
-        let (mut s, g, _) = comsol();
-        s.g_nodes[g].flags |= 0x20;
-        s.update_spline_cache(g, true, 3);
+    fn the_flag_of_move_and_evaluate_skips_the_update_of_a_rigid_spline() {
+        let refresh = |flag: bool, rigidity: i32| {
+            let (mut s, g, _) = comsol();
+            s.spline_mut(g).rigidity = rigidity;
+            if flag {
+                s.g_nodes[g].flags |= 0x20;
+            }
+            s.app.take_log();
+            s.update_spline_cache(g, true, 3);
+            (s.app.take_log(), s.spline(g).curve.clone())
+        };
+        // The rigidity 3 (`FLEXIBLE`) with no part child is not rigid, and the rigidity 0 (`RIGID`) is rigid.
+        assert_eq!(refresh(true, 3), refresh(false, 3));
+        let (log, _) = refresh(true, 0);
+        assert!(log.iter().all(|line| !line.starts_with("spline_update")), "{log:?}");
     }
 
     #[test]

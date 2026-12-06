@@ -634,6 +634,39 @@ impl<'a> BondData<'a> {
             .map_or(self.stored_direction_f, |f| f.direction(self.view()))
     }
 
+    /// `DCM2_bond_data::identical_geom(other)` (0x2bdd60): `true` if the two bonds move the same geometry. O(1).
+    ///
+    /// - With a geometry that moves (+0), the original compares its pointer with the pointer of `other`. The port
+    ///   compares the identities of the two geometries of the system ([`BondGeometry::identity`]). A geometry with
+    ///   no identity is a copy that a construction makes for one bond (for example the two `DCM2_copy_geometry`
+    ///   objects of `DCM2_rigid_set_g_g_compute`, 0x2fad50, one for each bond): it is not identical to a different
+    ///   bond.
+    /// - Else, for the type +140 of 0 (a point): the positions (`gm_value`) of the two bonds are the same (the length
+    ///   of the difference is exactly 0.0).
+    /// - For the type +140 of 1 (a line): the positions and then the directions (`gm_direction`) are the same.
+    /// - Each other type gives `false`.
+    #[must_use]
+    pub fn identical_geom(&self, other: &Self) -> bool {
+        if let Some(own) = &self.moving {
+            return own.identity.is_some() && other.moving.as_ref().is_some_and(|g| g.identity == own.identity);
+        }
+        // The original reads `other` first, then this bond: a geometry with no cache logs its reads in that order.
+        let same_value = || {
+            let theirs = other.gm_value();
+            (self.gm_value() - theirs).length() == 0.0
+        };
+        match self.moving_kind.0 {
+            0 => same_value(),
+            1 => {
+                same_value() && {
+                    let theirs = other.gm_direction();
+                    (self.gm_direction() - theirs).length() == 0.0
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// The radius of the geometry that moves: slot 54 with `true`.
     ///
     /// # Panics
@@ -1000,6 +1033,31 @@ pub(crate) mod tests {
         assert!(!bare.positive);
         let empty = BondData::new(None, None, None, false, -1.0, None, globals());
         assert!(empty.positive);
+    }
+
+    /// From reading `identical_geom` (0x2bdd60): two bonds of one geometry of the system are identical, two copies
+    /// with no identity are not, and with no geometry that moves the positions of two points decide.
+    #[test]
+    fn identical_geom_compares_the_geometries_that_move() {
+        let of = |identity: Option<usize>, x: f64| BondGeometry {
+            identity,
+            ..point(x, 0.0)
+        };
+        let bond = |g: Option<BondGeometry<'static>>| BondData::new(g, None, None, false, -1.0, None, globals());
+        assert!(bond(Some(of(Some(3), 0.0))).identical_geom(&bond(Some(of(Some(3), 1.0)))));
+        assert!(!bond(Some(of(Some(3), 0.0))).identical_geom(&bond(Some(of(Some(4), 0.0)))));
+        assert!(!bond(Some(of(None, 0.0))).identical_geom(&bond(Some(of(None, 0.0)))));
+        let mut a = bond(None);
+        a.moving_kind = GeometryKind::POINT;
+        let mut b = a;
+        assert!(a.identical_geom(&b), "two stored positions (0, 0)");
+        b.load_gm_value(Vec2::new(0.5, 0.0));
+        assert!(!a.identical_geom(&b));
+        a.moving_kind = GeometryKind(2);
+        assert!(
+            !a.identical_geom(&a),
+            "a circle with no geometry that moves is not identical"
+        );
     }
 
     #[test]

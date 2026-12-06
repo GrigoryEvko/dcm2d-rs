@@ -55,6 +55,7 @@ use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
+use crate::system::decomposition::scalable_node::{ScalableData, ScaleNode};
 use crate::system::e_node::{CfOwner, ENode};
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 
@@ -326,7 +327,8 @@ impl<F: Application> System<F> {
     ///
     /// Slot 73 of a resolved set (0x9116c0) calls this function on the member of its first support
     /// ([`Self::set_first_member`]). Slot 73 of a numeric node (0x35d8a0) calls it on the first member that is not an
-    /// equal size (`numerical_first_member`).
+    /// equal size (`numerical_first_member`). Slot 73 of a scalable g node with a scale d node (0x35d230) walks from
+    /// the g node of the first bond of its scale d node.
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
         if let Some((_, end)) = self.r_scalable_end(g) {
             // `DCM2_r_scalable_g_node::reset_not_changed_transforms` (0x35ca00): slot 73 of the g node of the radius
@@ -334,7 +336,17 @@ impl<F: Application> System<F> {
             self.reset_not_changed_transforms(end, flag);
             return;
         }
-        self.stop_at_scalable_slot(g, 73, "reset_not_changed_transforms", 0x35_d230);
+        if let Some(ScalableData {
+            scale: ScaleNode::D(scale),
+            ..
+        }) = self.g_nodes[g].scalable
+        {
+            // `DCM2_d_scalable_g_node::reset_not_changed_transforms` (0x35d230): `large_all_connected` with a
+            // `DCM2_reset_transforms_data` from the g node of the first bond (+120) of the scale d node (+552).
+            let start = self.bonds[self.d_nodes[scale].bonds[0]].g_node;
+            self.reset_transforms_walk(start, flag);
+            return;
+        }
         if self.g_nodes[g].affine.is_some() {
             // `DCM2_affine_g_node::reset_not_changed_transforms` (0x35d2c0): `large_all_connected` with a
             // `DCM2_reset_transforms_data` from `propagate_from`, with no slot of that node.

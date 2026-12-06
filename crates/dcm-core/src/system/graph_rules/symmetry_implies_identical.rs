@@ -358,15 +358,16 @@ impl<F: Application> System<F> {
     /// 3. For each line X with an axis, from the first: N is the third node of the star (slot 544, the axis node).
     ///    The walk of the fixed nodes ([`Self::fixed_line_of_axis`]) gives a node G parallel to the axis. If
     ///    `alignment_unaffected_by_move(F1, F2, G, false)` (0x608aa0) is `true`, `make_constraint(PARALLEL, G,
-    ///    system_dimension_list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on N. The make does not change
-    ///    the result of the rule.
+    ///    system_dimension_list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on N. Else, with a node G
+    ///    perpendicular to the axis and `alignment_unaffected_by_move(F1, F2, G, true)`, the same make of a
+    ///    PERPENDICULAR ([`Self::make_axis_angle`]). The make does not change the result of the rule.
     ///
     /// Measured with `gdb` in the `wide` model of the seed 10243 (size 30): two calls of the rule each make the
     /// PARALLEL (0xa6dfc1), after `DCM2_t_make_identical` at 0xa6dc79 and 0xa6dcad.
     ///
     /// # Panics
     ///
-    /// For a SYMMETRIC with a specified alignment, for a PERPENDICULAR, for a test of
+    /// For a SYMMETRIC with a specified alignment, for a test of
     /// `alignment_unaffected_by_move` with a moved node, for the IDENTICAL of two axes (the second loop, decompiled
     /// lines 1390 to 1572), and for a constraint loop of the kind 2: task B.4.
     fn imply_identical_axes(&mut self, p: Id<Partition>, unknown: Id<NodeList<GNode>>, system: Id<NodeList<DNode>>) {
@@ -418,12 +419,9 @@ impl<F: Application> System<F> {
                 continue;
             };
             if let Some(g) = parallel.filter(|&g| self.alignment_unaffected_by_move(f1, f2, g, false)) {
-                self.make_axis_parallel(p, n, g, system);
+                self.make_axis_angle(p, [n, g], ConstraintKind::PARALLEL, system);
             } else if let Some(g) = perpendicular.filter(|&g| self.alignment_unaffected_by_move(f1, f2, g, true)) {
-                panic!(
-                    "the PERPENDICULAR of the axis node {n:?} and {g:?} of imply_identical_axes in \
-                     DCM2_symmetry_implies_identical (0xa6bbd0) comes with task B.4"
-                );
+                self.make_axis_angle(p, [n, g], ConstraintKind::PERPENDICULAR, system);
             }
         }
     }
@@ -550,24 +548,37 @@ impl<F: Application> System<F> {
         Some((parallel, perpendicular))
     }
 
-    /// The PARALLEL of the axis node `n` and the fixed node `g` (0xa6dfc1): `make_constraint(PARALLEL, g, system,
-    /// null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `n`. The d node goes to the head of `system` with its
-    /// alignment (slot 258) and its type classes (slot 210), then `update_parallel_class(g, class of n)`, as in the
+    /// The PARALLEL (0xa6dfc1) or the PERPENDICULAR (the type 5) of the axis node `n` and the fixed node `g`:
+    /// `make_constraint(kind, g, system, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `n`. The d node goes
+    /// to the head of `system` with its alignment (slot 258) and its type classes (slot 210), then
+    /// `update_parallel_class(g, c)` with the class c of `n` for a PARALLEL and −c for a PERPENDICULAR, as in the
     /// PARALLEL of `DCM2_imply_symmetry_identicals`. O(n) in the nodes of the class walk.
     ///
     /// # Panics
     ///
     /// For a new d node that counts as alignment specified, and for a constraint loop of the kind 2
     /// ("add_angle_constraint_to_fixed"): task B.4.
-    fn make_axis_parallel(&mut self, p: Id<Partition>, n: Id<GNode>, g: Id<GNode>, system: Id<NodeList<DNode>>) {
-        let new = self.make_unpruned_constraint(n, g, ConstraintKind::PARALLEL, system);
+    fn make_axis_angle(
+        &mut self,
+        p: Id<Partition>,
+        [n, g]: [Id<GNode>; 2],
+        kind: ConstraintKind,
+        system: Id<NodeList<DNode>>,
+    ) {
+        let new = self.make_unpruned_constraint(n, g, kind, system);
         self.set_alignment(new);
         assert!(
             !self.count_as_alignment_specified(new),
-            "process_new_constraint (0x85d640) of the PARALLEL of imply_identical_axes comes with task B.4"
+            "process_new_constraint (0x85d640) of the PARALLEL or PERPENDICULAR of imply_identical_axes comes with \
+             task B.4"
         );
         self.update_type_classes_of_new_d(p, new);
         let class = self.g_nodes[n].classes[0];
+        let class = if kind == ConstraintKind::PERPENDICULAR {
+            class.wrapping_neg()
+        } else {
+            class
+        };
         self.update_parallel_class(p, g, class);
         assert!(
             !self.collect_constraint_loops(p, 2),
