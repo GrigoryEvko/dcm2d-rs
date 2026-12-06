@@ -33,6 +33,7 @@ mod dangling;
 pub mod decomposition;
 pub mod deduce;
 pub mod delete;
+pub mod dependee_solver;
 pub mod depth;
 pub mod depth_propagation;
 pub mod derived;
@@ -592,6 +593,9 @@ pub struct Partition {
     /// `prepare_for_resolve` to `prune_overconstrained(flag)` (0x644410), which gives it to `prune_equivalent`. The
     /// other callers give `false`.
     pub autocon_prune: bool,
+    /// The `DCM2_ds_data` of the partition (+3256): the second partition of the dependee solvers. Refer to
+    /// [`dependee_solver`].
+    pub ds: dependee_solver::DsData,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -697,6 +701,7 @@ impl Partition {
             dependence_unresolvable: core::cell::Cell::new(false),
             solve_statuses: solve_statuses::SolveStatuses::default(),
             autocon_prune: false,
+            ds: dependee_solver::DsData::default(),
         }
     }
 }
@@ -756,6 +761,8 @@ pub struct System<F> {
     /// The PGM layer: the profile manager of the application (manager globals +344) and the high-level PGM d nodes.
     /// Refer to [`crate::pgm`]
     pub pgm: crate::pgm::Pgm,
+    /// The dependee solvers (`DCM2_dependee_solver`, g node +368). Refer to [`dependee_solver`].
+    pub dependee_solvers: Arena<dependee_solver::DependeeSolver>,
     /// The rigidity analyser of the application (manager +2480): `DCM2_set_analyse_rigidity` makes it
     pub rigidity: Option<rigidity::RigidityAnalyser>,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
@@ -955,6 +962,7 @@ impl<F: Application> System<F> {
             partition_shuffle: list_ints::PartitionShuffle::default(),
             pgm_interface: None,
             pgm: crate::pgm::Pgm::default(),
+            dependee_solvers: Arena::default(),
             rigidity: None,
             repartition: Vec::new(),
             cache_optimiser: None,

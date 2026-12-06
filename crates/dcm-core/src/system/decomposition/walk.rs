@@ -135,7 +135,9 @@ impl<F: Application> System<F> {
     /// A star g node (the type 15) has the node data walk of a geometry: the star classes keep the base `parent` (slot
     /// 48, 0x269a90) and `position_only_partner` (slot 59, 0x5e53b0), which read the split data (+112, null in the
     /// port), and their star d nodes keep the base slot 82 (`prune_angle_component`, 0x3fe240, which gives 0).
-    /// Measured in the relocations of the vtables of the five star classes and of three star d node classes.
+    /// Measured in the relocations of the vtables of the five star classes and of three star d node classes. A hub of a
+    /// PGM loop (the type 24) is the same: the vtables 0xe09ad0 and 0xe0a680 have the base slots 48 and 59, and the
+    /// spoke d node (0xe0b248) has the base slot 82 (read with `gdb`).
     ///
     /// # Panics
     ///
@@ -152,6 +154,7 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             assert!(
                 geometry.kind == GeometryKind::STAR_NODE
+                    || geometry.kind == GeometryKind::PGM_LOOP_HUB_NODE
                     || self.is_variable_g(g)
                     || geometry.type_bit & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
                 "DCM2_g_node_data::all_connected (0x5df9b0) of a set or a node of the type {} that is not a geometry \

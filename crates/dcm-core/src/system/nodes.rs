@@ -585,6 +585,12 @@ pub struct GNode {
     /// The data of a hub g node of a PGM loop dimension (`DCM2_pgm_loop_hub_g_node` or `DCM2_pgm_centroid_hub_g_node`,
     /// the type 24, +528 thru +679), or `None` for each other node. Refer to [`crate::pgm::hub`].
     pub pgm_hub: Option<Box<crate::pgm::hub::HubData>>,
+    /// The original of a `DCM2_ds_g_node` (vtable 0xdd6ae8): the field +528, which slot 191 (`master_gnode`,
+    /// 0x599270) gives. Only the copies of a dependee solver have it. Refer to [`super::dependee_solver`].
+    pub ds_master: Option<Id<GNode>>,
+    /// The dependee solver of the node (+368): `DCM2_g_node::initialise_dependee_solver` (0x35a660) makes it for a
+    /// hub. Refer to [`super::dependee_solver`].
+    pub dependee_solver: Option<Id<super::dependee_solver::DependeeSolver>>,
 }
 
 impl GNode {
@@ -676,6 +682,8 @@ impl GNode {
             copy_of: None,
             copies: Vec::new(),
             pgm_hub: None,
+            ds_master: None,
+            dependee_solver: None,
         }
     }
 

@@ -974,6 +974,20 @@ impl<F: Application> System<F> {
     /// A new partition (constructor 0x63ed40) in the manager list: an insert at the head if main is the head, else
     /// an insert before main. The two cases put the partition at the position of main. O(1) amortized.
     pub(super) fn new_partition(&mut self) -> Id<Partition> {
+        let p = self.new_unlisted_partition();
+        let at = self
+            .partition_list
+            .iter()
+            .position(|&x| x == self.main)
+            .expect("the main partition is in the manager list");
+        self.partition_list.insert(at, p);
+        p
+    }
+
+    /// A new partition (constructor 0x63ed40) that is not in the manager list: the second partition of a
+    /// `DCM2_ds_data` (`add_solver`, 0x3526c0) and the base of [`Self::new_partition`]. The owner maps get its lists.
+    /// O(1) amortized.
+    pub(crate) fn new_unlisted_partition(&mut self) -> Id<Partition> {
         let p = self
             .partitions
             .insert(Partition::new(&mut self.g_lists, &mut self.d_lists));
@@ -993,12 +1007,6 @@ impl<F: Application> System<F> {
         ] {
             self.d_owner.insert(list, p);
         }
-        let at = self
-            .partition_list
-            .iter()
-            .position(|&x| x == self.main)
-            .expect("the main partition is in the manager list");
-        self.partition_list.insert(at, p);
         p
     }
 
