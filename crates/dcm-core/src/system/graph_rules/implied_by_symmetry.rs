@@ -1233,8 +1233,8 @@ impl<F: Application> System<F> {
 
     /// `imply_extra_symmetries(list, system)` (0xa79110): for each type 41 d node of `list` that is not ignored, with
     /// an active first bond and a point A (slot 282), `imply_extra_symmetries_case_1` (0xa55900,
-    /// [`Self::imply_extra_symmetries_case_1`]), then the cases 2 to 4 ([`Self::guard_extra_symmetries_cases`]). The
-    /// result is `true` if a case made a d node. O(d·b³).
+    /// [`Self::imply_extra_symmetries_case_1`]), then the cases 2 and 3 ([`Self::guard_extra_symmetries_cases`]), and
+    /// the case 4 ([`Self::imply_extra_symmetries_case_4`]). The result is `true` if a case made a d node. O(d·b³).
     ///
     /// The walk reads the d nodes of the list from the head. The new d nodes go to the head of the system dimension
     /// list, thus the walk does not read them. The tests of each d node read the state of the walk.
@@ -1259,6 +1259,8 @@ impl<F: Application> System<F> {
             let axis = self.bonds[self.d_nodes[d].bonds[0]].g_node;
             made |= self.imply_extra_symmetries_case_1(p, d, [a, o, axis]);
             self.guard_extra_symmetries_cases(d, a, o, axis);
+            let system = self.partitions[p].system_dimensions;
+            made |= self.imply_extra_symmetries_case_4([a, o, axis], system);
         }
         made
     }

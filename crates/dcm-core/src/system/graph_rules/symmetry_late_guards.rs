@@ -40,21 +40,20 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// The guards of `imply_extra_symmetries_case_2`, `_case_3`, and `_case_4` (0xa48fe0, 0xa49d90, 0xa78ba0) for
-    /// the type 41 d node `d` with the point A, the other end O, and the axis X (the node of the first bond). The
-    /// caller (`imply_extra_symmetries`, 0xa79110) calls the case 1 first. O(b⁴) in the COINCIDENT bonds.
+    /// The guards of `imply_extra_symmetries_case_2` and `_case_3` (0xa48fe0, 0xa49d90) for the type 41 d node `d`
+    /// with the point A, the other end O, and the axis X (the node of the first bond). The caller
+    /// (`imply_extra_symmetries`, 0xa79110) calls the case 1 first, and the case 4
+    /// ([`Self::imply_extra_symmetries_case_4`]) after them. O(b⁴) in the COINCIDENT bonds.
     ///
     /// # Panics
     ///
-    /// As [`Self::guard_extra_symmetries_case_2`], [`Self::guard_extra_symmetries_case_3`], and
-    /// [`Self::guard_extra_symmetries_case_4`].
+    /// As [`Self::guard_extra_symmetries_case_2`] and [`Self::guard_extra_symmetries_case_3`].
     pub(super) fn guard_extra_symmetries_cases(&self, d: Id<DNode>, a: Id<GNode>, o: Id<GNode>, axis: Id<GNode>) {
         self.guard_extra_symmetries_case_2(a, o, axis);
         let star = self
             .symmetry_star_of_d(d)
             .expect("a type 41 d node is a star d node of a symmetry star (slot 288)");
         self.guard_extra_symmetries_case_3(star);
-        self.guard_extra_symmetries_case_4(a, o, axis);
     }
 
     /// The guard of `imply_extra_symmetries_case_2(A, O, X, list)` (0xa48fe0). O(b⁴).
@@ -169,35 +168,47 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `imply_extra_symmetries_case_4(A, O, X, list)` (0xa78ba0). O(b³).
+    /// The static `imply_extra_symmetries_case_4(A, O, X, list)` (0xa78ba0). The result is `true` if the rule made a
+    /// SYMMETRIC. O(b³) plus the walks of [`Self::fixed_or_pseudo_fixed_line`].
     ///
-    /// The line M of A and O (`line_through_points`) must have more than two COINCIDENT bonds (`store_all_bonds(6)`,
-    /// also the passive ones). `stack_lines_through` of A and of O must not be empty: the port takes the lines of the
-    /// COINCIDENT bonds of each end. Then each point R of the bonds of M (not in the class of A or O) that is
-    /// coincident to X (`any_coincident_to`), and each active COINCIDENT of R to a line N (not in the class of X or
-    /// M) that is not parallel to X or M, goes to `fixed_or_pseudo_fixed_line(N)`. Then the rule makes the SYMMETRIC
-    /// about N of a line through A and a line through O ([`Self::case_4_pair`]).
+    /// 1. M is the line of A and O (`line_through_points(A, O, null, null, true)`). With no M, the result is `false`.
+    /// 2. SA and SO are [`Self::stack_lines_through`] of A and of O. If one of them is empty, the result is `false`.
+    /// 3. M must have more than two COINCIDENT bonds (`store_all_bonds(6)`, also the passive ones). For each bond, from
+    ///    the top, with a point R not in the class of A or O and `any_coincident_to(R, X)`: each active COINCIDENT of
+    ///    R (`store_all_active(6)`, from the top) to a line N that is not in the class of X or M, not parallel to X or
+    ///    M (`DCM2_g_node::parallel`), and a fixed or pseudo fixed line.
+    /// 4. LA is the first line of SA (from the top) that is parallel to N and not in the class of N (+144, more than
+    ///    0), and LO the first such line of SO. With no LA or no LO, or with LA and LO in one class or symmetric about
+    ///    N (`symmetric_with`), the walk goes to the next bond of R.
+    /// 5. `make_constraint(LA, LO, SYMMETRIC, list, N, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0,
+    ///    [`Self::make_symmetric_constraint`]), and the walk goes to the next bond of R.
+    ///
+    /// The stacks SA, SO, and the bonds of M and R are from the start of their walks.
     ///
     /// # Panics
     ///
-    /// Where [`Self::case_4_pair`] is true: `fixed_or_pseudo_fixed_line` (0xa59d90) and `stack_lines_through`
-    /// (0xa78930), which read `identical_or_line_positioned_to_fixed`, and the SYMMETRIC come with task B.4.
-    fn guard_extra_symmetries_case_4(&self, a: Id<GNode>, o: Id<GNode>, axis: Id<GNode>) {
+    /// As [`Self::make_symmetric_constraint`].
+    pub(super) fn imply_extra_symmetries_case_4(
+        &mut self,
+        [a, o, axis]: [Id<GNode>; 3],
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
         let Some(m) = self.line_through_points(a, o) else {
-            return;
+            return false;
         };
-        let lines = |g: Id<GNode>| {
-            self.all_bonds_stack(g, ConstraintKind::COINCIDENT)
-                .into_iter()
-                .any(|h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE)
-        };
-        if !lines(a) || !lines(o) {
-            return;
+        let through_a = self.stack_lines_through(a);
+        if through_a.is_empty() {
+            return false;
+        }
+        let through_o = self.stack_lines_through(o);
+        if through_o.is_empty() {
+            return false;
         }
         let bonds = self.all_bonds_stack(m, ConstraintKind::COINCIDENT);
         if bonds.len() <= 2 {
-            return;
+            return false;
         }
+        let mut made = false;
         for h in bonds {
             let r = self.other_node(h);
             if self.geometry(r).kind != GeometryKind::POINT
@@ -207,40 +218,85 @@ impl<F: Application> System<F> {
                 continue;
             }
             for n in self.late_partners(r, ConstraintKind::COINCIDENT) {
-                let candidate = self.geometry(n).kind == GeometryKind::LINE
-                    && !self.late_class_in(n, &[axis, m])
-                    && !self.g_parallel(n, axis)
-                    && !self.g_parallel(n, m)
-                    && self.case_4_pair(a, o, n);
-                assert!(
-                    !candidate,
-                    "fixed_or_pseudo_fixed_line (0xa59d90) in imply_extra_symmetries_case_4 (0xa78ba0) comes with \
-                     task B.4"
-                );
+                if self.geometry(n).kind != GeometryKind::LINE
+                    || self.late_class_in(n, &[axis, m])
+                    || self.g_parallel(n, axis)
+                    || self.g_parallel(n, m)
+                    || !self.fixed_or_pseudo_fixed_line(n)
+                {
+                    continue;
+                }
+                let first_parallel = |s: &Self, lines: &[Id<GNode>]| {
+                    lines
+                        .iter()
+                        .copied()
+                        .find(|&l| !s.late_class_in(l, &[n]) && s.g_parallel(l, n))
+                };
+                let (Some(la), Some(lo)) = (first_parallel(self, &through_a), first_parallel(self, &through_o)) else {
+                    continue;
+                };
+                if self.late_class_in(lo, &[la]) || self.symmetric_with(la, lo, n) {
+                    continue;
+                }
+                self.make_symmetric_constraint(la, lo, n, list);
+                made = true;
             }
         }
+        made
     }
 
-    /// The tests of `imply_extra_symmetries_case_4` (0xa78ba0) after `fixed_or_pseudo_fixed_line(N)`, with the lines
-    /// of the COINCIDENT bonds of A and O (`store_all_bonds(6)`) in place of `stack_lines_through`, which keeps only
-    /// the fixed or pseudo fixed lines. `true` if a line through A and a line through O are parallel to N and not in
-    /// the class of N, are not in one class, and are not symmetric about N (`symmetric_with`). O(b²).
-    fn case_4_pair(&self, a: Id<GNode>, o: Id<GNode>, n: Id<GNode>) -> bool {
-        let lines = |g: Id<GNode>| -> Vec<Id<GNode>> {
-            self.all_bonds_stack(g, ConstraintKind::COINCIDENT)
-                .into_iter()
-                .map(|h| self.other_node(h))
-                .filter(|&l| {
-                    self.geometry(l).kind == GeometryKind::LINE && !self.late_class_in(l, &[n]) && self.g_parallel(l, n)
-                })
-                .collect()
-        };
-        let through_o = lines(o);
-        lines(a).into_iter().any(|la| {
-            through_o
-                .iter()
-                .any(|&lo| !self.late_class_in(lo, &[la]) && !self.symmetric_with(la, lo, n))
-        })
+    /// The static `stack_lines_through(g, stack)` (0xa78930, a `.constprop.0` clone): the lines of the COINCIDENT
+    /// bonds of `g` (`store_all_bonds(6)`, also the passive ones, from the top) that have no flag of a
+    /// `DCM2_auto_reset_flag` and are fixed or pseudo fixed ([`Self::fixed_or_pseudo_fixed_line`]). Each such line
+    /// gets the flag on its identicals (`set_flag_on_identicals`) and goes onto the stack. The result is in the read
+    /// order of the stack: the last push first. O(b) plus the walks.
+    fn stack_lines_through(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flagged = Vec::new();
+        let mut stack = Vec::new();
+        for h in self.all_bonds_stack(g, ConstraintKind::COINCIDENT) {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE
+                || flagged.contains(&line)
+                || !self.fixed_or_pseudo_fixed_line(line)
+            {
+                continue;
+            }
+            self.flag_identicals_in_order(line, &mut flagged);
+            stack.push(line);
+        }
+        stack.reverse();
+        stack
+    }
+
+    /// The static `fixed_or_pseudo_fixed_line(l)` (0xa59d90). O(b) plus the walks of
+    /// `identical_or_line_positioned_to_fixed`.
+    ///
+    /// 1. `true` if `identical_or_line_positioned_to_fixed(l)` ([`Self::identical_or_line_positioned_to_fixed`]).
+    /// 2. Else the points P of the COINCIDENT bonds of `l` (`store_all_bonds(6)`, also the passive ones, from the top)
+    ///    with `identical_or_line_positioned_to_fixed(P)` go onto a stack S.
+    /// 3. With two or more points on S: p0 is the position (slot 50 with `true`) of the point at the top of S. The
+    ///    result is `true` if the position p of a point below it has `|p0 − p|` more than the linear resolution
+    ///    (`comisd` with `ja`, manager globals +88): two different fixed points position the line. Else `false`.
+    fn fixed_or_pseudo_fixed_line(&self, l: Id<GNode>) -> bool {
+        if self.identical_or_line_positioned_to_fixed(l) {
+            return true;
+        }
+        let mut fixed: Vec<Id<GNode>> = self
+            .all_bonds_stack(l, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .map(|h| self.other_node(h))
+            .filter(|&q| self.geometry(q).kind == GeometryKind::POINT && self.identical_or_line_positioned_to_fixed(q))
+            .collect();
+        if fixed.len() <= 1 {
+            return false;
+        }
+        fixed.reverse();
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let p0 = self.bond_geometry(fixed[0]).value(&view);
+        fixed[1..]
+            .iter()
+            .any(|&q| (p0 - self.bond_geometry(q).value(&view)).length() > linear)
     }
 
     /// `DCM2_directions_across_axes(system, system)` (0xa99d60) in the imply mode (line 1200 of 0xa7ca30). The result

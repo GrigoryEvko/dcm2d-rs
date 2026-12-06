@@ -699,24 +699,76 @@ impl<F: Application> System<F> {
     }
 
     /// LABEL_180 of `solve_constraints(check, rank, count)` (0x766e70): `true` if the result of the caller stays.
-    /// O(1) without the last command 4 or 7.
+    /// O(1) without the last command 4 or 7, else the cost of the solve.
     ///
-    /// `DCM2_idimension_system::apply_move_transforms(subdiagram)` (0x763ca0) acts only with the last command 4 or 7
-    /// (+2800) and without t nodes. Else it gives `false`, and the result stays. With a transform of a member, the
-    /// original solves again (`solve_constraints(0, false)`), asks `numerical_occs_solved`, and calls
-    /// `reset_move_transforms` (0x702120).
+    /// 1. `DCM2_idimension_system::apply_move_transforms(subdiagram)` ([`Self::subdiagram_move_transforms`] with
+    ///    `true`). With the result `false`, the result of the caller stays.
+    /// 2. Else `solve_constraints(0, false)`. After a success, each occurrence row (+312, `occ_row_solved`) and
+    ///    `numerical_occs_solved` must be solved. The port makes no occurrence row (refer to `d_node_compute_row`).
+    /// 3. `reset_move_transforms(subdiagram)` ([`Self::subdiagram_move_transforms`] with `false`) in the two
+    ///    cases. The result is the result of step 2: with `false`, the caller gives the rows their numbers again, and
+    ///    its result is 0.
+    ///
+    /// Measured with `gdb` in the wide models of the seeds 3142 and 4460 (size 30): one call with the last command 4
+    /// and one entry of the model changes, which gives 1.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7: the move transforms of the system (+2664) come with task K.5.
-    fn occurrence_move_transforms(&self, s: &Subdiagram) -> bool {
-        let last = s.partition.map(|p| self.partitions[p].last_command);
-        assert!(
-            !matches!(last, Some(4 | 7)),
-            "DCM2_idimension_system::apply_move_transforms (0x763ca0) of the occurrence path of solve_constraints \
-             (0x766e70) with the last command 4 or 7 comes with task K.5"
-        );
-        true
+    /// As [`Self::subdiagram_move_transforms`] and [`Self::solve_constraints`].
+    fn occurrence_move_transforms(&mut self, s: &mut Subdiagram) -> bool {
+        if !self.subdiagram_move_transforms(s, true) {
+            return true;
+        }
+        let solved = self.solve_constraints(s, 0, false) && self.numerical_occs_solved(s);
+        self.subdiagram_move_transforms(s, false);
+        solved
+    }
+
+    /// `DCM2_idimension_system::apply_move_transforms(subdiagram)` (0x763ca0) with `apply`, else
+    /// `reset_move_transforms(subdiagram)` (0x763ea0). The result is `true` if an entry acted. O(e·n) in the entries
+    /// of the model changes and the records.
+    ///
+    /// The two functions act only with the last command 4 or 7 of the system (+2800) and without t nodes
+    /// ([`Self::use_t_nodes`]). Else the result is `false`. A flag of a `DCM2_auto_reset_flag` goes onto the node of
+    /// each fixed neighbour record (the array +88, `set_flag_on_gnodes(flag, true, false, false)`). Each entry of the
+    /// model changes (+2664) whose node has the flag acts, in the sequence of the arrays:
+    ///
+    /// - With the flags [`crate::system::move_evaluate::SHAPE_CHANGE`]: a spline or a conic gets its update, and a
+    ///   node with no bit 7 of +488 gets `apply_shape_change` (slot 295).
+    /// - Else the apply gives the node its move transform ([`Self::set_move_transform`]), and the reset gives it slot
+    ///   241 (`reset_geometry_transform(false)`: [`Self::reset_transform`] with `false` for a geometry). Then
+    ///   [`Self::solve_equivalences`] of the node.
+    ///
+    /// # Panics
+    ///
+    /// For an entry with a shape change: task B.3. And as [`Self::solve_equivalences`].
+    fn subdiagram_move_transforms(&mut self, s: &Subdiagram, apply: bool) -> bool {
+        let Some(p) = s.partition else {
+            return false;
+        };
+        if !matches!(self.partitions[p].last_command, 4 | 7) || self.use_t_nodes(p) {
+            return false;
+        }
+        let changes = self.partitions[p].model_changes.clone().unwrap_or_default();
+        let mut acted = false;
+        for (i, &g) in changes.nodes.iter().enumerate() {
+            if !s.fixed.iter().any(|r| r.node == g) {
+                continue;
+            }
+            assert!(
+                changes.flags[i] != crate::system::move_evaluate::SHAPE_CHANGE,
+                "the shape change of DCM2_idimension_system::apply_move_transforms (0x763ca0) or \
+                 reset_move_transforms (0x763ea0) of a subdiagram comes with task B.3"
+            );
+            if apply {
+                self.set_move_transform(g, &changes.transforms[i]);
+            } else if !self.geometry(g).is_not_geometry() {
+                self.reset_transform(g, false);
+            }
+            self.solve_equivalences(s, g);
+            acted = true;
+        }
+        acted
     }
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
