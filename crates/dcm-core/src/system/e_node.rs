@@ -105,6 +105,19 @@ pub struct Equation {
     pub bounds: Bounds,
 }
 
+impl Equation {
+    /// Slot 6 (`linear_equation`) of the equation object, which `DCM2_e_node::linear_equation` (0x458160) calls. O(1).
+    ///
+    /// Only `DCM2_linear_equation` (0x45d870) gives 1: the types 0 and 3 (`make_explicitly_rigid`, 0x45c8b0, changes
+    /// the type 0 to 3 in the same object). `DCM2_non_linear_equation`, `DCM2_inequality`, and
+    /// `DCM2_linear_inequality` have the base function `DCM2_equation::linear_equation` (0x45d760), which gives 0
+    /// (read in the vtables 0xd8fa70 and 0xd8fb40).
+    #[must_use]
+    pub const fn linear_equation(&self) -> bool {
+        matches!(self.kind, EType::LINEAR | EType::RIGID_LINEAR)
+    }
+}
+
 /// One term of an e node: a `DCM2_cf_node` (0x50 bytes) from a variable to the e node, with its
 /// `DCM2_equation_coefficient` at +72. Each field gives its offset in the coefficient object.
 #[derive(Clone, Copy, PartialEq, Debug)]
