@@ -81,11 +81,15 @@ impl<F: Application> SimplexCallbacks for Callbacks<'_, F> {
         let s = self.s;
         let m = usize::try_from(s.m).expect("m is not negative");
         let values = &r[..m.min(r.len())];
-        assert!(
-            !self.minimisation,
-            "the minimum row of constraints_satisfied (0xad1090) comes with the minimisation of \
-             DCM2_subdiagram_nr_simplex"
-        );
+        if self.minimisation {
+            // The k rows of the minimum row (its count +64) follow the m rows. `comisd` with `jb`: a sum that is not
+            // less than a_lin² fails, and a NaN goes on.
+            let k = s.min_rows.last().map_or(0, |row| row.numbers.len());
+            let sum = r[m..m + k].iter().fold(0.0, |sum, v| sum + v * v);
+            if sum >= s.a_lin * s.a_lin {
+                return false;
+            }
+        }
         if !self.system.main_rows_solved(s, values, s.a_lin, s.a_ang) {
             return false;
         }
@@ -167,31 +171,51 @@ impl<F: Application> System<F> {
     /// 3. `simplex(A, b, lower, cost, data, constraints_satisfied, out, aborting_simplex, −1, true)` and `solve`.
     ///    The step is `out[2j] − out[2j + 1]`.
     ///
+    /// With the minimisation flag, the minimum row (`min_row`, the head of the list +336) adds its k rows (its count
+    /// +64) after the m rows, and two columns for each of them after the 2n + slack columns: the row m + i holds the
+    /// derivatives D(i, j) of the minimum row and their negatives in the columns 2j and 2j + 1, 1.0 and −1.0 in its
+    /// two columns, and the right-hand side −(the residual i of the minimum row). The objective of phase 2 (`lower`)
+    /// is 1.0 in the two columns of each minimum row, and the objective of phase 3 is 0.0 there. Without a minimum
+    /// row the result is `false`. The row numbers of the minimum row become 0 to k − 1 (`set_row_number(i, i)`), and
+    /// D and the residuals come from [`System::minimum_row_derivatives`].
+    ///
     /// # Panics
     ///
-    /// With the minimisation flag (the rows and the columns of the minimum row). Also for an inequality row of the
-    /// type 6 with a negative slack column.
+    /// For an inequality row of the type 6 with a negative slack column, and for the panics of
+    /// [`System::minimum_row_derivatives`].
     pub fn simplex_solve(
         &mut self,
-        s: &Subdiagram,
+        s: &mut Subdiagram,
         j: &Matrix,
         r: &[f64],
-        minimisation: bool,
+        (minimisation, toggle): (bool, bool),
         delta: &mut [f64],
     ) -> bool {
-        assert!(
-            !minimisation,
-            "the rows and the columns of the minimum row of DCM2_simplex_solve (0xad4b10) come with the minimisation \
-             of DCM2_subdiagram_nr_simplex"
-        );
+        if minimisation && s.min_rows.is_empty() {
+            return false;
+        }
         let (m, n) = (
             usize::try_from(s.m).expect("m is not negative"),
             usize::try_from(s.n).expect("n is not negative"),
         );
         let slack = usize::try_from(s.m_160).expect("the slack count is not negative");
-        let columns = 2 * n + slack;
-        let mut a = Matrix::zeros(m, columns);
-        let b: Vec<f64> = r[..m].iter().map(|v| -v).collect();
+        let k = if minimisation {
+            s.min_rows.last().map_or(0, |row| row.numbers.len())
+        } else {
+            0
+        };
+        let base = 2 * n + slack;
+        let columns = base + 2 * k;
+        let mut a = Matrix::zeros(m + k, columns);
+        let mut b: Vec<f64> = r[..m].iter().map(|v| -v).collect();
+        b.resize(m + k, 0.0);
+        if k > 0 {
+            let row = s.min_rows.last_mut().expect("a minimisation has a minimum row");
+            for (i, number) in row.numbers.iter_mut().enumerate() {
+                *number = i32::try_from(i).expect("a row number fits in i32");
+            }
+        }
+        let s = &*s;
         if m > 0 {
             for c in 0..n {
                 for i in 0..m {
@@ -216,8 +240,25 @@ impl<F: Application> System<F> {
                 usize::try_from(s.n + row.dword_92).expect("an inequality row in the matrix has a slack column");
             *a.get_mut(number, column).expect("in A") = value;
         }
-        let lower = vec![0.0; columns];
+        let mut lower = vec![0.0; columns];
         let mut cost = vec![1.0; columns];
+        if minimisation {
+            let (d, residuals) = self.minimum_row_derivatives(s, k, columns, toggle);
+            for i in 0..k {
+                for c in 0..n {
+                    let v = d.get(i, c).expect("in D");
+                    *a.get_mut(m + i, 2 * c).expect("in A") = v;
+                    *a.get_mut(m + i, 2 * c + 1).expect("in A") = -v;
+                }
+                *a.get_mut(m + i, base + 2 * i).expect("in A") = 1.0;
+                *a.get_mut(m + i, base + 2 * i + 1).expect("in A") = -1.0;
+                lower[base + 2 * i] = 1.0;
+                lower[base + 2 * i + 1] = 1.0;
+                cost[base + 2 * i] = 0.0;
+                cost[base + 2 * i + 1] = 0.0;
+                b[m + i] = -residuals[i];
+            }
+        }
         let count = i32::try_from(columns).expect("the column count fits in i32");
         for record in &s.g {
             let g = record.node;
@@ -261,6 +302,41 @@ impl<F: Application> System<F> {
             *d = out[2 * i] - out[2 * i + 1];
         }
         true
+    }
+
+    /// The derivatives (k × `columns`) and the k residuals of the minimum row in `DCM2_simplex_solve` (0xad4b10): slot
+    /// 280 (`write_derivative`, 0x709c50) and slot 304 (`write_residual`, 0x719da0) of the row. The limits of slot 280
+    /// are a vector of `columns` zeros that the function does not keep. O(k) in the freedoms of the two ends.
+    ///
+    /// With `toggle` (the byte +185), the original moves the row into the list +304 (slot 20, `move_to_list`) for the
+    /// two calls, and then back into its list +336. Thus the row is not `min_row()` during the calls: slot 280 writes
+    /// the derivatives of the distance ([`System::write_derivative`]). Without `toggle`, the row is `min_row()`, and
+    /// slot 280 writes the derivatives of the squared distance ([`System::write_minimum_derivative`]).
+    ///
+    /// For the residual, `min_row()` selects `dm_minimum_residual` (0x3ed5b0) in place of `dm_residual`
+    /// ([`System::write_residual_of`]).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two slots.
+    pub fn minimum_row_derivatives(
+        &self,
+        s: &Subdiagram,
+        k: usize,
+        columns: usize,
+        toggle: bool,
+    ) -> (Matrix, Vec<f64>) {
+        let row = s.min_rows.last().expect("a minimisation has a minimum row");
+        let mut d = Matrix::zeros(k, columns);
+        let mut limits = vec![0.0; columns];
+        if toggle {
+            self.write_derivative(s, row, &mut d, &mut limits);
+        } else {
+            self.write_minimum_derivative(s, row, &mut d, &mut limits);
+        }
+        let mut residuals = vec![0.0; k];
+        self.write_residual_of(s, row, &mut residuals, !toggle);
+        (d, residuals)
     }
 
     /// `DCM2_subdiagram::update_n_matrix()` (0x75cbc0): with +372, the side +164 becomes at least m + 2·(the count of

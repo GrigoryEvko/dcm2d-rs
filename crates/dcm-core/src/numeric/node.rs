@@ -14,7 +14,6 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
 use crate::system::drag_compute::G_INCREMENTAL;
-use crate::system::e_node::EType;
 use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
@@ -506,10 +505,12 @@ impl<F: Application> System<F> {
             // The v records (the array +72) from the first: slot 4 (`an_e_node`) of the v node, then slot 154
             // (`linear_equation`) of slot 69 (`actual_e_node`). The first e node with an equation that is not linear
             // stops the loop with `invalidate_incremental` (0x659c40), which writes 4 into the incremental status
-            // (+2816).
+            // (+2816). An inequality is not a linear equation ([`crate::system::e_node::Equation::linear_equation`]):
+            // measured with `gdb` in the ineq model 135 (the first drag), the call after the compute of the numeric
+            // node of an inequality writes 4, and the incremental compute computes the resolved list again.
             if s.v_array()
                 .into_iter()
-                .any(|r| matches!(r, VRecord::E(e) if self.e_nodes[e].equation.kind == EType::NON_LINEAR))
+                .any(|r| matches!(r, VRecord::E(e) if !self.e_nodes[e].equation.linear_equation()))
             {
                 self.partitions[p].incremental_status = 4;
             }

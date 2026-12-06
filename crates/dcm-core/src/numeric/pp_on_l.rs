@@ -415,6 +415,25 @@ impl<F: Application> System<F> {
         self.bonds[pair].g_node
     }
 
+    /// `DCM2_m_p_pl(p1, p2, line, data)` (0xb23c90) of the row: the measured distance of the two points along the
+    /// line, which `DCM2_pp_on_l_row::measure_variable_g` (0x6d24d0) gives to the variable. O(1).
+    ///
+    /// With s = 1 if `root(1)` of the data is not 2, else s = −1: the value is `(s·(p1 − p2)) · d`, with d the
+    /// direction of the line (slot 52 with `(true, true)`). The reads are in this order: the direction of the line,
+    /// the second point, then the first point (slot 169, `value(true)`). The flag
+    /// [`crate::model::dimension::flags::NEGATE_POINT_DISTANCE`] has no effect here.
+    #[must_use]
+    pub fn m_p_pl(&self, row: &super::process::MatrixRow, pp: &PpOnL) -> f64 {
+        let d = row.d_node("DCM2_pp_on_l_row::measure_variable_g (0x6d24d0)");
+        let sign = if self.d_nodes[d].data.root(1) == 2 { -1.0 } else { 1.0 };
+        let view = self.bond_globals().view;
+        let direction = self.bond_geometry(pp.line).line_direction(&view, true, true);
+        let v2 = self.bond_geometry(pp.p2).value(&view);
+        let v1 = self.bond_geometry(pp.p1).value(&view);
+        let v = v1 - v2;
+        Vec2::new(sign * v.x, sign * v.y).dot(direction)
+    }
+
     /// `DCM2_pp_on_l_row::write_residual(r)` (slot 38, 0x71ae90): `r[row] = m − v`. O(1).
     ///
     /// m is [`dm_ppd_on_l_residual`] of the two points and the line in the present state, with `root(1)` of the data

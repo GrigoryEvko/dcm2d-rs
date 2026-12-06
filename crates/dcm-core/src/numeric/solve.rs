@@ -1236,6 +1236,19 @@ impl<F: Application> System<F> {
     /// renormalised DIRECTED_DISTANCE with the byte +377 clear takes the component k of `directed_vector(true)`
     /// ([`System::d_directed_vector`]) as its target.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        self.write_residual_of(s, row, r, false);
+    }
+
+    /// [`Self::write_residual`] of the row `row`, which is `min_row()` (0x6f2ef0) if `minimum` is set. For the minimum
+    /// row, a minimum-distance root or the byte +377 takes `dm_minimum_residual` (0x3ed5b0, the squared distance of
+    /// the two points, [`super::minimise::dm_minimum_residual`]) as the measure in place of `dm_residual`. The help
+    /// point path writes the measure of `DCM2_dm_residual_distance` over it, thus it does not change. O(k) in the
+    /// components.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance as the minimum row, and for the panics of [`Self::write_residual`].
+    pub fn write_residual_of(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64], minimum: bool) {
         if let Some(scale) = &row.scale {
             // `DCM2_scale_row::write_residual` (0x71c900): the residual of its row number is 0. The original writes
             // with no test of the number. A row that is not active writes before the vector, which the port skips.
@@ -1328,9 +1341,20 @@ impl<F: Application> System<F> {
                 continue;
             };
             let k = i32::try_from(k).unwrap_or(i32::MAX);
-            self.dm_residual_reads(data.kind, g1, g2);
-            let curve = |first| self.curve_end_point(d_id, [g1, g2], first);
-            let measure = dm_residual_with_curve(&v1, &v2, data.kind, data.roots[1], k, res.relative, curve);
+            let measure = if minimum {
+                assert!(
+                    !internal,
+                    "the minimum row of write_residual (0x719da0) as an internal equal distance is not in the slice"
+                );
+                super::minimise::dm_minimum_residual(
+                    crate::measure::residual::position(&v1),
+                    crate::measure::residual::position(&v2),
+                )
+            } else {
+                self.dm_residual_reads(data.kind, g1, g2);
+                let curve = |first| self.curve_end_point(d_id, [g1, g2], first);
+                dm_residual_with_curve(&v1, &v2, data.kind, data.roots[1], k, res.relative, curve)
+            };
             let (measure, target) = if internal {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else if directed {

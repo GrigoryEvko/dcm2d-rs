@@ -459,6 +459,9 @@ impl<F: Application> System<F> {
     ///   value. Then slot 369 with that value.
     /// - `DCM2_radius_row::measure_variable_g` (0x6cfaf0): slot 92 of the r node (`DCM2_r_node::measured_value`,
     ///   0x93e1f0, [`Self::removed_measured_value`]), then slot 369 with the measured value.
+    /// - `DCM2_pp_on_l_row::measure_variable_g` (0x6d24d0): [`Self::m_p_pl`], then slot 369 with that value. Measured
+    ///   with `gdb` in the ineq models 282 and 3367: the inequality tracker of `set_up_initial_rows` reads the
+    ///   direction of the line in `DCM2_m_p_pl`, and no point of the line.
     ///
     /// # Panics
     ///
@@ -478,6 +481,13 @@ impl<F: Application> System<F> {
                 row.singular.is_none() && row.parametric.is_none(),
                 "measure_variable_g (slot 424) of a special row is not in the slice"
             );
+            if let Some(pp) = &row.pp_on_l {
+                // `DCM2_pp_on_l_row::measure_variable_g` (0x6d24d0): `DCM2_m_p_pl(p1, p2, line, data)` (0xb23c90),
+                // then slot 369 of the variable with the value.
+                let value = self.m_p_pl(row, pp);
+                self.public_variable_set_value(v, value);
+                return;
+            }
             if let VNode::R(r) = row.d {
                 // `DCM2_radius_row::measure_variable_g` (0x6cfaf0): slot 92 of the r node (+72),
                 // `measured_value(&m, null, null)`, then slot 369 of the variable with m. Slot 92 gives 1 for each
