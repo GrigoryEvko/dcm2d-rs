@@ -444,8 +444,11 @@ impl<F: Application> System<F> {
         self.make_rows(s, false);
         self.copy_angle_scales(s, &angle_scales);
         // Slot 432 of each row gives 1 (`get_parameters` of a parameter row). Then slot 272 (`allocate_variables`) of
-        // each row gives the help parameters their unknowns after the unknowns of the members.
+        // each row gives the help parameters their unknowns after the unknowns of the members. The slot 432 of a
+        // parameter row and of a `DCM2_sing_tang_para_row` reads only the parametric rows, thus their order in the
+        // walk does not change the result.
         self.parameter_get_parameters(s);
+        self.singular_get_parameters(s);
         Self::allocate_row_variables(s);
         if !scaling_fixed && self.scale_row_allowed(s) {
             self.make_scale_row(s, "process_for_resolve", 0xac_8c8b);
@@ -590,8 +593,9 @@ impl<F: Application> System<F> {
         self.copy_angle_scales(s, &angle_scales);
         // Decompiled lines 736 thru 780: slot 432 of each row gives 1 (`get_parameters` of a parameter row), and slot
         // 272 (`allocate_variables`) of each row gives the help parameters of a parametric row their unknowns after the
-        // unknowns of the members. The list +320 is empty.
+        // unknowns of the members. The list +320 is empty. A `DCM2_sing_tang_para_row` also gets its help parameter.
         self.parameter_get_parameters(s);
+        self.singular_get_parameters(s);
         Self::allocate_row_variables(s);
         if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
             // LABEL_188: the qword +152 gets (1, 1), thus m and +156 increase by 1.
@@ -2190,8 +2194,13 @@ impl<F: Application> System<F> {
         for index in (0..s.rows.len()).rev() {
             let _ = self.equal_curvature_rows_recalculate_scales(s, index);
         }
-        // `DCM2_subdiagram::verify_row_numbers` (0xaad650): `initialise_dependencies` of each row of the list +344
-        // from its head, after the numbers of the other rows.
+        // The constructor of a `DCM2_sing_tang_para_row` (0x6db000) can set the byte +178.
+        if state.modified {
+            s.modified = true;
+        }
+        // `DCM2_subdiagram::verify_row_numbers` (0xaad650): slot 256 (`pre_verify_row_numbers`) of each row, then
+        // `initialise_dependencies` of each row of the list +344 from its head, after the numbers of the other rows.
+        self.singular_pre_verify_row_numbers(s);
         for k in (0..s.dependence_rows.len()).rev() {
             self.initialise_dependencies(s, k);
         }

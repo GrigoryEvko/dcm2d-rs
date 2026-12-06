@@ -434,7 +434,7 @@ impl<F: Application> System<F> {
     /// k. If f is set, the column gets 1.0 only with k. Else (and with `a4` and `a5`) the column gets
     /// `+24 / S_p + J`, and the step limit of the column becomes +32 if it is more than +32.
     #[allow(clippy::too_many_arguments)]
-    fn write_parameter_derivative(
+    pub(super) fn write_parameter_derivative(
         s: &Subdiagram,
         q: &SubdiagramParameter,
         d: &ParametricDerivatives,

@@ -446,11 +446,14 @@ impl<F: Application> System<F> {
             // Slot 29 (`parameter_with_base`) of each class other than the parametric row and the parameter row is the
             // base function 0x6cfae0, which gives null. `DCM2_parameter_row::parameter_with_base` (0x6d4fc0) gives its
             // numeric parameter (+88) if `g` is the offset base of the g node of the first bond of its d node.
-            // `offset_base` (slot 13 of the node data) of a g node with no offset is the node itself.
+            // `offset_base` (slot 13 of the node data) of a g node with no offset is the node itself. A
+            // `DCM2_sing_tang_para_row` (0x6d4ee0) gives its help parameter (+176) for g2.
             let q = if let Some(p) = m.parametric.as_deref() {
                 p.parameters.iter().find(|q| q.g == g)
             } else if let Some(r) = m.parameter.as_deref() {
                 self.parameter_row_owner(s, r).filter(|_| self.d_ends(r.d)[0] == g)
+            } else if let Some(st) = &m.singular {
+                self.singular_parameter_with_base(s, st, g)
             } else {
                 None
             };

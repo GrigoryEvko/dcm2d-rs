@@ -366,6 +366,12 @@ impl<F: Application> System<F> {
         if row.scale.is_some() {
             return false;
         }
+        // The two parametric subclasses of the singular tangent row have 0x6cfce0, which gives 0.
+        if let Some(st) = &row.singular
+            && st.class != super::singular_tangent_row::SingularClass::Tangent
+        {
+            return false;
+        }
         if row.parametric.is_some() || row.singular.is_some() {
             return self.globals.use_best_code;
         }

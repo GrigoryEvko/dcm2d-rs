@@ -163,7 +163,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond with no other bond.
-    fn far_end(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(super) fn far_end(&self, h: Id<Bond>) -> Id<GNode> {
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         self.bonds[pair].g_node
     }
@@ -422,6 +422,8 @@ impl<F: Application> System<F> {
     ///    COINCIDENT of +48 or +56, that COINCIDENT must not be in the subdiagram. This is the result of the branches
     ///    of the decompiled lines 70 to 115.
     /// 7. [`Self::check_other_constraints`] must give `true`, and [`Self::zero_curvature_line_tangent`] `false`.
+    /// 8. The original then gives the result of `make_singular_tangent_row` (0x976c60), which is null for some data
+    ///    with an alias parametric curve: [`Self::singular_row_plan`] must give a row.
     ///
     /// # Panics
     ///
@@ -466,7 +468,8 @@ impl<F: Application> System<F> {
         if !self.check_other_constraints(s, g1, g2, g3) || self.zero_curvature_line_tangent(s, tangent) {
             return None;
         }
-        Some(data)
+        // `make_singular_tangent_row` (0x976c60) gives the result, which is null with no row.
+        self.singular_row_plan(s, &data).map(|_| data)
     }
 
     /// `collect_nodes(data, subdiagram)` (0x9783b0): `true` if `data` holds a singular tangent. A data with a
