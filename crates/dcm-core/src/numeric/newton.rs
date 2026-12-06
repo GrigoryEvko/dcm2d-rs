@@ -287,7 +287,7 @@ impl<F: Application> System<F> {
                 let skip_step = !self.solve_linear_system(s, &mut nr) && self.process_failure(s, &mut nr, params);
                 if !skip_step && self.take_valid_step(s, &mut nr) {
                     // `move_parameters_over_discontinuities` does nothing.
-                    self.solve_inequalities_to_boundary(s, &nr);
+                    self.solve_inequalities_to_boundary(s, &mut nr);
                     if self.post_iteration_check(s, &nr.delta, false, true) {
                         nr.residual = self.residuals(s, &mut nr.r);
                         nr.last_residual = nr.residual;
@@ -300,6 +300,14 @@ impl<F: Application> System<F> {
         }
         // LABEL_18: the solve statuses of the g2 globals of the subdiagram (+16) get the iteration count of the state
         // (+24) in the position 28 and in the worst value 6.
+        // Measured in the ineq session 4445: the steps, the jiggles, and the residuals of a failed last-chance simplex
+        // agree with the original, but after it the port computes the numeric node of the same subdiagram one time
+        // more than the original before the next last chance.
+        assert!(
+            !(nr.class == NrClass::Simplex && s.last_chance && nr.status < SOLVED_LOOSE),
+            "the steps after a failed DCM2_subdiagram_nr_simplex in a last-chance subdiagram (the port computes the \
+             numeric node one time more) come with task C.1lr"
+        );
         let statuses = self.subdiagram_statuses(s);
         statuses.increment(Stat::SubdiagramNumTotLoops, nr.data.state.iteration);
         statuses.set_worst(Stat::WorstNumSubdiagramSteps, nr.data.state.iteration);
@@ -643,13 +651,34 @@ impl<F: Application> System<F> {
             nr.simplex.minimisation = false;
             return;
         }
-        assert!(
-            !(s.has_linear_inequality_rows() && s.last_chance),
-            "the jiggles of change_conditions_and_try_again_if_possible (0xad2320) in a last-chance subdiagram with \
-             linear inequality rows come with task C.1lr"
-        );
+        // LABEL_19 of 0xad2320: a last-chance subdiagram with linear inequality rows and only fixed or frozen
+        // neighbours gets up to three jiggles with the factors 0.125, 0.0625, and 0.03125 (by the count +36).
+        if s.has_linear_inequality_rows() && s.last_chance && self.fixed_neighbours_held(s) && !s.minimum {
+            let factor = match nr.jiggles {
+                0 => Some(0.125),
+                1 => Some(0.0625),
+                2 => Some(0.03125),
+                _ => None,
+            };
+            if let Some(factor) = factor {
+                self.newton_jiggle(s, nr, factor);
+                nr.data.state.byte_46 = false;
+                return;
+            }
+        }
         nr.status = 0;
         nr.stopped = true;
+    }
+
+    /// The test of the fixed neighbours (+80 and +88) in `DCM2_subdiagram_nr_simplex::try_degenerate_solver`
+    /// (0xad0fe0) and `change_conditions_and_try_again_if_possible` (0xad2320): each node has the fixed state (+140)
+    /// 0 or 1 (an unsigned test) and the bit 0x20 of the byte +490 (the bit 21 of the flag word +488) clear. O(k).
+    #[must_use]
+    pub fn fixed_neighbours_held(&self, s: &Subdiagram) -> bool {
+        s.fixed.iter().all(|r| {
+            let node = &self.g_nodes[r.node];
+            u32::try_from(node.fixed.0).is_ok_and(|f| f <= 1) && node.flags & FIXED_NEIGHBOUR_BIT_21 == 0
+        })
     }
 
     /// The jiggle of `process_failure` (0xad2a20) and of `change_conditions_and_try_again_if_possible` (0xad2320):
@@ -699,7 +728,7 @@ impl<F: Application> System<F> {
             nr.stopped = true;
             return true;
         }
-        let jiggle = if try_degenerate_solver(s, nr, params) {
+        let jiggle = if try_degenerate_solver(s, nr, params, || self.fixed_neighbours_held(s)) {
             if self.at_g1_discontinuity(s) {
                 nr.byte_44 = true;
             } else {
@@ -733,11 +762,34 @@ impl<F: Application> System<F> {
     /// the port. Thus, with n (+148) not less than m (+152), `DCM2_solve_degenerate_linear` (0x681e60) solves with a
     /// copy of the full J (s × s), the residuals (+368), and the step δ (+512). It reads the angular resolution
     /// (+96) and ε₁₀ (+104) of the manager globals. With m > n, the result is `false`.
+    ///
+    /// `DCM2_subdiagram_nr_simplex::degenerate_linear_solve` (0xad6e30) has no test of m and n: with k = max(m, n),
+    /// `copy_existing_arrays(J', r', k)` (0xad1be0) gives the k × k top left part of J and the first m residuals,
+    /// `DCM2_solve_degenerate_linear` solves into a vector of k values, and the step gets its first n values.
     pub fn degenerate_linear_solve(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
+        let res = self.globals.resolutions;
+        if nr.class == NrClass::Simplex {
+            let k = usize::try_from(s.m.max(s.n)).expect("m and n are not negative");
+            let m = usize::try_from(s.m).expect("m is not negative");
+            let mut j = Matrix::zeros(k, k);
+            for column in 0..k.min(nr.j.cols()) {
+                for row in 0..k.min(nr.j.rows()) {
+                    *j.get_mut(row, column).expect("in J'") = nr.j.get(row, column).expect("in J");
+                }
+            }
+            let mut r = vec![0.0; k];
+            r[..m].copy_from_slice(&nr.r[..m]);
+            let mut solution = vec![0.0; k];
+            self.maths_frustum_svd_line(&j);
+            let outcome = solve_degenerate_linear(&j, &r, &mut solution, res.angular, res.relative, None, None);
+            self.note_maths_frustum(s, outcome.used_lapack);
+            let n = nr.delta.len();
+            nr.delta.copy_from_slice(&solution[..n]);
+            return outcome.solved;
+        }
         if s.n < s.m {
             return false;
         }
-        let res = self.globals.resolutions;
         // `DCM2_solve_degenerate_linear` (0x681e60) calls `form_nr_svd`, which takes a journal line number, under the
         // test of `DCM2_matrix_rank`.
         self.maths_frustum_svd_line(&nr.j);
@@ -810,27 +862,6 @@ impl<F: Application> System<F> {
         } else {
             0
         };
-    }
-
-    /// `DCM2_subdiagram_nr::solve_inequalities_to_boundary()` (0xad2ef0) after an accepted step. The function acts
-    /// only with a linear inequality row at the head of the list +328, and a step δ whose largest size (`maxsd`) is
-    /// not less than a_lin (+272, `comisd` with `jb`). O(n).
-    ///
-    /// # Panics
-    ///
-    /// For that case: the line search of `DCM2_inequality_brent` has no port.
-    fn solve_inequalities_to_boundary(&self, s: &Subdiagram, nr: &NewtonLoop) {
-        if !s.has_linear_inequality_rows() {
-            return;
-        }
-        let largest = nr.delta.iter().fold(0.0, |a, d| maxsd(d.abs(), a));
-        // `comisd a_lin, largest` with `ja`: an unordered pair gives no line search.
-        let search = largest >= s.a_lin;
-        assert!(
-            !search,
-            "DCM2_inequality_brent of DCM2_subdiagram_nr::solve_inequalities_to_boundary (0xad2ef0) comes with task \
-             C.1lr"
-        );
     }
 
     /// `DCM2_subdiagram::compute_succeeded(loose)` (0x75e170). O(n + m).
@@ -1058,10 +1089,8 @@ fn skip_numerical_solve(s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonPara
 /// subdiagram (slot 112, `is_last_chance`, not the base function), whose members all have +140 not more than 1 and
 /// the bit 0x20 of +490 clear.
 ///
-/// # Panics
-///
-/// For the simplex class in a last-chance subdiagram: the test of the members (+80 and +88) has no port.
-fn try_degenerate_solver(s: &Subdiagram, nr: &NewtonLoop, params: &NewtonParameters) -> bool {
+/// The argument `held` is the test of the fixed neighbours ([`System::fixed_neighbours_held`]).
+fn try_degenerate_solver(s: &Subdiagram, nr: &NewtonLoop, params: &NewtonParameters, held: impl Fn() -> bool) -> bool {
     if !(params.degenerate_attempts > nr.dword_40 && params.degenerate) {
         return false;
     }
@@ -1071,11 +1100,12 @@ fn try_degenerate_solver(s: &Subdiagram, nr: &NewtonLoop, params: &NewtonParamet
     if s.minimum || !s.last_chance {
         return false;
     }
-    panic!(
-        "the members of DCM2_subdiagram_nr_simplex::try_degenerate_solver (0xad0fe0) in a last-chance subdiagram come \
-         with task C.1lr"
-    )
+    held()
 }
+
+/// The bit 21 of the g node flag word +488 (the bit 0x20 of the byte +490) that the tests of the fixed neighbours of a
+/// last-chance simplex read.
+const FIXED_NEIGHBOUR_BIT_21: u32 = 0x20_0000;
 
 /// The iteration after which `DCM2_subdiagram_nr_simplex::solve_linear_system` (0xad6c50) stops the minimisation:
 /// 34.
@@ -1223,18 +1253,24 @@ mod tests {
     fn the_degenerate_solver_has_seven_attempts() {
         let (s, mut sub) = resolved();
         let mut nr = s.newton_build(&mut sub);
-        assert!(try_degenerate_solver(&sub, &nr, &PASS_4));
+        let held = || true;
+        assert!(try_degenerate_solver(&sub, &nr, &PASS_4, held));
         nr.dword_40 = 7;
-        assert!(!try_degenerate_solver(&sub, &nr, &PASS_4));
+        assert!(!try_degenerate_solver(&sub, &nr, &PASS_4, held));
         nr.dword_40 = 6;
         let no = NewtonParameters {
             degenerate: false,
             ..PASS_4
         };
-        assert!(!try_degenerate_solver(&sub, &nr, &no));
-        // The simplex class of a subdiagram that is not a last chance does not try the degenerate solver.
+        assert!(!try_degenerate_solver(&sub, &nr, &no, held));
+        // The simplex class tries the degenerate solver only in a last chance with held neighbours.
         nr.class = NrClass::Simplex;
-        assert!(!try_degenerate_solver(&sub, &nr, &PASS_4));
+        assert!(!try_degenerate_solver(&sub, &nr, &PASS_4, held));
+        sub.last_chance = true;
+        assert!(try_degenerate_solver(&sub, &nr, &PASS_4, held));
+        assert!(!try_degenerate_solver(&sub, &nr, &PASS_4, || false));
+        assert!(s.fixed_neighbours_held(&sub));
+        sub.last_chance = false;
         assert!(!s.at_g1_discontinuity(&sub));
         assert!(!contains_offset_loop_constraints(&sub));
     }

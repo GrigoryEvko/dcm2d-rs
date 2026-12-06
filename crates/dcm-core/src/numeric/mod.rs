@@ -87,6 +87,7 @@ mod freedoms;
 pub mod homotopy;
 pub mod identity;
 pub mod ie_tracker;
+mod inequality_brent;
 pub mod inequality_row;
 pub mod jiggle;
 pub mod jiggled_collection;
