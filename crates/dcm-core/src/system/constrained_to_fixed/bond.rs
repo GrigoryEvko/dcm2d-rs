@@ -143,16 +143,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_constrained_to_fixed::transform_stack(stack, T)` (0x4d2640): `DCM2_gm_transform(T, geometry)` for each
-    /// node of the stack, from the top. Without "use best code" and t nodes, `transforming` does nothing. O(n).
+    /// node of the stack, from the top, after `transforming` ([`Self::ctf_transforming`]). O(n · f).
     ///
     /// # Panics
     ///
-    /// With t nodes (`transforming`, the flagged nodes +1176): task K.3.
+    /// For the panics of [`Self::ctf_transforming`].
     pub(super) fn ctf_transform_stack(&mut self, stack: &[Id<GNode>], t: &Transform2d) {
         for &g in stack.iter().rev() {
-            if self.use_t_nodes(self.partition_of(g)) {
-                not_ported("transforming with t nodes in transform_stack", 0x4d_268d);
-            }
+            self.ctf_transforming(g);
             self.gm_transform(g, t);
         }
     }
@@ -191,8 +189,17 @@ impl<F: Application> System<F> {
         let number = self.g_nodes[g].number;
         match self.geometry(g).kind.0 {
             0 => {
+                // With "use best code" (or a t node of the other bond, +80, which the port does not have): a curve o
+                // (the type bits 0xF0078) with a fixed and constant parameter moves the point, else the result is 6.
                 if self.globals.use_best_code {
-                    not_ported("analyse_coincident of a point with use_best_code", 0x4e_73d0);
+                    if self.geometry(o).type_bit & 0xF_0078 != 0 && self.ctf_pair_has_fixed_parameter(h) {
+                        not_ported(
+                            "a point on a curve with a constant fixed parameter in analyse_coincident with \
+                             use_best_code",
+                            0x4e_73f4,
+                        );
+                    }
+                    return BondResult::Simultaneous;
                 }
                 // `DCM2_h_node::has_fixed_parameter` (0x859d90) of the other bond (h +64): with no t node (+80, which
                 // the port does not have), `true` for a p node (+88) with the fixed state 0 (+248).

@@ -882,6 +882,10 @@ pub struct System<F> {
     /// debug transmit file. The port keeps the handles here, thus the node structures have no field for them. The
     /// handle of an erased node stays until a new node gets its id.
     pub node_handles: std::collections::HashMap<dcm_types::handles::AnyNode, i32>,
+    /// The flagged nodes +1176 of each live `DCM2_constrained_to_fixed`, from the first object: the kept transform of
+    /// each node that `transforming` (0x4d4c20) gets with "use best code" or t nodes. Refer to the module
+    /// [`constrained_to_fixed`].
+    pub(crate) ctf_saved: Vec<Vec<constrained_to_fixed::CtfSaved>>,
 }
 
 impl<F: Application> System<F> {
@@ -976,6 +980,7 @@ impl<F: Application> System<F> {
             master_statuses: solve_statuses::SolveStatuses::default(),
             signature: solve_statuses::AchievedSignature::default(),
             node_handles: std::collections::HashMap::new(),
+            ctf_saved: Vec::new(),
         }
     }
 }

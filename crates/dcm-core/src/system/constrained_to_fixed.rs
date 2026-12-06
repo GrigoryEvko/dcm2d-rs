@@ -337,6 +337,19 @@ pub(crate) struct Ctf {
     pub set: Option<Id<GNode>>,
 }
 
+/// The kept transform of one node of the flagged nodes +1176 of an analysis: `DCM2_g_node_data::save_transform`
+/// (0x5de730, slot 344 of the g node) keeps `DCM2_geometry::transform` of the present state and the inversion. In the
+/// apply state 1, a move of the analysis changes only slot 0, thus a copy of the five slots gives the same restore.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CtfSaved {
+    /// The node
+    g: Id<GNode>,
+    /// The slots of its geometry
+    slots: crate::model::view::TransformSlots,
+    /// The inversion flag word +376 of its geometry
+    inversion: u32,
+}
+
 /// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`). With `false`, the solve skips step 2,
 /// as it did before the port of its first part. It is `true` because the port of step 2 stops by name in no model
 /// that agrees (refer to the module doc).
@@ -355,8 +368,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For "use best code" (the manager globals byte +19, which changes `transforming` and `reset_geometries`), and for
-    /// each path of the analysis or of the walk that no measured scenario reaches (task K.3).
+    /// For each path of the analysis or of the walk that no measured scenario reaches (task K.3).
     pub(crate) fn prune_constrained_to_fixed(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) {
         let fixed_sets = if self.partitions[p].global_data.fixed != 0 {
             self.ctf_analysis(p, between)
@@ -372,12 +384,6 @@ impl<F: Application> System<F> {
     /// Before the destructor, each set of the unknown list (the type bits 0x4000380) whose components are all fixed
     /// (`all_components_fixed`) gets the flag v323 (decompiled lines 352 thru 370). The result is these sets.
     fn ctf_analysis(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) -> HashSet<Id<GNode>> {
-        if self.globals.use_best_code {
-            not_ported(
-                "the flagged nodes of use_best_code in DCM2_constrained_to_fixed",
-                0x4d_3965,
-            );
-        }
         let ctf = self.ctf_fields(p, between, None);
         self.ctf_construct(&ctf);
         if STEP_2 {
@@ -423,12 +429,6 @@ impl<F: Application> System<F> {
         set: Id<GNode>,
         pre_resolved: &HashSet<Id<GNode>>,
     ) {
-        if self.globals.use_best_code {
-            not_ported(
-                "the flagged nodes of use_best_code in DCM2_constrained_to_fixed of one set",
-                0x4d_3965,
-            );
-        }
         let ctf = self.ctf_fields(p, between, Some(set));
         self.ctf_construct_set(&ctf, set);
         if STEP_2 {
@@ -448,6 +448,7 @@ impl<F: Application> System<F> {
     /// 2. Each member, from the head of the member list, gets the integer +48 1 (all the components).
     /// 3. `solve_equivalences(member_list, true)`.
     fn ctf_construct_set(&mut self, ctf: &Ctf, set: Id<GNode>) {
+        self.ctf_saved.push(Vec::new());
         self.ctf_reset_d_lists(ctf);
         match self.app_set_data(set).kind {
             SetKind::UniScalable | SetKind::BiScalable => self.ctf_jiggle_scalable_set(set, 0.5, true, true),
@@ -464,8 +465,8 @@ impl<F: Application> System<F> {
     /// `DCM2_constrained_to_fixed::jiggle_scalable_set(set, a, no_rotate, no_translate)` (0x4d7830): a small
     /// transform of the set and its members. O(m) for m members.
     ///
-    /// 1. The centre is `DCM2_set_g_node::average_value(false)` (0x960bd0) of the set. `transforming_set` (0x4d50b0)
-    ///    acts only with "use best code" or t nodes, and the analysis has neither.
+    /// 1. The centre is `DCM2_set_g_node::average_value(false)` (0x960bd0) of the set, then
+    ///    [`Self::ctf_transforming_set`].
     /// 2. A perturbation generator (0xb2a090) with the translation byte `!no_translate`, the rotation byte
     ///    `!no_rotate`, and the scale mode 2, or 1 for the type 7 (0 for the other types).
     /// 3. The type 8: `make_uni_aniso_transform(centre, a, direction)` with the direction of slot 77 (`(true, true)`).
@@ -475,16 +476,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For "use best code" and for t nodes (`transforming_set` with the flagged nodes +1176).
+    /// For the panics of [`Self::ctf_transforming_set`].
     fn ctf_jiggle_scalable_set(&mut self, set: Id<GNode>, a: f64, no_rotate: bool, no_translate: bool) {
-        let p = self.partition_of(set);
-        if self.globals.use_best_code || self.use_t_nodes(p) {
-            not_ported(
-                "transforming_set with use best code or t nodes in jiggle_scalable_set",
-                0x4d_50b0,
-            );
-        }
         let centre = self.set_average_value(set, true);
+        self.ctf_transforming_set(set);
         let kind = self.geometry(set).kind;
         let t = match kind {
             GeometryKind::UNI_SCALABLE_SET | GeometryKind::BI_SCALABLE_SET => {
@@ -511,6 +506,7 @@ impl<F: Application> System<F> {
     /// dimension list (+144), and of the lists of the partition array +2368. Then `solve_equivalences(list, false)`
     /// (0x4ef4e0), `solve_pattern_centres` (0x4deff0), and `mark_effectively_fixed_parametrics` (0x4e0750).
     fn ctf_construct(&mut self, ctf: &Ctf) {
+        self.ctf_saved.push(Vec::new());
         self.ctf_reset_d_lists(ctf);
         self.ctf_solve_equivalences(ctf.unknown, false);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown);
@@ -591,19 +587,29 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The destructor `~DCM2_constrained_to_fixed` (0x4d3c00) without "use best code": `reset_geometries` (0x4d3950),
-    /// then `reset_int(0)` on the d lists. The flagged nodes (+80) are empty. O(n + d).
+    /// The destructor `~DCM2_constrained_to_fixed` (0x4d3c00): `reset_geometries` (0x4d3950), then `reset_int(0)` on
+    /// the d lists. The flagged nodes (+80) are empty ([`Self::ctf_transforming`]). O(n + d).
     ///
-    /// `reset_geometries` walks the unknown list from the head. The integer +48 of each g node and of each r node of
-    /// its radius bonds becomes 0. A free node (+140 is not 0) goes back to its position:
-    /// `DCM2_g_node::reset_transform` (0x5917c0). After a set node (the type bits 0x4000380), its members get the same
-    /// steps: a free member of a free set goes back to its position. In the analysis of one set ([`Ctf::set`]), each
-    /// node goes back, also a fixed one, and so does each member of a set that is not the set of the analysis (the
-    /// tests at 0x4d39c0 and 0x4d3a7c). Then the d nodes of the dimension list, from the
-    /// head: each node with an integer +48 that is not 0
-    /// calls slot 17 of its dimension data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its
-    /// integer becomes 0.
+    /// With "use best code" (the manager globals byte +19) or t nodes, `reset_geometries` first pops the flagged
+    /// nodes +1176 (from the last push) and calls slot 345 of each (`restore_transform(true)`, 0x5df530): the node
+    /// gets the transform that [`Self::ctf_transforming`] kept. Then the walk of the unknown list from the head. The
+    /// integer +48 of each g node and of each r node of its radius bonds becomes 0. Without the byte and t nodes, a
+    /// free node (+140 is not 0) goes back to its position: `DCM2_g_node::reset_transform` (0x5917c0). After a set
+    /// node (the type bits 0x4000380), its members get the same steps: a free member of a free set goes back to its
+    /// position. In the analysis of one set ([`Ctf::set`]), each node goes back, also a fixed one, and so does each
+    /// member of a set that is not the set of the analysis (the tests at 0x4d39c0 and 0x4d3a7c). Then the d nodes of
+    /// the dimension list, from the head: each node with an integer +48 that is not 0 calls slot 17 of its dimension
+    /// data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its integer becomes 0.
     fn ctf_destruct(&mut self, ctf: &Ctf) {
+        let keep = self.ctf_keeps_transforms(ctf.p);
+        if keep {
+            for saved in self.ctf_saved.last().cloned().unwrap_or_default().into_iter().rev() {
+                let geometry = self.geometry_mut(saved.g);
+                geometry.slots = saved.slots;
+                geometry.inversion_376 = saved.inversion;
+            }
+        }
+        self.ctf_saved.pop();
         for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
             self.g_nodes[g].number = 0;
             if let Some(list) = self.g_nodes[g].radius_bonds {
@@ -612,7 +618,7 @@ impl<F: Application> System<F> {
                     self.r_nodes[r].number = 0;
                 }
             }
-            if self.g_nodes[g].fixed != FixedState::FIXED || ctf.set.is_some() {
+            if !keep && (self.g_nodes[g].fixed != FixedState::FIXED || ctf.set.is_some()) {
                 self.reset_transform(g, false);
             }
             if self.geometry(g).type_bit & 0x400_0380 != 0 {
@@ -629,7 +635,7 @@ impl<F: Application> System<F> {
                             self.r_nodes[r].number = 0;
                         }
                     }
-                    if (set_free && self.g_nodes[m].fixed != FixedState::FIXED) || other_set {
+                    if !keep && ((set_free && self.g_nodes[m].fixed != FixedState::FIXED) || other_set) {
                         self.reset_transform(m, false);
                     }
                 }
@@ -648,6 +654,76 @@ impl<F: Application> System<F> {
             }
         }
         self.ctf_reset_d_lists(ctf);
+    }
+
+    /// `DCM2_constrained_to_fixed::cache_transformed_nodes` (0x4d4c00): "use best code" (the manager globals byte
+    /// +19) or t nodes (`use_t_nodes` of the system of `p`). Then the analysis keeps the transforms of the moved nodes
+    /// and restores them in the destructor, and it does not reset the transforms of the free nodes. O(1).
+    pub(super) fn ctf_keeps_transforms(&self, p: Id<Partition>) -> bool {
+        self.globals.use_best_code || self.use_t_nodes(p)
+    }
+
+    /// `DCM2_constrained_to_fixed::transforming(g)` (0x4d4c20, and its inline copies in `transform_stack`,
+    /// `make_identical`, `make_concentric`, and the other make functions) before a move of `g`. O(f) in the flagged
+    /// nodes of the analysis.
+    ///
+    /// The function acts only if the analysis keeps the transforms ([`Self::ctf_keeps_transforms`]). Then `g` goes
+    /// onto the flagged nodes +1176 of the analysis (the last frame of [`System::ctf_saved`]). Only the first push of a
+    /// node acts: slot 344 of the node (`save_transform(true)`, 0x5de730) keeps its transform ([`CtfSaved`]).
+    ///
+    /// # Panics
+    ///
+    /// For an offset curve (the types 18 thru 21: slot 12 of the g node data, `offset_node`, and the push of the
+    /// base node), for a regenerated parametric (`a_regenerated_parametric(false)`: the flagged nodes +80 and
+    /// `regenerate_during_compute` in the destructor), and for an apply state that is not 1.
+    pub(super) fn ctf_transforming(&mut self, g: Id<GNode>) {
+        if !self.ctf_keeps_transforms(self.partition_of(g)) {
+            return;
+        }
+        if matches!(self.geometry(g).kind.0, 18..=21) {
+            not_ported("transforming of an offset node with its base node", 0x4d_4c20);
+        }
+        let frame = self
+            .ctf_saved
+            .last()
+            .expect("transforming (0x4d4c20) occurs in a live analysis");
+        if frame.iter().any(|s| s.g == g) {
+            return;
+        }
+        if self.a_regenerated_parametric(g, false) {
+            not_ported(
+                "transforming of a regenerated parametric (the flagged nodes +80)",
+                0x4d_4c20,
+            );
+        }
+        if self.globals.apply_state.0 != 1 {
+            not_ported(
+                "save_transform (0x5de730) of transforming in an apply state that is not 1",
+                0x4d_4c20,
+            );
+        }
+        let geometry = self.geometry(g);
+        let saved = CtfSaved {
+            g,
+            slots: geometry.slots,
+            inversion: geometry.inversion_376,
+        };
+        self.ctf_saved
+            .last_mut()
+            .expect("transforming (0x4d4c20) occurs in a live analysis")
+            .push(saved);
+    }
+
+    /// `DCM2_constrained_to_fixed::transforming_set(set)` (0x4d50b0): [`Self::ctf_transforming`] of each member of
+    /// `set` from the head of the member list, then of `set`. O(m · f).
+    pub(super) fn ctf_transforming_set(&mut self, set: Id<GNode>) {
+        if !self.ctf_keeps_transforms(self.partition_of(set)) {
+            return;
+        }
+        for m in self.set_members(set) {
+            self.ctf_transforming(m);
+        }
+        self.ctf_transforming(set);
     }
 
     /// `reset_int` (0x72dc50) of the d lists of the analysis ([`Ctf::d_lists`]): the integer +48 of each node becomes
@@ -769,6 +845,32 @@ mod tests {
             !s.app.take_log().iter().any(|e| e.starts_with("dimension_point")),
             "a COINCIDENT of two points has no help point"
         );
+    }
+
+    #[test]
+    fn with_use_best_code_the_destructor_restores_the_kept_transform_of_the_moved_point() {
+        let (mut s, ctf, [a, b], _) = coincident_points();
+        s.globals.use_best_code = true;
+        let state = s.globals.apply_state.slot();
+        let mut moved = crate::model::transform::Transform2d::IDENTITY;
+        moved.tx = 0.5;
+        moved.ty = -0.25;
+        s.geometry_mut(b).slots.slots[state] = moved;
+        s.ctf_construct(&ctf);
+        assert_eq!(
+            position(&s, b),
+            d3u::geom::Vec2::new(1.0, 2.0),
+            "make_identical moves the point"
+        );
+        assert_eq!(
+            s.ctf_saved.last().map(Vec::len),
+            Some(1),
+            "transforming keeps the point once"
+        );
+        s.ctf_destruct(&ctf);
+        assert_eq!(slot(&s, b), moved, "restore_transform, not reset_transform");
+        assert_eq!(slot(&s, a), crate::model::transform::Transform2d::IDENTITY);
+        assert!(s.ctf_saved.is_empty(), "the destructor drops the flagged nodes");
     }
 
     /// The free points 1 and 2 in an internal rigid set of the main partition, the free point 3 and the fixed point 4

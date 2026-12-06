@@ -134,6 +134,12 @@ impl<F: Application> System<F> {
         let solved_t = match freedoms {
             2 => {
                 let (h1, h2) = (top(bonds, 0), top(bonds, 1));
+                if self.globals.use_best_code {
+                    not_ported(
+                        "s_index_ok and the perturbation of the root of use_best_code in solve_simultaneous_case",
+                        0x4f_33ae,
+                    );
+                }
                 let root = self.rigid_set_g_g_root(h1, h2, false);
                 let status = if root == -1 {
                     TStatus::Failed
