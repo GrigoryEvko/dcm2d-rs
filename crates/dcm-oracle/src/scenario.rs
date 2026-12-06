@@ -553,6 +553,59 @@ pub struct EquationSpec {
     pub values: BTreeMap<String, Vec<f64>>,
 }
 
+/// The kind of a loop dimension of the PGM interface, and the slot that adds it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopKind {
+    /// The length of the loop: `add_loop_length_d` (slot 13)
+    Length,
+    /// The area of the loop: `add_loop_area_d` (slot 14)
+    Area,
+    /// The centroid of the loop on a point: `add_loop_centroid_d` (slot 15)
+    Centroid,
+}
+
+/// One edge of a loop dimension: a curve, its end points, its sense, and the application pointer of its coedge.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EdgeSpec {
+    /// The id of the curve: a line, a circle, an ellipse, or a spline
+    pub curve: u32,
+    /// The id of the start point, or `None` for an edge with no end points (a full circle or a full ellipse)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<u32>,
+    /// The id of the end point, or `None`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<u32>,
+    /// The sense of the edge on its curve. The senses give the sign of the area
+    pub sense: bool,
+    /// The id that gives the application pointer of the coedge (`pro_coedge *`). No node has this id
+    pub coedge: u32,
+}
+
+/// One loop dimension of the PGM interface: a length, an area, or a centroid of a closed loop of edges.
+///
+/// The step `pgm` of the slot 13, 14, or 15 adds the dimension with the application pointer of its id, and the slot
+/// 18 (`update_loop_d_gnodes`) gives its edges. The library asks `dimension_value` of the id for the value, as for a
+/// dimension. A step `set_value` changes the value.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoopSpec {
+    /// The id. The application pointer of the dimension encodes it
+    pub id: u32,
+    /// The kind of the dimension
+    #[serde(rename = "type")]
+    pub kind: LoopKind,
+    /// The value that `dimension_value` gives: the length or the area. A centroid has the value 0
+    #[serde(default)]
+    pub value: f64,
+    /// The id of the point of a centroid
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub centroid: Option<u32>,
+    /// The edges, in the sequence of the loop
+    pub edges: Vec<EdgeSpec>,
+}
+
 /// The default of [`EquationSpec::e_type`].
 fn linear_equation() -> EnumValue {
     EnumValue::Name("DCM_LINEAR_EQUATION".to_owned())
@@ -1043,6 +1096,29 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<u32>,
     },
+    /// Get the PGM interface of the system (`DCM2_idim_sys_manager::enquire_dcm_pgm_interface`), make the profile
+    /// manager of the application (refer to [`crate::pgm::mock`]), and register it with the slot 2
+    /// `register_profile_manager`. Without `partitioning`, the step then calls the backdoor
+    /// `DCM2_disable_partitioning`. Give the step one time, before each step `pgm`.
+    PgmSetup {
+        /// The answer of the slot 5 of the profile manager: `true` makes the PGM active. Then `dimension_system`
+        /// sends its solves to the profile manager, which solves with the PGM interface
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        active: bool,
+        /// `false` calls `DCM2_disable_partitioning`. The original crashes in a partitioned solve with an inactive
+        /// PGM (`DCM2_g_node::resolvable_as_rim_gnode`, 0x901890)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partitioning: bool,
+    },
+    /// One slot of the PGM interface `DCM2_profile_itf_impl` with the arguments `args`. Refer to [`crate::pgm`] for the
+    /// table of the slots and their parameters. The log gives the inputs, the return value, and the outputs.
+    Pgm {
+        /// The index of the slot in the virtual table of the interface
+        slot: usize,
+        /// One argument for each input of the slot, in the sequence of the parameters
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<crate::calls::Arg>,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.
@@ -1168,6 +1244,9 @@ pub struct Scenario {
     /// The equations (e nodes) and their terms
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equations: Vec<EquationSpec>,
+    /// The loop dimensions of the PGM interface. A step `pgm` adds each of them (refer to [`crate::pgm`])
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub loops: Vec<LoopSpec>,
     /// The steps, in sequence
     pub steps: Vec<Step>,
     /// If `true`, the runner calls the backdoor `DCM2_set_all_numerical(ds, 1)` (0x2aeeb0) after the registration of

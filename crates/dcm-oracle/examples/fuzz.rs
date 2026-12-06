@@ -36,8 +36,8 @@
 //! file `NAME.json` with the name of the scenario. Thus a tool that reads scenario files (for example
 //! `cargo xtask coverage`) can play them.
 //!
-//! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, `wide`, `api`, or `stubs` (refer
-//! to `dcm_oracle::generate::GeneratorProfile`).
+//! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, `wide`, `api`, `stubs`, `ineq`,
+//! `feat`, or `pgm` (refer to `dcm_oracle::generate::GeneratorProfile`).
 //!
 //! `--hosts` gives the behaviours of the host as a list with commas, or `all` (refer to
 //! `dcm_oracle::generate::host::Host`). The driver plays each model with each behaviour that changes a scenario of

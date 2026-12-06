@@ -7,7 +7,11 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::loader::Error;
-use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape, SplineSpec, TaskOrder};
+use crate::scenario::{EnumValue, LoopKind, PatternKind, Profile, Scenario, Shape, SplineSpec, TaskOrder};
+
+/// The `DCM_d_type` of a loop dimension of the PGM interface in the model. No member of `DCM_d_type` has this value,
+/// and the library does not ask `dimension_type` of a loop dimension (measured).
+pub const LOOP_D_TYPE: i32 = -1;
 
 /// The application pointer of the id 0.
 const APP_BASE: usize = 0x0dc0_0000;
@@ -256,11 +260,72 @@ impl Model {
             }
         }
         model.add_equations(scenario)?;
+        model.add_loops(scenario)?;
         let after_parameters = scenario.variables.len() + scenario.parameters.len();
         model
             .equation_order
             .splice(after_parameters..after_parameters, on_parameters);
         Ok(model)
+    }
+
+    /// Add the loop dimensions of the PGM interface as dimensions of the type [`LOOP_D_TYPE`] on their curves and their
+    /// centroid point. They are not in the add order: a step `pgm` adds them. O(n log n) in the edges.
+    fn add_loops(&mut self, scenario: &Scenario) -> Result<(), Error> {
+        let coedges: Vec<u32> = scenario
+            .loops
+            .iter()
+            .flat_map(|spec| spec.edges.iter().map(|edge| edge.coedge))
+            .collect();
+        for spec in &scenario.loops {
+            let mut geometry = Vec::with_capacity(spec.edges.len() + 1);
+            let points = spec.edges.iter().flat_map(|edge| [edge.start, edge.end]).flatten();
+            let curves = spec.edges.iter().map(|edge| edge.curve);
+            for id in curves.clone().chain(points).chain(spec.centroid) {
+                if !matches!(self.nodes.get(&id), Some(Node::Geometry(_))) {
+                    return Err(Error::new(format!(
+                        "the loop {} refers to {id}, which is not a geometry of the scenario",
+                        spec.id
+                    )));
+                }
+            }
+            geometry.extend(curves);
+            geometry.extend(spec.centroid);
+            if spec.edges.is_empty() {
+                return Err(Error::new(format!(
+                    "the loop {} has no edge. Give one or more",
+                    spec.id
+                )));
+            }
+            if (spec.kind == LoopKind::Centroid) != spec.centroid.is_some() {
+                return Err(Error::new(format!(
+                    "the loop {} must have a centroid point if and only if it is a centroid",
+                    spec.id
+                )));
+            }
+            let dimension = Dimension {
+                d_type: LOOP_D_TYPE,
+                value: spec.value,
+                geometry,
+                multipliers: Vec::new(),
+                help_parameters: BTreeMap::new(),
+                parameters: None,
+                help_points: BTreeMap::new(),
+                direction: None,
+            };
+            self.insert(spec.id, Node::Dimension(dimension))?;
+        }
+        if let Some(coedge) = coedges.iter().find(|id| self.nodes.contains_key(id) || **id == 0) {
+            return Err(Error::new(format!(
+                "the coedge id {coedge} is the id of a node or 0. Give each coedge an id of no node"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Return `true` if the id is a loop dimension of the PGM interface. O(log n).
+    #[must_use]
+    pub fn is_loop(&self, id: u32) -> bool {
+        matches!(self.nodes.get(&id), Some(Node::Dimension(dimension)) if dimension.d_type == LOOP_D_TYPE)
     }
 
     /// Return the ids of the two p nodes of the dimension `id`, if it is a dimension between two p nodes

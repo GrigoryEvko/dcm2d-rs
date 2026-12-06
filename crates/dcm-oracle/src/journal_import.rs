@@ -1830,6 +1830,7 @@ pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error
             variables: importer.variables,
             parameters: Vec::new(),
             equations: importer.equations,
+            loops: Vec::new(),
             steps: importer.steps,
             all_numerical: false,
             task_order: TaskOrder::default(),
