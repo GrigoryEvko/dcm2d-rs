@@ -707,8 +707,9 @@ impl<F: Application> System<F> {
 
     /// `passify_unusable_radii(list)` (0x62ec60) on the radius list of the partition. O(r) for r r nodes.
     ///
-    /// The walk goes from the head. An r node with a passive radius bond (+52 = 1) does not change. A port r node has
-    /// no variable (+128) and no equal size (slot 77), and its geometry has no set (`my_set`). Then:
+    /// The walk goes from the head. An r node with a passive radius bond (+52 = 1) or with the cf node of a variable
+    /// (+128, `DCM_add_vr`) does not change. A port r node has no equal size (slot 77), and its geometry has no set
+    /// (`my_set`). Then:
     ///
     /// - A free geometry (`global_fixed_state` 2) does not change.
     /// - A geometry that a lock fixes (`fixing_by_lock(true)`) with `exciting(false)` (slot 144,
@@ -725,7 +726,9 @@ impl<F: Application> System<F> {
         };
         for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
             let h = self.r_nodes[r].bond;
-            if self.radius_bonds[h].passive {
+            // Measured with `gdb` in the ineq session 3855: the radius bond of the variable of a RADIUS on a frozen
+            // circle stays active, thus `n_constraints(true)` of the circle is 1, and the circle is not resolvable.
+            if self.radius_bonds[h].passive || self.r_nodes[r].variable.is_some() {
                 continue;
             }
             let g = self.radius_bonds[h].g_node;
