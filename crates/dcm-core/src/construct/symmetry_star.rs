@@ -81,6 +81,47 @@ pub fn r_1as_1d(a1: &BondData, a2: &mut BondData) -> i32 {
     r_2d(&mut b, a2, false, None)
 }
 
+/// `DCM2_r_1ds_1d(a1, a2, flag)` (0xb2b6d0): the root of a symmetry bond `a1` with a distance part (+121) that is not
+/// an angle, and a second bond `a2`. O(1).
+///
+/// A geometry that moves of `a1` with the alias (+144) other than 1 (not a line) gives −1. Else x is the intersection
+/// of the line and the axis (+48, `DCM2_lines_intersect`), or the base point of the axis (slot 51 with `true`) for
+/// parallel lines. The result is `DCM2_r_2d(a2, B, false, flag)` ([`r_2d`]) with B = `DCM2_bond_data(g, P)` of the
+/// geometry that moves of `a2` and the point P at x.
+///
+/// # Panics
+///
+/// As [`r_2d`], and if `a1` has no axis.
+pub fn r_1ds_1d(a1: &BondData, a2: &mut BondData, flag: Option<&mut bool>) -> i32 {
+    if a1.moving_alias.0 != 1 {
+        return -1;
+    }
+    let view = *a1.view();
+    let line = axis(a1);
+    let x = lines_intersect(a1.moving(), line, &view).unwrap_or_else(|| line.line_base_point(&view));
+    let point = BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: x });
+    let mut b = BondData::new(Some(*a2.moving()), Some(point), None, true, 0.0, None, a1.globals);
+    r_2d(a2, &mut b, false, flag)
+}
+
+/// `DCM2_t_1ds_1d(a1, a2, root, T)` (0xb2b800): the construction of a symmetry bond `a1` with a distance part (+121)
+/// that is not an angle, and a second bond `a2`. O(1).
+///
+/// r = `DCM2_gm_reflect(gm_value_f(a1), axis)` is the reflection of the partner of `a1` about the axis (+48). The
+/// result is `DCM2_t_2d(a2, B, root, T, false, false, 0.0)` ([`t_2d`]) with B = `DCM2_bond_data(g, P)` of the
+/// geometry that moves of `a2` and the point P at r.
+///
+/// # Panics
+///
+/// As [`t_2d`], and if `a1` has no partner or no axis.
+pub fn t_1ds_1d(a1: &BondData, a2: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
+    let view = *a1.view();
+    let reflected = gm_reflect(a1.gm_value_f(), axis(a1), &view);
+    let point = BondGeometry::new(GeometryKind::POINT, GeometryValue::Point { position: reflected });
+    let mut b = BondData::new(Some(*a2.moving()), Some(point), None, true, 0.0, None, a1.globals);
+    t_2d(a2, &mut b, root, t, false, None)
+}
+
 /// `DCM2_t_1as_1d(a1, a2, root, T)` (0xb2bfd0): the construction of a symmetry bond `a1` and a distance `a2`. O(1).
 ///
 /// - The alias 0 (a point): `DCM2_t_2d(B, a2, root, T, false, false, 0.0)` with B the bond of `perpendicular_bond`.

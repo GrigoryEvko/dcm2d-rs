@@ -8,9 +8,11 @@ use d3u::geom::Vec2;
 
 use super::current_signed_distance;
 use super::t_c_ppp::signed_distance;
+use super::t_cp_pp_l::valid_radius_answered;
 use crate::branch::jbe;
 use crate::construct::bond::BondData;
-use crate::construct::circle_centre::{then_offset_1, valid_radius};
+use crate::construct::circle_centre::then_offset_1;
+use crate::construct::dispatch::FrustumAnswers;
 use crate::model::kinds::ConstraintKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -69,13 +71,24 @@ fn tangent_direction(b: &BondData) -> Vec2 {
 ///    ((q × u1) − e′)·s1 with e′ = d1·s1 + k1. The status 2, or 0 for a radius that is not valid.
 /// 7. T gets the translation (o + q) − c and `then_offset_1(radius − R)`.
 ///
+/// A radius between −L and L asks geometry slot 59 (`allow_zero_radius`) of the circle in the bond `bond` of the
+/// solver ([`valid_radius_answered`]). With no answer in `answers`, the status is 0, and the caller must ask the
+/// frustum and run the construction again.
+///
 /// Measured with `gdb` in the CAD seed 18372 (the status 2, eight calls) and in the COMSOL seed 7421 (the statuses 2,
 /// 1, 2, and 1): the bits of the translation (the argument of `then_translate`) are the same as in the port.
 ///
 /// # Panics
 ///
-/// As [`current_signed_distance`], [`valid_radius`], and [`then_offset_1`].
-pub fn t_cp_ll_l(a1: &BondData, a2: &BondData, a3: &BondData, t: &mut Transform2d) -> TStatus {
+/// As [`current_signed_distance`], [`valid_radius_answered`], and [`then_offset_1`].
+pub fn t_cp_ll_l(
+    a1: &BondData,
+    a2: &BondData,
+    a3: &BondData,
+    t: &mut Transform2d,
+    (answers, bond): (&mut FrustumAnswers, usize),
+) -> TStatus {
+    let mut valid = |r: f64, linear: f64| valid_radius_answered(r, linear, answers, bond);
     let g = a1.globals;
     let (linear, angular) = (g.linear, g.angular);
     let d1 = signed_distance(a1);
@@ -115,12 +128,12 @@ pub fn t_cp_ll_l(a1: &BondData, a2: &BondData, a3: &BondData, t: &mut Transform2
         let q = normal(u3) * h;
         let r1 = ((q - v1) * s1).cross(u1) - d1;
         let r2 = ((q - v2) * s2).cross(u2);
-        if !valid_radius(r1, linear) {
+        if valid(r1, linear) != Some(true) {
             return TStatus::Failed;
         }
         let r2 = r2 - d2;
         // 0x2ec269: `comisd L, |r1 − r2|` with `jbe` to the status 0.
-        if !valid_radius(r2, linear) || jbe(linear, (r1 - r2).abs()) {
+        if valid(r2, linear) != Some(true) || jbe(linear, (r1 - r2).abs()) {
             return TStatus::Failed;
         }
         (q, 0.5 * (r1 + r2), TStatus::Resolution)
@@ -129,7 +142,7 @@ pub fn t_cp_ll_l(a1: &BondData, a2: &BondData, a3: &BondData, t: &mut Transform2
         let coefficient = e - (k2 + s2 * d2) * gs;
         let q = divided(u3 * coefficient - (u1 - u2 * gs) * (k3 + h), x);
         let radius = (q.cross(u1) - e) * s1;
-        if !valid_radius(radius, linear) {
+        if valid(radius, linear) != Some(true) {
             return TStatus::Failed;
         }
         (q, radius, TStatus::Exact)
@@ -165,8 +178,10 @@ mod tests {
         let a2 = bond(line((0.0, 0.0), (0.0, 1.0)), ConstraintKind::TANGENT, 0.0);
         let a3 = bond(line((0.0, 5.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 2.0);
         let mut t = Transform2d::IDENTITY;
-        let status = t_cp_ll_l(&a1, &a2, &a3, &mut t);
+        let mut answers = FrustumAnswers::default();
+        let status = t_cp_ll_l(&a1, &a2, &a3, &mut t, (&mut answers, 0));
         assert_eq!(status, TStatus::Exact);
+        assert!(answers.asked.is_none());
         let (x, y, r) = (1.0 + t.tx, 1.0 + t.ty, 1.0 + t.offset_1);
         assert!(
             (x.abs() - r).abs() < 1.0e-12,

@@ -1252,9 +1252,9 @@ impl GeometrySolver<'_> {
                 5 => return t_c_pll(&b[0], &b[1], &b[2], root, t),
                 17 => return t_c_pll(&b[1], &b[0], &b[2], root, t),
                 20 => return t_c_pll(&b[2], &b[0], &b[1], root, t),
-                85 => return t_cp_ll_l(&b[0], &b[1], &b[2], t),
-                277 => return t_cp_ll_l(&b[0], &b[2], &b[1], t),
-                1045 => return t_cp_ll_l(&b[1], &b[2], &b[0], t),
+                85 => return self.cp_ll_l(t, [0, 1, 2]),
+                277 => return self.cp_ll_l(t, [0, 2, 1]),
+                1045 => return self.cp_ll_l(t, [1, 2, 0]),
                 84 => return t_cp_ll_p(&b[0], &b[1], &b[2], root, t),
                 273 => return t_cp_ll_p(&b[0], &b[2], &b[1], root, t),
                 1029 => return t_cp_ll_p(&b[1], &b[2], &b[0], root, t),
@@ -1326,6 +1326,21 @@ impl GeometrySolver<'_> {
             return TStatus::Failed;
         }
         self.after_inversion_test(status, t, InversionRoot::CpPpL, order)
+    }
+
+    /// The rows 85, 277, and 1045 of [`Self::variable_circle_compute_from_three`]: [`t_cp_ll_l`] of the bonds in the
+    /// sequence `order`, with the answers of geometry slot 59 for the circle of the first bond. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`t_cp_ll_l`].
+    fn cp_ll_l(&mut self, t: &mut Transform2d, order: [usize; 3]) -> TStatus {
+        let (a1, a2, a3) = three_bonds(&mut self.bonds, order);
+        let status = t_cp_ll_l(a1, a2, a3, t, (&mut self.answers, order[0]));
+        if self.answers.asked.is_some() {
+            return TStatus::Failed;
+        }
+        status
     }
 
     /// The rows 69, 81, 261, 276, 1041, and 1044 of [`Self::variable_circle_compute_from_three`]: [`t_cp_pl_l`] of
