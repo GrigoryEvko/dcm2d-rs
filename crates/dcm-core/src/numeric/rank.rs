@@ -337,14 +337,22 @@ impl<F: Application> System<F> {
             }
         }
         // The inequality rows of the list +328 come next, from the head, each with a count of rows (+64) of 0 or more
-        // (decompiled lines 101 thru 117). The function does not read +372.
-        assert!(
-            !s.inequality_rows.iter().any(|row| row.linear),
-            "the derivative of a DCM2_linear_inequality_row in DCM2_subdiagram::derivatives (0xabd360) comes with the \
-             simplex (task C.1le, step 4)"
-        );
+        // (decompiled lines 101 thru 117). The function does not read +372. With a head of the type 59, a row must
+        // also have the byte +88. Slot 280 of a linear inequality row (0x70aba0) is
+        // `DCM2_equation_row::write_derivative` (0x70a540).
+        let head_linear = s.has_linear_inequality_rows();
         for row in s.inequality_rows.iter().rev() {
-            if row.num_rows >= 0 {
+            if row.num_rows < 0 || (head_linear && !row.included) {
+                continue;
+            }
+            if row.linear {
+                let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
+                let mut entries = Vec::new();
+                self.linear_row_derivatives(s, row.e, number, &mut entries);
+                for (r, column, factor, d) in entries {
+                    *j.get_mut(r, column).expect("the row and the column are in J") += factor * d;
+                }
+            } else {
                 self.write_inequality_derivative(s, row, j);
             }
         }

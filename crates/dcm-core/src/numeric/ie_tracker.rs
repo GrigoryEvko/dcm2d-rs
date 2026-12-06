@@ -62,20 +62,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an inequality row with +372: `DCM2_ie_row_tracker_simplex::update_inequality_rows` (0x651710) comes with
-    /// the simplex (task C.1le, step 4). Also for the panics of [`Self::update_inequality_rows_not_simplex`].
+    /// For the panics of [`Self::update_inequality_rows_not_simplex`] and
+    /// [`Self::update_inequality_rows_simplex`].
     pub fn update_inequalities(&mut self, s: &mut Subdiagram, r: &[f64], keep: bool) -> i32 {
         if s.linear_inequalities {
-            assert!(
-                s.inequality_rows.is_empty(),
-                "DCM2_ie_row_tracker_simplex::update_inequality_rows (0x651710) of an inequality row comes with the \
-                 simplex (task C.1le, step 4)"
-            );
-            let tracker = IeRowTracker {
+            let mut tracker = IeRowTracker {
                 count: s.m - s.m_156,
                 slack: s.m_160,
                 ..IeRowTracker::default()
             };
+            self.update_inequality_rows_simplex(s, &mut tracker);
             s.m = s.m_156 + tracker.count;
             s.m_160 = tracker.slack;
             return i32::from(tracker.changed);
@@ -139,6 +135,40 @@ impl<F: Application> System<F> {
             let unsolved = !keep && !self.place_solved(s, place, r, s.a_lin, s.a_ang);
             let place = Self::tracker_remove_variable_g_row(s, place, tracker);
             if unsolved {
+                Self::tracker_add_variable_g_row(s, place, tracker);
+            }
+        }
+    }
+
+    /// `DCM2_ie_row_tracker_simplex::update_inequality_rows(v, keep)` (slot 5, 0x651710). The tracker removes no row,
+    /// and it reads neither `v` nor `keep`. O(i·(t + m)).
+    ///
+    /// Each inequality row of the list +328 from its head (the head must have the type 6 or 59):
+    ///
+    /// 1. `variable_g_row` (slot 6 of the interface) and `measure_variable_g` of a row in the list +320, as in
+    ///    [`Self::update_inequality_rows_not_simplex`].
+    /// 2. An active row (slot 3 of the interface) that is not in the matrix (the byte +88 clear) goes to
+    ///    `add_inequality_row` (slot 2 of the tracker, [`Self::tracker_add_inequality_row`]). Then
+    ///    `add_slack_to_ineq_row` (slot 4, 0x6515a0, inline): the dword +92 of the row gets the slack count plus n
+    ///    (+148), and the slack count increments. A variable row that is not in the list +304 then goes to
+    ///    `add_variable_g_row` (slot 0, [`Self::tracker_add_variable_g_row`]).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the steps.
+    pub fn update_inequality_rows_simplex(&mut self, s: &mut Subdiagram, tracker: &mut IeRowTracker) {
+        for k in (0..s.inequality_rows.len()).rev() {
+            let variable = self.inequality_variable_g_row(s, k);
+            if let Some((place @ RowPlace::Variable(_), v)) = variable {
+                self.row_measure_variable_g(s, place, v);
+            }
+            if !self.inequality_row_active(&s.inequality_rows[k]) || s.inequality_rows[k].included {
+                continue;
+            }
+            Self::tracker_add_inequality_row(s, k, tracker);
+            s.inequality_rows[k].dword_92 = tracker.slack + s.n;
+            tracker.slack += 1;
+            if let Some((place @ RowPlace::Variable(_), _)) = variable {
                 Self::tracker_add_variable_g_row(s, place, tracker);
             }
         }

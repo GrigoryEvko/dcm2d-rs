@@ -876,7 +876,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an angle variable term (an angle equation, and the step limit of slot 41): task B.2 (angle variables).
-    fn linear_row_derivatives(
+    pub(crate) fn linear_row_derivatives(
         &self,
         s: &Subdiagram,
         e: Id<super::e_node::ENode>,

@@ -123,9 +123,335 @@ pub fn current_bound(v: [f64; 3]) -> (Option<f64>, Option<f64>) {
     }
 }
 
+/// `0x3cf4000000000000`: four times the machine epsilon, the factor of `tol1` of `brent_stepper::take_step`.
+const FOUR_EPSILON: f64 = 4.440_892_098_500_626e-15;
+
+/// `minsd a, b`: `a` if `a < b`, else `b` (also for a NaN).
+fn minsd(a: f64, b: f64) -> f64 {
+    if a < b { a } else { b }
+}
+
+/// The virtual functions of a `brent` of the DCM: the slots of its virtual base `brent_enquiry` and slot 4
+/// `initial_bound`. The crate `dcm-cpp` has the same method for an object of the application, in its memory.
+pub trait BrentProblem {
+    /// Slot 4: `initial_bound(&a, &b, &fa, &fb)`. The result `false` makes `initialise` evaluate a and b.
+    fn initial_bound(&mut self, a: &mut f64, b: &mut f64, fa: &mut f64, fb: &mut f64) -> bool;
+
+    /// Slot 0 of the base: `function_value(&x, &f, flag)`. The flag, if given, gets `true` if the function changed
+    /// its equation.
+    fn function_value(&mut self, x: f64, f: &mut f64, flag: Option<&mut bool>) -> bool;
+
+    /// Slot 2 of the base: `tolerance()`.
+    fn tolerance(&mut self) -> f64;
+
+    /// Slot 1 of the base: `brent_enquiry::converged(f, x)` (0xacce40): `tolerance() > |f|`.
+    fn converged(&mut self, f: f64, x: f64) -> bool {
+        let _ = x;
+        self.tolerance() > f.abs()
+    }
+}
+
+/// The fields of a `brent` (0xA0 bytes): a `brent_stepper` with the names of Numerical Recipes.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct Brent {
+    /// +0x08
+    pub d: f64,
+    /// +0x10
+    pub e: f64,
+    /// +0x48
+    pub tol1: f64,
+    /// +0x50
+    pub xm: f64,
+    /// +0x68
+    pub a: f64,
+    /// +0x70
+    pub b: f64,
+    /// +0x78
+    pub c: f64,
+    /// +0x80
+    pub fa: f64,
+    /// +0x88
+    pub fb: f64,
+    /// +0x90
+    pub fc: f64,
+    /// The maximum number of steps (+0x98)
+    pub limit: i32,
+}
+
+/// A step of [`Brent::take_step`] that does not end the search.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Step {
+    /// 0: converged at (x, f)
+    Converged(f64, f64),
+    /// 1: the bracket is less than the tolerance, at (x, f)
+    Small(f64, f64),
+    /// 2: a `function_value` gave false
+    Failed,
+    /// 3: no bracket
+    NoBracket,
+    /// 4: a step with no change of the flag
+    Same,
+    /// 5: a step after a change of the flag
+    Changed,
+}
+
+impl Brent {
+    /// A `brent` with the step limit `limit` and fields of 0.0. O(1).
+    #[must_use]
+    pub fn new(limit: i32) -> Self {
+        Self {
+            limit,
+            ..Self::default()
+        }
+    }
+
+    /// `brent::initialise()` (0xb66990): `initial_bound`; if it gives false, `function_value` of a and of b, and the
+    /// result `false` if one of them fails. Then c = b and fc = fb. O(1) plus the calls.
+    fn initialise(&mut self, p: &mut dyn BrentProblem) -> bool {
+        let ok = p.initial_bound(&mut self.a, &mut self.b, &mut self.fa, &mut self.fb);
+        if !ok {
+            let (mut fa, mut fb) = (self.fa, self.fb);
+            if !p.function_value(self.a, &mut fa, None) {
+                return false;
+            }
+            self.fa = fa;
+            if !p.function_value(self.b, &mut fb, None) {
+                return false;
+            }
+            self.fb = fb;
+        }
+        self.c = self.b;
+        self.fc = self.fb;
+        true
+    }
+
+    /// `brent_stepper::take_step(&x, &f)` (0xb66b10): one step of the method of Brent. The comparisons follow the
+    /// port of `dcm-cpp` (`brent_take_step`). O(1) plus the calls.
+    #[expect(clippy::too_many_lines, reason = "one function of the original, in its sequence")]
+    fn take_step(&mut self, p: &mut dyn BrentProblem) -> Step {
+        let mut fb = self.fb;
+        let mut b = self.b;
+        let mut fc = self.fc;
+        let mut c;
+        if fb * fc > 0.0 {
+            c = self.a;
+            fc = self.fa;
+            self.c = c;
+            self.fc = fc;
+            self.d = b - c;
+            self.e = b - c;
+        } else {
+            c = self.c;
+        }
+        if fb.abs() > fc.abs() {
+            self.a = b;
+            self.b = c;
+            self.c = b;
+            self.fa = fb;
+            self.fb = fc;
+            self.fc = fb;
+            core::mem::swap(&mut b, &mut c);
+        }
+        self.tol1 = b.abs() * FOUR_EPSILON;
+        self.xm = (c - b) * 0.5;
+        let tol = p.tolerance();
+        fc = self.fc;
+        fb = self.fb;
+        let t = fc * fb;
+        if t > 0.0 {
+            if p.converged(fb, self.b) {
+                return Step::Converged(self.b, self.fb);
+            }
+            if p.converged(self.fc, self.c) {
+                return Step::Converged(self.c, self.fc);
+            }
+            return Step::NoBracket;
+        }
+        let xm = self.xm;
+        let tol1 = self.tol1;
+        b = self.b;
+        // `comisd tol1, |xm|; jnb`: tol1 >= |xm|, false for a NaN.
+        if tol1 >= xm.abs() {
+            return Step::Small(b, self.fb);
+        }
+        let e = self.e;
+        let mut interpolate = e.abs() >= tol1;
+        let fa = self.fa;
+        let mut step = xm;
+        if interpolate {
+            interpolate = fa.abs() > tol + fb.abs();
+        }
+        if interpolate {
+            let s = fb / fa;
+            let a = self.a;
+            let xm2 = xm + xm;
+            let (mut pv, mut q);
+            // `ucomisd`: an ordered equality.
+            if a == self.c {
+                pv = xm2 * s;
+                q = 1.0 - s;
+            } else {
+                let q0 = fa / fc;
+                let r = fb / fc;
+                pv = ((xm2 * q0) * (q0 - r) - (b - a) * (r - 1.0)) * s;
+                q = ((q0 - 1.0) * (r - 1.0)) * (s - 1.0);
+            }
+            if pv > 0.0 {
+                q = -q;
+            }
+            pv = pv.abs();
+            let min1 = (3.0 * xm) * q - (tol1 * q).abs();
+            let min2 = (e * q).abs();
+            interpolate = minsd(min1, min2) > pv + pv;
+            if interpolate {
+                let old = self.d;
+                step = pv / q;
+                self.d = step;
+                self.e = old;
+            }
+        }
+        if !interpolate {
+            self.d = xm;
+            self.e = xm;
+            step = xm;
+        }
+        self.a = b;
+        self.fa = fb;
+        // `t < 0` is false only for 0 here: `t > 0` was false. A NaN goes on.
+        if !(t < 0.0 || t.is_nan()) {
+            if p.converged(fb, b) {
+                return Step::Converged(self.a, self.fa);
+            }
+            if p.converged(self.fc, self.c) {
+                return Step::Converged(self.c, self.fc);
+            }
+            return Step::NoBracket;
+        }
+        // `cmpnlesd` and `blendvpd`: the sign of the minimum step follows xm, and a NaN gives the negative step.
+        let next = if step.abs() > tol1 {
+            b + step
+        } else if 0.0 <= xm {
+            b + tol1.abs()
+        } else {
+            b + -tol1.abs()
+        };
+        let mut flag = false;
+        self.b = next;
+        let mut f = self.fb;
+        if !p.function_value(self.b, &mut f, Some(&mut flag)) {
+            return Step::Failed;
+        }
+        self.fb = f;
+        if p.converged(self.fb, self.b) {
+            return Step::Converged(self.b, self.fb);
+        }
+        if !flag {
+            return Step::Same;
+        }
+        let fb = self.fb;
+        if 0.0 > self.fa * fb {
+            let mut fa = self.fa;
+            if !p.function_value(self.a, &mut fa, None) {
+                return Step::Failed;
+            }
+            self.fa = fa;
+            if p.converged(self.fa, self.a) {
+                // The original writes a into the two outputs.
+                return Step::Converged(self.a, self.a);
+            }
+            self.fc = self.fb;
+            self.c = self.b;
+            return Step::Changed;
+        }
+        // `comisd` with `ja`: an unordered product does not evaluate c.
+        let negative = 0.0 > self.fc * fb;
+        if !negative {
+            return Step::Changed;
+        }
+        let mut fc = self.fc;
+        if !p.function_value(self.c, &mut fc, None) {
+            return Step::Failed;
+        }
+        self.fc = fc;
+        if p.converged(self.fc, self.c) {
+            // The original writes c into the two outputs.
+            return Step::Converged(self.c, self.c);
+        }
+        self.fa = self.fc;
+        self.a = self.c;
+        Step::Changed
+    }
+
+    /// `brent::doit(&x, &f, &n)` (0xb67280). The result: 0 converged, 1 the two values have the same sign, 3
+    /// `initialise` or a `function_value` gave false, 4 the bracket is less than the tolerance, 5 no convergence in
+    /// the steps, and for no bracket 1 plus the result of `initialise` after a step of the result 4 or 5, else 1.
+    /// The second value is the abscissa x, if the result writes it. O(limit) plus the calls.
+    pub fn doit(&mut self, p: &mut dyn BrentProblem) -> (i32, Option<f64>) {
+        if !self.initialise(p) {
+            return (3, None);
+        }
+        if p.converged(self.fa, self.a) {
+            return (0, Some(self.a));
+        }
+        if p.converged(self.fb, self.b) {
+            return (0, Some(self.b));
+        }
+        let fb = self.fb;
+        if self.fa * fb > 0.0 {
+            return (1, None);
+        }
+        self.fc = fb;
+        let mut stepped = false;
+        let mut i = 0;
+        while self.limit > i {
+            match self.take_step(p) {
+                Step::Converged(x, _) => return (0, Some(x)),
+                Step::Small(x, _) => return (4, Some(x)),
+                Step::Failed => return (3, None),
+                Step::NoBracket => return (i32::from(stepped) + 1, None),
+                Step::Same | Step::Changed => stepped = true,
+            }
+            i += 1;
+        }
+        (5, None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// f(x) = x − 0.3 with the tolerance 1e-12.
+    struct Line;
+
+    impl BrentProblem for Line {
+        fn initial_bound(&mut self, a: &mut f64, b: &mut f64, fa: &mut f64, fb: &mut f64) -> bool {
+            *a = 1.0;
+            *b = 0.0;
+            *fa = 0.7;
+            *fb = -0.3;
+            true
+        }
+
+        fn function_value(&mut self, x: f64, f: &mut f64, flag: Option<&mut bool>) -> bool {
+            *f = x - 0.3;
+            if let Some(flag) = flag {
+                *flag = false;
+            }
+            true
+        }
+
+        fn tolerance(&mut self) -> f64 {
+            1e-12
+        }
+    }
+
+    #[test]
+    fn the_root_of_a_line_is_found() {
+        let (result, x) = Brent::new(20).doit(&mut Line);
+        assert_eq!(result, 0);
+        assert!((x.expect("a root") - 0.3).abs() < 1e-12);
+    }
 
     #[test]
     fn the_parabola_through_three_points_has_its_minimum() {

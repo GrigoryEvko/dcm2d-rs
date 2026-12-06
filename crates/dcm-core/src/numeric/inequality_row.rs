@@ -227,15 +227,12 @@ impl<F: Application> System<F> {
     /// max + t (`comisd` with `jbe`, t the threshold) gives `true`. Else, with a minimum (slot 17), the result is
     /// min − t > v (`comisd` with `setnbe`). The decompiled text drops t.
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_linear_inequality_row` (`at_or_outside_bounds`, 0x65bce0, with the simplex).
+    /// `DCM2_linear_inequality_row::active` (0x6d2e80) is [`Self::at_or_outside_bounds`] of its e node.
     #[must_use]
     pub fn inequality_row_active(&self, row: &InequalityRow) -> bool {
-        assert!(
-            !row.linear,
-            "DCM2_linear_inequality_row::active (0x6d2e80) comes with the simplex (task C.1le, step 4)"
-        );
+        if row.linear {
+            return self.at_or_outside_bounds(row.e);
+        }
         if row.byte_96 {
             return true;
         }
@@ -296,15 +293,17 @@ impl<F: Application> System<F> {
     /// With a slack column (+92 not negative): `tol1 > |r[row]|` (`comisd` with `setnbe`). Else the e node must be
     /// satisfied ([`Self::inequality_satisfied`]), and its threshold must be more than the absolute residual
     /// ([`Self::inequality_residual`]).
+    ///
+    /// `DCM2_linear_inequality_row::solved` (0x6d47e0) has the same slack test. With no slack, it gives slot 107 of
+    /// its e node ([`Self::linear_inequality_satisfied`]).
     #[must_use]
     pub fn inequality_row_solved(&self, row: &InequalityRow, r: &[f64], tol1: f64) -> bool {
-        assert!(
-            !row.linear,
-            "DCM2_linear_inequality_row::solved (0x6d47e0) comes with the simplex (task C.1le, step 4)"
-        );
         if row.dword_92 >= 0 {
             let number = usize::try_from(row.number).expect("an inequality row with a slack has a row number");
             return tol1 > r[number].abs();
+        }
+        if row.linear {
+            return self.linear_inequality_satisfied(row.e);
         }
         if !self.inequality_satisfied(row.e) {
             return false;
@@ -337,6 +336,18 @@ impl<F: Application> System<F> {
     pub fn write_inequality_residual(&self, s: &Subdiagram, row: &InequalityRow, r: &mut [f64]) {
         let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
         r[number] = self.inequality_residual(row.e);
+        let scale = self.inequality_residual_scaling(s, row.e);
+        r[number] *= scale;
+    }
+
+    /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of a linear inequality row: `r[row]` gets
+    /// `DCM2_linear_inequality_e_node::residual(subdiagram)` (slot 83, 0x65b0f0), the sum of the linear terms s if
+    /// `0.0 > s` (`cmpgtsd` and `blendvpd`), else 0.0. Then `r[row]` times [`Self::inequality_residual_scaling`].
+    /// Slot 154 (`linear_equation`) of the e node is false, thus the angle path does not run. O(t·n).
+    pub fn write_linear_inequality_residual(&self, s: &Subdiagram, row: &InequalityRow, r: &mut [f64]) {
+        let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
+        let sum = self.sum_linear_terms(row.e);
+        r[number] = if 0.0 > sum { sum } else { 0.0 };
         let scale = self.inequality_residual_scaling(s, row.e);
         r[number] *= scale;
     }

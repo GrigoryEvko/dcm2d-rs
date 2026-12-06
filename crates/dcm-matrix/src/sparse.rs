@@ -221,6 +221,138 @@ impl SparseCol {
         unsorted.transpose().transpose()
     }
 
+    /// Return the range of the entries of column `j`. O(1).
+    pub(crate) fn column_range(&self, j: usize) -> Range<usize> {
+        self.column(j)
+    }
+
+    /// Return the values for a change in place. The simplex writes 0.0 into some entries and keeps them in the
+    /// structure. O(1).
+    pub(crate) fn values_mut(&mut self) -> &mut [f64] {
+        &mut self.values
+    }
+
+    /// The last entry of column `j` if its row is `rows − 1`, else 0.0: the right-hand side of a tableau row in the
+    /// simplex. The original reads `max(start, 0) < end` and the row of the entry `end − 1`. O(1).
+    pub(crate) fn last_row_value(&self, j: usize) -> f64 {
+        let (start, end) = (self.col_starts[j], self.col_starts[j + 1]);
+        if start < end && self.row_indices[end - 1] + 1 == self.rows {
+            self.values[end - 1]
+        } else {
+            0.0
+        }
+    }
+
+    /// `sparse_col<double>::pivot(column, row, eps, pivot, transpose)` (0x6c8bd0): one Gauss-Jordan step of the
+    /// simplex on a matrix whose columns are the rows of the tableau. The result is `false` for the pivot value 0.0,
+    /// with no change. O(nnz + rows + cols).
+    ///
+    /// `self` holds the tableau rows as its columns, and `transpose` holds the tableau columns (the same values).
+    /// The steps of the original:
+    ///
+    /// 1. Column `column` of `self` (the pivot row) gets `v / pivot` for each value.
+    /// 2. For each entry of column `row` of `transpose` (the pivot column of the tableau), with the tableau row k
+    ///    and the factor f: the columns of `self` before k are copied. Column `column` is copied. Each other column
+    ///    k is merged with the pivot row in the sequence of the rows: an entry of the two gets `b − a·f`, or 0.0 at
+    ///    the row `row`. An entry of the pivot row only gets `a·(−f)`, and an entry of column k only keeps b.
+    ///    The scale of an entry is `|a·f| + |b| + 1.0`, or `|value| + 1.0` for an entry of one column. An entry
+    ///    is kept only if `scale·eps <= |value|` and the value is not 0.0.
+    /// 3. The columns after the last entry are copied. The old arrays become the previous state (the alternate
+    ///    buffers of the original, which `simplex::do_it` can restore), and `transpose` gets the transpose of the
+    ///    new matrix.
+    pub(crate) fn pivot(
+        &mut self,
+        column: usize,
+        row: usize,
+        eps: f64,
+        pivot: f64,
+        transpose: &mut Self,
+    ) -> Option<Self> {
+        if pivot == 0.0 {
+            return None;
+        }
+        for k in self.column(column) {
+            self.values[k] /= pivot;
+        }
+        let mut starts = vec![0; self.cols + 1];
+        let mut indices = Vec::with_capacity(self.values.len() + self.rows);
+        let mut values = Vec::with_capacity(self.values.len() + self.rows);
+        let copy = |j: usize, starts: &mut Vec<usize>, indices: &mut Vec<usize>, values: &mut Vec<f64>| {
+            starts[j] = values.len();
+            for k in self.column(j) {
+                indices.push(self.row_indices[k]);
+                values.push(self.values[k]);
+            }
+        };
+        let mut next = 0;
+        let pivot_row = self.column(column);
+        for p in transpose.column(row) {
+            let k = transpose.row_indices[p];
+            while next < k {
+                copy(next, &mut starts, &mut indices, &mut values);
+                next += 1;
+            }
+            if k == column {
+                copy(k, &mut starts, &mut indices, &mut values);
+                next = k + 1;
+                continue;
+            }
+            starts[k] = values.len();
+            let factor = transpose.values[p];
+            let (mut i, mut j) = (pivot_row.start, self.col_starts[k]);
+            let end = self.col_starts[k + 1];
+            while i < pivot_row.end || j < end {
+                let ra = if i < pivot_row.end {
+                    self.row_indices[i]
+                } else {
+                    self.rows
+                };
+                let rb = if j < end { self.row_indices[j] } else { self.rows };
+                let (value, size, scale, r) = if ra >= rb {
+                    let b = self.values[j];
+                    j += 1;
+                    let size_b = b.abs();
+                    if ra <= rb {
+                        let product = self.values[i] * factor;
+                        i += 1;
+                        let (value, size) = if rb == row {
+                            (0.0, 0.0)
+                        } else {
+                            (b - product, (b - product).abs())
+                        };
+                        // 0x6c8e9c: `|a·f| + |b| + 1.0`.
+                        (value, size, product.abs() + size_b + 1.0, rb)
+                    } else {
+                        (b, size_b, size_b + 1.0, rb)
+                    }
+                } else {
+                    let value = self.values[i] * -factor;
+                    i += 1;
+                    (value, value.abs(), value.abs() + 1.0, ra)
+                };
+                if scale * eps <= size && value != 0.0 {
+                    indices.push(r);
+                    values.push(value);
+                }
+            }
+            next = k + 1;
+        }
+        while next < self.cols {
+            copy(next, &mut starts, &mut indices, &mut values);
+            next += 1;
+        }
+        starts[self.cols] = values.len();
+        let previous = Self {
+            rows: self.rows,
+            cols: self.cols,
+            col_starts: std::mem::replace(&mut self.col_starts, starts),
+            row_indices: std::mem::replace(&mut self.row_indices, indices),
+            values: std::mem::replace(&mut self.values, values),
+        };
+        *transpose = self.transpose();
+        Some(previous)
+    }
+
     /// Return `S v`: `operator*(sparse_col<double> const&, vector const&)` (0x6cd220).
     ///
     /// The original reads the values of `v` in sequence. For each entry of column `j`, it adds
