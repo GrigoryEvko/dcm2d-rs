@@ -92,13 +92,14 @@ impl<F: Application> System<F> {
     ///    `guard_spline_and_conic_pins` of this module.
     /// 4. [`Self::ert_diamonds`].
     /// 5. With one flag (a `DCM2_auto_reset_flag`), [`Self::imply_simple_constraints`] on `dimension_list` and on
-    ///    `system_dimension_list`, and with the manager globals byte +19 also on "d_fixed_ne".
+    ///    `system_dimension_list`, and with the manager globals byte +19 (`use_best_code`) also on `fixed_ne` (the
+    ///    list "d_fixed_ne" of `prune_overconstrained`). The result of the third call goes into the result with an
+    ///    "or".
     ///
     /// # Panics
     ///
-    /// Where the parts panic, and with an EQUAL_RELATIVE_TRANSFORM or a PATTERNED and the byte +19:
-    /// `imply_simple_constraints` on "d_fixed_ne" comes with task B.4.
-    pub fn constraints_implied_by_pin(&mut self, p: Id<Partition>) -> bool {
+    /// Where the parts panic.
+    pub fn constraints_implied_by_pin(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.patterned + data.type_30 == 0 {
             return false;
@@ -116,12 +117,8 @@ impl<F: Application> System<F> {
         let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
         let first = self.imply_simple_constraints(p, dimensions, &mut flagged);
         let second = self.imply_simple_constraints(p, system, &mut flagged);
-        assert!(
-            !self.globals.use_best_code,
-            "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) on d_fixed_ne with the byte +19 \
-             comes with task B.4"
-        );
-        first || pins || diamonds || second
+        let third = self.globals.use_best_code && self.imply_simple_constraints(p, fixed_ne, &mut flagged);
+        first || pins || diamonds || second || third
     }
 
     /// Slot 264 of a g node (`pin_hub`): the node itself for a linear (16) or a circular (17) pattern node
@@ -990,10 +987,14 @@ mod tests {
     fn the_pin_rule_gives_true_with_the_ladder_and_false_with_no_patterned_count() {
         let (mut s, _, _) = ladder_model();
         let p = s.main;
+        let fixed_ne = s.temporary_d_list(p);
         s.partitions[p].global_data.patterned = 0;
-        assert!(!s.constraints_implied_by_pin(p), "the rule returns at once");
+        assert!(!s.constraints_implied_by_pin(p, fixed_ne), "the rule returns at once");
         s.partitions[p].global_data.patterned = 1;
-        assert!(s.constraints_implied_by_pin(p), "the ladder makes the COINCIDENT");
+        assert!(
+            s.constraints_implied_by_pin(p, fixed_ne),
+            "the ladder makes the COINCIDENT"
+        );
         assert!(!s.concentric_pins(p), "no circle");
         assert!(!s.tangent_pins(p), "no circle");
     }
