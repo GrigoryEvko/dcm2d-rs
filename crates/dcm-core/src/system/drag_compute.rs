@@ -478,7 +478,7 @@ impl<F: Application> System<F> {
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
         if self.my_set(g).is_some() {
-            self.set_member_drag_transform(g, t, a4);
+            self.set_member_drag_transform(g, kind, t, a4);
             self.drag_transform_tail(g, kind, t, value);
             return;
         }
@@ -527,15 +527,16 @@ impl<F: Application> System<F> {
     ///    incremental.
     /// 4. Else, if the set has the geometry type 10 (`my_set(true)`), is not fixed (+140 is not 0), and has no fixed
     ///    member (slot 87, `contains_fixed`: `n_fixed` +568 is more than 0), slot 108 of the set
-    ///    (`DCM2_set_g_node::set_drag_transform`, 0x9641b0) moves the set.
+    ///    (`DCM2_set_g_node::set_drag_transform(kind, T, null, true)`, 0x9641b0, [`Self::set_set_drag_transform`])
+    ///    moves the set.
     ///
     /// Measured with `gdb` in the `wide` model of the seed 2269: the dragged control point of a spline in the internal
     /// rigid set of the spline gets no transform.
     ///
     /// # Panics
     ///
-    /// For the steps 3 and 4 (task K.5).
-    fn set_member_drag_transform(&mut self, g: Id<GNode>, t: &Transform2d, a4: bool) {
+    /// For step 3 (task K.5), and where [`Self::set_set_drag_transform`] panics.
+    fn set_member_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, a4: bool) {
         if let Some(partner) = self.drag_partner(g) {
             self.set_forward_transform(partner, t);
             return;
@@ -553,10 +554,9 @@ impl<F: Application> System<F> {
         let moves = self.geometry(set).kind.0 == 10
             && self.g_nodes[set].fixed != FixedState::FIXED
             && self.app_set_data(set).fixed_members <= 0;
-        assert!(
-            !moves,
-            "DCM2_set_g_node::set_drag_transform (0x9641b0) of the set of a dragged member comes with task K.5"
-        );
+        if moves {
+            self.set_set_drag_transform(set, kind, t, None);
+        }
     }
 
     /// Slot 108 of each split child of `g` (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null
