@@ -607,7 +607,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Always: the local subdiagram of the data of the pair and its compute come with task K.5.
+    /// Always: the local subdiagram of the data of the pair (0x684190) and its `compute(false, false, true, false)`
+    /// come with task K.5. Each try writes its index into the dword +384 of the subdiagram, which the port keeps at
+    /// −1 (`restrict_pair_freedoms` and `constrain_pair_freedoms` of `process_for_compute`, the homotopy test, and
+    /// `fix_scaling_freedom` read it).
     fn elp_compute_from_subdiagram(&mut self, _pair: Id<GNode>) -> bool {
         panic!("DCM2_equally_local_pair::compute_from_subdiagram (0x47e820) comes with task K.5")
     }
