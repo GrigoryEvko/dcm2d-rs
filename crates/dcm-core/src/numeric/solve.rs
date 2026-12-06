@@ -2154,39 +2154,59 @@ impl<F: Application> System<F> {
                     continue;
                 }
             };
-            if !self.d_node_satisfied(d) || (self.d_nodes[d].kind.0 == 46 && !self.parameter_bond_satisfied(d)) {
+            if !self.d_node_satisfied(d) || (self.d_nodes[d].kind.0 == 46 && !self.parameter_bond_satisfied(s, d)) {
                 return Some(i);
             }
         }
         None
     }
 
-    /// `DCM2_subdiagram::parameter_bond_satisfied(d)` (0x75fb20) of the PARAMETER_VALUE `d`. O(1) for the paths of
-    /// the port.
+    /// `DCM2_subdiagram::parameter_bond_satisfied(d)` (0x75fb20) of the PARAMETER_VALUE `d` in the subdiagram `s`.
+    /// O(m·k) in the rows and their numeric parameters.
     ///
-    /// The p node of the g node of the first bond h of `d` (`DCM2_g_node::parameter_node(h)`) decides: a p node that is
-    /// not fixed (+248 is not 0), or whose bond (+112) has a d node that is not a TANGENT (the type 7), gives `true`.
+    /// The p node P of the g node G of the first bond h of `d` (`DCM2_g_node::parameter_node(h)`) decides. A p node
+    /// that is not fixed (+248 is not 0), or whose bond (+112) has a d node T that is not a TANGENT (the type 7), gives
+    /// `true`. Else, with t the value of P (`DCM2_p_node::parameter_value`, `p_node_parameter_value`), each row of
+    /// the list +304 from the head whose first row number is 0 or more and whose d node (slot 656, `my_dnode`) is T
+    /// gets `DCM2_matrix_row::parameter_value_at(G, t)` (0x6de7c0): each numeric parameter of the row (slot 216 and
+    /// slot 224) on the geometry of G (+64) must have a value v with `parameter_values_equal(v, t)` (slot 85 of the
+    /// geometry). The first such parameter that is not equal gives `false`.
+    ///
+    /// Measured with `gdb` in the wide model of the seed 10020 (size 30): five calls, each with one call of
+    /// `parameter_value_at`.
     ///
     /// # Panics
     ///
-    /// For no p node (the original reads +248 of null), and for a fixed p node on a TANGENT: the original then asks
-    /// `DCM2_matrix_row::parameter_value_at` of each row of the TANGENT (task N.4).
+    /// For no p node (the original reads +248 of null), and as `parameter_values_equal` (task B.3 for a geometry
+    /// that is not an ellipse, a spline, or a conic).
     #[must_use]
-    pub fn parameter_bond_satisfied(&self, d: Id<DNode>) -> bool {
+    pub fn parameter_bond_satisfied(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         let h = self.d_nodes[d].bonds[0];
+        let g = self.bonds[h].g_node;
         let p = self
-            .parameter_node_of_bond(self.bonds[h].g_node, h)
+            .parameter_node_of_bond(g, h)
             .expect("the first bond of a PARAMETER_VALUE in parameter_bond_satisfied (0x75fb20) has its p node");
         let node = &self.p_nodes.nodes[p];
-        if node.fixed != crate::system::nodes::FixedState::FIXED {
+        let tangent = self.bonds[node.bond].d_node;
+        if node.fixed != crate::system::nodes::FixedState::FIXED
+            || self.d_nodes[tangent].kind != ConstraintKind::TANGENT
+        {
             return true;
         }
-        assert!(
-            self.d_nodes[self.bonds[node.bond].d_node].kind != ConstraintKind::TANGENT,
-            "DCM2_matrix_row::parameter_value_at of a fixed p node on a TANGENT in parameter_bond_satisfied (0x75fb20) \
-             comes with task N.4"
-        );
-        true
+        let t = self.p_node_parameter_value(p);
+        s.rows.iter().rev().all(|row| {
+            let of_tangent = row.numbers.first().is_some_and(|&x| x >= 0)
+                && row.singular.is_none()
+                && row.pattern.is_none()
+                && row.scale.is_none()
+                && row.d == VNode::D(tangent);
+            !of_tangent
+                || row
+                    .numeric_parameters()
+                    .iter()
+                    .filter(|q| q.g == g)
+                    .all(|q| self.parameter_values_equal(g, q.numeric.value, t))
+        })
     }
 
     /// The occurrence path of the Newton loop of `solve_constraints(mode, true)` (0x765850, LABEL_149 thru
