@@ -335,11 +335,23 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_nr::build(subdiagram)` (0xad74a0, notes section 63.1) and `initialise_internal_data` (slot 0,
     /// [`Self::initialise_internal_data`]). O(n) and the arrays.
     ///
-    /// With no inequality row (the list +328 is empty, the port has no inequality e node), the class is
-    /// `DCM2_subdiagram_nr` (vtable 0xd99e78), also with +372: the function reads +372 only after the test of the
-    /// first inequality row. The classes `DCM2_subdiagram_nr_old_inequalities` and `DCM2_subdiagram_nr_simplex` need
-    /// an inequality row. The arrays are J (s × s), the limits (n), the residuals (s), and the step (n), all 0.
+    /// With no inequality row (the list +328 is empty), the class is `DCM2_subdiagram_nr` (vtable 0xd99e78), also with
+    /// +372: the function reads +372 only after the test of the first inequality row ([`Subdiagram::nr_class`]). The
+    /// arrays are J (s × s), the limits (n), the residuals (s), and the step (n), all 0.
+    ///
+    /// # Panics
+    ///
+    /// For the classes `DCM2_subdiagram_nr_simplex` and `DCM2_subdiagram_nr_old_inequalities` of the inequality rows.
     pub fn newton_build(&self, s: &mut Subdiagram) -> NewtonLoop {
+        match s.nr_class() {
+            super::inequality_row::NrClass::Plain => {}
+            super::inequality_row::NrClass::Simplex => {
+                panic!("DCM2_subdiagram_nr_simplex (DCM2_subdiagram_nr::build, 0xad74a0) comes with task C.1lc")
+            }
+            super::inequality_row::NrClass::OldInequalities => panic!(
+                "DCM2_subdiagram_nr_old_inequalities (DCM2_subdiagram_nr::build, 0xad74a0) comes with task C.1lc"
+            ),
+        }
         let data = self.initialise_internal_data(s);
         let side = usize::try_from(data.side).expect("the side is not negative");
         let n = usize::try_from(data.n).expect("n is not negative");

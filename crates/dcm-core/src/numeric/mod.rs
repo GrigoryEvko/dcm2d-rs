@@ -86,6 +86,7 @@ pub mod fixed_hp;
 mod freedoms;
 pub mod homotopy;
 pub mod identity;
+pub mod inequality_row;
 pub mod jiggle;
 pub mod jiggled_collection;
 pub mod last_chance;

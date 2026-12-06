@@ -345,7 +345,7 @@ pub struct Subdiagram {
     /// The byte +372: the subdiagram uses the simplex tracker of the inequality rows. The constructor sets it with the
     /// manager globals byte +388 ([`Self::with_simplex`]), and `resolvable` (0xaca400) and `compute` (0x762f50) set it
     /// if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`, 0xab0190). No function clears
-    /// it. The port has no inequality e node, thus only the byte +388 sets it.
+    /// it.
     pub linear_inequalities: bool,
     /// The byte +374: the byte 2 of the parameters of `resolvable`
     pub params_374: bool,
@@ -546,6 +546,10 @@ pub struct Subdiagram {
     /// the record (+136) holds the reference point and the scales of the member for its derivatives, which
     /// `convert_to_set_derivatives` (0x708ab0) changes into the derivatives of the set.
     pub set_members: Vec<NumericG>,
+    /// The rows of the inequality list +328 (`DCM2_inequality_list`), in the order of their construction: the head
+    /// of the list is the last row. `process_for_compute` (0xac8e20) makes them. Refer to
+    /// [`super::inequality_row`].
+    pub inequality_rows: Vec<super::inequality_row::InequalityRow>,
 }
 
 impl Subdiagram {
@@ -657,6 +661,7 @@ impl Subdiagram {
             fixed_hps: Vec::new(),
             fixed_hp_pass: false,
             set_members: Vec::new(),
+            inequality_rows: Vec::new(),
         }
     }
 

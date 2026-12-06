@@ -265,8 +265,11 @@ impl<F: Application> System<F> {
         if s.single || (s.rows.is_empty() && s.equations.is_empty()) {
             return 0;
         }
-        // With +372, slot 416 of the first inequality row of the list +328. The port has no inequality row (no
-        // inequality e node), thus that step does nothing.
+        // With +372, slot 416 of the first inequality row of the list +328.
+        assert!(
+            !s.linear_inequalities || s.inequality_rows.is_empty(),
+            "the inequality row of the list +328 in the occurrence rank with +372 comes with task C.1lc"
+        );
         self.maths_frustum_svd_line(j);
         let res = &self.globals.resolutions;
         let (rank, values) =

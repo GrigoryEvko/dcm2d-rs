@@ -654,12 +654,13 @@ impl<F: Application> System<F> {
     /// (`n_active_rows`).
     ///
     /// An inequality (slot 160, `inequality`) gets no row in the list +304: `process_for_resolve` makes no row for it,
-    /// and `process_for_compute` (0xac8e20) puts its row into the inequality list +328. Its row number is −1, and its
-    /// position is [`NO_EQUATION_ROW`].
+    /// and `process_for_compute` (0xac8e20) puts its row into the inequality list +328 ([`Self::make_inequality_row`]).
+    /// Its row number in the list +304 is −1, and its position is [`NO_EQUATION_ROW`].
     ///
     /// # Panics
     ///
-    /// For a rigid linear equation: task B.2 (rigid equations). For the row of an inequality in `process_for_compute`.
+    /// For a rigid linear equation: task B.2 (rigid equations). For a row of a simple inequality variable (the list
+    /// +320).
     pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize, compute: bool) {
         if *next == 0 {
             s.nl_rows.clear();
@@ -672,10 +673,9 @@ impl<F: Application> System<F> {
             }
             let e = s.equations[*next];
             if self.e_nodes[e].class.inequality() {
-                assert!(
-                    !compute,
-                    "the inequality row of process_for_compute (0xac8e20) comes with task C.1lc"
-                );
+                if compute {
+                    self.make_inequality_row(s, *next);
+                }
                 s.nl_rows.push(-1);
                 s.equation_order.push(s.equation_row_after.len());
                 s.equation_row_after.push(NO_EQUATION_ROW);

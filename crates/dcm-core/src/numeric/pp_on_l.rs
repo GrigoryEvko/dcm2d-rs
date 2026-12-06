@@ -190,6 +190,8 @@ impl<F: Application> System<F> {
         // The dependence rows of the list +344 (the destructor 0x6d8cb0 erases the children). `resolve` (0x75ea10),
         // `tidy_up` (0x75bd90), and the destructor of the subdiagram erase them before the next rows.
         s.dependence_rows.clear();
+        // The inequality rows of the list +328 go with the other rows.
+        s.inequality_rows.clear();
         for row in s.rows.drain(..) {
             if let Some(pp) = row.pp_on_l
                 && pp.last_chance

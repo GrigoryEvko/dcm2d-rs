@@ -1050,10 +1050,17 @@ impl<F: Application> System<F> {
     /// O(s + m·k).
     ///
     /// The vector becomes zero. Each row from the head of the list +304 with an active row number writes its
-    /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next; the port has none (no
-    /// inequality e node), and the function does not read +372. The sum adds `r_i · r_i` to 0.0 in
-    /// the order of the index.
+    /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next, and the function does
+    /// not read +372. The sum adds `r_i · r_i` to 0.0 in the order of the index.
+    ///
+    /// # Panics
+    ///
+    /// For an inequality row (the list +328).
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
+        assert!(
+            s.inequality_rows.is_empty(),
+            "the residual of an inequality row in DCM2_subdiagram::residuals (0x75e3e0) comes with task C.1lc"
+        );
         r.fill(0.0);
         for at in s.rows_from_head() {
             let row = match at {
