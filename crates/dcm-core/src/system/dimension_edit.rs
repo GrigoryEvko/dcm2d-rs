@@ -308,11 +308,12 @@ impl<F: Application> System<F> {
     /// `requires_parameter` (slot 84: a spline or a parametric curve) gives the bit with no callback. An ellipse end
     /// asks `ellipse_dimension_parameter` first, and the answer `PARAMETER` gives the bit with no `dimension_point`. If
     /// G1 and G2 are not curves, the result is 0 for all types, before the switch of the type. For the types 19 to 22
-    /// and 36, each curve end whose `alias()` (slot 3) is 3 gives its bit with no callback.
+    /// and 36, each curve end whose `alias()` (slot 3) is 3 gives its bit with no callback. For the type 13, refer to
+    /// [`Self::encode_equal_distance_help_points`].
     ///
     /// # Panics
     ///
-    /// For a curve end of the types 13, 49 to 59, and 25 (tasks B.3 and B.4).
+    /// For a curve end of the types 49 to 59 and 25 (tasks B.3 and B.4).
     pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {
@@ -326,7 +327,8 @@ impl<F: Application> System<F> {
                 let parametric = |c: bool, g: Id<GNode>| u8::from(c && self.alias_is_parametric(g));
                 return parametric(c1, g1) + 2 * parametric(c2, g2);
             }
-            13 | 25 | 49..=59 => {
+            13 => return self.encode_equal_distance_help_points(ad, [g1, g2], [c1, c2]),
+            25 | 49..=59 => {
                 panic!("the help points of type {} come with tasks B.3 and B.4", kind.0)
             }
             _ => return 0,
@@ -355,6 +357,63 @@ impl<F: Application> System<F> {
             code += 2 * end(g2);
         }
         code
+    }
+
+    /// The type 13 (`DCM_EQUAL_DISTANCE`) of `DCM2_encode_help_points` (0x383710, the cases 13 at 0x383938 and
+    /// 0x3839d9). `curves` tells which of the two ends are curves (the mask 0x3C107C), and at least one is. O(1).
+    ///
+    /// If slot 114 (`offset_base`) of the two geometries gives one geometry, the result is 0 with no callback. Else
+    /// each curve end `g`, G1 first, with the other end `o`:
+    ///
+    /// 1. `requires_parameter` (slot 84) gives the bit with no callback.
+    /// 2. An ellipse or an offset ellipse asks `equal_distance_dimension_parameter(d, g, o)` (0x55f990). The answer 0
+    ///    (`DCM_ED_PARAMETER`) gives the bit.
+    /// 3. Else the bit is the answer of `equal_distance_dimension_point(d, g, o)` (0x55e5d0).
+    ///
+    /// The port has no PGM dimension (the argument `DCM2_dimension *` is null), thus the pgm branches (slot 20 of the
+    /// dimension, 0x383891) do not occur.
+    fn encode_equal_distance_help_points(&mut self, ad: AppPtr, g: [Id<GNode>; 2], curves: [bool; 2]) -> u8 {
+        let base = |s: &Self, n: Id<GNode>| s.geometry_offset_base(s.g_nodes[n].geometry);
+        if base(self, g[0]) == base(self, g[1]) {
+            return 0;
+        }
+        let end = |this: Id<GNode>, other: Id<GNode>| -> u8 {
+            let geometry = self.geometry(this);
+            let t = u32::try_from(geometry.kind.0).unwrap_or(u32::MAX);
+            if t <= 21 && PARAMETER_TYPES & (1 << t) != 0 {
+                return 1;
+            }
+            let (a, b) = (geometry.app, self.geometry(other).app);
+            if (geometry.kind.0 & !16) == 3 && self.app.equal_distance_dimension_parameter(ad, a, b).0.0 == 0 {
+                return 1;
+            }
+            u8::from(self.app.equal_distance_dimension_point(ad, a, b).is_some())
+        };
+        let mut code = 0;
+        if curves[0] {
+            code += end(g[0], g[1]);
+        }
+        if curves[1] {
+            code += 2 * end(g[1], g[0]);
+        }
+        code
+    }
+
+    /// Slot 114 (`offset_base`) of the geometry `id`: the base curve of an offset curve (0x5d6d00), else the geometry
+    /// itself (0x5da4c0). A copy (0x5d6d50) of a geometry with an offset type bit (0xF0000) gives the offset base of
+    /// its original, unless the byte "use best code" (manager globals +19) is set. The offset base field of a copy
+    /// (+400) has no writer in the port, thus it is null. O(1).
+    pub(crate) fn geometry_offset_base(&self, id: Id<Geometry>) -> Id<Geometry> {
+        let geometry = &self.geometries[id];
+        if let Some(offset) = &geometry.offset {
+            return offset.base;
+        }
+        match geometry.original {
+            Some(original) if !self.globals.use_best_code && geometry.type_bit & 0xF_0000 != 0 => {
+                self.geometry_offset_base(original)
+            }
+            _ => id,
+        }
     }
 
     /// `DCM2_d_node::just_constructed()` (slot 39, 0x412f50): CONCENTRIC between two points becomes COINCIDENT,

@@ -87,8 +87,8 @@ pub(crate) fn measured_alignment(this: Vec2, angular: f64, other: Vec2) -> i32 {
 /// The fields of a `DCM2_between_fixed` object (constructor 0x257570) that the slice reads.
 ///
 /// The byte +33 (the second argument of `add_equivalents`) acts only on a node that is not fixed, in
-/// `add_concentrics`, `add_angular_constraints`, and `add_set_equal_radii`. Each list of these functions holds only
-/// fixed nodes, thus the port has no field for it.
+/// `add_concentrics`, `add_angular_constraints`, and `add_set_equal_radii`. The port calculates it from the fields
+/// (refer to [`System::free_with_no_active_bond`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct BetweenFixed {
     /// The dimension system (+24): main in `partition()`, the solved partition in `prune_overconstrained`
@@ -1241,11 +1241,15 @@ impl<F: Application> System<F> {
     /// the manager globals byte +19 and the byte +33 (the argument `a2` of `add_equivalents`, the argument of
     /// `prune_overconstrained` in the prune, and 0 in `partition()`) are 0. O(1).
     fn keep_free_nodes(&self, b: BetweenFixed, g: Id<GNode>) -> bool {
+        !self.globals.use_best_code && self.free_with_no_active_bond(b, g)
+    }
+
+    /// The part of [`Self::keep_free_nodes`] that `add_set_equal_radii` (0x257fa0, the loop at 0x258043) tests with no
+    /// read of the manager globals byte +19: the node has no active bond (+16 of the bond list +168), is free (+140 is
+    /// not 0), and the byte +33 is 0. O(1).
+    fn free_with_no_active_bond(&self, b: BetweenFixed, g: Id<GNode>) -> bool {
         let byte_33 = !b.in_partition && self.partitions[b.system].autocon_prune;
-        !self.globals.use_best_code
-            && self.g_nodes[g].bond_counts.0[0] == 0
-            && self.g_nodes[g].fixed != FixedState::FIXED
-            && !byte_33
+        self.g_nodes[g].bond_counts.0[0] == 0 && self.g_nodes[g].fixed != FixedState::FIXED && !byte_33
     }
 
     /// The list of the first loop of `add_equivalents` (0x25d930, decompiled lines 313 thru 460) for the node `g`:
@@ -1571,7 +1575,7 @@ impl<F: Application> System<F> {
             self.ph(g, target);
         }
         self.bulk(temp, unknown);
-        self.add_set_equal_radii(fixed);
+        self.add_set_equal_radii(b, fixed);
         while let Some(g) = self.g_lists[fixed].head() {
             let number = self.g_nodes[g].number;
             if number > 0 {
@@ -1598,14 +1602,18 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_between_fixed::add_set_equal_radii(L)` (0x257fa0) with no member of a set in L: L becomes [the other
-    /// nodes] ++ [the circles]. O(f²) moves.
+    /// `DCM2_between_fixed::add_set_equal_radii(L)` (0x257fa0) with no node of L in the member list of a set: L becomes
+    /// [the other nodes] ++ [the circles]. O(f²) moves.
+    ///
+    /// In the first loop, a free node with no active bond ([`Self::free_with_no_active_bond`]: the members of a set
+    /// that [`Self::add_equivalents_to_sets`] puts into L) goes to "g_done" with no type test. Each other circle
+    /// (`a_radius_geometry`, 0x591440: the type 2) goes to "g_temp", and each other node to "g_done".
     ///
     /// # Panics
     ///
-    /// If L holds a member of a set: the tests of the free members, `DCM2_equal_radii`, and the EQUAL_RADIUS d nodes
-    /// of the function come with task C.1ev.
-    fn add_set_equal_radii(&mut self, list: Id<NodeList<GNode>>) {
+    /// If `my_set` of a node of L is not null: the tests of the free members, `DCM2_equal_radii`, and the
+    /// EQUAL_RADIUS d nodes of the function come with task C.1ev.
+    fn add_set_equal_radii(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() < 2 {
             return;
@@ -1616,7 +1624,7 @@ impl<F: Application> System<F> {
         );
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.geometry(g).kind == GeometryKind::CIRCLE {
+            let target = if !self.free_with_no_active_bond(b, g) && self.geometry(g).kind == GeometryKind::CIRCLE {
                 temp
             } else {
                 done
