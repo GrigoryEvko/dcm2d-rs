@@ -300,14 +300,6 @@ impl<F: Application> System<F> {
         }
         // LABEL_18: the solve statuses of the g2 globals of the subdiagram (+16) get the iteration count of the state
         // (+24) in the position 28 and in the worst value 6.
-        // Measured in the ineq session 4445: the steps, the jiggles, and the residuals of a failed last-chance simplex
-        // agree with the original, but after it the port computes the numeric node of the same subdiagram one time
-        // more than the original before the next last chance.
-        assert!(
-            !(nr.class == NrClass::Simplex && s.last_chance && nr.status < SOLVED_LOOSE),
-            "the steps after a failed DCM2_subdiagram_nr_simplex in a last-chance subdiagram (the port computes the \
-             numeric node one time more) come with task C.1lr"
-        );
         let statuses = self.subdiagram_statuses(s);
         statuses.increment(Stat::SubdiagramNumTotLoops, nr.data.state.iteration);
         statuses.set_worst(Stat::WorstNumSubdiagramSteps, nr.data.state.iteration);

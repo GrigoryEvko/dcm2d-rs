@@ -103,8 +103,15 @@ impl ProfileManager for PortManager {
         self.itf_simple(50, &[kind], || itf.update_dimension_cache(kind as i32));
         self.itf_simple(52, &[kind], || itf.update_equation_cache(kind as i32));
         self.itf_simple(51, &[1, 0], || itf.cache_geometry_positions(true, false));
-        self.itf_call(61, &[kind, 0, 0]);
-        itf.slot_without_port(61)
+        self.itf_simple(61, &[kind, 0, 0], || {
+            itf.set_starting_positions_with_mode(kind as i32, 0, false)
+        });
+        self.itf_simple(62, &[kind, 0], || itf.set_starting_positions(kind as i32, false));
+        for index in [69, 67, 68, 89, 112] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        self.itf_call(114, &[]);
+        itf.slot_without_port(114)
     }
 
     fn is_active(&self) -> bool {
@@ -340,6 +347,33 @@ impl PortPlay {
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
                 let status = self.guarded(|s| Interface::cache_geometry_positions(s, flag(0), flag(1)))?;
+                self.pgm_return(slot, Vec::new(), byte(status));
+                Ok(())
+            }
+            67 | 68 | 69 | 89 | 112 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let status = self.guarded(|s| Interface::plain_slot(s, index))?;
+                self.pgm_return(slot, Vec::new(), byte(status));
+                Ok(())
+            }
+            61 | 62 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                let int = |i: usize| match inputs.get(i) {
+                    Some(Value::Int(value)) => i32::try_from(*value).map_err(|error| error.to_string()),
+                    other => Err(format!("the slot {index} has no integer input {i}: {other:?}")),
+                };
+                let kind = int(0)?;
+                let (mode, a3) = if index == 61 {
+                    (Some(int(1)?), int(2)? != 0)
+                } else {
+                    (None, int(1)? != 0)
+                };
+                self.pgm_call(slot, inputs);
+                let status = self.guarded(|s| match mode {
+                    Some(mode) => Interface::set_starting_positions_with_mode(s, kind, mode, a3),
+                    None => Interface::set_starting_positions(s, kind, a3),
+                })?;
                 self.pgm_return(slot, Vec::new(), byte(status));
                 Ok(())
             }

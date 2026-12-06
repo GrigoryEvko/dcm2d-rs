@@ -71,6 +71,9 @@ pub struct HelpParameter {
     /// The byte +24 of `DCM2_help_point`: `set_undo_for_dynamic` (0x61c450) writes it. The constructor writes 1
     /// (measured). The plain resolve of a node with `keep` false writes 0, and `clean_up_nodes` writes 1 again.
     pub undo_for_dynamic: bool,
+    /// The entry of the help point positions cache of the PGM (+40 of `DCM2_help_point`): the index of the entry in
+    /// `crate::pgm::positions::Caches::help`, or `None`
+    pub cache: Option<u32>,
 }
 
 impl HelpParameter {
@@ -87,6 +90,7 @@ impl HelpParameter {
             parametric_end: 0,
             unmapped,
             undo_for_dynamic: true,
+            cache: None,
         }
     }
 
