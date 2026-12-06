@@ -751,8 +751,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the symmetry alignment and the counter +180 (0x85bd40) come with task B.4")]
-    fn a_kept_symmetry_alignment_stops_at_the_counter_of_set_alignment() {
-        let _ = symmetric_lines(2);
+    fn a_kept_symmetry_alignment_of_free_lines_counts_in_the_pp_and_the_symmetry_counters() {
+        let (s, d) = symmetric_lines(2);
+        assert_eq!(s.d_nodes[d].data.alignments[0], 2);
+        let counts = s.partitions[s.main].global_data.alignments;
+        assert_eq!((counts.pp, counts.symmetry), (1, 1));
     }
 }

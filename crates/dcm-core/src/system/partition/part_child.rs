@@ -247,7 +247,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::move_refs(T)` (0x5f5be0) of the node `c`: each bond of `c`, from the head, moves to `t`. Then each
     /// application v node of `c`, from the first, leaves the origins of `c`, goes into the origins of `t`, and gets
-    /// `replace_ref(c, t)` (slot 306, which the port keeps in the g node of the bond). Then each g origin of `c`, from
+    /// `replace_ref(c, t)` (slot 306). The port keeps the references of the base function in the g node of the bond,
+    /// and the axis of a SYMMETRIC (`DCM2_symmetric_d_node::replace_ref`, 0x403370) in the third node. Then each g origin of `c`, from
     /// the first, moves to `t` ([`Self::move_g_origin`]). O(b + v + k) in the bonds, the v nodes, and the g origins of
     /// `c`.
     ///
@@ -266,6 +267,10 @@ impl<F: Application> System<F> {
             let origins = &mut self.g_nodes[t].app_d_nodes;
             if !origins.contains(&d) {
                 origins.push(d);
+            }
+            // `DCM2_symmetric_d_node::replace_ref` (0x403370): the axis (+312) that is `c` becomes `t`.
+            if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC && self.d_nodes[d].extra[0] == Some(c) {
+                self.d_nodes[d].extra[0] = Some(t);
             }
         }
         assert!(
