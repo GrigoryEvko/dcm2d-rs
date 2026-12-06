@@ -346,18 +346,55 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `prune_symmetric_into_scalable(set)` (0x9372f0). The rule gives `false` at once if the count of
-    /// the SYMMETRIC constraints (+52 of the global data) is 0, or if the set has no member.
+    /// The walk of `prune_symmetric_into_scalable(set)` (0x9372f0) up to the axes of the symmetries. The rule gives
+    /// `false` at once if the count of the SYMMETRIC constraints (+52 of the global data) is 0, or if the set has no
+    /// member. O(m² · i) in the members and the bond items of their classes.
+    ///
+    /// 1. Each member A from the head with constraints (slot 199, `n_constraints(true)`, is not 0) and a type class CA
+    ///    (`DCM2_g_node::type_class`, 0xb39120).
+    /// 2. Each member B after A with constraints. Its type class CB must have the kind of CA (+8, +44). Then
+    ///    `symmetric_about(CA, CB, true)` gives the classes of the axes of the symmetries of A and B.
+    /// 3. An axis class with no node in the set (`gnode_in_set`) and with bond items (+104) gets the walk of its items:
+    ///    `DCM2_calculate_symmetry_axis`, the move of the axis (`transform_to_coincide` between `save_transform` and
+    ///    `restore_transform`), and the prune of the satisfied d nodes. The guard stops at an axis class with bond
+    ///    items, also if it has a node in the set (the local types table of the set has no port).
     ///
     /// # Panics
     ///
-    /// For a scalable set with members in a partition with a SYMMETRIC constraint.
+    /// For an axis class with bond items.
     fn guard_prune_symmetric_into_scalable(&self, p: Id<Partition>, set: Id<GNode>) {
-        assert!(
-            self.partitions[p].global_data.symmetric == 0 || self.set_members(set).is_empty(),
-            "prune_symmetric_into_scalable (0x9372f0) of a scalable set with members and a SYMMETRIC constraint \
-             comes with task C.1ev"
-        );
+        if self.partitions[p].global_data.symmetric == 0 {
+            return;
+        }
+        let members = self.set_members(set);
+        let constrained = |g: Id<GNode>| self.n_constraints(g, true) != 0;
+        for (i, &a) in members.iter().enumerate() {
+            if !constrained(a) {
+                continue;
+            }
+            let Some(ca) = self.node_type_class(a) else {
+                continue;
+            };
+            for &b in &members[i + 1..] {
+                if !constrained(b) {
+                    continue;
+                }
+                let cb = self
+                    .node_type_class(b)
+                    .expect("prune_symmetric_into_scalable (0x9372f0) reads the type class of a constrained member");
+                if self.type_classes.class(cb).kind() != self.type_classes.class(ca).kind() {
+                    continue;
+                }
+                let axes = self.symmetric_about(ca, cb, true);
+                assert!(
+                    axes.into_iter()
+                        .flatten()
+                        .all(|c| self.type_classes.class(c).items.is_empty()),
+                    "prune_symmetric_into_scalable (0x9372f0) of two members of a scalable set that are symmetric \
+                     about an axis comes with task C.1lb"
+                );
+            }
+        }
     }
 
     /// The guard of `prune_scalable_set_3(set, system)` (0x933e80). The rule acts only with the type classes
@@ -591,6 +628,13 @@ mod tests {
             "no parallel pair ends the late pass"
         );
         let _ = s.process_scalable_set_1(main, set, true);
+    }
+
+    #[test]
+    fn a_symmetry_with_no_constrained_member_does_not_read_the_type_classes() {
+        let (mut s, main, set, _) = scalable_set(false);
+        s.partitions[main].global_data.symmetric = 1;
+        s.guard_prune_symmetric_into_scalable(main, set);
     }
 
     #[test]
