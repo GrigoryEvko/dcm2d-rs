@@ -213,6 +213,7 @@ impl<F: Application> System<F> {
     /// set or with the bit 5 of +488 (a `DCM2_clone_g_node` and `replace_control_point`), and for a conic with fixed
     /// offsets (`gather_offset_tree`, 0x76aa90): task C.1et.
     fn process_rigid_stack(&mut self, stack: &[Id<GNode>], list: Id<NodeList<GNode>>, scalable: bool) {
+        self.assert_no_positions_cache("slot 320 of process_rigid_stack");
         for &g in stack.iter().rev() {
             let (set, mut own) = match self.my_set(g) {
                 Some(set) => (set, true),

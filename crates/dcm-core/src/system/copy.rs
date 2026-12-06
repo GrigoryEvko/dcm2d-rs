@@ -134,6 +134,7 @@ impl<F: Application> System<F> {
     /// 6. `reset(0, 0, 1, 0)`, then slot 154 (`add_application_g_node`) of the copy with the original and of the
     ///    original with the copy.
     fn add_copy_g_to_partition(&mut self, ap: AppPtr, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.assert_no_positions_cache("slot 320 (cache_geometry_position) of add_copy_g");
         if self.g_nodes[g].copy_of.is_some() {
             return None;
         }

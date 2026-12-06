@@ -223,6 +223,7 @@ impl<F: Application> System<F> {
     /// number. Then `DCM2_g_node::initialise` (0x5fa9b0) and `store_in_cache`, which has no positions cache in the
     /// port. The line is not fixed. The next `reset` erases it as an internal node with no application pointer. O(1).
     pub fn make_directed_line_in_set(&mut self, set: Id<GNode>) -> Id<GNode> {
+        self.assert_no_positions_cache("store_in_cache of make_directed_line_in_set");
         let p = self.partition_of(set);
         let members = self.set_members_list(set);
         let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
@@ -265,6 +266,7 @@ impl<F: Application> System<F> {
     /// For `a2` (the pruned `make_constraint`, task K.5), and for a new PARALLEL that counts as alignment specified
     /// (`process_new_constraint`, task B.4).
     pub fn make_drag_line(&mut self, owner: Id<GNode>, g: Id<GNode>, which: DragLine, a1: bool, a2: bool) -> Id<DNode> {
+        self.assert_no_positions_cache("store_in_cache of make_drag_line");
         assert!(
             !a2,
             "make_trans_only_line (0x4325c0) and make_rotating_line (0x4322c0) with a2 (the pruned make_constraint) \

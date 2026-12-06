@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dcm_core::model::arena::Id;
-use dcm_core::pgm::ProfileManager;
 use dcm_core::pgm::loops::{EdgeInput, HighLevelD, LoopKind};
+use dcm_core::pgm::{Interface, ProfileManager};
 use dcm_core::system::nodes::GNode;
 use dcm_frustum::app::AppPtr;
 
@@ -21,6 +21,9 @@ use crate::pgm::{self, Param, Ret, Slot};
 
 /// The name of the step `pgm` in the error entries.
 const OP: &str = "pgm";
+
+/// The `DCM2_evaluate_type` of the evaluate script (refer to [`crate::pgm::mock::evaluate_type`]).
+const EVALUATE: i64 = crate::pgm::mock::evaluate_type::EVALUATE;
 
 /// The profile manager of the port: the answers of the mock of the original, with the same entries.
 #[derive(Debug)]
@@ -43,7 +46,67 @@ impl PortManager {
     }
 }
 
+impl PortManager {
+    /// Add the call entry of the slot `index` of the interface with integer inputs, as the mock records it.
+    fn itf_call(&self, index: usize, args: &[i64]) {
+        self.state.borrow_mut().entries.push(Entry::Call {
+            name: pgm::call_name(&pgm::SLOTS[index]),
+            args: args.iter().map(|value| Value::Int(*value)).collect(),
+        });
+    }
+
+    /// Add the return entry of the slot `index` with the outputs and the status of the call. A slot with no result
+    /// ([`Ret::Void`]) records none.
+    fn itf_return(&self, index: usize, out: Vec<Value>, status: u8) {
+        let slot = &pgm::SLOTS[index];
+        let result = (slot.ret != Ret::Void).then(|| Value::Int(status.into()));
+        self.state.borrow_mut().entries.push(Entry::Return {
+            name: pgm::call_name(slot),
+            out,
+            result,
+        });
+    }
+
+    /// One slot of the script with integer inputs and no output: the call entry, the work, and the return entry.
+    fn itf_simple(&self, index: usize, args: &[i64], work: impl FnOnce() -> u8) {
+        self.itf_call(index, args);
+        let status = work();
+        self.itf_return(index, Vec::new(), status);
+    }
+}
+
 impl ProfileManager for PortManager {
+    /// Slot 7: the evaluate script of the mock (`evaluate_script` of [`crate::pgm::mock`]) with the type 1, until the
+    /// first slot with no port.
+    fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32 {
+        let mut args = vec![Value::Int(i64::try_from(nodes.len()).unwrap_or(i64::MAX))];
+        if nodes.is_empty() {
+            args.push(Value::Null);
+        } else {
+            let mut state = self.state.borrow_mut();
+            args.extend(nodes.iter().map(|g| state.number(PortPointer::G(*g))));
+        }
+        args.push(Value::Int(mode.into()));
+        self.record(7, args, None);
+        let kind = EVALUATE;
+        self.itf_call(41, &[kind]);
+        let (status, start) = itf.inform_dcm_of_pgm_compute_start(kind as i32);
+        self.itf_return(41, vec![Value::Int(start.into())], status);
+        self.itf_simple(106, &[1], || {
+            itf.set_pgm_main_solving_loop_flag(true);
+            0
+        });
+        self.itf_simple(46, &[kind], || itf.update_geometry_cache(kind as i32));
+        self.itf_simple(47, &[kind], || itf.update_loop_parametric_cache(kind as i32));
+        self.itf_simple(48, &[kind], || itf.all_splines_update(kind as i32));
+        self.itf_simple(49, &[], || itf.all_conics_update());
+        self.itf_simple(50, &[kind], || itf.update_dimension_cache(kind as i32));
+        self.itf_simple(52, &[kind], || itf.update_equation_cache(kind as i32));
+        self.itf_simple(51, &[1, 0], || itf.cache_geometry_positions(true, false));
+        self.itf_call(61, &[kind, 0, 0]);
+        itf.slot_without_port(61)
+    }
+
     fn is_active(&self) -> bool {
         self.record(5, Vec::new(), Some(Value::Int(self.active.into())));
         self.active
@@ -102,7 +165,7 @@ impl PortPlay {
             state: Rc::clone(&self.system.app.state),
             active,
         };
-        self.system.pgm.register(Box::new(manager));
+        self.system.pgm.register(Rc::new(manager));
         self.pgm_push(Entry::Return {
             name,
             out: Vec::new(),
@@ -272,6 +335,14 @@ impl PortPlay {
                 Ok(())
             }
             18 => self.update_loop_d_gnodes(slot, args),
+            51 => {
+                let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let status = self.guarded(|s| Interface::cache_geometry_positions(s, flag(0), flag(1)))?;
+                self.pgm_return(slot, Vec::new(), byte(status));
+                Ok(())
+            }
             _ => Err(dcm_core::pgm::slot_stop_text(index)),
         }
     }

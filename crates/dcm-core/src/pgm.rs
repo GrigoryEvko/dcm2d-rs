@@ -31,10 +31,14 @@
 //!   own arena ([`Pgm::nodes`]). They are not d nodes of a partition with a type number: the kind is an enum, and the
 //!   list of the original is [`Pgm::order`].
 
+pub mod interface;
 pub mod loops;
 pub mod manager;
 
+pub use interface::Interface;
 pub use manager::ProfileManager;
+
+use std::rc::Rc;
 
 use crate::model::arena::{Arena, Id};
 use loops::HighLevelD;
@@ -320,8 +324,26 @@ pub fn not_ported(what: &str, address: u32) -> ! {
 /// The PGM state of the manager: the profile manager of the application and the high-level PGM d nodes.
 #[derive(Default)]
 pub struct Pgm {
-    /// The profile manager (manager globals +344): `None` until slot 2 registers one
-    pub manager: Option<Box<dyn ProfileManager>>,
+    /// The profile manager (manager globals +344): `None` until slot 2 registers one. A solve of the profile manager
+    /// calls the interface, which can call the profile manager again: thus the core holds it in an `Rc`, and a solve
+    /// calls a clone of it.
+    pub manager: Option<Rc<dyn ProfileManager>>,
+    /// The manager globals byte +370: a solve of the PGM is in progress. `on_pgm_compute_start` (0x81d540, slot 41)
+    /// writes 1, and `on_pgm_compute_end` (0x817b80, slot 43) writes 0. `reset` (0x641bd0) keeps the f nodes while it
+    /// is set
+    pub in_compute: bool,
+    /// The manager globals byte +371: the main solving loop of the PGM (slot 106 writes it, slot 105 reads it)
+    pub main_solving_loop: bool,
+    /// The manager globals byte +372: `update_geometry_cache_for_PGM` (0x818000) writes 1 during its refresh
+    pub geometry_update: bool,
+    /// The positions caches of the PGM exist: the geometry positions cache (manager globals +352), the help point
+    /// positions cache (+360), and the nodes info cache (manager +2464). Slot 51 (`cache_geometry_positions`) makes
+    /// them. The port keeps no content: each reader and each writer of the caches stops while they exist (refer to
+    /// `assert_no_positions_cache`)
+    pub positions_cache: bool,
+    /// The update type (`DCM2_update_type`) of the refresh of the geometries: 0 for the refreshes of the library, 2
+    /// for slot 46, and 1 for slot 47 (refer to `update_cache_ok` in the module `refresh`)
+    pub update_type: u32,
     /// The high-level PGM d nodes
     pub nodes: Arena<HighLevelD>,
     /// The high-level list of the main partition (`DCM2_idimension_system` +299), from the head. The constructor of
@@ -333,6 +355,8 @@ impl std::fmt::Debug for Pgm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Pgm")
             .field("manager", &self.manager.is_some())
+            .field("in_compute", &self.in_compute)
+            .field("main_solving_loop", &self.main_solving_loop)
             .field("nodes", &self.order)
             .finish()
     }
@@ -341,7 +365,7 @@ impl std::fmt::Debug for Pgm {
 impl Pgm {
     /// `DCM2_profile_itf_impl::register_profile_manager` (0x80eb30, slot 2): the manager globals +344 hold the profile
     /// manager. A second call replaces the first manager.
-    pub fn register(&mut self, manager: Box<dyn ProfileManager>) {
+    pub fn register(&mut self, manager: Rc<dyn ProfileManager>) {
         self.manager = Some(manager);
     }
 
@@ -349,6 +373,12 @@ impl Pgm {
     #[must_use]
     pub fn manager(&self) -> Option<&dyn ProfileManager> {
         self.manager.as_deref()
+    }
+
+    /// Return a clone of the registered profile manager, for a solve that calls the interface. O(1).
+    #[must_use]
+    pub fn shared_manager(&self) -> Option<Rc<dyn ProfileManager>> {
+        self.manager.clone()
     }
 
     /// Return `true` if the main partition has high-level PGM d nodes. O(1).
@@ -391,8 +421,7 @@ impl<F: dcm_frustum::app::Application> crate::system::System<F> {
     ///
     /// # Panics
     ///
-    /// For an active PGM: the solves of the profile manager (its slots 7 thru 22) call the interface, which has no port
-    /// for these paths yet.
+    /// For an active PGM: the solves of the profile manager other than `evaluate` (its slots 8 thru 22) have no port.
     pub fn pgm_solve_test(&self, solve: Solve) {
         let active = self.pgm.manager().is_some_and(ProfileManager::is_active);
         if active {
@@ -402,6 +431,30 @@ impl<F: dcm_frustum::app::Application> crate::system::System<F> {
                 solve.slot()
             );
         }
+    }
+
+    /// Stop if the positions caches of the PGM exist ([`Pgm::positions_cache`]): `site` is a function of the
+    /// original that writes or reads them (for example `DCM2_geometry::store_in_cache`, 0x8251c0, or slot 320 of a g
+    /// node). The port has no content of the caches.
+    ///
+    /// # Panics
+    ///
+    /// With the caches.
+    pub fn assert_no_positions_cache(&self, site: &str) {
+        if self.pgm.positions_cache {
+            panic!("{site} with the positions caches of the PGM (slot 51) has no port (task {TASK})");
+        }
+    }
+
+    /// `dimension_system::evaluate(n, list, mode)` (0x3a9350) before the manager: with a profile manager whose slot 5
+    /// answers `true`, slot 7 of the profile manager gets the solve with the interface, and its result is the
+    /// `DCM_evaluation_type` of the call. `None` for a solve of the library. O(1) with no active PGM.
+    pub fn pgm_evaluate(&mut self, nodes: &[Id<crate::system::nodes::GNode>], mode: i32) -> Option<i32> {
+        let manager = self.pgm.shared_manager()?;
+        if !manager.is_active() {
+            return None;
+        }
+        Some(manager.evaluate(self, nodes, mode))
     }
 }
 

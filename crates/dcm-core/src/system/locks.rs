@@ -302,6 +302,7 @@ impl<F: Application> System<F> {
         depth: i32,
         unknown: Id<NodeList<GNode>>,
     ) -> Id<GNode> {
+        self.assert_no_positions_cache("store_in_cache of new_internal_line");
         let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
         geometry.internal = true;
         geometry.cached = Some(GeometryValue::Line { point, direction });

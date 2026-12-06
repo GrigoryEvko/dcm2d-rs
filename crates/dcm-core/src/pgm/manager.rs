@@ -7,8 +7,17 @@
 
 use dcm_types::AppPtr;
 
+use super::Interface;
+use crate::model::arena::Id;
+use crate::system::nodes::GNode;
+
 /// The profile manager of the application.
 pub trait ProfileManager {
+    /// Slot 7: `evaluate(n, gs, mode)` of an active PGM. The profile manager solves with the slots of the interface
+    /// `itf`, and the result is a `DCM_evaluation_type` value. `nodes` are the listed g nodes (none for
+    /// `DCM_evaluate`), and `mode` is the `DCM_solving_mode` of the call.
+    fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32;
+
     /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
