@@ -868,6 +868,74 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_repeating_constraint::equal_distance_could_imply_tangent(R)` (0x8e2af0, static) of the d node `r`. O(b²)
+    /// in the COINCIDENT bonds of the circle and of its centre.
+    ///
+    /// 1. `r` must be a TANGENT (the type 7) of a circle C (the type 2 or 12) and a line L, in one of the two sequences.
+    ///    Else the result is `false`.
+    /// 2. The centre P of C (`concentric_point(C, false)`) and an equal distance E of P to C
+    ///    (`DCM2_g_node::any_equal_distances(P, C)`, 0x4649b0) must exist. S is the equal size of E: the g node of its
+    ///    hes node (slot 76).
+    /// 3. The stack Q of the active COINCIDENT bonds of C (`store_all_active(6)`, from the top) to a point that is
+    ///    coincident to L (`coincident_to`) must not be empty.
+    /// 4. Each active COINCIDENT bond of P (from the top) to a line M: if M is perpendicular to L
+    ///    (`DCM2_g_node::perpendicular`), a point of Q that is coincident to M gives `true`. Else an equal distance of M
+    ///    to L (`any_equal_distances(M, L)`) whose equal size has the identity class (+144, more than 0) of S gives
+    ///    `true`.
+    ///
+    /// # Panics
+    ///
+    /// For an equal distance with no equal size (slot 76 of a d node with no hes node).
+    fn equal_distance_could_imply_tangent(&self, r: Id<DNode>) -> bool {
+        if self.d_nodes[r].kind != ConstraintKind::TANGENT {
+            return false;
+        }
+        let h = self.d_nodes[r].bonds[0];
+        let (first, other) = (self.bonds[h].g_node, self.other_node(h));
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        let (c, l) = if circle(other) && line(first) {
+            (other, first)
+        } else if line(other) && circle(first) {
+            (first, other)
+        } else {
+            return false;
+        };
+        let Some(centre) = self.concentric_point(c, false) else {
+            return false;
+        };
+        let size_of = |e: Id<DNode>| {
+            self.equal_size_of_d(e)
+                .expect("an equal distance of any_equal_distances (0x4649b0) has its equal size (slot 76)")
+        };
+        let Some(e) = self.equal_distance_to(centre, c) else {
+            return false;
+        };
+        let size_class = self.g_nodes[size_of(e)].identity_class;
+        let points: Vec<Id<GNode>> = self
+            .active_stack(c, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .map(|k| self.other_node(k))
+            .filter(|&q| self.geometry(q).kind == GeometryKind::POINT && self.coincident_to(q, l))
+            .collect();
+        if points.is_empty() {
+            return false;
+        }
+        self.active_stack(centre, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .map(|k| self.other_node(k))
+            .filter(|&m| line(m))
+            .any(|m| {
+                if self.perpendicular(m, l) {
+                    return points.iter().any(|&q| self.coincident_to(q, m));
+                }
+                self.equal_distance_to(m, l).is_some_and(|e2| {
+                    let class = self.g_nodes[size_of(e2)].identity_class;
+                    class > 0 && class == size_class
+                })
+            })
+    }
+
     /// The prune test of `prune_symmetric` (0x8e6530, `LABEL_81`, 0x8e6af0 thru 0x8e6e00) for the repeat bond `h` of
     /// a rung with the d nodes `rung`. O(1) plus the prune.
     ///
@@ -875,8 +943,8 @@ impl<F: Application> System<F> {
     /// `prune_with_t_nodes(4, PRUNED)` (0x407d90) if the three tests give `true`:
     ///
     /// 1. `DCM2_ladder_base::symmetric_help_points(L, h, A)` (0xa9df20, [`Self::symmetric_help_points`]).
-    /// 2. `equal_distance_could_imply_tangent(R)` (0x8e2af0) is `false`: it gives `false` at its start for a type
-    ///    that is not 7 (TANGENT).
+    /// 2. `equal_distance_could_imply_tangent(R)` (0x8e2af0, [`Self::equal_distance_could_imply_tangent`]) is
+    ///    `false`: it gives `false` at its start for a type that is not 7 (TANGENT).
     /// 3. `DCM2_ladder_base::prune_symmetric_parameters(L, h, d1, d2)` (0xa98690): with no t nodes (`use_t_nodes`
     ///    is `false`), the result is `true` unless bit 5 (0x20) of +296 of R is set, which calls
     ///    `prune_symmetric_pnode` (0xa980c0).
@@ -907,9 +975,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths of the three tests with t nodes, with the help point class 3, for a TANGENT repeat, for the bit
-    /// 0x20 of R (`prune_symmetric_pnode`): task B.4. As [`Self::symmetric_help_points`], and as
-    /// [`Self::prune_d_node`] for a repeat with a helper object (+288).
+    /// For the paths of the three tests with t nodes, with the help point class 3, for the bit 0x20 of R
+    /// (`prune_symmetric_pnode`): task B.4. As [`Self::symmetric_help_points`],
+    /// [`Self::equal_distance_could_imply_tangent`], and [`Self::prune_d_node`] for a repeat with a helper object
+    /// (+288).
     fn rc_prune_symmetric_repeat(
         &mut self,
         rc: &Repeating,
@@ -924,10 +993,9 @@ impl<F: Application> System<F> {
         if !self.symmetric_help_points(rc.p, ladder, h, axis) {
             return;
         }
-        assert!(
-            self.d_nodes[repeat].kind != ConstraintKind::TANGENT,
-            "DCM2_repeating_constraint::equal_distance_could_imply_tangent (0x8e2af0) of a TANGENT comes with task B.4"
-        );
+        if self.equal_distance_could_imply_tangent(repeat) {
+            return;
+        }
         assert!(
             !self.use_t_nodes(rc.p),
             "prune_symmetric_t_nodes (0xa984e0) of DCM2_ladder_base::prune_symmetric_parameters comes with task B.4"

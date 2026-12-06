@@ -165,6 +165,22 @@ fn circle_line_turning_point(
 /// 0x3fe69fbe76c8b439).
 const ANGLE_FACTOR: f64 = 0.707;
 
+/// The point of a circle with the centre `c` and the radius `r` in the direction of `v` from `c`, for two concentric
+/// circles of `circle_turning_point` (0x5ce6eb thru 0x5ce98e). O(1).
+///
+/// With d = `D3U_normalise(v − c)` and k = (h − c) · (v − c): the point is c + r·d for k > 0, c + (0.0·r)·d for
+/// k = 0, and c − r·d for k < 0 or a NaN (`comisd` with `jnb`).
+fn concentric_point(c: Vec2, r: f64, v: Vec2, h: Vec2) -> Vec2 {
+    let d = (v - c).normalised();
+    let k = (h - c).dot(v - c);
+    let r = if k >= 0.0 {
+        if k <= 0.0 { r * 0.0 } else { r }
+    } else {
+        -r
+    };
+    c + d * r
+}
+
 /// The turning point of two circles with help points: the case of a circle of `circle_turning_point(c1, hc1, c2, hc2,
 /// out1, out2, nr)` (0x5ce3b0, the decompiled lines 133 to 267). `h1` and `h2` are the vectors of the input help points
 /// (slot 3 with `true`). `flip` is option 17401 (`FCIRCLE_HELPPTS_55078`). O(1).
@@ -172,7 +188,9 @@ const ANGLE_FACTOR: f64 = 0.707;
 /// With c1 and c2 the centres (slot 53) and r1 and r2 the radii (slot 54), read before the first write:
 ///
 /// 1. If L ≤ |c2 − c1| (`comisd` with `jbe`, thus a NaN also takes this branch): s1 on the circle 1 and t2 on the
-///    circle 2 are the near points of the two circles (`circle_near_point(&t2, c2, c1)`, 0x5cdca0).
+///    circle 2 are the near points of the two circles (`circle_near_point(&t2, c2, c1)`, 0x5cdca0). Else (two
+///    concentric circles, 0x5ce6eb) v is h2 if r1 ≤ r2 (`jbe`, also for a NaN), else h1. Then s1 and t2 are the points
+///    of [`concentric_point`] with v.
 /// 2. m1 = 2c1 − s1. `out1` gets m1 if |s1 − h1| > |m1 − h1|, else s1. m2 = 2c2 − t2. `out2` gets m2 if
 ///    |t2 − h2| > |m2 − h2|, else t2. A NaN gives s1 and t2.
 /// 3. The function stops without `flip`, or if r2 ≤ L. With a = h1 − c1 and b = h2 − c2, it also stops if L > |a|,
@@ -182,10 +200,6 @@ const ANGLE_FACTOR: f64 = 0.707;
 ///
 /// The function does not change the `nr_info`. Measured with `gdb` in `x2_comsol_circles`: each of the two-circle
 /// calls takes the branch 1, option 17401 is 1, the step 3 does not stop, and the two signs agree.
-///
-/// # Panics
-///
-/// For two concentric circles (|c2 − c1| < L, 0x5ce6eb): no scenario reaches this branch (task G.7).
 #[allow(clippy::too_many_arguments)]
 fn two_circle_turning_point(
     g1: &BondGeometry,
@@ -199,11 +213,16 @@ fn two_circle_turning_point(
     flip: bool,
 ) {
     let (c1, c2) = (g1.value(view), g2.value(view));
-    let r2 = g2.radius(view);
-    if !jbe(linear, (c2 - c1).length()) {
-        not_ported("the concentric circles of circle_turning_point", 0x5c_e6eb, "G.7");
-    }
-    let (s1, t2, _) = circle_near_point(g2, g1, view, linear);
+    let (r1, r2) = (g1.radius(view), g2.radius(view));
+    let (s1, t2) = if jbe(linear, (c2 - c1).length()) {
+        let (s1, t2, _) = circle_near_point(g2, g1, view, linear);
+        (s1, t2)
+    } else {
+        // The concentric branch (0x5ce6eb): the help point of the larger circle (h1 for r1 > r2, else h2, `jbe`)
+        // gives the direction of the two points.
+        let v = if jbe(r1, r2) { h2 } else { h1 };
+        (concentric_point(c1, r1, v, h1), concentric_point(c2, r2, v, h2))
+    };
     let m1 = c1 * 2.0 - s1;
     out1.new_vector(if (s1 - h1).length() > (m1 - h1).length() {
         m1

@@ -334,13 +334,19 @@ impl<F: Application> System<F> {
     ///
     /// With the last command 4 or 7, the constructor walks the moved nodes of the model changes (+2664). A moved node
     /// with +140 equal to 0 of the type 0, 2, or 12 walks its bonds. A COINCIDENT between a point and a circle (the
-    /// types 2 and 12) whose two ends have +140 equal to 0 and one end with `fixing_by_lock(true)` can get a help
-    /// point transform (decompiled lines 120 thru 200). The port stops there. The manager globals byte +34, which
-    /// the constructor also reads, is not in the port.
+    /// types 2 and 12) whose two ends have +140 equal to 0 and one end with `fixing_by_lock(true)` goes to slot 107
+    /// (`satisfied(1, 0, 0)`). A COINCIDENT that is not satisfied, whose circle end has a help point (the dim end
+    /// +24), and whose circle and point are coincident (`DCM2_geometries_coincident`) gets a help point transform
+    /// (decompiled lines 120 thru 200). The port stops there. The manager globals byte +34, which the constructor also
+    /// reads, is not in the port.
+    ///
+    /// Measured with `gdb` in the wide model of the seed 9927: one COINCIDENT is not satisfied, and its circle and
+    /// point are not coincident.
     ///
     /// # Panics
     ///
-    /// For such a COINCIDENT: the help point transforms come with task G.7.
+    /// For a COINCIDENT that is not satisfied and whose circle and point are coincident (the test of the help point
+    /// is not in the port): the help point transforms come with task G.7.
     pub fn help_point_m_and_e_transforms(&self, p: Id<Partition>) {
         if !matches!(self.partitions[p].last_command, 4 | 7) {
             return;
@@ -362,8 +368,14 @@ impl<F: Application> System<F> {
                 let [a, b] = self.d_nodes[d].bonds.map(|x| self.bonds[x].g_node);
                 let circle = |x: Id<GNode>| matches!(kind(x), 2 | 12);
                 let pair = (circle(a) && kind(b) == 0) || (kind(a) == 0 && circle(b));
+                if !(held(a) && held(b) && pair && (self.fixing_by_lock(a) || self.fixing_by_lock(b))) {
+                    continue;
+                }
+                // Slot 107 (`satisfied(1, 0, 0)`): a satisfied COINCIDENT gets no transform. Then the circle C and the
+                // point P must be coincident (`DCM2_geometries_coincident(C, P, L, A)`).
+                let (c, point) = if circle(a) { (a, b) } else { (b, a) };
                 assert!(
-                    !(held(a) && held(b) && pair && (self.fixing_by_lock(a) || self.fixing_by_lock(b))),
+                    self.d_node_satisfied_option(d, 1) || !self.geometries_coincident(c, point),
                     "the help point transforms of DCM2_help_point_m_and_e_transforms (0x7008f0) for a moved point or \
                      circle come with task G.7"
                 );
@@ -413,6 +425,8 @@ impl<F: Application> System<F> {
                 return false;
             }
             let state = self.constraint_solvability_state(d, graph);
+            // `gdb` measured the wide model of the seed 4105: the original gives the state 4 to each internal equal
+            // distance in this function (six calls). The port asks two more internal distances, which get the state 2.
             assert!(
                 state == 4 || !self.an_internal_equal_distance(d),
                 "the solvability state {state} of an internal equal distance (0x3ffe90 with the handler +288) comes \
@@ -645,14 +659,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::prune_with_t_nodes(reason, status)` (0x407d90) with no t node: a between-fixed d node does
-    /// not change. Else slot 58 (`DCM2_d_node::prune`, 0x4145f0) with +288 null: `prune_without_t_nodes` (0x4144f0).
-    /// `in_parallel_with_dependence` (0x408ab0) is false for the types of the slice and has no side effect. O(b)
-    /// for the moves of the two bonds.
+    /// not change. Else slot 58 (`DCM2_d_node::prune`, 0x4145f0, [`Self::prune_d_node`]): the handler of an internal
+    /// equal dimension (+288), else `prune_without_t_nodes` (0x4144f0). `in_parallel_with_dependence` (0x408ab0) is
+    /// false for the types of the slice and has no side effect. O(b) for the moves of the two bonds.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_d_node`].
     pub(crate) fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) {
         if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
             return;
         }
-        self.prune_without_t_nodes(d, status);
+        let _ = self.prune_d_node(d, status);
     }
 
     /// `DCM2_d_node::prune_without_t_nodes(status)` (0x4144f0). The result is `true` unless the first bond is
