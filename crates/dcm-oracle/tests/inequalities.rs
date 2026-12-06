@@ -30,9 +30,14 @@ const EQUATION_SCENARIO: &str = r#"{
   "geometry": [{"id": 1, "point": [0.0, 0.0]}, {"id": 2, "point": [3.0, 4.0]}],
   "dimensions": [{"id": 3, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 2]}],
   "variables": [{"id": 4, "dimension": 3, "value": 5.0}],
-  "equations": [{"id": 5, "constant": -7.0, "terms": [{"id": 6, "node": 4, "coefficient": 1.0}]}],
+  "equations": [
+    {"id": 5, "constant": -7.0, "terms": [{"id": 6, "node": 4, "coefficient": 1.0}]},
+    {"id": 7, "type": "DCM_INEQUALITY", "constant": 0.0, "terms": []},
+    {"id": 8, "type": "DCM_RIGID_LINEAR_INEQUALITY", "constant": 0.0, "terms": []}
+  ],
   "steps": [
     {"op": "set_option2", "key": 10420, "value": 0},
+    {"op": "add", "id": 8},
     {"op": "add", "id": 1},
     {"op": "add", "id": 2},
     {"op": "add", "id": 3},
@@ -43,6 +48,7 @@ const EQUATION_SCENARIO: &str = r#"{
     {"op": "re_evaluate"},
     {"op": "set_option2", "key": 10420, "value": 1},
     {"op": "set_option2", "key": 10420, "value": 1},
+    {"op": "add", "id": 7},
     {"op": "backdoor", "function": "_Z49DCM2_set_linear_inequalities_analytical_resolvingPvi", "args": [{"int": 0}]},
     {"op": "set_value", "id": 3, "value": 6.0},
     {"op": "re_evaluate"},

@@ -253,21 +253,36 @@ impl<F: Application> System<F> {
     /// 3. Slot 50 (`update_cache(true)`, [`Self::update_e_cache`]): for a linear equation, `equation_constant_value`.
     /// 4. The manager deletes the two checkers. Slot 31 (`new_v_node`) is the base function.
     ///
+    /// The types 2 and 4 depend on option 10420 (`BLOCK_OLD_INEQUALITIES`): the type 2 (`DCM_INEQUALITY`) gives a
+    /// `DCM2_inequality_e_node` with the option off, and the type 4 (`DCM_RIGID_LINEAR_INEQUALITY`) gives a
+    /// `DCM2_linear_inequality_e_node` with the option on. In the other two cases the partition gives null: the
+    /// manager has called `next_idim_sys` before, and it deletes the two checkers after.
+    ///
     /// # Panics
     ///
-    /// For an inequality (the types 2 and 4) and for a rigid linear equation (the type 3), which come with a
-    /// subsequent part of task B.2.
+    /// For the two inequality e nodes (task C.1kw: the scenario `cb_inequalities` is the first target) and for a rigid
+    /// linear equation (the type 3), which come with a subsequent part of task B.2.
     pub fn add_equation(&mut self, ae: AppPtr) -> Option<Id<ENode>> {
+        let p = self.next_idim_sys();
         let kind = EType(self.app.equation_type(ae).0);
+        let block_old = self.globals.options.flag(keys::BLOCK_OLD_INEQUALITIES);
+        let refused =
+            (kind == EType::INEQUALITY && block_old) || (kind == EType::RIGID_LINEAR_INEQUALITY && !block_old);
+        if refused {
+            self.re_evaluate_checker = None;
+            self.dynamic_checker = None;
+            return None;
+        }
         assert!(
             !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-            "the inequality e nodes of add_e (0x62cc90) come with task B.2 (inequalities)"
+            "the inequality e node of the type {} of add_e (0x62cc90) comes with task C.1kw (the bounds, the resolve, \
+             and the compute of an inequality variable)",
+            kind.0
         );
         assert!(
             kind != EType::RIGID_LINEAR,
             "the rigid linear equation of add_e (0x62cc90) comes with task B.2 (rigid equations)"
         );
-        let p = self.next_idim_sys();
         let e = self.insert_e_node(
             p,
             Equation {
@@ -724,6 +739,21 @@ mod tests {
         );
         assert_eq!(s.e_nodes[e].equation.constant, -3.0);
         assert_eq!(s.equation_status(e), 0);
+    }
+
+    /// Option 10420 on (the default) refuses the type 2, and option 10420 off refuses the type 4. A refused equation
+    /// reads only `equation_type`.
+    #[test]
+    fn option_10420_refuses_one_of_the_two_inequality_types() {
+        let mut s = system();
+        s.app.equations.insert(8, (EType::INEQUALITY.0, 1.0));
+        s.app.equations.insert(9, (EType::RIGID_LINEAR_INEQUALITY.0, 1.0));
+        assert!(s.add_equation(AppPtr::from_addr(8)).is_none());
+        assert_eq!(s.app.take_log(), vec!["equation_type(8) = 2"]);
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        assert!(s.add_equation(AppPtr::from_addr(9)).is_none());
+        assert_eq!(s.app.take_log(), vec!["equation_type(9) = 4"]);
+        assert!(s.e_nodes.iter().next().is_none());
     }
 
     #[test]
