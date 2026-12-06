@@ -624,10 +624,10 @@ pub fn debug_xmit_ostream<F: Application>(
     {
         let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box, n, source);
         writer.display_list();
-        writer.g_nodes(&g_nodes);
+        writer.with_walk_state(|w| w.g_nodes(&g_nodes));
         writer.d_nodes(&d_nodes);
-        writer.r_nodes(&r_nodes);
-        writer.e_nodes(&e_nodes);
+        writer.with_walk_state(|w| w.r_nodes(&r_nodes));
+        writer.with_walk_state(|w| w.e_nodes(&e_nodes));
     }
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, true);

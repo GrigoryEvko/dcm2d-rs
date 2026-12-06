@@ -478,7 +478,7 @@ impl<F: Application> System<F> {
             "set_drag_transform (0x430690) of the drag type {kind} or of a set comes with task K.5"
         );
         if self.my_set(g).is_some() {
-            self.set_member_drag_transform(g, a4);
+            self.set_member_drag_transform(g, t, a4);
             self.drag_transform_tail(g, kind, t, value);
             return;
         }
@@ -518,7 +518,10 @@ impl<F: Application> System<F> {
     /// The part of [`Self::set_drag_transform`] (0x430690, decompiled lines 410 thru 452) for a node `g` with a set
     /// (`my_set(false)`) and the drag types 0, 1, 8, and 9. The node itself gets no transform. O(1).
     ///
-    /// 1. A node with a drag partner gives T to the geometry of the partner.
+    /// 1. A node with a drag partner gives T to the geometry of the partner, and nothing more: if slot 58 of the
+    ///    partner (`computing_object_type`) is not 1 or 2, `DCM2_geometry::set_transform_for_drag(T, last command !=
+    ///    3)` (0x5b66c0). With the manager globals byte +33 clear, that function writes T into the slot of the state,
+    ///    as [`Self::set_forward_transform`] does.
     /// 2. Without `a4`, nothing more.
     /// 3. A node with a translation-only line or a rotating line gives T to the geometry of the line, and becomes
     ///    incremental.
@@ -531,12 +534,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 1, 3, and 4 (task K.5).
-    fn set_member_drag_transform(&mut self, g: Id<GNode>, a4: bool) {
-        assert!(
-            self.drag_partner(g).is_none(),
-            "the drag partner of a member of a set in set_drag_transform (0x430690) comes with task K.5"
-        );
+    /// For the steps 3 and 4 (task K.5).
+    fn set_member_drag_transform(&mut self, g: Id<GNode>, t: &Transform2d, a4: bool) {
+        if let Some(partner) = self.drag_partner(g) {
+            self.set_forward_transform(partner, t);
+            return;
+        }
         if !a4 {
             return;
         }
