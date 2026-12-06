@@ -213,7 +213,7 @@ impl<F: Application> System<F> {
             self.numerical_move_supports(p, &s, d, unknown);
         }
         s.rows.clear();
-        self.estimate_size(&mut s);
+        self.estimate_size_in_view_mode(&mut s);
         self.re_order_nodes(&mut s);
         // The manager adds the correction to its +2384. No reader of +2376 or +2384 is in the decompiled text.
         let _ = self.n_constraints_correction(&s);
