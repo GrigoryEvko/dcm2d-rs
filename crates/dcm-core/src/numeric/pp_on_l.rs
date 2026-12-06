@@ -192,7 +192,14 @@ impl<F: Application> System<F> {
         s.dependence_rows.clear();
         // The inequality rows of the list +328 go with the other rows.
         s.inequality_rows.clear();
-        for row in s.rows.drain(..) {
+        // `tidy_up` (0x75bd90) deletes the rows of the list +304 from its head, then the rows of the list +320.
+        let variable_rows = std::mem::take(&mut s.variable_rows);
+        let variable_rows = variable_rows.into_iter().rev().filter_map(|row| match row {
+            super::row_lists::VariableRow::Matrix(row) => Some(*row),
+            super::row_lists::VariableRow::Equation { .. } => None,
+        });
+        let rows: Vec<_> = s.rows.drain(..).rev().chain(variable_rows).collect();
+        for row in rows {
             if let Some(pp) = row.pp_on_l
                 && pp.last_chance
             {

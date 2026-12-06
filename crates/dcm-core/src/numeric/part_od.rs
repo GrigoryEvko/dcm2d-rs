@@ -104,7 +104,8 @@ impl<F: Application> System<F> {
     ///    that is not independent in the dependence +200 (slot 3) gets slot 408 ([`Self::row_set_overdefined`]).
     ///    Each row class of the slice has the base slot 31. An equation row of an e record is in the list at its
     ///    position ([`Subdiagram::equation_row_after`]), with its row number in [`Subdiagram::nl_rows`].
-    /// 3. The same function for the inequality rows (+328): the slice has none.
+    /// 3. The same function for the inequality rows (+328) with the byte +88 (`included_in_matrix`): slot 408 gives
+    ///    the status 3 to the e node and to its variable ([`Self::inequality_row_set_overdefined`]).
     /// 4. With `collect_constraint_loops(2)`, each dependence row of the list +344 from its head: if each end of its
     ///    d node (slot 82, `my_dnode`; the g nodes of the first bond +120 and of its pair) has the status 3 or the
     ///    fixed state 0 (+140), slot 408 (`DCM2_dimension_row::set_overdefined`, 0x6d60f0) of the row.
@@ -118,10 +119,6 @@ impl<F: Application> System<F> {
             !s.last_chance,
             "set_od_statuses_from_row_dependence (0xac3570) of a last-chance subdiagram is not in the slice"
         );
-        assert!(
-            s.inequality_rows.is_empty(),
-            "set_od_statuses_from_row_dependence (0xac3570) of the inequality rows (+328) comes with task C.1lc"
-        );
         self.subdiagram_write_statuses(s, NOT_CHANGED, false);
         let dependent = |k: &i32| usize::try_from(*k).is_ok_and(|k| !s.dependence.independent(k));
         // Each write of slot 408 is the status 3 with no callback, thus the e records can go before the other rows.
@@ -133,6 +130,18 @@ impl<F: Application> System<F> {
         for row in s.rows.iter().rev() {
             if row.numbers.iter().any(dependent) {
                 self.row_set_overdefined(s, row);
+            }
+        }
+        // The inequality rows of the list +328 from its head: slot 31 (`included_in_matrix`, the byte +88), a count of
+        // rows (+64) more than 0, and a dependent row number give slot 408 (`DCM2_inequality_row::set_overdefined`,
+        // 0x6cf880).
+        for row in s.inequality_rows.iter().rev() {
+            assert!(
+                !row.linear,
+                "set_overdefined of a DCM2_linear_inequality_row comes with the simplex (task C.1le, step 4)"
+            );
+            if row.included && row.num_rows > 0 && dependent(&row.number) {
+                self.inequality_row_set_overdefined(row.e);
             }
         }
         let p = s.partition.expect("the subdiagram of seek_numerical has its partition");

@@ -221,29 +221,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop at the list +320 of `DCM2_subdiagram::list(v)` (0xaaa6c0): a variable of `variables` (the variable of the
-    /// cf node +128 of a d or r record, or the variables of the terms of an e record) that is a simple inequality
-    /// variable and a member of `s` (or the set of a member) gives the list +320, or no list in the diagnostic mode.
-    /// O(v·(t + g)).
-    ///
-    /// # Panics
-    ///
-    /// If a row goes to the list +320.
-    #[track_caller]
-    pub(crate) fn stop_at_simple_inequality_row_list(
-        &self,
-        s: &crate::numeric::subdiagram::Subdiagram,
-        variables: &[Id<GNode>],
-    ) {
-        let member = variables
-            .iter()
-            .any(|&v| self.simple_inequality_variable(v) && s.g.iter().any(|r| r.node == v));
-        assert!(
-            !member,
-            "the row list +320 of a simple inequality variable (DCM2_subdiagram::list, 0xaaa6c0) comes with task C.1lc"
-        );
-    }
-
     /// `DCM2_resolving_util::any_inequalities()` (0x923b50): `true` if the v node (+56) of a bond of the util has the
     /// bit 0 of +228. O(b) in the bonds of the util.
     #[must_use]

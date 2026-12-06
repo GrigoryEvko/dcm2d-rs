@@ -550,6 +550,9 @@ pub struct Subdiagram {
     /// of the list is the last row. `process_for_compute` (0xac8e20) makes them. Refer to
     /// [`super::inequality_row`].
     pub inequality_rows: Vec<super::inequality_row::InequalityRow>,
+    /// The rows of the list +320 (the rows of the simple inequality variables), in the order of their entry: the head
+    /// of the list is the last row. Refer to [`super::row_lists`].
+    pub variable_rows: Vec<super::row_lists::VariableRow>,
 }
 
 impl Subdiagram {
@@ -662,6 +665,7 @@ impl Subdiagram {
             fixed_hp_pass: false,
             set_members: Vec::new(),
             inequality_rows: Vec::new(),
+            variable_rows: Vec::new(),
         }
     }
 

@@ -20,6 +20,7 @@
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, maths_frustum_solve_general_linear, solve_degenerate_linear};
 
+use super::inequality_row::NrClass;
 use super::subdiagram::Subdiagram;
 use crate::branch;
 use crate::model::arena::Id;
@@ -58,6 +59,8 @@ pub struct NewtonParameters {
 /// fields of the state (+32) that [`NewtonState`] does not hold.
 #[derive(Clone, PartialEq, Debug)]
 pub struct NewtonLoop {
+    /// The class of the loop (the vtable that `DCM2_subdiagram_nr::build`, 0xad74a0, selects)
+    pub class: NrClass,
     /// The data of `initialise_internal_data` (0xad66c0)
     pub data: NewtonData,
     /// The status (+0 of the state)
@@ -270,7 +273,7 @@ impl<F: Application> System<F> {
                 nr.ended = true;
                 break;
             }
-            if !self.update_equations(s, &mut nr) {
+            if !self.update_equations(s, &mut nr, params) {
                 if self.check_convergence(s, &nr.r, false) {
                     nr.status = SOLVED_TIGHT - i32::from(nr.data.state.degenerate);
                     break;
@@ -336,26 +339,29 @@ impl<F: Application> System<F> {
     /// [`Self::initialise_internal_data`]). O(n) and the arrays.
     ///
     /// With no inequality row (the list +328 is empty), the class is `DCM2_subdiagram_nr` (vtable 0xd99e78), also with
-    /// +372: the function reads +372 only after the test of the first inequality row ([`Subdiagram::nr_class`]). The
-    /// arrays are J (s × s), the limits (n), the residuals (s), and the step (n), all 0.
+    /// +372: the function reads +372 only after the test of the first inequality row ([`Subdiagram::nr_class`]). A
+    /// `DCM2_inequality_row` at the head with +372 clear gives `DCM2_subdiagram_nr_old_inequalities` (vtable 0xe1d898):
+    /// its slot 0 (0xad7d80) writes the iteration limit 80. The arrays are J (s × s), the limits (n), the residuals
+    /// (s), and the step (n), all 0.
     ///
     /// # Panics
     ///
-    /// For the classes `DCM2_subdiagram_nr_simplex` and `DCM2_subdiagram_nr_old_inequalities` of the inequality rows.
+    /// For the class `DCM2_subdiagram_nr_simplex` (the simplex, task C.1le step 4).
     pub fn newton_build(&self, s: &mut Subdiagram) -> NewtonLoop {
-        match s.nr_class() {
-            super::inequality_row::NrClass::Plain => {}
-            super::inequality_row::NrClass::Simplex => {
-                panic!("DCM2_subdiagram_nr_simplex (DCM2_subdiagram_nr::build, 0xad74a0) comes with task C.1lc")
-            }
-            super::inequality_row::NrClass::OldInequalities => panic!(
-                "DCM2_subdiagram_nr_old_inequalities (DCM2_subdiagram_nr::build, 0xad74a0) comes with task C.1lc"
-            ),
+        let class = s.nr_class();
+        assert!(
+            class != NrClass::Simplex,
+            "DCM2_subdiagram_nr_simplex (DCM2_subdiagram_nr::build, 0xad74a0) comes with the simplex (task C.1le, step \
+             4)"
+        );
+        let mut data = self.initialise_internal_data(s);
+        if class == NrClass::OldInequalities {
+            data.state.limit = super::old_inequalities::OLD_INEQUALITIES_LIMIT;
         }
-        let data = self.initialise_internal_data(s);
         let side = usize::try_from(data.side).expect("the side is not negative");
         let n = usize::try_from(data.n).expect("n is not negative");
         NewtonLoop {
+            class,
             data,
             status: 0,
             residual: 0.0,
@@ -383,8 +389,20 @@ impl<F: Application> System<F> {
     ///
     /// A skip with m > n gives the limit 0. Thus the loop of `solve_numerically` does no iteration, and
     /// [`Self::post_process_result`] gives the status 0.
-    pub fn initialise_settings(&self, s: &Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) {
-        if !skip_numerical_solve(s, nr, params) {
+    ///
+    /// `DCM2_subdiagram_nr_old_inequalities` first calls `update_inequalities(r, true)` in its slot 112 (0xad7da0),
+    /// and with m not equal to +156 its slot 16 is [`Self::old_skip_if_active_inequalities`].
+    pub fn initialise_settings(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) {
+        let old = nr.class == NrClass::OldInequalities;
+        if old {
+            let _ = self.update_inequalities(s, &nr.r, true);
+        }
+        let skip = if old && s.m != 0 && s.m != s.m_156 {
+            self.old_skip_if_active_inequalities(s, nr, params.normal)
+        } else {
+            skip_numerical_solve(s, nr, params)
+        };
+        if !skip {
             nr.residual = self.residuals(s, &mut nr.r);
         }
         self.subdiagram_statuses(s).increment(Stat::SubdiagramNumCalls, 1);
@@ -395,10 +413,13 @@ impl<F: Application> System<F> {
     /// convergence test and the step. O(m).
     ///
     /// The slot 504 of each row (`apply(505)`), `unlock_parameters` (slot 496 of each row), and
-    /// `new_parameter_equation` (slot 544 of each row, 0) do nothing for a `DCM2_dimension_row`.
-    /// `skip_if_active_inequalities` (slot 24 of the class, 0xad09f0) gives 0.
-    pub fn update_equations(&self, s: &Subdiagram, nr: &mut NewtonLoop) -> bool {
-        let _ = (s, nr);
+    /// `new_parameter_equation` (slot 544 of each row, 0) do nothing for a `DCM2_dimension_row`. Slot 24 of the class
+    /// (`pre_step_different_active_inequalities(normal)`) gives 0 for `DCM2_subdiagram_nr` (0xad09f0), and is
+    /// [`Self::old_pre_step_different_active_inequalities`] for `DCM2_subdiagram_nr_old_inequalities`.
+    pub fn update_equations(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) -> bool {
+        if nr.class == NrClass::OldInequalities {
+            return self.old_pre_step_different_active_inequalities(s, nr, params.normal);
+        }
         false
     }
 
@@ -568,7 +589,9 @@ impl<F: Application> System<F> {
     /// failed. The result is `true` if `solve_numerically` must skip the step (LABEL_27). Else the step δ of the
     /// degenerate solve goes to [`Self::take_valid_step`]. O(n³) for the degenerate solve.
     ///
-    /// 1. Slot 7 (`process_failures_in_inequalities(normal)`, 0xad7af0) gives 0.
+    /// 1. Slot 7 (`process_failures_in_inequalities(normal)`) gives 0 for `DCM2_subdiagram_nr` (0xad7af0). For
+    ///    `DCM2_subdiagram_nr_old_inequalities` it is [`Self::old_process_failures_in_inequalities`], and its result
+    ///    `true` is the result.
     /// 2. With the byte +365 (`contains_offset_loop_constraints`) and a jiggle counter (+36) not more than 9: a
     ///    jiggle with the factor 0.1 (`jiggle_and_restart(0.1, true)`, the counter increments, and the last
     ///    residual +16 gets `residuals`), and `true`.
@@ -588,6 +611,9 @@ impl<F: Application> System<F> {
     ///
     /// With the byte +365 (a loop hub of a pattern), and for the panics of the steps.
     pub fn process_failure(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop, params: &NewtonParameters) -> bool {
+        if nr.class == NrClass::OldInequalities && self.old_process_failures_in_inequalities(s, nr, params.normal) {
+            return true;
+        }
         if contains_offset_loop_constraints(s) && nr.jiggles <= OFFSET_LOOP_JIGGLES {
             self.newton_jiggle(s, nr, OFFSET_LOOP_JIGGLE);
             return true;
@@ -689,14 +715,21 @@ impl<F: Application> System<F> {
     /// (`DCM2_set_compute_singular`), which is 0 in the port.
     ///
     /// [`Self::update_inequalities`] with `false` (measured with `gdb` in the CAD session 2082, 30 calls). The result
-    /// 2 gives the status 0. Else the strict test (slot 15, `check_convergence(true)`) gives the status 2, or 0 if it
-    /// fails.
-    pub fn post_process_result(&self, s: &mut Subdiagram, nr: &mut NewtonLoop) {
+    /// 2 gives the status 0. The result 1 gives `update_residual` (slot 4). Then the strict test (slot 15,
+    /// `check_convergence(true)`) gives the status 2, or 0 if it fails.
+    pub fn post_process_result(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) {
         if nr.data.state.iteration != nr.data.state.limit && !nr.ended {
             return;
         }
-        // The result 1 (slot 4, `update_residual`) needs an inequality row.
-        nr.status = if self.update_inequalities(s) != 2 && self.check_convergence(s, &nr.r, true) {
+        let updated = self.update_inequalities(s, &nr.r, false);
+        if updated == super::ie_tracker::TOO_MANY_ROWS {
+            nr.status = 0;
+            return;
+        }
+        if updated == 1 {
+            nr.residual = self.residuals(s, &mut nr.r);
+        }
+        nr.status = if self.check_convergence(s, &nr.r, true) {
             SOLVED_LOOSE
         } else {
             0
@@ -733,39 +766,14 @@ impl<F: Application> System<F> {
     /// For a member of the types 11, 13, or 27 that is not an equal size or a variable g node, and for the panics of
     /// `synch_help_points` (the byte +560 of the equal parameter, and the limits of a curve of the port).
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
-        let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
         for row in s.rows.iter().rev() {
-            if let Some(e) = &row.equal_derivative {
-                self.equal_derivative_variables_at_compute_success(e);
-                continue;
-            }
-            if let Some(p) = &row.parametric {
-                self.parametric_variables_at_compute_success(s, p);
-                continue;
-            }
-            if let Some(st) = &row.singular {
-                match st.class {
-                    super::singular_tangent_row::SingularClass::Tangent => {}
-                    super::singular_tangent_row::SingularClass::TangPara(_) => {
-                        self.sing_tang_para_variables_at_compute_success(s, row);
-                    }
-                    super::singular_tangent_row::SingularClass::Parametric => panic!(
-                        "DCM2_singular_parametric_row::variables_at_compute_success (0x6d1b50) comes with task N.3 \
-                         (part s)"
-                    ),
-                }
-                continue;
-            }
-            let dimension_row =
-                row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none() && row.scale.is_none();
-            if let VNode::D(d) = row.d
-                && dimension_row
-                && self.an_internal_equal_distance(d)
-            {
-                let size = self
-                    .equal_size_of_d(d)
-                    .expect("an internal distance has its equal size (slot 274)");
-                self.equal_scalar_update_internal_values(size, true, &in_subdiagram);
+            self.row_variables_at_compute_success(s, row);
+        }
+        // The rows of the list +320 from its head (decompiled lines 41 thru 49). The slot of an equation row and of an
+        // inequality row (0x6cf0f0 for the vtable 0xdf2a68) is empty.
+        for row in s.variable_rows.iter().rev() {
+            if let super::row_lists::VariableRow::Matrix(row) = row {
+                self.row_variables_at_compute_success(s, row);
             }
         }
         if loose || s.inaccurate || s.state == 3 {
@@ -791,6 +799,48 @@ impl<F: Application> System<F> {
                 27 => panic!("compute_succeeded (0x75e170) of the type 27 is not in the slice"),
                 _ => {}
             }
+        }
+    }
+
+    /// Slot 49 (`variables_at_compute_success`, the offset 392) of the matrix row `row` in
+    /// [`Self::compute_succeeded`]. O(h) in the hes nodes of an equal size.
+    ///
+    /// # Panics
+    ///
+    /// For a `DCM2_singular_parametric_row` (task N.3, part s).
+    fn row_variables_at_compute_success(&mut self, s: &Subdiagram, row: &super::process::MatrixRow) {
+        let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        if let Some(e) = &row.equal_derivative {
+            self.equal_derivative_variables_at_compute_success(e);
+            return;
+        }
+        if let Some(p) = &row.parametric {
+            self.parametric_variables_at_compute_success(s, p);
+            return;
+        }
+        if let Some(st) = &row.singular {
+            match st.class {
+                super::singular_tangent_row::SingularClass::Tangent => {}
+                super::singular_tangent_row::SingularClass::TangPara(_) => {
+                    self.sing_tang_para_variables_at_compute_success(s, row);
+                }
+                super::singular_tangent_row::SingularClass::Parametric => panic!(
+                    "DCM2_singular_parametric_row::variables_at_compute_success (0x6d1b50) comes with task N.3 \
+                     (part s)"
+                ),
+            }
+            return;
+        }
+        let dimension_row =
+            row.singular.is_none() && row.pattern.is_none() && row.parametric.is_none() && row.scale.is_none();
+        if let VNode::D(d) = row.d
+            && dimension_row
+            && self.an_internal_equal_distance(d)
+        {
+            let size = self
+                .equal_size_of_d(d)
+                .expect("an internal distance has its equal size (slot 274)");
+            self.equal_scalar_update_internal_values(size, true, &in_subdiagram);
         }
     }
 
@@ -841,7 +891,7 @@ impl<F: Application> System<F> {
 ///
 /// f = 1.1. For each |δᵢ| more than its limit (`comisd` and `jbe`), f = `minsd(limitᵢ / |δᵢ|, f)`. If 1.0 > f
 /// (`comisd` and `ja`), δ ← f·δ.
-fn scale_to_limits(delta: &mut [f64], limits: &[f64]) {
+pub fn scale_to_limits(delta: &mut [f64], limits: &[f64]) {
     let mut scale = SCALE_START;
     for (d, &limit) in delta.iter().zip(limits) {
         let size = d.abs();
@@ -999,9 +1049,9 @@ mod tests {
         let _ = s.process_for_compute(main, &mut sub, false, false, false);
         let mut nr = s.newton_build(&mut sub);
         assert_eq!((nr.j.rows(), nr.r.len(), nr.delta.len(), nr.limits.len()), (4, 4, 4, 4));
-        s.initialise_settings(&sub, &mut nr, &PASS_4);
+        s.initialise_settings(&mut sub, &mut nr, &PASS_4);
         assert_eq!(nr.residual.to_bits(), nr.last_residual.to_bits());
-        assert!(!s.update_equations(&sub, &mut nr));
+        assert!(!s.update_equations(&mut sub, &mut nr, &PASS_4));
         nr.data.state.degenerate = true;
         s.pre_step(&sub, &mut nr);
         assert!(!nr.data.state.degenerate);
@@ -1074,7 +1124,7 @@ mod tests {
         assert_eq!(result.status, SOLVED_TIGHT);
         // At the solution, the strict convergence test of `process_failure` passes.
         let mut nr = s.newton_build(&mut sub);
-        s.initialise_settings(&sub, &mut nr, &PASS_4);
+        s.initialise_settings(&mut sub, &mut nr, &PASS_4);
         assert!(s.process_failure(&mut sub, &mut nr, &PASS_4));
         assert_eq!((nr.status, nr.stopped), (SOLVED_LOOSE, true));
         assert_eq!((nr.dword_40, nr.jiggles), (0, 0));
