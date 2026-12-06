@@ -289,6 +289,7 @@ impl<F: Application> System<F> {
     /// parameter from `dimension_point` (task B.3).
     /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
     pub(crate) fn update_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
+        self.assert_no_positions_cache("the help point positions cache of update_hp_cache");
         let data = self.data(v);
         if data.vectors[i].is_some() {
             self.update_vector_hp_cache(v, i, a2);

@@ -157,6 +157,9 @@ impl<F: Application> System<F> {
         self.process_discon_sides(p);
         self.process_equal_derivative_constraints(p);
         self.process_midpoint_constraints(p);
+        if p == self.main {
+            self.process_pgm_loop_dimensions();
+        }
         self.mark_unresolvable_identities(p);
         self.process_degenerate_e_nodes(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);

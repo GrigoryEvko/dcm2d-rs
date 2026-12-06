@@ -1,0 +1,28 @@
+//! The profile manager of the application: `DCM2_pgm_itf`, a C++ object with a virtual table that slot 2 of the
+//! interface registers (refer to [`super::Pgm::register`]).
+//!
+//! Each method is one slot of the virtual table of the profile manager, with its slot number. The core calls the
+//! method where the original calls the slot. The census of research task R.1 and task C.1lp found about 57 slots that
+//! the library calls in the generated sessions. A slot is a method here only when a path of the port calls it.
+
+use dcm_types::AppPtr;
+
+use super::Interface;
+use crate::model::arena::Id;
+use crate::system::nodes::GNode;
+
+/// The profile manager of the application.
+pub trait ProfileManager {
+    /// Slot 7: `evaluate(n, gs, mode)` of an active PGM. The profile manager solves with the slots of the interface
+    /// `itf`, and the result is a `DCM_evaluation_type` value. `nodes` are the listed g nodes (none for
+    /// `DCM_evaluate`), and `mode` is the `DCM_solving_mode` of the call.
+    fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32;
+
+    /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
+    /// the solve to the profile manager when the answer is `true`.
+    fn is_active(&self) -> bool;
+
+    /// Slot 98: the frustum pointer of a high-level PGM d node from its application pointer. The constructor of
+    /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.
+    fn frustum_pointer(&self, app: AppPtr) -> AppPtr;
+}
