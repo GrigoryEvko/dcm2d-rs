@@ -130,8 +130,8 @@ impl<F: Application> System<F> {
     /// 2. Slot 194 (`initialise`), `set_partner`, and slot 86 (`DCM2_g_node::fix`, 0x5f74f0). Slot 55 of the partner
     ///    gives 1, thus `fix` only writes the fixed state 0, as `set_fixed_state(0, 0)` does.
     /// 3. The depth (+272) of the node. The drag data of the partner with the drag type of the node.
-    ///    `DCM2_geometry::store_in_cache` (0x8251c0) has no positions cache in the port. The graph depth (+448) of
-    ///    the node is −1 in the port, thus `set_graph_depth` does not run.
+    ///    `DCM2_geometry::store_in_cache` (0x8251c0) has no positions cache in the port. With `a2`, a graph depth
+    ///    (+448) of the node that is more than 0 goes to the partner (`set_graph_depth`, 0x60ef40).
     /// 4. The switch on the type of the node: the case 1 for a line, and `concentric_drag_partner` (the cases 2 and 3)
     ///    for a circle and an ellipse.
     ///
@@ -213,6 +213,13 @@ impl<F: Application> System<F> {
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
         if !a2 {
             return partner;
+        }
+        // `set_graph_depth` (0x60ef40) of the partner with a graph depth (+448) of the node that is more than 0: the
+        // graph depths of the localised modes.
+        let graph_depth = self.g_nodes[g].graph_depth;
+        if graph_depth > 0 {
+            self.g_nodes[partner].graph_depth = graph_depth;
+            self.add_graph_depth(partner);
         }
         if own == GeometryKind::POINT {
             // The case 0: a COINCIDENT of the point and its partner with no implied PARALLEL, the splittable state 2,

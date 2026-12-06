@@ -552,7 +552,7 @@ impl<F: Application> System<F> {
             for &g in list {
                 let depth = n + self.g_nodes[g].graph_depth;
                 self.g_nodes[g].graph_depth = depth;
-                self.add_depth(g);
+                self.add_graph_depth(g);
                 self.g_nodes[g].depth = depth;
             }
         }
@@ -577,7 +577,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::add_depth(g)` (0x35c020): the depth manager counts the graph depth of `g` if its byte
     /// +24 is set and the depth is 1 thru its count (+20). O(1).
-    fn add_depth(&mut self, g: Id<GNode>) {
+    pub(crate) fn add_graph_depth(&mut self, g: Id<GNode>) {
         let depth = self.g_nodes[g].graph_depth;
         let p = self.partition_of(g);
         let manager = &mut self.partitions[p].plan.depth_manager;
@@ -671,7 +671,7 @@ impl<F: Application> System<F> {
     fn set_prop_depth(&mut self, g: Id<GNode>, prop: &Propagation) {
         if prop.graph {
             self.g_nodes[g].graph_depth = prop.level;
-            self.add_depth(g);
+            self.add_graph_depth(g);
         } else {
             self.g_nodes[g].depth = prop.level;
         }
