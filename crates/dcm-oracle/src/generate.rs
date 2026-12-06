@@ -61,11 +61,22 @@ pub enum GeneratorProfile {
     Stubs,
     /// Sessions with inequalities of each kind that the original supports (refer to [`api::ineq`])
     Ineq,
+    /// Dense sessions for the subsystems of the original that the other profiles do not reach (refer to
+    /// [`api::feat`])
+    Feat,
 }
 
 impl GeneratorProfile {
     /// The profiles, in the sequence of their names.
-    pub const ALL: [Self; 6] = [Self::Comsol, Self::Cad, Self::Wide, Self::Api, Self::Stubs, Self::Ineq];
+    pub const ALL: [Self; 7] = [
+        Self::Comsol,
+        Self::Cad,
+        Self::Wide,
+        Self::Api,
+        Self::Stubs,
+        Self::Ineq,
+        Self::Feat,
+    ];
 
     /// Return the name of the profile, as the JSON and the driver give it.
     #[must_use]
@@ -77,6 +88,7 @@ impl GeneratorProfile {
             Self::Api => "api",
             Self::Stubs => "stubs",
             Self::Ineq => "ineq",
+            Self::Feat => "feat",
         }
     }
 
@@ -98,7 +110,7 @@ impl GeneratorProfile {
     pub const fn application(self) -> Profile {
         match self {
             Self::Comsol => Profile::ComsolBatch,
-            Self::Cad | Self::Wide | Self::Api | Self::Stubs | Self::Ineq => Profile::Oracle,
+            Self::Cad | Self::Wide | Self::Api | Self::Stubs | Self::Ineq | Self::Feat => Profile::Oracle,
         }
     }
 }
@@ -1254,7 +1266,8 @@ impl Sketch {
             | GeneratorProfile::Wide
             | GeneratorProfile::Api
             | GeneratorProfile::Stubs
-            | GeneratorProfile::Ineq => self.cad_solve(),
+            | GeneratorProfile::Ineq
+            | GeneratorProfile::Feat => self.cad_solve(),
         }
     }
 
@@ -2541,6 +2554,7 @@ pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scena
         }
         GeneratorProfile::Api => api::make(seed, size),
         GeneratorProfile::Ineq => api::ineq::make(seed, size),
+        GeneratorProfile::Feat => api::feat::make(seed, size),
     }
 }
 
@@ -2554,7 +2568,9 @@ pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) ->
         GeneratorProfile::Cad | GeneratorProfile::Wide | GeneratorProfile::Stubs => {
             cad::make(profile, seed, size, true)
         }
-        GeneratorProfile::Api | GeneratorProfile::Ineq => cad::make(GeneratorProfile::Cad, seed, size, true),
+        GeneratorProfile::Api | GeneratorProfile::Ineq | GeneratorProfile::Feat => {
+            cad::make(GeneratorProfile::Cad, seed, size, true)
+        }
     }
 }
 

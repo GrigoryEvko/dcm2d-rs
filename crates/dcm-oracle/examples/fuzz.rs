@@ -8,6 +8,7 @@
 //! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --exact [--seeds A..B] [--size N] [--profile P] [--jobs J] [--timeout SECONDS]
 //! fuzz --print SEED [--size N] [--profile P] [--host H]
+//! fuzz --write [--seeds A..B] [--size N] [--profile P] [--out DIR]
 //! fuzz --print-exact SEED [--size N] [--profile P]
 //! fuzz --record [--seeds A..B] [--size N] [--profile P] [--hosts H,...] [--jobs J] [--out DIR] [--timeout SECONDS]
 //! fuzz --record --check CASES.jsonl [--jobs J] [--out DIR] [--timeout SECONDS]
@@ -30,7 +31,10 @@
 //! with no original library can measure the port. A case with recorded files also compares the files of the port with
 //! them. A case of an earlier record has no files, and the check of its files does not occur.
 //!
-//! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
+//! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant. `--write`
+//! writes the generated scenario of each seed (with the base behaviour of the host) into the output directory, as the
+//! file `NAME.json` with the name of the scenario. Thus a tool that reads scenario files (for example
+//! `cargo xtask coverage`) can play them.
 //!
 //! `--profile` selects the profile of the generator: `comsol` (the default), `cad`, `wide`, `api`, or `stubs` (refer
 //! to `dcm_oracle::generate::GeneratorProfile`).
@@ -125,6 +129,8 @@ struct Arguments {
     check: Option<PathBuf>,
     /// The C++ mode: the C path and the C++ path of the original
     cpp: bool,
+    /// The write mode: write the scenarios of the seeds into the output directory
+    write: bool,
 }
 
 /// Return the value after an option, or an error.
@@ -182,6 +188,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         record: false,
         check: None,
         cpp: false,
+        write: false,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -228,6 +235,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
             "--results" => parsed.results = true,
             "--record" => parsed.record = true,
             "--cpp" => parsed.cpp = true,
+            "--write" => parsed.write = true,
             "--check" => {
                 parsed.check = Some(PathBuf::from(value(arguments, index, option)?));
                 index += 1;
@@ -868,6 +876,28 @@ fn cpp(arguments: &Arguments) -> Result<(), String> {
     Ok(())
 }
 
+/// The write mode: write the generated scenario of each seed (with the base behaviour of the host) into the output
+/// directory as `NAME.json`. O(n) in the seeds, plus the generation.
+fn write_scenarios(arguments: &Arguments) -> Result<(), String> {
+    std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
+    let variant = Variant {
+        profile: arguments.profile,
+        host: Host::Base,
+    };
+    for seed in arguments.seeds.0..arguments.seeds.1 {
+        let scenario = variant.scenario(seed, arguments.size);
+        let text = serde_json::to_string_pretty(&scenario).map_err(|error| error.to_string())?;
+        let path = arguments.out.join(format!("{}.json", scenario.name));
+        std::fs::write(&path, text + "\n").map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    }
+    println!(
+        "{} scenarios in {}",
+        arguments.seeds.1.saturating_sub(arguments.seeds.0),
+        arguments.out.display()
+    );
+    Ok(())
+}
+
 /// The child of the differential mode: play one model and write the mark and the outcome.
 fn child(variant: Variant, seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
     install_panic_hook();
@@ -935,7 +965,9 @@ fn main() -> ExitCode {
             None => Err("give the path after --file".to_owned()),
         },
         _ => parse(&arguments).and_then(|parsed| {
-            if parsed.exact {
+            if parsed.write {
+                write_scenarios(&parsed)
+            } else if parsed.exact {
                 exact(&parsed)
             } else if parsed.cpp {
                 cpp(&parsed)
