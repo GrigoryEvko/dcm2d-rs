@@ -626,46 +626,77 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `imply_symmetric_splines_from_deps(unknown_list, list, global data)` (0xa5a100, line 1043). O(n).
+    /// The walk of `imply_symmetric_splines_from_deps(unknown_list, list, global data)` (0xa5a100, line 1043) up to
+    /// its first compare of two splines. O(s·b²) for s splines and b bonds.
     ///
-    /// The rule collects the splines (the type 5) of `unknown_list` and returns 0 if it finds none. Then it reads the
-    /// active SYMMETRY bonds (the type 40) of a dependency of each spline. With no SYMMETRIC constraint (global data
-    /// +52), no node has such a bond, and the rule makes nothing.
+    /// The rule pushes the splines (the type 5) of `unknown_list` onto a stack, and reads them from the top: thus from
+    /// the tail of the list. Each spline S gets a new flag F when the walk gets to it. The dependee N of S is:
+    ///
+    /// - For an interpolation dependent spline (slot 52, `an_interp_dependent_spline`): the `depg` of `ic_node(0,
+    ///   false)` (slot 55) if that condition has the type 1 (+64). Else S has no N.
+    /// - Else the control point 0 (slot 33, `control_point(0)`).
+    ///
+    /// For each active SYMMETRY bond of N (`store_all_active(40)`, from the top) with the star partner P, each active
+    /// DEPENDENCE bond of P (`store_all_active(15)`, from the top) gives S2, the g node of the first bond of its d node.
+    /// S2 is a candidate if it is a spline with no F and not in the identity class of S (+144, more than 0). Then the
+    /// original compares the two splines (`same_attributes`, 0x995e40) and can call `dependent_splines_symmetric`
+    /// (0xa484b0) or `interp_dependent_splines_symmetric` (0xa56e20), which can make SYMMETRIC constraints.
+    ///
+    /// `gdb` measured the wide models of the seeds 12417, 13050, and 16242: the rule runs 34, 50, and 98 times and
+    /// calls `same_attributes` 0 times.
     ///
     /// # Panics
     ///
-    /// For a spline with SYMMETRIC constraints: task B.4.
+    /// For a candidate S2: the compare and the two makes come with task B.4. For a split spline: the conditions of a
+    /// split child (task B.3).
     fn guard_symmetric_splines_from_deps(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.symmetric == 0 {
-            return;
-        }
-        // A dependency N of a spline S (a bond of the type 15) with an active SYMMETRY to P, and a bond of the type 15
-        // of P to a spline S2 that is not in the class of S. The original reads one dependency of S (slot 264, or the
-        // ic node of slot 440): the guard reads each.
         let dependence = ConstraintKind(15);
-        let spline = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+        let splines: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
             .into_iter()
             .filter(|&s| self.geometry(s).kind == GeometryKind::SPLINE)
-            .any(|s| {
-                self.active_bonds(s)
-                    .into_iter()
-                    .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == dependence)
-                    .any(|h| {
-                        let n = self.other_node(h);
-                        self.active_stack(n, ConstraintKind::SYMMETRY).into_iter().any(|k| {
-                            self.active_stack(self.star_partner(k), dependence)
-                                .into_iter()
-                                .any(|m| {
-                                    let s2 = self.other_node(m);
-                                    self.geometry(s2).kind == GeometryKind::SPLINE && !self.ibs_one_class(s, s2)
-                                })
-                        })
-                    })
-            });
+            .collect();
+        for (k, &s) in splines.iter().enumerate().rev() {
+            let Some(n) = self.spline_symmetry_dependee(s) else {
+                continue;
+            };
+            for h in self.active_stack(n, ConstraintKind::SYMMETRY).into_iter().rev() {
+                for m in self.active_stack(self.star_partner(h), dependence).into_iter().rev() {
+                    let s2 = self.bonds[self.d_nodes[self.bonds[m].d_node].bonds[0]].g_node;
+                    // The flag F: S and the splines before it in the walk (the splines after it in the list).
+                    let flagged = splines[k..].contains(&s2);
+                    assert!(
+                        self.geometry(s2).kind != GeometryKind::SPLINE || flagged || self.ibs_one_class(s, s2),
+                        "same_attributes (0x995e40) and the makes of dependent_splines_symmetric (0xa484b0) in \
+                         imply_symmetric_splines_from_deps (0xa5a100) come with task B.4"
+                    );
+                }
+            }
+        }
+    }
+
+    /// The dependee N of the spline `s` in `imply_symmetric_splines_from_deps` (0xa5a100): refer to
+    /// [`Self::guard_symmetric_splines_from_deps`]. O(m) in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For an interpolation dependent spline that is a split child (`DCM2_split_child_data::ic_node`, task B.3).
+    fn spline_symmetry_dependee(&self, s: Id<GNode>) -> Option<Id<GNode>> {
+        let data = self.spline(s);
+        if data.dependence != 1 {
+            return match data.control_bonds.first().copied().flatten() {
+                Some(_) => self.control_point(s, 0),
+                None => data.control_nodes.first().copied().flatten(),
+            };
+        }
         assert!(
-            !spline,
-            "imply_symmetric_splines_from_deps (0xa5a100) of a spline comes with task B.4"
+            !self.split_nodes.parent.contains_key(&s),
+            "DCM2_split_child_data::ic_node in imply_symmetric_splines_from_deps (0xa5a100) comes with task B.3"
         );
+        let condition = data.conditions.iter().find(|c| c.index == 0)?;
+        if condition.kind != 1 {
+            return None;
+        }
+        condition.dependence.map(|h| self.other_node(h))
     }
 
     /// The two loops of `imply_symmetries_from_self_syms` (lines 1047 to 1101 of 0xa7ca30) with a

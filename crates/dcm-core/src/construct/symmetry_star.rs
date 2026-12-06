@@ -7,17 +7,18 @@
 
 use d3u::geom::Vec2;
 
-use super::bond::BondData;
+use super::bond::{BondData, BondGlobals};
 use super::geometry::{BondGeometry, ViewContext};
 use super::identical::identical;
 use super::midstar::{lines_intersect, make_midstar_axis};
 use super::pattern_star::gm_make_line_identical;
 use super::points_lines::two_bonds::{r_2d, t_2d, t_l_l_d};
-use super::points_lines::{r_l_p, r_p_l, t_l_l_a, t_l_p};
+use super::points_lines::{r_l_l_d, r_l_p, r_p_l, t_l_l_a, t_l_p};
 use super::three_ended::{reflect_dir, t_l_l_symmetry};
 use crate::branch::jbe;
+use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
@@ -171,29 +172,9 @@ pub fn r_sym_lla(a1: &BondData, a2: &BondData) -> i32 {
 ///
 /// As [`r_2d`] and [`r_p_l`], and if a bond has no geometry that moves or no partner.
 pub fn r_sym_pp_d(a1: &mut BondData, a2: &mut BondData, a3: &BondData) -> i32 {
-    let g = a1.globals;
-    let view = g.view;
     let mut line = *a3.fixed();
     if a1.moving_kind.0 == 0 && a2.moving_kind.0 == 0 {
-        let l1 = make_midstar_axis(a1.moving(), a1.fixed(), 1, &view);
-        let l2 = make_midstar_axis(a1.moving(), a1.fixed(), 2, &view);
-        let u = a3.fixed().line_direction(&view, true, true);
-        let c1 = l1.line_direction(&view, true, true).cross(u).abs();
-        let c2 = l2.line_direction(&view, true, true).cross(u).abs();
-        let mut chosen = if jbe(c2, c1) { l2 } else { l1 };
-        let d = chosen.line_direction(&view, true, true);
-        if -g.angular > d.dot(u) {
-            let base = chosen.line_base_point(&view);
-            let reversed = BondGeometry::new(
-                GeometryKind::LINE,
-                GeometryValue::Line {
-                    point: base,
-                    direction: -d,
-                },
-            );
-            gm_make_line_identical(&mut chosen, &reversed, &g);
-        }
-        line = chosen;
+        line = nearer_midstar_axis(a1, a3);
     }
     let mut copy = *a1;
     copy.load_geom(*a2.moving(), false);
@@ -202,6 +183,68 @@ pub fn r_sym_pp_d(a1: &mut BondData, a2: &mut BondData, a3: &BondData) -> i32 {
     let root = r_2d(&mut copy, a2, false, None);
     a1.dimension = copy.dimension;
     root
+}
+
+/// The midstar axis of the two ends of `a1` that is nearer to the direction of the axis A (the partner of `a3`), with
+/// the direction of A: the step 1 of [`r_sym_pp_d`] and of [`r_sym_lld_a`]. O(1).
+fn nearer_midstar_axis<'a>(a1: &BondData, a3: &BondData) -> BondGeometry<'a> {
+    let g = a1.globals;
+    let view = g.view;
+    let l1 = make_midstar_axis(a1.moving(), a1.fixed(), 1, &view);
+    let l2 = make_midstar_axis(a1.moving(), a1.fixed(), 2, &view);
+    let u = a3.fixed().line_direction(&view, true, true);
+    let c1 = l1.line_direction(&view, true, true).cross(u).abs();
+    let c2 = l2.line_direction(&view, true, true).cross(u).abs();
+    let mut chosen = if jbe(c2, c1) { l2 } else { l1 };
+    let d = chosen.line_direction(&view, true, true);
+    if -g.angular > d.dot(u) {
+        let base = chosen.line_base_point(&view);
+        let reversed = BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: base,
+                direction: -d,
+            },
+        );
+        gm_make_line_identical(&mut chosen, &reversed, &g);
+    }
+    chosen
+}
+
+/// `DCM2_r_sym_lld_a(a1, a2, a3)` (0xadc700): the root of the two lines of a symmetric pair with the support `a1`
+/// between them (the line M and its partner F, not an angle) and the second support `a2` (from M or F to a third node
+/// P). `a3` gives the axis A as its partner. The function writes no root of the three bonds. O(1).
+///
+/// 1. L is the midstar axis of M and F that is nearer to A, with the direction of A (as the step 1 of
+///    [`r_sym_pp_d`]).
+/// 2. A new dimension data of the type 0 (DISTANCE) of the geometry that moves of `a2` and L
+///    (`DCM2_dimension_data(manager, null, null, 0, g, L, 0)` and `initialise(true, g2 +138)`), and the bond B of it
+///    with the order 1 and the value 0.0.
+/// 3. `DCM2_r_l_l_d(B)` ([`r_l_l_d`]) with the byte g2 globals +138 set (the original restores the byte after the
+///    call). The result is `root(1)` of the new dimension data: the side of L to the geometry that moves of `a2`.
+///
+/// # Panics
+///
+/// As [`r_l_l_d`], and if a bond has no geometry that moves or no partner.
+#[must_use]
+pub fn r_sym_lld_a(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
+    let line = nearer_midstar_axis(a1, a3);
+    let mut data = DimensionData::new(
+        ConstraintKind::DISTANCE,
+        false,
+        0.0,
+        0,
+        None,
+        Some((a2.moving_kind, GeometryKind::LINE)),
+    );
+    data.initialise_roots(true);
+    let globals = BondGlobals {
+        root_writes: true,
+        ..a1.globals
+    };
+    let mut b = BondData::with_root(Some(*a2.moving()), Some(line), Some(data), true, 1, 0.0, globals);
+    let _ = r_l_l_d(&mut b);
+    b.kept_root()
 }
 
 /// `DCM2_r_sym_lla_d(a1, a2, a3)` (0xadada0): the root of the two lines of a symmetric pair with the angle support
@@ -432,7 +475,6 @@ pub fn t_1x_1a(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
 mod tests {
     use super::*;
     use crate::construct::bond::tests::{data, globals, line, point};
-    use crate::model::kinds::ConstraintKind;
 
     /// A symmetry bond: `moving` with its partner and the x axis as the third geometry.
     fn symmetry_bond(moving: BondGeometry<'static>, partner: BondGeometry<'static>) -> BondData<'static> {
@@ -460,6 +502,46 @@ mod tests {
             globals(),
         );
         assert_eq!(r_1as_1d(&line_bond, &mut distance), 0, "a line gives the root 0");
+    }
+
+    /// The root of two parallel symmetric lines with a distance between them is the side of the line of the second
+    /// support from the midstar axis, and the function writes no root of its bonds.
+    #[test]
+    fn the_distance_root_of_two_lines_is_the_side_of_the_second_line() {
+        let axis = line((0.0, 0.0), (1.0, 0.0));
+        let b3 = BondData::new(
+            Some(line((0.0, 1.0), (1.0, 0.0))),
+            Some(axis),
+            None,
+            true,
+            0.0,
+            None,
+            globals(),
+        );
+        for (m, f, root) in [(1.0, -1.0, 1), (-1.0, 1.0, 2)] {
+            let (lm, lf) = (line((0.0, m), (1.0, 0.0)), line((0.0, f), (1.0, 0.0)));
+            let b1 = BondData::new(
+                Some(lm),
+                Some(lf),
+                Some(data(ConstraintKind::DISTANCE, 2.0)),
+                true,
+                2.0,
+                None,
+                globals(),
+            );
+            let b2 = BondData::new(
+                Some(lm),
+                Some(line((0.0, 0.0), (0.0, 1.0))),
+                Some(data(ConstraintKind::ANGLE, 0.0)),
+                true,
+                0.0,
+                None,
+                globals(),
+            );
+            assert_eq!(r_sym_lld_a(&b1, &b2, &b3), root, "the line y = {m}");
+            assert_eq!(b1.kept_root(), 0);
+            assert_eq!(b2.kept_root(), 0);
+        }
     }
 
     /// The angle form turns the line, then moves it onto the reflection of the partner.
