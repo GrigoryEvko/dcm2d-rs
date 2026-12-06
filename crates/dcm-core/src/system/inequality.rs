@@ -9,12 +9,16 @@
 
 use dcm_frustum::app::Application;
 
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::e_node::{EClass, ENode};
-use crate::system::nodes::GNode;
+use crate::system::nodes::{GNode, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
+
+/// The internal status 2 (`NOT_RESOLVABLE`) of the nodes of a contradiction.
+const STATUS_2: i32 = 2;
 
 impl<F: Application> System<F> {
     /// `DCM2_e_node_list::mark_inequality_dependents()` (0x72f430): slot 162 of each e node of the e node list
@@ -221,6 +225,123 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_process_rigid_inequalities(global_data, unknown_list)` (0xa3dd00, line 694 of `prune_overconstrained`):
+    /// the rule of the rigid linear inequalities on one variable. A result `true` starts the rules again. O(n·t²) in
+    /// the nodes of the unknown list and the cf nodes of a variable.
+    ///
+    /// With no variable g node (the global data +8), the result is `false`. Else, for each variable of the unknown list
+    /// (+56) from the head that does not have the status 2, the walk of the active cf nodes of its cf list (+344)
+    /// reads each e node E that is a `DCM2_linear_inequality_e_node`: slots 155 (`linear_expression`) and 160
+    /// (`inequality`) give 1, and its rigid flag (+232 bit 0, `i_am_rigid`) is set. E must be active (0x45a690), and
+    /// each other term of E must be passive. The coefficient c of the variable and the value r of
+    /// `required_value` (slot 94) of E then give a bound:
+    ///
+    /// - c < −t (`ja`) is an upper bound, and the rule keeps the smallest r: `jbe(old, r)` keeps the old bound.
+    /// - c > t (`ja`) is a lower bound, and the rule keeps the largest r: `jbe(r, old)` keeps the old bound.
+    ///
+    /// The tolerance t is the relative tolerance (manager globals +104) for an angle equation (slot 153, the base
+    /// `DCM2_e_node::angle_equation`, 0x458c70), else the linear accuracy (g2 globals +88). Each e node that the rule
+    /// does not keep goes onto a stack.
+    ///
+    /// With an upper bound U and a lower bound L, and `jbe(U − L, −a)` (a is the manager globals +88 for the byte +552
+    /// of the variable, else +96), the bounds contradict: the two e nodes, the e nodes of the stack (from the top),
+    /// the variable, and the v node of the variable (`cf_of_variable_v`, 0xb7c300) get the status 2. Else
+    /// `DCM2_e_node::prune(14)` (0x458580) of each e node of the stack, from the top, makes its terms passive
+    /// (`DCM2_ap_node::passify`) and gives it the status 11. A contradiction or a prune gives the result `true`.
+    ///
+    /// Measured with `gdb` in the ineq session 2314: the rule gives the status 2 to the variable 18 with the bounds
+    /// 18 ≤ 2.75 and 18 ≥ 3.5, and `not_resolvable` (0xab9bb0) then rejects each subdiagram of the variable.
+    pub(crate) fn process_rigid_inequalities(&mut self, p: Id<Partition>) -> bool {
+        if self.partitions[p].global_data.variables == 0 {
+            return false;
+        }
+        let unknown = self.partitions[p].unknown;
+        let mut result = false;
+        for v in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            // Slot 310 (`variable_g`). A term of an e node is always a public variable (`can_i_add`), thus the walk of
+            // the cf list of a different variable finds no e node.
+            if !self.is_public_variable(v) || self.s_status(v) == STATUS_2 {
+                continue;
+            }
+            let mut upper: Option<(Id<ENode>, f64)> = None;
+            let mut lower: Option<(Id<ENode>, f64)> = None;
+            let mut stack: Vec<Id<ENode>> = Vec::new();
+            for cf in self.active_cfs(v) {
+                let Cf::Equation(e) = cf else {
+                    continue;
+                };
+                let node = &self.e_nodes[e];
+                if node.class != EClass::LinearInequality
+                    || !self.e_node_active(e)
+                    || node.terms.iter().any(|term| !term.passive && term.variable != v)
+                {
+                    continue;
+                }
+                let coefficient = self.term_of(e, v).value;
+                let Some(value) = self.linear_required_value(e, v) else {
+                    continue;
+                };
+                let tolerance = if self.e_angle_equation(e) {
+                    self.globals.resolutions.relative
+                } else {
+                    self.globals.linear_accuracy
+                };
+                let (slot, keep_old) = if -tolerance > coefficient {
+                    (&mut upper, jbe as fn(f64, f64) -> bool)
+                } else if coefficient > tolerance {
+                    (&mut lower, (|old, new| jbe(new, old)) as fn(f64, f64) -> bool)
+                } else {
+                    continue;
+                };
+                match *slot {
+                    Some((_, old)) if keep_old(old, value) => stack.push(e),
+                    Some((old_e, _)) => {
+                        stack.push(old_e);
+                        *slot = Some((e, value));
+                    }
+                    None => *slot = Some((e, value)),
+                }
+            }
+            if let (Some((u, u_value)), Some((l, l_value))) = (upper, lower) {
+                let resolutions = &self.globals.resolutions;
+                let a = if self.variable_resolution_byte(v) {
+                    resolutions.linear
+                } else {
+                    resolutions.angular
+                };
+                if jbe(u_value - l_value, -a) {
+                    self.set_e_status(u, STATUS_2);
+                    self.set_e_status(l, STATUS_2);
+                    for &e in stack.iter().rev() {
+                        self.set_e_status(e, STATUS_2);
+                    }
+                    self.set_node_status(v, STATUS_2);
+                    match self.public_variable(v).dimension {
+                        Some(VNode::D(d)) => self.set_d_status(d, STATUS_2),
+                        Some(VNode::R(r)) => self.set_r_status(r, STATUS_2),
+                        None => {}
+                    }
+                    result = true;
+                    continue;
+                }
+            }
+            for &e in stack.iter().rev() {
+                self.prune_e_node(e);
+                result = true;
+            }
+        }
+        result
+    }
+
+    /// `DCM2_e_node::prune(status)` (slot 58, 0x458580): `DCM2_ap_node::passify` of each term of the stack (+240),
+    /// from the start, then the status 11 (`set_status`, slot 29). The argument does not change the status. O(t).
+    fn prune_e_node(&mut self, e: Id<ENode>) {
+        for index in 0..self.e_nodes[e].terms.len() {
+            self.set_term_cf_passive(e, index, true);
+        }
+        self.set_e_status(e, crate::system::resolve::RESOLVED);
+    }
+
     /// `DCM2_resolving_util::any_inequalities()` (0x923b50): `true` if the v node (+56) of a bond of the util has the
     /// bit 0 of +228. O(b) in the bonds of the util.
     #[must_use]
@@ -316,6 +437,69 @@ mod tests {
         // More rows than unknowns give 2.
         sub.n = 0;
         assert_eq!(s.update_inequalities(&mut sub, &[], true), 2);
+    }
+
+    /// A free variable 2 with three rigid linear inequalities (option 10420 on): 20 gives v ≤ 2.75, 21 gives v ≥ 3.5,
+    /// and 22 gives v ≤ 3.0. The terms are 30, 31, and 32. `inequalities` selects the e nodes to add, in that order.
+    fn rigid_system(inequalities: &[usize]) -> (System<TestApp>, Id<GNode>, Vec<Id<ENode>>) {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().insert(2, 3.0);
+        let rows = [(20, 2.75, -1.0), (21, -3.5, 1.0), (22, 3.0, -1.0)];
+        for &(e, constant, coefficient) in &rows {
+            app.equations.insert(e, (EType::RIGID_LINEAR_INEQUALITY.0, constant));
+            app.coefficients.insert(e + 10, coefficient);
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 1, || false);
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let mut nodes = Vec::new();
+        for &k in inequalities {
+            let (e, _, _) = rows[k];
+            let node = s.add_equation(AppPtr::from_addr(e)).expect("a linear inequality");
+            assert_eq!(s.add_term(AppPtr::from_addr(e + 10), node, v), 1);
+            nodes.push(node);
+        }
+        let p = s.partition_of(v);
+        s.partitions[p].global_data.variables = 1;
+        (s, v, nodes)
+    }
+
+    /// The internal status of `e` in the slot of the present state.
+    fn e_status(s: &System<TestApp>, e: Id<ENode>) -> i32 {
+        s.e_nodes[e].s_status[crate::system::edit::status_slot(s.globals.apply_state.0)]
+    }
+
+    /// `DCM2_process_rigid_inequalities` (0xa3dd00): the bounds v ≤ 2.75 and v ≥ 3.5 contradict. The three e nodes
+    /// (also the looser upper bound 22 on the stack) and the variable get the status 2, and the result is `true`.
+    #[test]
+    fn contradicting_rigid_inequalities_give_the_status_2() {
+        let (mut s, v, nodes) = rigid_system(&[0, 1, 2]);
+        let p = s.partition_of(v);
+        assert!(s.process_rigid_inequalities(p));
+        assert_eq!(s.s_status(v), STATUS_2);
+        for &e in &nodes {
+            assert_eq!(e_status(&s, e), STATUS_2);
+        }
+        // The variable has the status 2, thus a second call skips it.
+        assert!(!s.process_rigid_inequalities(p));
+    }
+
+    /// Two upper bounds and no lower bound: the rule keeps the smaller bound (20) and prunes the other (22) with
+    /// `DCM2_e_node::prune` (0x458580): its term becomes passive, and it gets the status 11. With no variable count
+    /// (the global data +8), the rule does nothing.
+    #[test]
+    fn the_looser_of_two_upper_bounds_is_pruned() {
+        let (mut s, v, nodes) = rigid_system(&[0, 2]);
+        let p = s.partition_of(v);
+        s.partitions[p].global_data.variables = 0;
+        assert!(!s.process_rigid_inequalities(p));
+        s.partitions[p].global_data.variables = 1;
+        assert!(s.process_rigid_inequalities(p));
+        assert!(!s.e_nodes[nodes[0]].terms[0].passive && s.e_nodes[nodes[1]].terms[0].passive);
+        assert_eq!(e_status(&s, nodes[1]), crate::system::resolve::RESOLVED);
+        assert_ne!(s.s_status(v), STATUS_2);
+        // The pruned e node is passive now, thus a second call has no stack.
+        assert!(!s.process_rigid_inequalities(p));
     }
 
     /// `just_angles` (0xab8a00) reads the e records of the v array: an e record is not a d node, thus the result is

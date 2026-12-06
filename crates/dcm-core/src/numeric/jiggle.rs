@@ -9,6 +9,7 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::process::MatrixRow;
+use super::row_lists::RowPlace;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::model::arena::Id;
@@ -290,8 +291,8 @@ impl<F: Application> System<F> {
     ///    free component changes its sign at a bound of its variable (`variable_has_maximum`, 0x75d750, and
     ///    `variable_has_minimum`, 0x75cf20). Points and lines have no bound. The radius of a circle has a minimum and
     ///    no maximum ([`jiggle_away_from_minimum`]).
-    /// 5. The inequality rows of the list +328 can remove rows from m. The slice has no inequality row. Then +160
-    ///    becomes 0. The port has no inequality count, because the slice has no inequality.
+    /// 5. The inequality rows of the list +328 leave the matrix, and +160 becomes 0
+    ///    ([`Self::jiggle_remove_inequality_rows`]).
     /// 6. [`Self::modify_geometries`] with the vector, and slot 680 of each row from the head (`recalculate_scales`,
     ///    0x456710, which returns 0 for a dimension row). An equal curvature row and an equal curvature derivative row
     ///    call `set_scale_factor(false)` ([`Self::equal_curvature_rows_recalculate_scales`]), which can change
@@ -321,8 +322,8 @@ impl<F: Application> System<F> {
                 self.parameter_correct_jiggle_sign(s, &e.parameter, &mut v);
             }
         }
-        // Decompiled line 166: with +372, slot 416 of the first inequality row of the list +328. The port has no
-        // inequality row (no inequality e node), thus the step does nothing.
+        // Decompiled line 166: with +372, slot 416 (`type`) of the first inequality row of the list +328. The function
+        // does not use the result, thus the step does nothing.
         for r in &s.g {
             let kind = self.geometry(r.node).kind;
             if r.children != 0 || kind == TYPE_27 {
@@ -350,6 +351,7 @@ impl<F: Application> System<F> {
                 v[column] = jiggle_away_from_minimum(v[column], minimum);
             }
         }
+        self.jiggle_remove_inequality_rows(s);
         // With `step_data`, the step data of the type 1 (the qword 0xFFFFFFFF00000001 at 0x7621c1) go to
         // `modify_geometries`, which gives them only to slot 2000 of a member. Slot 2000 of a scalable set (0x731d40
         // and 0x275280) changes an increment only for the type 0. Thus the step data change nothing.
@@ -361,6 +363,35 @@ impl<F: Application> System<F> {
             let _ = self.equal_curvature_rows_recalculate_scales(s, index);
         }
         true
+    }
+
+    /// Step 5 of [`Self::jiggle_and_restart`] (0x761b90, the decompiled lines 241 thru 299): each row of the
+    /// inequality list +328 from its head, for a head of the type 6 or 59, leaves the matrix. O(i·(t + m)).
+    ///
+    /// For each row, `variable_g_row` (slot 6 of the interface) gives the row of the other constraint of its simple
+    /// inequality variable. Then `update_included_in_matrix(false)` (slot 4): only with a change, m (+152) decreases
+    /// by `num_rows` (slot 0), the row gets `set_ineq_row(0)` and `set_num_rows(-1)` (slots 2 and 1), and a variable
+    /// row that is not in the list +320 moves to that list (`move_to_list(+320, 0)`, slot 20 of the row), and m
+    /// decreases by its count of rows (+64). At the end, the slack count +160 becomes 0.
+    ///
+    /// Measured with `gdb` in the ineq session 192: after the jiggle of `process_failures_in_inequalities`
+    /// (0xad2280), m goes from 2 back to 1, and the next `update_inequalities` puts the row in again (the result 1).
+    pub fn jiggle_remove_inequality_rows(&self, s: &mut Subdiagram) {
+        for k in (0..s.inequality_rows.len()).rev() {
+            let variable = self.inequality_variable_g_row(s, k);
+            let row = &mut s.inequality_rows[k];
+            if !row.update_included_in_matrix(false) {
+                continue;
+            }
+            s.m -= row.num_rows;
+            row.number = 0;
+            row.num_rows = -1;
+            if let Some((place @ RowPlace::Main(_), _)) = variable {
+                let place = s.move_to_variable_list(place);
+                s.m -= s.place_n_rows(place);
+            }
+        }
+        s.m_160 = 0;
     }
 
     /// `DCM2_subdiagram::modify_geometries(vector, null)` (0x761600): add the increments of `v` to the member

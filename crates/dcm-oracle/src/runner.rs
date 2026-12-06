@@ -1651,20 +1651,21 @@ impl Play<'_> {
         });
     }
 
-    /// Ask the status of the node `id`.
+    /// Ask the status of the node `id`. A node whose add gave null gets no call: the original crashes in
+    /// `DCM2_idim_sys_manager::status` for a null d node.
     fn status(&self, id: u32) {
         let api = self.api;
         let ds = self.ds;
         match self.nodes.get(&id).copied() {
-            Some(NodePtr::G(g)) => self.int_call("DCM_status_g", vec![pointer_value(g.cast())], || {
+            Some(NodePtr::G(g)) if !g.is_null() => self.int_call("DCM_status_g", vec![pointer_value(g.cast())], || {
                 // SAFETY: `ds` is active, and `g` is an active g node of it.
                 unsafe { (api.status_g)(ds, g).0 }
             }),
-            Some(NodePtr::D(d)) => self.int_call("DCM_status_d", vec![pointer_value(d.cast())], || {
+            Some(NodePtr::D(d)) if !d.is_null() => self.int_call("DCM_status_d", vec![pointer_value(d.cast())], || {
                 // SAFETY: `ds` is active, and `d` is an active d node of it.
                 unsafe { (api.status_d)(ds, d).0 }
             }),
-            Some(NodePtr::R(r)) => self.int_call("DCM_status_r", vec![pointer_value(r.cast())], || {
+            Some(NodePtr::R(r)) if !r.is_null() => self.int_call("DCM_status_r", vec![pointer_value(r.cast())], || {
                 // SAFETY: `ds` is active, and `r` is an active r node of it.
                 unsafe { (api.status_r)(ds, r).0 }
             }),

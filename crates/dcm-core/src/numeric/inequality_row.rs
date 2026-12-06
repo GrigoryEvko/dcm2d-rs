@@ -440,10 +440,13 @@ impl<F: Application> System<F> {
     /// - `DCM2_equation_row::measure_variable_g` (0x6cfb30): the active cf node of v whose owner is the e node of the
     ///   row gives the value of slot 94 (`required_value`, [`Self::required_value`]), and 0.0 if no cf node or no
     ///   value. Then slot 369 with that value.
+    /// - `DCM2_radius_row::measure_variable_g` (0x6cfaf0): slot 92 of the r node (`DCM2_r_node::measured_value`,
+    ///   0x93e1f0, [`Self::removed_measured_value`]), then slot 369 with the measured value.
     ///
     /// # Panics
     ///
-    /// For a radius row (`DCM2_radius_row::measure_variable_g`, 0x6cfaf0) and for a row of another class.
+    /// For a special row (a singular tangent row or a parametric row), and for the panics of
+    /// [`Self::removed_measured_value`].
     pub fn row_measure_variable_g(&mut self, s: &Subdiagram, place: RowPlace, v: Id<GNode>) {
         let owner = match place {
             RowPlace::Main(RowAt::Matrix(i)) => Some(&s.rows[i]),
@@ -455,9 +458,19 @@ impl<F: Application> System<F> {
         };
         if let Some(row) = owner {
             assert!(
-                matches!(row.d, VNode::D(_)) && row.singular.is_none() && row.parametric.is_none(),
-                "measure_variable_g (slot 424) of a radius row or of a special row is not in the slice"
+                row.singular.is_none() && row.parametric.is_none(),
+                "measure_variable_g (slot 424) of a special row is not in the slice"
             );
+            if let VNode::R(r) = row.d {
+                // `DCM2_radius_row::measure_variable_g` (0x6cfaf0): slot 92 of the r node (+72),
+                // `measured_value(&m, null, null)`, then slot 369 of the variable with m. Slot 92 gives 1 for each
+                // type that `removed_measured_value` reads.
+                let value = self
+                    .removed_measured_value(VNode::R(r))
+                    .expect("DCM2_r_node::measured_value (0x93e1f0) of a radius row gives a value");
+                self.public_variable_set_value(v, value);
+                return;
+            }
             if let Some(value) = self.variable_measure(v) {
                 self.public_variable_set_value(v, value);
             }
