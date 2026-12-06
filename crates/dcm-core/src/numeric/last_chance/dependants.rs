@@ -1110,6 +1110,9 @@ impl<F: Application> System<F> {
             10
         } else if node.symmetric_pair.is_some() {
             6
+        } else if node.equally_local_pair.is_some() {
+            // `DCM2_equally_local_pair::computing_object_type` (slot 58, 0x47f6a0).
+            11
         } else {
             node.computing_object
                 .map_or(0, |object| self.lc_computing_object_type(object))

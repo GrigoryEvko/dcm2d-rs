@@ -1009,6 +1009,10 @@ impl<F: Application> System<F> {
             self.affine_restore_subgraphs(g);
             return;
         }
+        if self.g_nodes[g].equally_local_pair.is_some() {
+            self.elp_restore_subgraphs(g);
+            return;
+        }
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
         let mut i = 0;

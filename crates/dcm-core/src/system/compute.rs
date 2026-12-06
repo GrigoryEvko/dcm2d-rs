@@ -414,6 +414,10 @@ impl<F: Application> System<F> {
             self.pair_restore_graph(g);
             return;
         }
+        if self.g_nodes[g].equally_local_pair.is_some() {
+            self.elp_restore_graph(g);
+            return;
+        }
         if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_restore_graph(g);
             return;
@@ -2134,6 +2138,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].symmetric_pair.is_some() {
             return self.symmetric_pair_compute(g, args);
         }
+        // Slot 185 of a `DCM2_equally_local_pair` is its own compute (0x47f340).
+        if self.g_nodes[g].equally_local_pair.is_some() {
+            return self.equally_local_pair_compute(g, args);
+        }
         // Slot 185 of a `DCM2_ladder_resolved_set` is its own compute (0xae5290).
         if self.g_nodes[g].ladder_set.is_some() {
             return self.ladder_set_compute(g, args);
@@ -2718,6 +2726,7 @@ mod circles;
 mod common_line;
 pub mod distance_steps;
 mod equal_radius;
+pub mod local_pair;
 mod renormalised;
 pub mod steps;
 #[cfg(test)]

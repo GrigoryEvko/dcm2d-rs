@@ -2474,11 +2474,7 @@ impl<F: Application> System<F> {
             23 => return self.locally_numerical_resolve(p, g, unknown),
             7 => return self.resolve_partial_star_rearrangement(p, g, unknown),
             12 => return self.resolve_rigid_star_rearrangement(p, g, unknown),
-            5 => not_in_slice(
-                "DCM2_g_node::equally_local_pair_resolve (the DCM2_equally_local_pair of the code 5)",
-                0x47_a2d0,
-                "K.5",
-            ),
+            5 => return self.equally_local_pair_resolve(p, g, unknown),
             code @ (13..=15 | 22 | 25 | 26 | 30 | 31) => {
                 panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }

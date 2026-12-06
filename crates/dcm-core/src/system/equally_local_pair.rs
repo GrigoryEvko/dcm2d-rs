@@ -40,11 +40,11 @@ const D_FLAG_0: u32 = 1;
 const SOLVER_BONDS: usize = 5;
 
 impl<F: Application> System<F> {
-    /// Bit 0 of the byte +472 of a g node: the node is a `DCM2_equally_local_pair`. The port makes no such node (the
-    /// code 5 of `DCM2_g_node::resolve` stops), thus the result is `false`. O(1).
+    /// Bit 0 of the byte +472 of a g node: the node is a `DCM2_equally_local_pair`
+    /// ([`super::compute::local_pair`]). O(1).
     #[must_use]
-    pub(crate) const fn is_equally_local_pair(&self, _g: Id<GNode>) -> bool {
-        false
+    pub(crate) fn is_equally_local_pair(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].equally_local_pair.is_some()
     }
 
     /// `DCM2_g_node::equally_local(other, same_type)` (0x47a670): neither node is an equally local pair, the two
