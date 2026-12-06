@@ -24,7 +24,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
-use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+use crate::numeric::subdiagram::{NO_EQUATION_ROW, NumericG, NumericV, Subdiagram};
 pub use query::LocalQuery;
 pub use walk::{LocalData, LocalV};
 
@@ -653,10 +653,15 @@ impl<F: Application> System<F> {
     /// 0xdf27a0, and a non-linear equation a `DCM2_nl_equation_row` (0x6da560). Each row has one active row
     /// (`n_active_rows`).
     ///
+    /// An inequality (slot 160, `inequality`) gets no row in the list +304: `process_for_resolve` makes no row for it,
+    /// and `process_for_compute` (0xac8e20) puts its row into the inequality list +328 ([`Self::make_inequality_row`]).
+    /// Its row number in the list +304 is −1, and its position is [`NO_EQUATION_ROW`].
+    ///
     /// # Panics
     ///
-    /// For an inequality or a rigid linear equation (slot 1280 gives no row): task B.2 (inequalities).
-    pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize) {
+    /// For a rigid linear equation: task B.2 (rigid equations). For a row of a simple inequality variable (the list
+    /// +320).
+    pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize, compute: bool) {
         if *next == 0 {
             s.nl_rows.clear();
             s.equation_row_after.clear();
@@ -666,11 +671,25 @@ impl<F: Application> System<F> {
             if at > slot {
                 break;
             }
-            let kind = self.e_nodes[s.equations[*next]].equation.kind;
+            let e = s.equations[*next];
+            if self.e_nodes[e].class.inequality() {
+                if compute {
+                    self.make_inequality_row(s, *next);
+                }
+                s.nl_rows.push(-1);
+                s.equation_order.push(s.equation_row_after.len());
+                s.equation_row_after.push(NO_EQUATION_ROW);
+                *next += 1;
+                continue;
+            }
+            let kind = self.e_nodes[e].equation.kind;
             assert!(
                 matches!(kind, EType::LINEAR | EType::NON_LINEAR),
-                "the row of an inequality e record in process_for_resolve (0xac7e40) comes with task B.2 (inequalities)"
+                "the row of a rigid linear e record in process_for_resolve (0xac7e40) comes with task B.2 (rigid \
+                 equations)"
             );
+            let variables: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+            self.stop_at_simple_inequality_row_list(s, &variables);
             s.nl_rows.push(s.m);
             s.equation_order.push(s.equation_row_after.len());
             s.equation_row_after.push(s.rows.len());
@@ -1001,6 +1020,21 @@ impl<F: Application> System<F> {
     ///
     /// For the angle component of a g node term (the factor `1.0 / L`, task N.3).
     fn nl_second_term(&self, s: &Subdiagram, e: Id<ENode>, t: usize) -> Option<(CfTerm, usize, f64)> {
+        let (term, column, factor) = self.nl_term_column(s, e, t)?;
+        if let CfTerm::Geometry(g, c) = term {
+            assert!(
+                usize::try_from(self.subdiagram_angle_component(s, g)).ok() != Some(c),
+                "the angle component of DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) comes with task N.3"
+            );
+        }
+        Some((term, column, factor))
+    }
+
+    /// The cf node of the term `t` of the non-linear equation `e` in the subdiagram `s` and its column, with the
+    /// factor `1.0 / L` of a variable g node (1.0 for a g node term), as `DCM2_nl_equation_row::write_2nd_derivatives`
+    /// (0x703a90) and `non_zero_2nd_derivative_entries` (0x704040) select them. Refer to [`Self::nl_second_term`].
+    /// O(n) in the records.
+    fn nl_term_column(&self, s: &Subdiagram, e: Id<ENode>, t: usize) -> Option<(CfTerm, usize, f64)> {
         let term = self.e_nodes[e].terms[t];
         let g = term.variable;
         if self.active_dependees(g) {
@@ -1018,11 +1052,20 @@ impl<F: Application> System<F> {
             return None;
         }
         let column = usize::try_from(r.columns[c]).expect("a free component has a column");
-        assert!(
-            usize::try_from(self.subdiagram_angle_component(s, r.node)).ok() != Some(c),
-            "the angle component of DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) comes with task N.3"
-        );
         Some((CfTerm::Geometry(g, c), column, 1.0))
+    }
+
+    /// `DCM2_nl_equation_row::non_zero_2nd_derivative_entries(v)` (slot 296, 0x704040) of the non-linear equation
+    /// `e`: the column of each term of [`Self::nl_term_column`], in the order of the columns. The p node terms (+256)
+    /// are not in the port. O(t·n) in the terms and the records.
+    pub(crate) fn nl_non_zero_2nd_derivative_entries(&self, s: &Subdiagram, e: Id<ENode>, n: usize) -> Vec<usize> {
+        let mut marks = vec![false; n];
+        for t in 0..self.e_nodes[e].terms.len() {
+            if let Some((_, column, _)) = self.nl_term_column(s, e, t) {
+                marks[column] = true;
+            }
+        }
+        (0..n).filter(|&i| marks[i]).collect()
     }
 
     /// `DCM2_nl_equation_row::write_2nd_derivatives(M, limits, k, &flag)` (slot 288, 0x703a90) of the non-linear

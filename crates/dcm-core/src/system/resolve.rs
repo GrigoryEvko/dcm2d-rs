@@ -1141,16 +1141,8 @@ impl<F: Application> System<F> {
         // 10420 permit the analytical resolve of the linear inequalities.
         let analytical = self.globals.backdoor.linear_inequalities_analytical
             && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
-        // The code 0 sends the node to the numeric resolve with the inequality rows. Ten sessions of the profile ineq
-        // (the seeds 180, 1022, 1237, 1701, 3408, 3507, 3536, 4498, 4930, and 4934) then read the geometry of a
-        // fixed line of an angle variable in a different sequence, thus the path stops here.
-        assert!(
-            !(with_stack && self.util_any_inequalities(u) && !analytical),
-            "the code 0 of DCM2_resolving_util::any_inequalities (0x923b50) in DCM2_g_node_data::resolvable \
-             (0x90a110) with option 10420 off or the byte +252 clear comes with task C.1kz (the numeric resolve \
-             of the inequalities reads a fixed line in a different sequence)"
-        );
-        if u.p2 > u.e2 && u.e2 > 0 {
+        // The code 0 sends the node to the numeric resolve with the inequality rows.
+        if (with_stack && self.util_any_inequalities(u) && !analytical) || (u.p2 > u.e2 && u.e2 > 0) {
             return 0;
         }
         if t == 3 {

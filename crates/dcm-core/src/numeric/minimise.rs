@@ -587,8 +587,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_subdiagram::update_inequalities(v, flag)` (0x75a240) with no inequality row (the list +328 is empty, the
-    /// port has no inequality e node). The result is 2 (more rows than unknowns), 3, or the dword +24 of the tracker.
+    /// `DCM2_subdiagram::update_inequalities(v, flag)` (0x75a240) with no inequality row (the list +328 is empty). The
+    /// result is 2 (more rows than unknowns), 3, or the dword +24 of the tracker.
     /// O(1).
     ///
     /// `make_ie_row_tracker` (0x75a150) makes the tracker of the inequality rows. Slot 5 of the tracker
@@ -597,8 +597,17 @@ impl<F: Application> System<F> {
     ///   +156. The result is 2 for m > n, else 3 with the byte +28 of the tracker (0), else the dword +24 (0).
     /// - With +372, `DCM2_ie_row_tracker_simplex` (0x651c60) has the count +16 = m − +156 and +20 = +160. Thus m and
     ///   +160 keep their values, and the result is the dword +24, 0. The function does not compare m with n.
+    ///
+    /// # Panics
+    ///
+    /// For an inequality row: slot 5 of the trackers (`update_inequality_rows`) comes with task C.1lc.
     #[must_use]
     pub fn update_inequalities(&self, s: &mut Subdiagram) -> i32 {
+        assert!(
+            s.inequality_rows.is_empty(),
+            "update_inequality_rows (0x651710, 0x6518c0) of an inequality row in update_inequalities (0x75a240) \
+             comes with task C.1lc"
+        );
         if s.linear_inequalities {
             return 0;
         }

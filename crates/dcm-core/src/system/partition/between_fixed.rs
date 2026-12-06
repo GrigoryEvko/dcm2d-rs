@@ -2377,14 +2377,17 @@ impl<F: Application> System<F> {
 /// (512) and 1 (2), and an ellipse (3) the sub classes 0 (1), 1 (512), 2 (2), and 3 (4). `n_equiv_sub_classes`
 /// (0xb36bb0) gives 1 for a point, 2 for a line or a circle, and 4 for an ellipse. O(1).
 ///
+/// The types 4, 5 (a spline), and 6 have 2 sub classes (`CSWTCH_1357` at 0xbaa300), whose components are
+/// `DCM2_g_node::sub_class(0)` (1) and `sub_class(1)` (8193, 16385, and 4353).
+///
 /// # Panics
 ///
 /// For the other types and for a component that is not in a sub class of the type (the original gives −1, and the
 /// caller indexes the array with it): task K.3.
 fn equiv_sub_class(kind: GeometryKind, c: GComp) -> usize {
     match (kind.0, c.0) {
-        (0, 512) | (1 | 3, 1) | (2 | 12, 512) => 0,
-        (1, 1024) | (2 | 12, 2) | (3, 512) => 1,
+        (0, 512) | (1 | 3 | 4..=6, 1) | (2 | 12, 512) => 0,
+        (1, 1024) | (2 | 12, 2) | (3, 512) | (4, 8193) | (5, 16385) | (6, 4353) => 1,
         (3, 2) => 2,
         (3, 4) => 3,
         _ => panic!(
@@ -2916,8 +2919,8 @@ mod tests {
         assert_eq!(s.d_nodes.len(), count);
     }
 
-    /// An ellipse has the four sub classes 1, 512, 2, and 4 (`index_of_equiv_sub_class`, 0xb367c0). A spline has no
-    /// sub class in the port (task K.3).
+    /// An ellipse has the four sub classes 1, 512, 2, and 4 (`index_of_equiv_sub_class`, 0xb367c0). A spline has the
+    /// two sub classes 1 and 16385, and a component of no sub class stops (task K.3).
     #[test]
     fn an_ellipse_has_four_sub_classes() {
         let classes: Vec<_> = [1, 512, 2, 4]
@@ -2925,7 +2928,9 @@ mod tests {
             .map(|c| equiv_sub_class(GeometryKind::ELLIPSE, GComp(c)))
             .collect();
         assert_eq!(classes, [0, 1, 2, 3]);
-        let stop = std::panic::catch_unwind(|| equiv_sub_class(GeometryKind(5), GComp(1)));
+        assert_eq!(equiv_sub_class(GeometryKind(5), GComp(1)), 0);
+        assert_eq!(equiv_sub_class(GeometryKind(5), GComp(16385)), 1);
+        let stop = std::panic::catch_unwind(|| equiv_sub_class(GeometryKind(5), GComp(2)));
         assert!(stop.is_err());
     }
 

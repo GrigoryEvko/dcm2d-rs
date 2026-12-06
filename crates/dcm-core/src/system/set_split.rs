@@ -688,7 +688,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `find_rigid_path` (two concentric geometries), and where [`Self::constraint_implied`] panics.
+    /// Where [`Self::find_rigid_path`] and [`Self::constraint_implied`] panic.
     fn two_point_implied_tail(&mut self, r1: Id<DNode>, r2: Id<DNode>) {
         let d = if self.within_set(r1) { r2 } else { r1 };
         if self.d_nodes[d].kind.0 == DIRECTED_DISTANCE {
@@ -697,10 +697,8 @@ impl<F: Application> System<F> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let concentric = |s: &Self, g: Id<GNode>| super::effectively_fixed::a_concentric_geometry(s.geometry(g).kind);
-        if concentric(self, a) && concentric(self, b) {
-            not_ported("find_rigid_path in split_off_two_point", 0x96_57a0);
-        }
-        if !self.constraint_implied(d) {
+        let rigid = concentric(self, a) && concentric(self, b) && self.find_rigid_path(a, b);
+        if !rigid && !self.constraint_implied(d) {
             return;
         }
         self.prune_d_node(r1, NodeStatus::Pruned);
@@ -708,6 +706,126 @@ impl<F: Application> System<F> {
         let p = self.partition_of(a);
         let rows = self.d_nodes[r1].rows;
         self.partitions[p].balance_counts[1] -= rows;
+    }
+
+    /// The static `find_rigid_path(a, b)` (0x9657a0) of `split_off_two_point`: `true` if a rigid path connects the two
+    /// concentric geometries `a` and `b`. O(s₁·s₂) in the symmetry bonds, each with [`Self::split_rigidly_connected`].
+    ///
+    /// 1. l = |p − q| (`D3U_vec2::length`), with p and q the positions of `a` and `b` (slot 169, `value(true)`, in
+    ///    this order). The result is `true` if [`Self::split_rigidly_connected`] of `a`, `b`, and l gives `true`.
+    /// 2. Else the active SYMMETRY bonds of `b`, then of `a` (`store_all_active(40)`, read from the top), if `b` has
+    ///    one. For each bond h of `a` whose d node has an active angle and an active centre component (slots 303 and
+    ///    304), with x the star partner of h and A the axis (slot 287, `symmetry_axis`): each such bond k of `b` whose
+    ///    axis has the identity class (+144) of A and more than 0 gives y, the star partner of k. The result is `true`
+    ///    if `rigidly_connected(x, y, l)` gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a SYMMETRY d node with no axis or no star partner.
+    fn find_rigid_path(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(a).value(&view);
+        let q = self.bond_geometry(b).value(&view);
+        let distance = (p - q).length();
+        if self.split_rigidly_connected(a, b, distance) {
+            return true;
+        }
+        let second = self.active_stack(b, ConstraintKind::SYMMETRY);
+        if second.is_empty() {
+            return false;
+        }
+        let first = self.active_stack(a, ConstraintKind::SYMMETRY);
+        let active = |h: Id<Bond>| {
+            let d = self.bonds[h].d_node;
+            self.active_angle_component(d) && self.active_centre_component(d)
+        };
+        let axis_class = |h: Id<Bond>| {
+            let axis = self
+                .symmetry_axis(self.bonds[h].d_node)
+                .expect("slot 287 of a SYMMETRY d node gives the axis of its star");
+            self.g_nodes[axis].identity_class
+        };
+        for &h in first.iter().filter(|&&h| active(h)) {
+            let x = self.star_partner(h);
+            let class = axis_class(h);
+            for &k in second.iter().filter(|&&k| active(k)) {
+                let other = axis_class(k);
+                if other > 0 && other == class && self.split_rigidly_connected(x, self.star_partner(k), distance) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// The static `rigidly_connected(a, b, l)` (0x965400): `true` if a fixed node or a member of a rigid set that is
+    /// concentric to `a` has the distance l (to the linear resolution) to a node concentric to (or identical with)
+    /// `b` that is fixed with it or in the same set. O(n₁·n₂) in the two stacks.
+    ///
+    /// 1. A node of the two that is dragged directly (`being_dragged_directly(false)`) gives `false`.
+    /// 2. S₁ is [`Self::split_stack_concentric`] of `a`, read from the top. A node x of S₁ that is dragged directly
+    ///    stops the walk with `false`. A node x that is fixed and not dragged (`fixed_not_dragged`), or a member of a
+    ///    rigid set (the type 10), reads S₂: [`Self::split_stack_concentric`] of `b` for a concentric geometry, else
+    ///    the identicals of `b` (`stack_identicals`), made once and read from the top.
+    /// 3. A node y of S₂ that is dragged directly gives `false`. If x and y are fixed and not dragged, or x is in a
+    ///    set that is the set of y, the result is |l − |x − y|| ≤ L (`comisd` with `setbe`, thus a NaN gives `true`),
+    ///    with the positions of y and then x (slot 169), and L the linear resolution (manager globals +88).
+    fn split_rigidly_connected(&self, a: Id<GNode>, b: Id<GNode>, distance: f64) -> bool {
+        if self.being_dragged_directly(a, false) || self.being_dragged_directly(b, false) {
+            return false;
+        }
+        let mut first = Vec::new();
+        self.split_stack_concentric(a, &mut HashSet::new(), &mut first);
+        let mut second: Option<Vec<Id<GNode>>> = None;
+        for &x in first.iter().rev() {
+            if self.being_dragged_directly(x, false) {
+                return false;
+            }
+            let set = self.my_set(x);
+            let rigid_set = set.is_some_and(|s| self.geometry(s).kind.0 == RIGID_SET);
+            if !self.fixed_not_dragged(x) && !rigid_set {
+                continue;
+            }
+            let list = second.get_or_insert_with(|| {
+                if super::effectively_fixed::a_concentric_geometry(self.geometry(b).kind) {
+                    let mut out = Vec::new();
+                    self.split_stack_concentric(b, &mut HashSet::new(), &mut out);
+                    out
+                } else {
+                    self.stack_identicals(b)
+                }
+            });
+            for &y in list.iter().rev() {
+                if self.being_dragged_directly(y, false) {
+                    return false;
+                }
+                let fixed = self.fixed_not_dragged(x) && self.fixed_not_dragged(y);
+                if fixed || (set.is_some() && self.my_set(y) == set) {
+                    let view = self.bond_globals().view;
+                    let q = self.bond_geometry(y).value(&view);
+                    let p = self.bond_geometry(x).value(&view);
+                    let gap = (distance - (p - q).length()).abs();
+                    return crate::branch::jbe(gap, self.globals.resolutions.linear);
+                }
+            }
+        }
+        false
+    }
+
+    /// The static `stack_concentric(g, stack, flag)` (0x965260) of `split_off_two_point`: a node with no flag gets it,
+    /// then each bond of its bond list (+168, also the passive bonds) whose d node has bit 1 of the property bits
+    /// (+284) walks to the other node, and then the node goes onto the stack. Thus `g` is at the top. O(n + b) in
+    /// the nodes and the bonds of the walk.
+    fn split_stack_concentric(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        if !flagged.insert(g) {
+            return;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.d_nodes[self.bonds[h].d_node].properties & 2 != 0 {
+                self.split_stack_concentric(self.other_node(h), flagged, out);
+            }
+        }
+        out.push(g);
     }
 
     /// The second walk of the members of `split_off_two_point` (decompiled lines 274 thru 352) with no second part.

@@ -189,8 +189,12 @@ impl<F: Application> System<F> {
             let lc = modify.expect("the compute of a last-chance subdiagram has the data of the last chance");
             self.lc_modify_transforms(lc);
         }
-        // Decompiled lines 178 thru 182: `contains_linear_inequalities_in_v_array` is false (the port has no inequality
-        // e node). With +372 (the byte +388 of `DCM2_toggle_simplex_for_inequalities`), a minimum goes to the passes.
+        // Decompiled lines 178 thru 182: a linear inequality in the v array (`contains_linear_inequalities_in_v_array`,
+        // 0xab0190) sets +372. With +372 (also the byte +388 of `DCM2_toggle_simplex_for_inequalities`), a minimum goes
+        // to the passes.
+        if self.contains_linear_inequalities_in_v_array(s) {
+            s.linear_inequalities = true;
+        }
         if s.minimum && !s.linear_inequalities {
             // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
             // and +372 clear, call `minimise` one time, and each `minimise` gives 3.

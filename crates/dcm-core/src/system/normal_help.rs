@@ -20,13 +20,14 @@ use crate::construct::ellipse::{ellipse_line_normal_np, ellipse_line_normal_tp, 
 use crate::construct::geometry::BondGeometry;
 use crate::construct::line_intersection::{ellipse_line_intersection, parametric_line_intersection};
 use crate::construct::spline_root::{
-    PN_DEFAULT, help_parameter_point, parametric_line_normal_tp, parametric_line_turning_point, parametric_point,
+    PN_DEFAULT, help_parameter_point, line_turning_point_with_info, parametric_line_normal_tp, parametric_point,
 };
 use crate::measure::dimension_points::{HelpVector, gm_projected_point};
 use crate::measure::geometries::gm_distance_to_point;
 use crate::model::arena::Id;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
+use crate::numeric::fixed_hp::NrInfo;
 
 /// The help point of one end of a NORMAL: a help vector (a line or a circle) or a help parameter (a curve).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -214,7 +215,7 @@ impl<F: Application> System<F> {
                 hl = projected;
             }
             if rotation {
-                (hc, hl) = self.relax_normal_curve(&gc, hc, &gl, &globals);
+                (hc, hl) = self.relax_normal_curve(&gc, hc, &gl, hl, &globals);
                 result = None;
             } else {
                 // A line first asks the side of the p node of the curve (`parameter_node`, then `discon_side`) only
@@ -263,19 +264,23 @@ impl<F: Application> System<F> {
     ///    limits (`new_parameter`), and the line gets the point of the curve.
     /// 3. If the curve and the line do not intersect, `DCM2_gm_turning_point` with the curve first: the line case of
     ///    `DCM2_ellipse_turning_point` (0x446fb0, [`ellipse_line_turning_point`]) for an ellipse, else of
-    ///    `DCM2_parametric_turning_point` (0x781de0, [`parametric_line_turning_point`] with the solving mode 0).
-    /// 4. An input that is not locked (+28 and +32 are not 1) gets its new help point (`new_value`). The help vector
-    ///    of the line is new, thus it is not locked, and the input value of the line does not change the result.
+    ///    `DCM2_parametric_turning_point` (0x781de0, [`line_turning_point_with_info`] with the solving mode 0).
+    /// 4. A failed parametric turning point: if the `nr_info` of the solve hit the lower or the upper limit of the
+    ///    curve (`DCM2_nr_info::hit_minimum` and `hit_maximum`, [`NrInfo`]), the new help parameter gets
+    ///    `new_parameter(t_final)` (slot 8): the result of the 1-D solve (+48), because the geometry +40 is null. The
+    ///    `nr_info` of a 1-D solve has no line, thus the new help vector keeps the input `hl`.
+    /// 5. An input that is not locked (+28 and +32 are not 1) gets its new help point (`new_value`). The help vector
+    ///    of the line is new, thus it is not locked.
     ///
     /// # Panics
     ///
-    /// For a failed turning point (`DCM2_nr_info::hit_minimum`, `hit_maximum`, and `t_final`), task B.3. Also for
-    /// the panics of the solves.
+    /// For the panics of the solves.
     fn relax_normal_curve(
         &self,
         gc: &BondGeometry,
         hc: HelpParameter,
         gl: &BondGeometry,
+        hl: Vec2,
         globals: &BondGlobals,
     ) -> (HelpParameter, Vec2) {
         let ctx = &globals.view;
@@ -290,14 +295,20 @@ impl<F: Application> System<F> {
             ellipse_line_turning_point(gc, &hc, gl, &mut oc, &mut ol, globals);
             ol.vector(ctx.state, true)
         } else {
-            let Some((tc, tl)) = parametric_line_turning_point(gc, &hc, gl, globals, 0) else {
-                panic!(
-                    "the failed turning point of relax_normal_parameters (0x73d850, DCM2_nr_info::hit_minimum) comes \
-                     with task B.3"
-                )
-            };
-            oc.new_value(&tc, ctx.state);
-            tl.vector(ctx.state, true)
+            match line_turning_point_with_info(gc, &hc, gl, globals, 0) {
+                (Some((tc, tl)), _) => {
+                    oc.new_value(&tc, ctx.state);
+                    tl.vector(ctx.state, true)
+                }
+                (None, info) => {
+                    let nr = NrInfo::of_solve(info);
+                    let accuracy = limits.accuracy(globals.epsilon);
+                    if nr.hit_minimum(limits, accuracy) || nr.hit_maximum(limits, accuracy) {
+                        oc.new_parameter(nr.result, limits, globals.epsilon);
+                    }
+                    hl
+                }
+            }
         };
         let mut hc = hc;
         if !hc.locked() {
