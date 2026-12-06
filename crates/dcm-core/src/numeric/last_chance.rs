@@ -1583,14 +1583,13 @@ impl<F: Application> System<F> {
     /// thru 9. O(1).
     ///
     /// `a_pgm_loop_rim_node` gives `false` at once when the dword +120 of the global data (node +56) is 0. That
-    /// dword is the count of the PGM loop hubs (notes section 32, step 7 of `resolve_more`). The port makes no PGM
-    /// loop hub (`valid_scalable_subdiagram` in `decomposition.rs` uses the same fact), thus a free node with the
-    /// status 11 gives `true`.
+    /// dword is the count of the PGM loop hubs (notes section 32, step 7 of `resolve_more`). Refer to
+    /// [`Self::a_pgm_loop_rim_node`].
     fn lc_illegal_support(&self, g: Id<GNode>) -> bool {
         let fixed = self.unmovable(g) || self.lc_fixed(g);
         let status = self.s_status(g);
         if status == RESOLVED && !fixed {
-            return true;
+            return !self.a_pgm_loop_rim_node(g);
         }
         if fixed {
             return false;
@@ -1906,6 +1905,12 @@ impl<F: Application> System<F> {
     ///
     /// Where the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
+        if self.g_nodes[g].pgm_hub.is_some() {
+            crate::pgm::not_ported(
+                "DCM2_pgm_loop_hub_g_node::lc_stack_immediate_supports (slot 219, centroid 0x82c070)",
+                0x82_bf20,
+            );
+        }
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");
         let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);

@@ -1065,6 +1065,10 @@ impl<F: Application> System<F> {
         alt: bool,
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        if self.g_nodes[g].pgm_hub.is_some() {
+            // Slot 165 of a hub (0x83fe10, 0x840080) fills no stack and writes no alt.
+            return (self.hub_resolvable(g), Vec::new(), g);
+        }
         if self.g_nodes[g].relative_transform.is_some() {
             // `DCM2_relative_transform_node::resolvable` (0x94b990) writes the node into the alt and fills no stack.
             return (self.relative_transform_resolvable(g), Vec::new(), g);
@@ -1096,6 +1100,13 @@ impl<F: Application> System<F> {
             return (code, bonds, g);
         }
         self.g_nodes[g].flags &= !DANGLING;
+        // Decompiled lines 100 thru 103: a rim node of a PGM loop with an active spoke to a hub that is not resolved
+        // gives 0, and so does the point of a centroid with more than one active bond.
+        let (by_hub, centroid) = self.actively_constrained_by_hub_but_not_centroid(g);
+        let active = self.g_nodes[g].bond_counts.0[0];
+        if by_hub || (centroid && active > 1) {
+            return (0, Vec::new(), g);
+        }
         self.g_nodes[g].set_bond_type = 5;
         // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
         if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
@@ -1118,8 +1129,13 @@ impl<F: Application> System<F> {
         // `unresolved_offsets(null)` (0x76a510, decompiled line 194), and the last offset of the tree of the node
         // (`gather_offset_tree(.., true, false)`): `true` if it is fixed or frozen (+140 ≤ 1, line 218).
         let unresolved = self.unresolved_offsets(g);
-        let last_fixed = self
-            .offset_tree(g)
+        let tree = self.offset_tree(g);
+        // Decompiled lines 200 thru 223: after the node itself (the first pop), a node of the tree with an active spoke
+        // to a hub that is not resolved gives 0 (LABEL_48).
+        if tree.iter().any(|&o| self.actively_constrained_by_hub_node(o)) {
+            return (0, Vec::new(), g);
+        }
+        let last_fixed = tree
             .last()
             .is_some_and(|&o| self.g_nodes[o].fixed.0 <= FixedState::FROZEN.0);
         if self.g_nodes[g].fixed.0 <= FixedState::FROZEN.0 {
@@ -1358,6 +1374,10 @@ impl<F: Application> System<F> {
     /// 0x46a700, decompiled lines 57 to 131) and a second call without `prune` (`equal_para_pruner_mark_resolved` of
     /// the module `equal_para_prune`).
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        // `DCM2_pgm_loop_hub_g_node::mark_resolved` (slot 178, 0x82bb60) gives 0.
+        if self.g_nodes[g].pgm_hub.is_some() {
+            return 0;
+        }
         // Measured with `gdb` in the API model of seed 7: `resolve_level` calls slot 178 of the relative transform
         // node, and `resolve_more` calls its slot 174 with `split_off_two_point` of the instance set.
         if self.g_nodes[g].relative_transform.is_some() {
@@ -2401,6 +2421,10 @@ impl<F: Application> System<F> {
     /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows. The
     /// code 9 is [`Self::position_only_symmetric_pair_resolve`].
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        // Slot 174 of a hub (0x83cc20) writes +576 and then calls this base function.
+        if self.g_nodes[g].pgm_hub.as_deref().is_some_and(|data| !data.resolved) {
+            return self.hub_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].relative_transform.is_some() {
             return self.relative_transform_resolve(p, g, unknown);
         }
@@ -2730,7 +2754,8 @@ impl<F: Application> System<F> {
         node: Id<GNode>,
         unknown: Id<NodeList<GNode>>,
     ) -> Option<Id<GNode>> {
-        if self.g_status(node) == RESOLVED {
+        // `DCM2_pgm_loop_hub_g_node::move_now_resolvable_to_unknown_list` (slot 177, 0x82bb70) gives 0.
+        if self.g_nodes[node].pgm_hub.is_some() || self.g_status(node) == RESOLVED {
             return None;
         }
         // The alt is the node itself, the head of a set for the code 6, or the end of a chain of a ladder.

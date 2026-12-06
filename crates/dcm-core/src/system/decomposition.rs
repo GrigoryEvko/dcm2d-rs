@@ -672,12 +672,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::valid_scalable_subdiagram()` (0x591530). O(1).
     ///
-    /// The node is free (+140 is 2), its status is not 2, it has no set, it is not a rim node of a PGM loop, and its
-    /// geometry type is in [`SCALABLE_TYPES`]. `a_pgm_loop_rim_node` (0x5f56f0) gives `false`, because the count +120
-    /// of the global data (the PGM loop hubs) is 0 in the port. `DCM2_g_node::scale_invariant()` (0x591590) has the
-    /// same test.
+    /// The node is free (+140 is 2), its status is not 2, it has no set, it is not a rim node of a PGM loop
+    /// (`a_pgm_loop_rim_node`, 0x5f56f0, [`Self::a_pgm_loop_rim_node`]), and its geometry type is in
+    /// [`SCALABLE_TYPES`]. `DCM2_g_node::scale_invariant()` (0x591590) has the same test.
     pub(crate) fn valid_scalable_subdiagram(&self, g: Id<GNode>) -> bool {
         self.valid_subdiagram_node(g)
+            && !self.a_pgm_loop_rim_node(g)
             && usize::try_from(self.geometry(g).kind.0)
                 .ok()
                 .and_then(|t| SCALABLE_TYPES.get(t))

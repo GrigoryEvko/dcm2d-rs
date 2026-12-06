@@ -416,7 +416,7 @@ impl<F: Application> System<F> {
 
     /// The level-1 list (+64) and the unresolvable list (+88) of a partition. The port makes them at the first
     /// call, and the owner map gets them.
-    fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
+    pub(crate) fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
         let plan = &self.partitions[p].plan;
         if let (Some(a), Some(b)) = (plan.level_1_list, plan.unresolvable) {
             return (a, b);
@@ -437,8 +437,9 @@ impl<F: Application> System<F> {
     ///
     /// The steps that do nothing for the slice, with the condition:
     ///
-    /// - `store_hub_gnode_data`: no hub node. The `DCM2_spline_freedoms` object: no spline. `solving_for_foa`:
-    ///   false.
+    /// - The `DCM2_spline_freedoms` object: no spline. `solving_for_foa`: false.
+    ///
+    /// `store_hub_gnode_data` (0x81eae0) runs after the preparation: refer to [`crate::pgm::hub_resolve`].
     /// - `DCM2_artificially_fixed::do_fix` (0xb43ef0, [`Self::do_fix`]) outside the modes 4 and 5: `fix_g_nodes`
     ///   (0xb42a30) acts only on a 2D pattern node in `resolved_list`, and `fix_p_nodes` (0xb41320) acts only with the
     ///   option 10290 at 1 ([`Self::fix_p_nodes`]). `gdb` measured a call for each partition.
@@ -504,6 +505,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.partitions[p].plan.byte_2660 = false;
+        self.store_hub_gnode_data_of(p);
         let second = jiggle && (!first || self.partitions[p].global_data.fixed != 0);
         if second {
             self.jiggle_dragged_geometries(p, false, false);
@@ -737,8 +739,8 @@ impl<F: Application> System<F> {
     /// the user aborts. O(n²) in the nodes.
     ///
     /// The steps that do nothing for the slice: `move_disconnected_nodes` (the partial resolve is not permitted),
-    /// the numeric path of the manager bytes +236 and +237 (0), `passify_scaling_bonds` (no scaling bond), and the
-    /// PGM hub rule (the count +120 of the global data is 0).
+    /// the numeric path of the manager bytes +236 and +237 (0), and `passify_scaling_bonds` (no scaling bond). The PGM
+    /// hub rule before the decomposition is `best_resolvable_pgm_hub` of [`crate::pgm::hub_resolve`].
     ///
     /// # Panics
     ///
@@ -797,6 +799,12 @@ impl<F: Application> System<F> {
                 // The decompiled lines 278 thru 296 of `resolve_more`: the node of the root goes to slot 174, or to
                 // `unresolved_list`. With no root in U, the loop goes on to the unresolved nodes.
                 self.resolve_or_drop(p, n);
+                true
+            } else if let Some(hub) = self.best_resolvable_pgm_hub(p) {
+                // The decompiled lines 299 thru 359 of `resolve_more`: `passify_scaling_bonds` gives `false` (no
+                // scaling bond), and the resolvable hub of the unresolved list with the largest s index goes to slot
+                // 174, or back to `unresolved_list`.
+                self.resolve_or_drop(p, hub);
                 true
             } else if self.g_lists[self.partitions[p].unresolved].head().is_some() {
                 // `resolve_more` does not read the abort output of the decomposition.

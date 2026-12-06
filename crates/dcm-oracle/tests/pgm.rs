@@ -1,6 +1,7 @@
 //! Play the PGM interface (task C.1lp) on the original: a rectangle with a loop area and a loop centroid, the
 //! profile manager of the application, a solve, the queries, a new area, and a debug transmit. The port does the setup
-//! and the adds of the loops (task C.1ls), and stops at the solve of the loops with its named cause. If the original
+//! and the adds of the loops (task C.1ls), and stops at the resolvable test of the first hub (task C.1ma) with its
+//! named cause. If the original
 //! is missing, the test stops with no error.
 
 use dcm_oracle::log::{Entry, Value};
@@ -116,7 +117,9 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
     let port = PortRunner.run(&scenario).expect("run the scenario on the port");
     let stop = port.stop.as_ref().expect("the port stops at the solve of the loops");
     assert_eq!((stop.index, stop.op), (8, "evaluate"));
-    assert!(stop.cause.contains("process_pgm_loop_dimensions"), "{}", stop.cause);
+    // The hub of each loop has a rim of lines with coincident end points: the dependee solver of the hub resolves its
+    // copies, and the resolve of the hub follows.
+    assert!(stop.cause.contains("_hub_g_node::resolvable"), "{}", stop.cause);
     // The setup, the adds of the loops, and their edges give the entries of the original.
     let before = |entries: &[Entry]| -> Vec<Entry> {
         entries

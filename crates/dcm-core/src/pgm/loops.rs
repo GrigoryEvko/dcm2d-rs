@@ -87,11 +87,17 @@ pub struct HighLevelD {
     pub edges: Vec<Edge>,
     /// The coedges of the application (the array +368), one for each edge
     pub coedges: Vec<AppPtr>,
+    /// The hub g node (+384): `construct` (0x82b230) makes it, and the erase of the hub (0x83a160) writes null. Refer
+    /// to [`super::hub`]
+    pub hub: Option<Id<GNode>>,
+    /// The variable g node of a variable dimension (+400): `make_variable_dimension` (0x82a840) makes it. The port has
+    /// no writer (slot 134 of the interface, `variable_dimension`, has no port), thus it stays `None`
+    pub variable: Option<Id<GNode>>,
 }
 
 impl HighLevelD {
     /// The constructor `DCM2_high_level_pgm_d_node(app, false, list, ...)` (0x80e080) and the constructor of the loop
-    /// class: no edges, and the flags +392 thru +394 are 0.
+    /// class: no edges, the flags +392 thru +394 are 0, and no hub.
     fn new(kind: LoopKind, app: AppPtr, frustum: AppPtr) -> Self {
         Self {
             kind,
@@ -105,6 +111,8 @@ impl HighLevelD {
             flag_394: false,
             edges: Vec::new(),
             coedges: Vec::new(),
+            hub: None,
+            variable: None,
         }
     }
 }
@@ -276,26 +284,21 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::process_pgm_loop_dimensions` (0x82b960) of the main partition, step 12 of
     /// `pre_process_constraints` (0x644050): each loop node of the high-level list with no hub g node gets
-    /// `DCM2_pgm_loop_d_node::construct` (0x82b230), which makes the hub g node, a spoke d node for each g node of the
-    /// edges, and for a centroid the variable of its value. O(1) with no node.
+    /// `DCM2_pgm_loop_d_node::construct` (0x82b230), which makes the hub g node and a spoke d node for each g node of
+    /// the edges. O(n·e) in the nodes and their edges.
     ///
-    /// The steps of `construct`: `construct_hub(unknown list)` (slot 334, 0x828b10) makes the hub g node (+384) and
-    /// its slot 194; the count +120 of the global data increases; `stack_non_rim_spokes(system dimension list)` (slot
-    /// 337, 0x82ba40); a `DCM2_pgm_loop_spoke_d_node` (0x138 bytes) between the hub and each g node of the edges (the
-    /// start +16, the curve +32, and the end +24 of each edge, once for each g node); for a centroid the r node of its
-    /// variable (+400, `DCM2_r_node` with a `DCM2_dimension(0, 0.0, NON_RIGID)` in the system radius list); and
-    /// `initialise_dependee_solver` of the hub.
+    /// The walk goes from the head of the high-level list. Slot 121 (`a_pgm_loop_d_node`) is `true` for the three
+    /// kinds, and slot 333 (`get_hub_gnode`, 0x814f90) gives the hub (+384). Refer to [`Self::construct_loop`] for
+    /// `construct`.
     ///
     /// # Panics
     ///
-    /// With a node: the first step, `construct_hub`, has no port.
+    /// For the stops of [`Self::construct_loop`].
     pub(crate) fn process_pgm_loop_dimensions(&mut self) {
-        if self.pgm.has_nodes() {
-            not_ported(
-                "DCM2_pgm_loop_d_node::construct_hub, the first step of DCM2_pgm_loop_d_node::construct (0x82b230) \
-                 in process_pgm_loop_dimensions: the hub g node (DCM2_pgm_loop_hub_g_node) of a loop",
-                0x82_8b10,
-            );
+        for h in self.pgm.order.clone() {
+            if self.pgm.nodes[h].hub.is_none() {
+                self.construct_loop(h);
+            }
         }
     }
 
@@ -316,7 +319,11 @@ impl<F: Application> System<F> {
     /// the head of its bond list, that is a coincidence with `b` at its other end. The walk passes each bond that is
     /// passive with a passive partner. A null `a` gives `None`, because the slot gives no curve (the original reads
     /// +168 of a null pointer only for a null curve, which the generator does not give). O(b) in the bonds of `a`.
-    fn find_active_coincidence_between(&self, a: Option<Id<GNode>>, b: Option<Id<GNode>>) -> Option<Id<DNode>> {
+    pub(crate) fn find_active_coincidence_between(
+        &self,
+        a: Option<Id<GNode>>,
+        b: Option<Id<GNode>>,
+    ) -> Option<Id<DNode>> {
         let a = a?;
         let list = self.g_nodes[a].bonds;
         nodes_of(&self.bonds, &self.bond_lists, list)

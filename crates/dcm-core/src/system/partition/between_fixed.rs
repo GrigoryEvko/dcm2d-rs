@@ -207,7 +207,7 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the generated COMSOL model of the seed 13707 (the size 30): in `add_equivalents` of
     /// `partition()`, the two identical fixed points 13 and 27 both go to `add_concentrics`, because the walk does
     /// not read the passive bonds.
-    fn flag_identicals(&self, g: Id<GNode>, flags: &mut HashSet<Id<GNode>>) {
+    pub(crate) fn flag_identicals(&self, g: Id<GNode>, flags: &mut HashSet<Id<GNode>>) {
         let mut stack = vec![g];
         while let Some(x) = stack.pop() {
             if !flags.insert(x) {

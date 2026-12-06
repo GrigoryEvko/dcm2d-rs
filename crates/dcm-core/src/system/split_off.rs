@@ -220,22 +220,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0): `false` if the dword +120 of the global data is 0. O(1).
-    ///
-    /// The dword +120 (`GlobalData::loop_hubs`) is the count of the PGM loop hubs (the g nodes of the type 24, notes
-    /// section 32, step 7 of `resolve_more`). The port makes no PGM loop hub, thus the count is 0 and the function
-    /// gives `false`. `valid_scalable_subdiagram` in `decomposition.rs` uses the same fact. A pattern node does not
-    /// change the count.
-    ///
-    /// # Panics
-    ///
-    /// If the count is not 0: the walk over the rim chain and the spoke d nodes (slot 79) of a PGM loop comes with
-    /// task B.5.
+    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0) in the split-off: refer to [`Self::a_pgm_loop_rim_node`].
+    /// O(b).
     fn split_pgm_loop_rim_node(&self, g: Id<GNode>) -> bool {
-        if self.partitions[self.partition_of(g)].global_data.loop_hubs != 0 {
-            not_ported("a_pgm_loop_rim_node with a PGM loop hub", 0x5f_56f0);
-        }
-        false
+        self.a_pgm_loop_rim_node(g)
     }
 
     /// `DCM2_g_node::has_drag_construction_equivalence(flags)` (0x9b1c80): a splitting equivalence from `g` that is a
