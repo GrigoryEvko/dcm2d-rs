@@ -1496,17 +1496,11 @@ impl<F: Application> System<F> {
 
     /// `propagate_down(h, a2)` (0x9b4da0): the bond `h` is a bond that the split walks. O(1).
     ///
-    /// With no t node and the manager globals byte +19 clear: the d node types 12, 25, and 66 give `false`. A shaping
-    /// constraint (`DCM2_d_node::shaping_constraint`, 0x406250) with its two ends on one geometry gives `false`. Slot
-    /// 251 (`unresolvable_renormalised_bond`) and the bit 2 of +296 without a splitting equivalence give `false`.
-    /// Then the result is `a2`, or with `a2` clear, the other bond is not passive (+52).
-    ///
-    /// # Panics
-    ///
-    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500, task B.5).
+    /// The d node must pass the tests of `split_walkable`. Then the result is `a2`, or with `a2` clear, the other
+    /// bond is not passive (+52).
     pub fn split_propagate_down(&self, h: Id<Bond>, a2: bool) -> bool {
         let d = self.bonds[h].d_node;
-        if !self.split_walkable(d, "propagate_down (0x9b4da0)") {
+        if !self.split_walkable(d) {
             return false;
         }
         a2 || !self.bonds[self.split_partner(h).0].passive
@@ -1528,29 +1522,32 @@ impl<F: Application> System<F> {
             !self.use_t_nodes(self.partition_of(first)),
             "propagate_along (0x9b81d0) with t nodes comes with task B.5"
         );
-        if !self.split_walkable(d, "propagate_along (0x9b81d0)") {
+        if !self.split_walkable(d) {
             return false;
         }
         !angles || !self.slot_204_angle(d)
     }
 
-    /// The tests of `propagate_down` (0x9b4da0) and `propagate_along` (0x9b81d0) for the d node `d` with no t node and
-    /// the manager globals byte +19 clear. The types 12, 25, and 66, a shaping constraint (0x406250) with its two
-    /// ends on one geometry, slot 251 (`unresolvable_renormalised_bond`), and the bit 2 of +296 without a splitting
-    /// equivalence give `false`. O(1).
+    /// The tests of `propagate_down` (0x9b4da0) and `propagate_along` (0x9b81d0) for the d node `d` with no t node.
+    /// O(k) in the chain of `correct_non_rigid_bond`.
     ///
-    /// # Panics
-    ///
-    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), with the name `function` (task B.5).
-    fn split_walkable(&self, d: Id<DNode>, function: &str) -> bool {
+    /// 1. With the manager globals byte +19 ("use best code"): `correct_non_rigid_bond` (0x40b500,
+    ///    [`Self::non_rigid_bond`]) and a d node with its two ends on one geometry give `false`.
+    /// 2. Without the byte: the types 12, 25, and 66, and a shaping constraint (0x406250) with its two ends on one
+    ///    geometry, give `false`.
+    /// 3. Then slot 251 (`unresolvable_renormalised_bond`) and the bit 2 of +296 without a splitting equivalence give
+    ///    `false`.
+    fn split_walkable(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [b1, b2] = self.d_nodes[d].bonds;
         let same_geometry = self.bonds[b1].g_node == self.bonds[b2].g_node;
-        assert!(
-            !self.globals.use_best_code,
-            "{function} with the manager globals byte +19 comes with task B.5"
-        );
-        if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
+        if self.globals.use_best_code {
+            // The byte +19: `correct_non_rigid_bond` (0x40b500), and a d node with its two ends on one geometry
+            // (the g nodes of its first bond and of the pair of that bond), give `false`.
+            if self.non_rigid_bond(d) || same_geometry {
+                return false;
+            }
+        } else if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
             return false;
         }
         // Slot 251 is `DCM2_d_node::unresolvable_renormalised_bond` (0x4005a0) in the vtables of `DCM2_d_node` and of
@@ -1579,15 +1576,10 @@ impl<F: Application> System<F> {
     /// `cad_348_30`: after `split_angular` of a line of a symmetry star, the walk of the object 2 does not go through
     /// the star of that line.
     ///
-    /// # Panics
-    ///
-    /// For the byte +19 (task B.5).
+    /// With the byte +19 ("use best code"), no non-rigid bond (`correct_non_rigid_bond`, 0x40b500) is permitted, also
+    /// not an internal d node of an equal derivative. The angle test of the objects 2 and 3 stays.
     pub fn split_d_allowed(&self, kind: SplitKind, d: Id<DNode>) -> bool {
-        assert!(
-            !self.globals.use_best_code,
-            "d_allowed of DCM2_split (0x9b5cd0) with the manager globals byte +19 comes with task B.5"
-        );
-        if self.non_rigid_bond(d) && !self.an_internal_equal_derivative(d) {
+        if self.non_rigid_bond(d) && (self.globals.use_best_code || !self.an_internal_equal_derivative(d)) {
             return false;
         }
         kind == SplitKind::WithAngles || !self.slot_204_angle(d)

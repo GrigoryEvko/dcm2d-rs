@@ -373,7 +373,8 @@ impl<F: Application> System<F> {
             return code;
         }
         let (along, set_kind) = self.ladder_types(g);
-        let end = match alt {
+        let mut alt = alt;
+        let end = match alt.as_deref_mut() {
             None => Some(g),
             Some(a) => {
                 let end = self.end_of_chain(g, along, set_kind);
@@ -394,7 +395,7 @@ impl<F: Application> System<F> {
                 return code;
             }
         }
-        self.rigid_star_rearrangement_resolvable(g)
+        self.rigid_star_rearrangement_resolvable(g, alt)
     }
 
     /// The walk of `DCM2_end_of_chain` in `star_set_resolvable` (0x921840, decompiled lines 146 to 406). The result is

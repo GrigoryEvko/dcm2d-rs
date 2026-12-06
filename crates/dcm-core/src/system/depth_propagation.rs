@@ -883,7 +883,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `partner` gives null.
-    fn other_two_nodes(&self, star: Id<GNode>, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+    pub(super) fn other_two_nodes(&self, star: Id<GNode>, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let g = self.d_ends(d)[0];
         let third = self.star_third_node(star);
         if third == g {

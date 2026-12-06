@@ -312,7 +312,7 @@ impl<F: Application> System<F> {
         s.scaling_centre_fixed = centre_fixed;
         self.collect_scalable_set_members(&mut s);
         s.flag_357 = self.process_members(&mut s);
-        self.estimate_size(&mut s);
+        self.estimate_size_in_view_mode(&mut s);
         s.minimum =
             s.v.iter()
                 .any(|r| matches!(r.node, VNode::D(d) if self.is_a_minimum(d)));

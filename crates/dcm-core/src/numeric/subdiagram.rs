@@ -1340,18 +1340,48 @@ impl<F: Application> System<F> {
     /// 4. The tail gives the sizes and the scales.
     ///
     /// `DCM2_temp_view_model_mode` changes the transform state only if the manager globals byte +19 ("use best code")
-    /// is set. Thus the box reads the positions in the state of the caller. A last chance (slot 14, `is_last_chance`)
-    /// gives the mode 7 in place of 0 or 6, which also acts only with that byte.
+    /// is set. Without the byte, the box reads the positions in the state of the caller. With the byte, the mode is
+    /// 0 (the state 11), or 7 (the state 0) for a last chance (slot 14, `is_last_chance`), and the old state comes
+    /// back at the end. The manager globals bytes +28 and +31 are 0 in the port, thus the mode 6 and the state 7 do
+    /// not occur.
     ///
     /// # Panics
     ///
-    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, and the panics of
-    /// `box_geometry_except_lines`: a set and a parametric geometry.
+    /// For a fixed circle in the diagnostic mode, and the panics of `box_geometry_except_lines`: a set and a
+    /// parametric geometry.
+    pub fn estimate_size_in_view_mode(&mut self, s: &mut Subdiagram) {
+        if !self.globals.use_best_code {
+            self.estimate_size(s);
+            return;
+        }
+        // The mode 6 needs the manager globals byte +31, which is 0 in the port (refer to `move_to_set`).
+        let mode = if s.last_chance { 7 } else { 0 };
+        let old = self.globals.apply_state;
+        self.globals.apply_state =
+            crate::model::view::view_state(crate::model::view::ViewModelMode(mode), old, false, 0);
+        self.estimate_size_in_state(s);
+        self.globals.apply_state = old;
+    }
+
+    /// The body of [`Self::estimate_size_in_view_mode`] without "use best code": the box reads the positions in the
+    /// transform state of the caller. O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// With "use best code" (the caller must use [`Self::estimate_size_in_view_mode`]), and as
+    /// [`Self::estimate_size_in_view_mode`].
     pub fn estimate_size(&self, s: &mut Subdiagram) {
         assert!(
             !self.globals.use_best_code,
-            "the view model mode of estimate_size (0xac2a30) with \"use best code\" comes with task N.3"
+            "estimate_size (0xac2a30) with \"use best code\" changes the view model mode: use \
+             estimate_size_in_view_mode"
         );
+        self.estimate_size_in_state(s);
+    }
+
+    /// The box, the sizes, and the scales of [`Self::estimate_size_in_view_mode`] in the present transform state.
+    /// O(n) in the records.
+    fn estimate_size_in_state(&self, s: &mut Subdiagram) {
         let mut bbox = Box2::UNSET;
         s.flag_192 = false;
         let mut boxed = 0;
@@ -1774,6 +1804,25 @@ pub(crate) mod tests {
         s.estimate_size(&mut sub);
         assert_eq!(sub.size, normal);
         assert!(normal.is_some());
+    }
+
+    /// With "use best code", the box reads the positions in the state of the view model mode 0, and the old state
+    /// comes back. The geometries of the test have no transform, thus the size does not change.
+    #[test]
+    fn the_view_model_mode_of_the_best_code_keeps_the_state_of_the_caller() {
+        let (mut s, mut sub) = points_and_fixed_circle(0.3);
+        s.estimate_size(&mut sub);
+        let normal = sub.size;
+        s.globals.use_best_code = true;
+        let state = s.globals.apply_state;
+        s.estimate_size_in_view_mode(&mut sub);
+        assert_eq!(s.globals.apply_state, state);
+        assert_eq!(sub.size, normal);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.estimate_size(&mut sub)));
+        assert!(
+            result.is_err(),
+            "estimate_size needs the view model mode with the best code"
+        );
     }
 
     /// A fixed circle with a radius of more than 10 times the side of the box and no flagged bond adds no point of a
