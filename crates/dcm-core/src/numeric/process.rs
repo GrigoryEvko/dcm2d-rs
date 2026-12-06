@@ -681,7 +681,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the variable g node of a chain (task K.6c), and for the panics of the slots of the equal sizes.
-    fn initialise_variable(
+    pub(super) fn initialise_variable(
         &mut self,
         v: Id<GNode>,
         free: bool,
@@ -1620,20 +1620,19 @@ impl<F: Application> System<F> {
     /// (`removed_components`) is null for the base, and for a last chance it is the object of its `compute`
     /// (0x678490). Only `post_iteration_check` (0x75d8a0) adds to that object, in its bound branch, which the port
     /// stops by name. Thus `n_to_be_removed` is 0, and `is_removed` of `process_for_compute` is `false`. Without "use
-    /// best code" and t nodes (+376), the result is `old_fix_scaling_freedom` (0xaaea60).
+    /// best code" (manager globals byte +19) and t nodes (+376), the result is `old_fix_scaling_freedom` (0xaaea60).
+    /// With "use best code", it is `correct_fix_scaling_freedom` (0xab0e50, [`Self::correct_fix_scaling_freedom`]).
     ///
     /// # Panics
     ///
-    /// With "use best code" (`correct_fix_scaling_freedom`), and for the panics of
-    /// `old_fix_scaling_freedom`.
-    pub fn fix_scaling_freedom(&self, s: &mut Subdiagram) -> bool {
+    /// For the panics of the two functions.
+    pub fn fix_scaling_freedom(&mut self, s: &mut Subdiagram) -> bool {
         if !s.flag_192 {
             return true;
         }
-        assert!(
-            !self.globals.use_best_code,
-            "correct_fix_scaling_freedom (0xab0e50) is not in the slice"
-        );
+        if self.globals.use_best_code {
+            return self.correct_fix_scaling_freedom(s);
+        }
         self.old_fix_scaling_freedom(s)
     }
 

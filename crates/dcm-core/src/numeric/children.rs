@@ -85,6 +85,14 @@ impl<F: Application> System<F> {
     /// +296.
     #[must_use]
     pub fn use_numericg(&self, s: &Subdiagram, g: Id<GNode>) -> Record {
+        self.try_use_numericg(s, g)
+            .expect("use_numericg (0xab0670) of a node with no record of the subdiagram is not in the slice")
+    }
+
+    /// [`Self::use_numericg`] for a node that can have no record: `None` if `g` has no record of the subdiagram (the
+    /// pointer +296 is null). O(n) in the records.
+    #[must_use]
+    pub fn try_use_numericg(&self, s: &Subdiagram, g: Id<GNode>) -> Option<Record> {
         let member = s.g.iter().position(|r| r.node == g).map(Record::Member);
         let fixed = || s.fixed.iter().position(|r| r.node == g).map(Record::Fixed);
         let set = || {
@@ -95,14 +103,11 @@ impl<F: Application> System<F> {
                 .flatten()
                 .and_then(|set| s.record_of(set))
         };
-        let record = member
-            .or_else(fixed)
-            .or_else(set)
-            .expect("use_numericg (0xab0670) of a node with no record of the subdiagram is not in the slice");
-        match s.record(record).children {
+        let record = member.or_else(fixed).or_else(set)?;
+        Some(match s.record(record).children {
             0 => record,
             p => index_record(p),
-        }
+        })
     }
 
     /// The record of `DCM2_subdiagram::numeric_geom(g)` (0xab3640): the record at g node +296. A set member at an end

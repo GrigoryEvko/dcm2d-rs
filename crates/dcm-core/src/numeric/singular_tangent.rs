@@ -139,15 +139,42 @@ impl<F: Application> System<F> {
         skip: Option<Id<DNode>>,
         stack: &mut Vec<Id<Bond>>,
     ) {
+        self.store_all_bonds_walk(g, kinds, skip, true, stack);
+    }
+
+    /// `DCM2_g_node::store_all_bonds_h_node_query(query, stack, skip)` (0x5ea6c0) with the query
+    /// `DCM2_dn_is_suitable_for_sing_tan` (vtable 0xd991c0, `is_true` 0x97baf0: the type +236 of the d node is the
+    /// type of the query): the walk of [`Self::store_all_bonds_of_kind`] with no `ignore` test of the d nodes. O(b)
+    /// in the bonds of `g` and of its identical nodes.
+    pub fn store_all_suitable_bonds(
+        &self,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+        skip: Option<Id<DNode>>,
+        stack: &mut Vec<Id<Bond>>,
+    ) {
+        self.store_all_bonds_walk(g, &[kind], skip, false, stack);
+    }
+
+    /// The walk of [`Self::store_all_bonds_of_kinds`] and [`Self::store_all_suitable_bonds`]: `ignore_test` is the
+    /// test of `DCM2_d_node::ignore` that only `store_all_bonds` makes. O(b) in the bonds.
+    fn store_all_bonds_walk(
+        &self,
+        g: Id<GNode>,
+        kinds: &[ConstraintKind],
+        skip: Option<Id<DNode>>,
+        ignore_test: bool,
+        stack: &mut Vec<Id<Bond>>,
+    ) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
-            if skip == Some(d) || self.d_ignore(d) {
+            if skip == Some(d) || (ignore_test && self.d_ignore(d)) {
                 continue;
             }
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             let other = self.bonds[pair].g_node;
             if self.d_nodes[d].flags & 1 != 0 && !(self.bonds[h].passive && self.bonds[pair].passive) {
-                self.store_all_bonds_of_kinds(other, kinds, Some(d), stack);
+                self.store_all_bonds_walk(other, kinds, Some(d), ignore_test, stack);
                 continue;
             }
             let class = self.g_nodes[g].identity_class;
@@ -637,24 +664,26 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With the byte "use best code" (`DCM2_g_node::store_all_bonds_h_node_query` with the query 0xD991C0), for a
-    /// far node of hc that is a set, and for the case 3 (task N.3, part o).
+    /// For a far node of hc that is a set, and for the case 3 (task N.3, part o). With "use best code" (manager
+    /// globals +19), the stacks come from [`Self::store_all_suitable_bonds`].
     pub fn collect_coincident_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
-        if self.globals.use_best_code {
-            not_ported(
-                "store_all_bonds_h_node_query of collect_nodes",
-                0x97_88f9,
-                "N.3 (part o)",
-            );
-        }
+        // With "use best code" (manager globals +19), the stacks come from `store_all_bonds_h_node_query`, which does
+        // not test `ignore`.
+        let store = |g, kind, stack: &mut Vec<Id<Bond>>| {
+            if self.globals.use_best_code {
+                self.store_all_suitable_bonds(g, kind, None, stack);
+            } else {
+                self.store_all_bonds_of_kind(g, kind, None, stack);
+            }
+        };
         let (g1, g2) = (self.bonds[h].g_node, self.far_end(h));
         let mut coincidents = Vec::new();
-        self.store_all_bonds_of_kind(g1, ConstraintKind::COINCIDENT, None, &mut coincidents);
+        store(g1, ConstraintKind::COINCIDENT, &mut coincidents);
         let mut tangents = Vec::new();
-        self.store_all_bonds_of_kind(g2, ConstraintKind::TANGENT, None, &mut tangents);
+        store(g2, ConstraintKind::TANGENT, &mut tangents);
         let original = self.split_original(g2);
         if original != g2 {
-            self.store_all_bonds_of_kind(original, ConstraintKind::TANGENT, None, &mut tangents);
+            store(original, ConstraintKind::TANGENT, &mut tangents);
         }
         for &hc in coincidents.iter().rev() {
             let near = self.far_end(hc);
