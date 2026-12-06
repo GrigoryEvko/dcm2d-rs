@@ -135,6 +135,9 @@ impl BackdoorGlobals {
     /// - `DCM2_g_node::resolvable_within_set` (0x9014c0) and `DCM2_g_node_data::resolvable` (0x90a110): they read +252
     ///   only after `DCM2_resolving_util::any_inequalities` (0x923b50), which tests the bit 0 of +228 of the v nodes.
     ///   Only `mark_dependents` of the two inequality e nodes (0x65afb0, 0x65b030) sets that bit.
+    ///
+    /// The byte +388 (`DCM2_toggle_simplex_for_inequalities`) has its reader in the port: the constructor of the
+    /// subdiagram copies it into +372 ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]).
     #[must_use]
     pub fn first_changed(&self) -> Option<(&'static str, &'static str)> {
         let default = Self::default();
@@ -210,11 +213,6 @@ impl BackdoorGlobals {
                 self.reparameterisation_allowed == default.reparameterisation_allowed,
                 "DCM2_set_reparameterisation_allowed",
                 "+250",
-            ),
-            (
-                self.simplex_for_inequalities == default.simplex_for_inequalities,
-                "DCM2_toggle_simplex_for_inequalities",
-                "+388",
             ),
         ];
         checks
@@ -565,6 +563,13 @@ fn abort_text(value: i32) -> Option<&'static str> {
 }
 
 impl<F: Application> System<F> {
+    /// The manager globals byte +388 (`DCM2_toggle_simplex_for_inequalities`): the constructor of each subdiagram
+    /// (0xabd7d0) reads it ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]). O(1).
+    #[must_use]
+    pub const fn simplex(&self) -> bool {
+        self.globals.backdoor.simplex_for_inequalities
+    }
+
     /// Stop with a named panic if a backdoor changed a value of the manager globals that the solver of the port reads
     /// only as its default ([`BackdoorGlobals::first_changed`]). `site` names the function of the port that calls the
     /// check. The check is wider than the original: the original reads each value only in some branches of its
@@ -855,6 +860,7 @@ mod tests {
         globals.graph_pictures_level = 2;
         globals.journal_replay = true;
         globals.linear_inequalities_analytical = false;
+        globals.simplex_for_inequalities = true;
         assert_eq!(globals.first_changed(), None);
         globals.splines_450 = true;
         assert_eq!(globals.first_changed(), Some(("DCM2_set_splines_450", "+249")));
