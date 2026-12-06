@@ -234,6 +234,10 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::a_regenerated_parametric`] and [`Self::move_regenerated_parametric`].
     pub fn resolve_numerically(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        // `DCM2_pgm_loop_hub_g_node::resolve_numerically` (slot 260, 0x83cd80) writes the case 4 (+640) first.
+        if let Some(data) = self.g_nodes[g].pgm_hub.as_deref_mut() {
+            data.case = 4;
+        }
         self.set_g_status(g, RESOLVED);
         self.set_root_number_all(g, -1);
         let kind = self.geometry(g).kind.0;

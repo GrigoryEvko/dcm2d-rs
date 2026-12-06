@@ -1065,13 +1065,9 @@ impl<F: Application> System<F> {
         alt: bool,
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
-        if let Some(data) = self.g_nodes[g].pgm_hub.as_deref() {
-            let (what, address) = if data.centroid {
-                ("DCM2_pgm_centroid_hub_g_node::resolvable (slot 165)", 0x84_0080)
-            } else {
-                ("DCM2_pgm_loop_hub_g_node::resolvable (slot 165)", 0x83_fe10)
-            };
-            crate::pgm::not_ported(what, address);
+        if self.g_nodes[g].pgm_hub.is_some() {
+            // Slot 165 of a hub (0x83fe10, 0x840080) fills no stack and writes no alt.
+            return (self.hub_resolvable(g), Vec::new(), g);
         }
         if self.g_nodes[g].relative_transform.is_some() {
             // `DCM2_relative_transform_node::resolvable` (0x94b990) writes the node into the alt and fills no stack.
@@ -1378,6 +1374,10 @@ impl<F: Application> System<F> {
     /// 0x46a700, decompiled lines 57 to 131) and a second call without `prune` (`equal_para_pruner_mark_resolved` of
     /// the module `equal_para_prune`).
     pub fn mark_resolved(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        // `DCM2_pgm_loop_hub_g_node::mark_resolved` (slot 178, 0x82bb60) gives 0.
+        if self.g_nodes[g].pgm_hub.is_some() {
+            return 0;
+        }
         // Measured with `gdb` in the API model of seed 7: `resolve_level` calls slot 178 of the relative transform
         // node, and `resolve_more` calls its slot 174 with `split_off_two_point` of the instance set.
         if self.g_nodes[g].relative_transform.is_some() {
@@ -2421,6 +2421,10 @@ impl<F: Application> System<F> {
     /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows. The
     /// code 9 is [`Self::position_only_symmetric_pair_resolve`].
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
+        // Slot 174 of a hub (0x83cc20) writes +576 and then calls this base function.
+        if self.g_nodes[g].pgm_hub.as_deref().is_some_and(|data| !data.resolved) {
+            return self.hub_resolve(p, g, unknown);
+        }
         if self.g_nodes[g].relative_transform.is_some() {
             return self.relative_transform_resolve(p, g, unknown);
         }
@@ -2750,7 +2754,8 @@ impl<F: Application> System<F> {
         node: Id<GNode>,
         unknown: Id<NodeList<GNode>>,
     ) -> Option<Id<GNode>> {
-        if self.g_status(node) == RESOLVED {
+        // `DCM2_pgm_loop_hub_g_node::move_now_resolvable_to_unknown_list` (slot 177, 0x82bb70) gives 0.
+        if self.g_nodes[node].pgm_hub.is_some() || self.g_status(node) == RESOLVED {
             return None;
         }
         // The alt is the node itself, the head of a set for the code 6, or the end of a chain of a ladder.
