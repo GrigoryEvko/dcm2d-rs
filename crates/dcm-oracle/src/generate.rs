@@ -64,6 +64,9 @@ pub enum GeneratorProfile {
     /// Dense sessions for the subsystems of the original that the other profiles do not reach (refer to
     /// [`api::feat`])
     Feat,
+    /// Sessions of the PGM interface: loop dimensions, the profile manager, and the slots of the interface (refer to
+    /// [`api::pgm`])
+    Pgm,
     /// Dense constraint networks over all geometry kinds, for the rare branches of the graph rules (refer to
     /// [`api::matrix`])
     Matrix,
@@ -71,7 +74,7 @@ pub enum GeneratorProfile {
 
 impl GeneratorProfile {
     /// The profiles, in the sequence of their names.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Comsol,
         Self::Cad,
         Self::Wide,
@@ -79,6 +82,7 @@ impl GeneratorProfile {
         Self::Stubs,
         Self::Ineq,
         Self::Feat,
+        Self::Pgm,
         Self::Matrix,
     ];
 
@@ -93,6 +97,7 @@ impl GeneratorProfile {
             Self::Stubs => "stubs",
             Self::Ineq => "ineq",
             Self::Feat => "feat",
+            Self::Pgm => "pgm",
             Self::Matrix => "matrix",
         }
     }
@@ -115,7 +120,7 @@ impl GeneratorProfile {
     pub const fn application(self) -> Profile {
         match self {
             Self::Comsol => Profile::ComsolBatch,
-            Self::Cad | Self::Wide | Self::Api | Self::Stubs | Self::Ineq | Self::Feat | Self::Matrix => {
+            Self::Cad | Self::Wide | Self::Api | Self::Stubs | Self::Ineq | Self::Feat | Self::Pgm | Self::Matrix => {
                 Profile::Oracle
             }
         }
@@ -1275,6 +1280,7 @@ impl Sketch {
             | GeneratorProfile::Stubs
             | GeneratorProfile::Ineq
             | GeneratorProfile::Feat
+            | GeneratorProfile::Pgm
             | GeneratorProfile::Matrix => self.cad_solve(),
         }
     }
@@ -2527,6 +2533,7 @@ fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         variables: Vec::new(),
         parameters: Vec::new(),
         equations: Vec::new(),
+        loops: Vec::new(),
         steps: sketch.steps,
         all_numerical: false,
         task_order: Default::default(),
@@ -2563,6 +2570,7 @@ pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scena
         GeneratorProfile::Api => api::make(seed, size),
         GeneratorProfile::Ineq => api::ineq::make(seed, size),
         GeneratorProfile::Feat => api::feat::make(seed, size),
+        GeneratorProfile::Pgm => api::pgm::make(seed, size),
         GeneratorProfile::Matrix => api::matrix::make(seed, size),
     }
 }
@@ -2577,9 +2585,11 @@ pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) ->
         GeneratorProfile::Cad | GeneratorProfile::Wide | GeneratorProfile::Stubs => {
             cad::make(profile, seed, size, true)
         }
-        GeneratorProfile::Api | GeneratorProfile::Ineq | GeneratorProfile::Feat | GeneratorProfile::Matrix => {
-            cad::make(GeneratorProfile::Cad, seed, size, true)
-        }
+        GeneratorProfile::Api
+        | GeneratorProfile::Ineq
+        | GeneratorProfile::Feat
+        | GeneratorProfile::Pgm
+        | GeneratorProfile::Matrix => cad::make(GeneratorProfile::Cad, seed, size, true),
     }
 }
 
