@@ -100,9 +100,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with bit 24 of +488 (`stack_dangling`), and for the types 5 (the equally local pairs), 6 (the
-    /// possibly resolvable sets), 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30
-    /// (task K.5).
+    /// For a node with bit 24 of +488 (`stack_dangling`), and for the types 6 (the possibly resolvable sets), 8 and 9
+    /// (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30 (task K.5).
     #[must_use]
     pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
         let node = &self.g_nodes[g];
@@ -118,7 +117,19 @@ impl<F: Application> System<F> {
             1 | 22 => vec![(g, GComp(comp.0 & !1))],
             2 => vec![(g, GComp(2))],
             3 | 4 | 7 | 12..=21 | 23 | 24 | 28 | 29 | 31 => vec![(g, comp)],
-            kind @ (5 | 6 | 8..=11 | 25..=27 | 30) => not_ported(
+            // The case 5 (decompiled lines 370 thru 416): the node, then its connected equally local node
+            // (`connected_equally_local_node(true)`, 0x47a060), each with its component.
+            5 => {
+                let mut components = vec![(g, comp)];
+                if let Some(q) = self.connected_equally_local_node(g) {
+                    components.push((q, GComp::of_kind(self.geometry(q).kind)));
+                }
+                components
+            }
+            // The case 6 (decompiled lines 453 thru 623) gives the members of the possibly resolvable set, each with the
+            // centre component (the set bond types 0 and 2) or the component of the type (1 and 3). A port of it moved 1
+            // api model to a difference and none to "agree" (task C.1ll), thus it stays a stop.
+            kind @ (6 | 8..=11 | 25..=27 | 30) => not_ported(
                 &format!("the resolvable type {kind} of stack_resolving_components"),
                 0x90_c520,
                 "K.5",
