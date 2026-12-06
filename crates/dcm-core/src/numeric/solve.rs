@@ -1107,21 +1107,19 @@ impl<F: Application> System<F> {
     ///
     /// With a head of the type 6, each inequality row from the head with a count of rows (+64) of 0 or more writes its
     /// residual ([`Self::write_inequality_residual`]). With a head of the type 59, each linear inequality row with the
-    /// count 0 or more and the byte +88.
-    ///
-    /// # Panics
-    ///
-    /// For a linear inequality row (the simplex, task C.1le step 4).
+    /// count 0 or more and the byte +88. Slot 304 of a linear inequality row is `DCM2_equation_row::write_residual`
+    /// ([`Self::write_linear_inequality_residual`]).
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
         self.write_main_residuals(s, r);
-        assert!(
-            !s.inequality_rows.iter().any(|row| row.linear),
-            "the residual of a DCM2_linear_inequality_row in DCM2_subdiagram::residuals (0x75e3e0) comes with the \
-             simplex (task C.1le, step 4)"
-        );
+        let head_linear = s.has_linear_inequality_rows();
         for row in s.inequality_rows.iter().rev() {
-            if row.num_rows >= 0 {
+            if row.num_rows < 0 || (head_linear && !row.included) {
+                continue;
+            }
+            if row.linear {
+                self.write_linear_inequality_residual(s, row, r);
+            } else {
                 self.write_inequality_residual(s, row, r);
             }
         }
@@ -1688,6 +1686,28 @@ impl<F: Application> System<F> {
         } else {
             (s.a_lin, s.a_ang)
         };
+        if !self.main_rows_solved(s, r, tol1, tol2) {
+            return false;
+        }
+        // Decompiled lines 45 thru 80 of 0x759e10: each inequality row of the list +328 from its head, with slot 10 of
+        // the interface (`solved`) and the tolerances (a_lin, a_ang) for each test. The third argument of the
+        // function is 0 for each caller, thus a row that is not in the matrix also gets the test.
+        for row in s.inequality_rows.iter().rev() {
+            if !self.inequality_row_solved(row, r, s.a_lin) {
+                return false;
+            }
+        }
+        if !strict {
+            return true;
+        }
+        self.pegged_rows_solved(s, r)
+    }
+
+    /// The rows of the list +304 in `check_convergence` (0x759e10) and in `constraints_satisfied` (0xad1090): each
+    /// row with an active row number must be solved (slot 384 with `tol1` and `tol2`), and slot 480
+    /// (`check_parameters`) of each row must give `true`. O(m·k).
+    #[must_use]
+    pub fn main_rows_solved(&self, s: &Subdiagram, r: &[f64], tol1: f64, tol2: f64) -> bool {
         for row in s.rows.iter().rev() {
             if row.n_active_rows() == 0 {
                 continue;
@@ -1716,17 +1736,12 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        // Decompiled lines 45 thru 80 of 0x759e10: each inequality row of the list +328 from its head, with slot 10 of
-        // the interface (`solved`) and the tolerances (a_lin, a_ang) for each test. The third argument of the
-        // function is 0 for each caller, thus a row that is not in the matrix also gets the test.
-        for row in s.inequality_rows.iter().rev() {
-            if !self.inequality_row_solved(row, r, s.a_lin) {
-                return false;
-            }
-        }
-        if !strict {
-            return true;
-        }
+        true
+    }
+
+    /// The strict end of `check_convergence` (0x759e10): the rows with a pegged circle end must also be solved with
+    /// (a_lin, a_ang). O(m·k).
+    fn pegged_rows_solved(&self, s: &Subdiagram, r: &[f64]) -> bool {
         // The rows with a d node (slot 656, `my_dnode`: null for a radius row, a singular tangent row, and a pattern
         // row) of the type 7 with a pegged circle end must also be solved with (a_lin, a_ang).
         for row in s.rows.iter().rev() {

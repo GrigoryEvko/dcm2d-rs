@@ -185,8 +185,11 @@ impl<F: Application> System<F> {
 
     /// `DCM2_variable_g_node::simple_inequality_variable()` (0xb7ed30) of the public variable `v`. O(t).
     ///
-    /// The cf list (+344) must have the count 2 (+16): one cf node of an inequality e node, and one other cf node (the
-    /// last of each kind in the walk from the head). Then by the owner of the other cf node:
+    /// The cf list (+344) must have the count 2 (+16, the active cf nodes). The walk goes over each cf node of the
+    /// list from the head, also the passive ones after the count (the `do`/`while` loop until the head): the last cf
+    /// node of an inequality e node, and the last other cf node. Measured with `gdb` in the ineq session 2853: the
+    /// distance variable of a `DCM_add_vd` with an equation and an inequality has the count 2 and the passive cf node
+    /// of its d node at the tail, and the result is `true` by the d node. Then by the owner of the other cf node:
     ///
     /// - A d node (slot 24): `true` if no end of the d node is an alias parametric.
     /// - An e node (slot 32): `true` if each other term of the e node is a variable (slot 2472) that is not an
@@ -197,13 +200,13 @@ impl<F: Application> System<F> {
         if !self.is_public_variable(v) {
             return false;
         }
-        let cfs = self.active_cfs(v);
-        if cfs.len() != 2 {
+        let cfs = self.public_cf_list(v);
+        if cfs.iter().filter(|&&(_, passive)| !passive).count() != 2 {
             return false;
         }
         let mut inequality = None;
         let mut other = None;
-        for cf in cfs {
+        for (cf, _) in cfs {
             match cf {
                 Cf::Equation(e) if self.e_nodes[e].class.inequality() => inequality = Some(cf),
                 _ => other = Some(cf),
