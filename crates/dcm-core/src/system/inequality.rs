@@ -221,29 +221,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop at the list +320 of `DCM2_subdiagram::list(v)` (0xaaa6c0): a variable of `variables` (the variable of the
-    /// cf node +128 of a d or r record, or the variables of the terms of an e record) that is a simple inequality
-    /// variable and a member of `s` (or the set of a member) gives the list +320, or no list in the diagnostic mode.
-    /// O(v·(t + g)).
-    ///
-    /// # Panics
-    ///
-    /// If a row goes to the list +320.
-    #[track_caller]
-    pub(crate) fn stop_at_simple_inequality_row_list(
-        &self,
-        s: &crate::numeric::subdiagram::Subdiagram,
-        variables: &[Id<GNode>],
-    ) {
-        let member = variables
-            .iter()
-            .any(|&v| self.simple_inequality_variable(v) && s.g.iter().any(|r| r.node == v));
-        assert!(
-            !member,
-            "the row list +320 of a simple inequality variable (DCM2_subdiagram::list, 0xaaa6c0) comes with task C.1lc"
-        );
-    }
-
     /// `DCM2_resolving_util::any_inequalities()` (0x923b50): `true` if the v node (+56) of a bond of the util has the
     /// bit 0 of +228. O(b) in the bonds of the util.
     #[must_use]
@@ -297,6 +274,48 @@ mod tests {
         let b = s.add_equation(AppPtr::from_addr(9)).expect("an inequality");
         assert_eq!(s.add_term(AppPtr::from_addr(11), b, v3), 1);
         assert!(!s.simple_inequality_variable(v2));
+    }
+
+    /// The inequality row functions read the bounds with the threshold (the linear resolution for a variable that is
+    /// not an angle): the minimum 0.0 of v2 = 1.0 is not active, and the maximum 4.0 of v3 = 5.0 is active with the
+    /// residual 1.0 and the derivative 1.0. The not-simplex tracker adds the active row after the rows of the list
+    /// +304, and a second update with no change gives 0.
+    #[test]
+    fn the_inequality_rows_and_the_tracker() {
+        use crate::numeric::inequality_row::InequalityRow;
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let v3 = s.add_free_variable(AppPtr::from_addr(3));
+        let a = s.add_equation(AppPtr::from_addr(8)).expect("an inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(10), a, v2), 1);
+        let b = s.add_equation(AppPtr::from_addr(9)).expect("an inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(11), b, v3), 1);
+        let t = s.globals.resolutions.linear;
+        assert_eq!(s.inequality_threshold(a).to_bits(), t.to_bits());
+        let (row_a, row_b) = (InequalityRow::new(0, a, false), InequalityRow::new(1, b, false));
+        assert!(!s.inequality_row_active(&row_a) && s.inequality_row_active(&row_b));
+        assert_eq!((s.inequality_residual(a), s.inequality_residual(b)), (0.0, 1.0));
+        assert_eq!(
+            (
+                s.inequality_derivative_value(a, 1.0),
+                s.inequality_derivative_value(b, 5.0)
+            ),
+            (0.0, 1.0)
+        );
+        assert!(s.inequality_satisfied(a) && !s.inequality_satisfied(b));
+        assert!(s.inequality_row_solved(&row_a, &[], t) && !s.inequality_row_solved(&row_b, &[], t));
+        let mut sub = Subdiagram::new(v2, false);
+        sub.n = 1;
+        sub.inequality_rows = vec![row_a, row_b];
+        assert_eq!(s.update_inequalities(&mut sub, &[], true), 1);
+        assert_eq!(sub.m, 1);
+        let added = sub.inequality_rows[1];
+        assert_eq!((added.number, added.num_rows, added.included), (0, 1, true));
+        assert_eq!(sub.inequality_rows[0].num_rows, -1);
+        assert_eq!(s.update_inequalities(&mut sub, &[], true), 0);
+        // More rows than unknowns give 2.
+        sub.n = 0;
+        assert_eq!(s.update_inequalities(&mut sub, &[], true), 2);
     }
 
     /// `just_angles` (0xab8a00) reads the e records of the v array: an e record is not a d node, thus the result is

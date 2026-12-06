@@ -768,15 +768,29 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). The port has no radius
-    /// nodes, thus the circle tests read only Ic and Er.
+    /// `DCM2_g_node::internally_resolvable(u)` (slot 164, 0x8fee40, notes section 108.2). O(r) in the radius nodes.
+    ///
+    /// A circle (type 2) needs Ic + Er ≤ 1, and with Ic = 1 the r node of the radius bond at the head of the list +176
+    /// must not depend on an inequality (the bit 0 of +228).
     fn internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
         match self.geometry(g).kind.0 {
             12 => u.ic + u.er == 0,
-            2 => u.ic + u.er <= 1,
+            2 => u.ic + u.er <= 1 && (u.ic != 1 || !self.head_radius_depends_on_inequality(g)),
             3 => self.ellipse_internally_resolvable(g, u),
             _ => true,
         }
+    }
+
+    /// The bit 0 of +228 of the r node of the radius bond at the head of the list +176 of `g`
+    /// (`DCM2_hr_node::radius_node`). O(1).
+    fn head_radius_depends_on_inequality(&self, g: Id<GNode>) -> bool {
+        let list = self.g_nodes[g]
+            .radius_bonds
+            .expect("a circle with an internal constraint has radius nodes (+176)");
+        let head = self.radius_bond_lists[list]
+            .head()
+            .expect("a circle with an internal constraint has a radius bond");
+        self.r_nodes[self.radius_bonds[head].r_node].depends_on_inequality
     }
 
     /// The case of an ellipse of `DCM2_g_node::internally_resolvable` (0x8fee40). O(r) for r radius nodes.
@@ -784,9 +798,7 @@ impl<F: Application> System<F> {
     /// Er (+1112) gives `false`. Ic (+1148) = 1 gives `true`, and Ic = 2 gives `true` if the radius nodes (g node +176)
     /// are one MAJOR_RADIUS (10) and one MINOR_RADIUS (11). Other values of Ic give `Ic == 0`.
     ///
-    /// The original also gives `false` for a radius node with the bit 0 of its flag word +228. The port keeps no such
-    /// word for an r node. `DCM2_v_node::initialise` clears that bit, and no step of the port sets it (an
-    /// interpretation).
+    /// With Ic = 2, a radius node that depends on an inequality (the bit 0 of +228) gives `false` in the walk.
     fn ellipse_internally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> bool {
         if u.er != 0 {
             return false;
@@ -799,6 +811,9 @@ impl<F: Application> System<F> {
                     .expect("an ellipse with two internal constraints has radius nodes (+176)");
                 let (mut major, mut minor) = (0, 0);
                 for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                    if self.r_nodes[self.radius_bonds[h].r_node].depends_on_inequality {
+                        return false;
+                    }
                     match self.r_nodes[self.radius_bonds[h].r_node].kind.0 {
                         10 => major += 1,
                         11 => minor += 1,
@@ -1079,15 +1094,6 @@ impl<F: Application> System<F> {
             return (code, Vec::new(), g);
         }
         let mut u = self.resolving_util(g);
-        // `internally_resolvable` (0x8fee40) reads the bit 0 of +228 of the radius nodes of a circle or an ellipse.
-        assert!(
-            !self
-                .r_nodes
-                .iter()
-                .any(|(_, r)| r.g_node == g && r.depends_on_inequality),
-            "DCM2_g_node::internally_resolvable (0x8fee40) of a radius node that depends on an inequality comes with \
-             task C.1kz"
-        );
         u.alt = alt.then_some(g);
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
