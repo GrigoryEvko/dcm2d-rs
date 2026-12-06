@@ -125,6 +125,7 @@ pub mod second_rows;
 mod seek;
 mod set_derivatives;
 mod shared_angles;
+pub mod simplex;
 pub mod sing_tang_para_row;
 pub mod singular_tangent;
 pub mod singular_tangent_row;

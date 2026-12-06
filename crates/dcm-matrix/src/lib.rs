@@ -41,6 +41,7 @@ pub mod banded;
 pub mod general;
 mod ops;
 pub mod rank;
+pub mod simplex;
 pub mod sparse;
 pub mod svd;
 pub mod system;
@@ -53,6 +54,7 @@ pub use rank::{
     MatrixRank, NullSpaces, matrix_rank, matrix_rank_with_dependence, matrix_rank_with_null_spaces,
     matrix_rank_with_shifted_dependence,
 };
+pub use simplex::{Simplex, SimplexCallbacks};
 pub use sparse::{SparseCol, SparseOutcome, solve_sparse_linear_system};
 pub use svd::{form_nr_svd, solve_degenerate_linear, solve_general_linear_from_nr_svd};
 pub use system::{LuSolver, PluFactors, plu_factorise, solve_1x1, solve_2x2, solve_nxn};
