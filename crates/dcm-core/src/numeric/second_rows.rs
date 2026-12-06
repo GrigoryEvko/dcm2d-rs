@@ -806,17 +806,20 @@ impl<F: Application> System<F> {
             let n = &p.parameters[i].numeric;
             n.fixed != super::parametric_row::PARAMETER_FIXED && !n.locked
         };
-        // The branch of a point g1 does not read a10 (`true` for k = 2).
+        // The derivative scale `*(*this + 8)` of the line branch.
+        let scale = s.scales.scales[0];
+        // The branches of a point and of a line do not read a10 (`true` for k = 2).
         let swapped = || {
-            let [b, a, c] = dm_parameter_2nd_derivatives(second_end(1), second_end(0), zero, third(1));
+            let [b, a, c] = dm_parameter_2nd_derivatives(second_end(1), second_end(0), zero, scale, third(1));
             [a, b, c.transpose()]
         };
         let [a, b, c] = match k {
             0 => {
                 let root = self.d_nodes[p.d].data.root(1);
-                dm_parametric_2nd_derivatives(second_end(0), second_end(1), root, zero, third(1))
+                let third = |i: usize| self.help_parameter_third_derivative(records[i].node, curves[i].t);
+                dm_parametric_2nd_derivatives(second_end(0), second_end(1), root, zero, third)
             }
-            1 if free(0) => dm_parameter_2nd_derivatives(second_end(0), second_end(1), zero, third(0)),
+            1 if free(0) => dm_parameter_2nd_derivatives(second_end(0), second_end(1), zero, scale, third(0)),
             1 if free(1) => swapped(),
             2 if row.numbers[p.count - 1] >= 0 => swapped(),
             _ => return,
