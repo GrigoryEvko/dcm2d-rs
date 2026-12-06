@@ -329,24 +329,33 @@ impl<F: Application> System<F> {
     /// spline adds the steps of [`Self::spline_invert_transform`] after the base function, and the node data of a
     /// conic the steps of [`Self::conic_invert_transform`].
     pub fn invert_transforms(&mut self, list: Id<NodeList<GNode>>) {
-        let k = self.globals.apply_state.slot();
-        let epsilon = self.globals.resolutions.relative;
         for g in self.g_list_tree(list) {
             if self.is_variable_g(g) {
                 let state = self.globals.apply_state;
                 crate::model::scalar_freedom::invert_transform(self.variable_g_transforms_mut(g).0, state);
                 continue;
             }
-            let geometry = self.geometry_mut(g);
-            if geometry.type_bit & NOT_INVERTED == 0 {
-                let inverse = geometry.slots.slots[k].inverse(epsilon);
-                geometry.slots.slots[k].copy_from(&inverse);
-            }
-            match self.geometry(g).kind {
-                crate::model::kinds::GeometryKind::SPLINE => self.spline_invert_transform(g, false),
-                crate::model::kinds::GeometryKind::CONIC => self.conic_invert_transform(g, false),
-                _ => {}
-            }
+            self.invert_one_transform(g);
+        }
+    }
+
+    /// Slot 19 of the node data of the geometry g node `g` (`DCM2_g_node_data::invert_transform`, 0x5de3c0): with no
+    /// type bit of 0xA703800, `DCM2_geometry::invert_transform` (0x5b1b00) writes the inverse of the slot of the state
+    /// (`inverse` with the relative tolerance of the manager globals +104) into that slot. The node data of a spline
+    /// adds the steps of [`Self::spline_invert_transform`], and the node data of a conic the steps of
+    /// [`Self::conic_invert_transform`]. O(1), plus the spline or the conic.
+    pub fn invert_one_transform(&mut self, g: Id<GNode>) {
+        let k = self.globals.apply_state.slot();
+        let epsilon = self.globals.resolutions.relative;
+        let geometry = self.geometry_mut(g);
+        if geometry.type_bit & NOT_INVERTED == 0 {
+            let inverse = geometry.slots.slots[k].inverse(epsilon);
+            geometry.slots.slots[k].copy_from(&inverse);
+        }
+        match self.geometry(g).kind {
+            crate::model::kinds::GeometryKind::SPLINE => self.spline_invert_transform(g, false),
+            crate::model::kinds::GeometryKind::CONIC => self.conic_invert_transform(g, false),
+            _ => {}
         }
     }
 

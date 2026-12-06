@@ -181,10 +181,11 @@ impl<F: Application> System<F> {
     /// 2. For each e node with no active cf node: a linear expression with the rigid bit (+232 bit 0, thus
     ///    `non_rigid_value`, slot 145, is false) gets the status 15 (`REDUNDANT`) or 2 (`NOT_RESOLVABLE`) from slot
     ///    107 (`satisfied(0, 0, 0)`), with slot 29 (`set_status`). The manager of the port has the base
-    ///    `evaluation_exit_opportunity`, thus the status 2 has no other effect. The only rigid e node of the port is a
+    ///    `evaluation_exit_opportunity`, thus the status 2 has no other effect. The rigid e nodes of the port are a
     ///    linear equation with a fixed constant (the bit 0 of the flag word +20) and no term
-    ///    (`implicitly_rigid_linear_equation`, 0x459120): the other rigid e nodes stop before the solve (refer to
-    ///    `stop_at_equation_solve`).
+    ///    (`implicitly_rigid_linear_equation`, 0x459120), and a linear inequality (`i_am_rigid`, 0x45a820, gives
+    ///    `true` for a linear expression that is an inequality): the other rigid e nodes stop before the solve (refer
+    ///    to `stop_at_equation_solve`).
     ///
     /// Measured with `gdb` in the API model of the seed 2704: `DCM_add_v_to_e_value(-0.0, e, v)` gives a term that
     /// this step makes passive before the resolve. Thus the variable has one active cf node, and it resolves alone.
@@ -208,9 +209,14 @@ impl<F: Application> System<F> {
         }
         for e in nodes {
             let node = &self.e_nodes[e];
-            let rigid = node.equation.kind == super::e_node::EType::LINEAR
+            // `i_am_rigid` (0x45a820) is true for a linear expression that is an inequality: a linear inequality with
+            // no active cf node gets its status here. Measured with `gdb` in the ineq session 2888: the linear
+            // inequality of `DCM_add_e_pointer_value` with no term gets the status 15.
+            let rigid = (node.equation.kind == super::e_node::EType::LINEAR
                 && node.equation.flags & 1 != 0
-                && node.terms.is_empty();
+                && node.terms.is_empty())
+                || (node.class == super::e_node::EClass::LinearInequality
+                    && node.terms.iter().all(|term| term.passive));
             if rigid {
                 let status = if self.e_node_satisfied(e) { 15 } else { 2 };
                 self.set_e_status(e, status);

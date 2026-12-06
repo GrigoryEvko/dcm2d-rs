@@ -185,8 +185,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a linear inequality e node at the head (the level 2), and for a `DCM2_e_node` with an inequality equation
-    /// object and no bit 0 of +228 at the head (task B.2 inequalities).
+    /// For a `DCM2_e_node` with an inequality equation object and no bit 0 of +228 at the head (task B.2
+    /// inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -217,11 +217,13 @@ impl<F: Application> System<F> {
                     kind,
                     EType::LINEAR | EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY
                 );
-                assert!(
-                    !(linear_expression && node.class.inequality()),
-                    "the level 2 of a linear inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) \
-                     comes with task B.2 (inequalities)"
-                );
+                // Decompiled lines 176 to 180: slot 155 (`linear_expression`) and slot 160 (`inequality`) of the e
+                // node give the level 2, before the test of the bit 0 of +228.
+                if linear_expression && node.class.inequality() {
+                    self.set_s_index(v);
+                    self.g_nodes[v].resolvable_type = 4;
+                    return 2;
+                }
                 if node.depends_on_inequality {
                     return 0;
                 }
@@ -296,6 +298,10 @@ impl<F: Application> System<F> {
         let [Cf::Equation(e)] = cfs[..] else {
             return SIndex::new(SIndexCase(4));
         };
+        // An inequality variable (0xb7e380) gives the case 4 before the derivative.
+        if self.inequality_variable(v) {
+            return SIndex::new(SIndexCase(4));
+        }
         // `solving_for_foa` is false: the g2 globals byte +104 is 0.
         let resolution = self.globals.resolutions.angular;
         if self
@@ -449,11 +455,25 @@ impl<F: Application> System<F> {
             return true;
         }
         let cfs = self.active_cfs(v);
-        assert!(
-            !cfs.iter()
-                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].class.inequality())),
-            "DCM2_variable_g_node::compute_with_inequalities (0xb7e910) comes with task C.1kz"
-        );
+        if self.inequality_variable(v) {
+            // Slot 155 (`linear_expression`) of slot 69 of the owner of the head of the cf list. The slot 69 of a d
+            // node or an r node is `actual_d_node`, whose slot 155 is not `linear_expression`.
+            let Some(&Cf::Equation(e)) = cfs.first() else {
+                panic!(
+                    "DCM2_variable_g_node::compute (0xb7ea90) of an inequality variable with a d node or an r node at \
+                     the head of its cf list reads slot 155 of the d node (effective_type): not in the slice"
+                );
+            };
+            if self.e_linear_expression(e) {
+                return self.compute_with_inequalities(v, args);
+            }
+            assert!(
+                !cfs.iter()
+                    .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].class.inequality())),
+                "DCM2_variable_g_node::compute_without_inequalities (0xb7d2a0) with the cf node of an inequality and \
+                 an e node that is not a linear expression at the head is not in the slice"
+            );
+        }
         let k = self.globals.apply_state.slot();
         if cfs.len() > 1 {
             self.g_nodes[v].t_status[k] = TStatus::Failed;
@@ -722,49 +742,13 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) of a public variable: the minimum and the maximum of the active
     /// inequality e nodes of its cf list (+344, from the head to the first passive cf node). O(t).
     ///
-    /// A variable that is not an inequality variable has no bound. With option 10420 off, each e node with slot 160
-    /// (`inequality`) gives the maximum of its `DCM2_inequality` (slot 18, then `maximum`, 0x65b950) and the minimum
-    /// (slot 17, then `minimum`, 0x65b920): the result keeps the least maximum and the largest minimum (`!has || m <
-    /// max`, `!has || m > min`). The result object also holds a tolerance (+24) and a flag (+32), which only
-    /// `compute_with_inequalities` (0xb7e910) reads.
-    ///
-    /// # Panics
-    ///
-    /// With option 10420 on, for an inequality e node: its bound is `required_value` (slot 94, 0x45b8f0) of the
-    /// linear inequality (task B.2, inequalities).
+    /// The bytes +0 and +1 of the result object: refer to [`Self::variable_bounds_data`]. The tolerance (+24) and the
+    /// valid flag (+32) are read only by `compute_value_from_inequalities` (0xb7e7c0). A walk that a small coefficient
+    /// stops keeps the bounds that it found before.
     #[must_use]
     pub fn variable_bounds(&self, v: Id<GNode>) -> (Option<f64>, Option<f64>) {
-        let (mut minimum, mut maximum) = (None, None);
-        if !self.inequality_variable(v) {
-            return (minimum, maximum);
-        }
-        let linear = self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
-        for cf in self.active_cfs(v) {
-            let Cf::Equation(e) = cf else {
-                continue;
-            };
-            let node = &self.e_nodes[e];
-            if !node.class.inequality() {
-                continue;
-            }
-            assert!(
-                !linear,
-                "required_value (0x45b8f0) of an inequality e node in DCM2_variable_g_node::bounds (0xb7e4e0) with \
-                 option 10420 comes with task B.2 (inequalities)"
-            );
-            let bounds = node.equation.bounds;
-            if let Some(m) = bounds.maximum()
-                && maximum.is_none_or(|x| x > m)
-            {
-                maximum = Some(m);
-            }
-            if let Some(m) = bounds.minimum()
-                && minimum.is_none_or(|x| m > x)
-            {
-                minimum = Some(m);
-            }
-        }
-        (minimum, maximum)
+        let bounds = self.variable_bounds_data(v);
+        (bounds.minimum, bounds.maximum)
     }
 
     /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184) and the cf node of

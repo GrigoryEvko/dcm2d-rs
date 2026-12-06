@@ -419,17 +419,15 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a linear equation with a variable of an angle: `angle_equation` (0x458c70) and
-    /// `minimum_residual_in_angle_equation` (0x45ad60) come with task B.2 (angle equations). For a linear
-    /// inequality (0x65b120, the simplex).
+    /// `minimum_residual_in_angle_equation` (0x45ad60) come with task B.2 (angle equations). The slot of a linear
+    /// inequality is [`Self::linear_inequality_satisfied`] (0x65b120).
     #[must_use]
     pub fn e_node_satisfied(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
         match node.class {
             // Slot 107 of a `DCM2_inequality_e_node` (0x65b630): the bounds with the threshold.
             super::e_node::EClass::Inequality => return self.inequality_satisfied(e),
-            super::e_node::EClass::LinearInequality => panic!(
-                "DCM2_linear_inequality_e_node::satisfied (0x65b120) comes with the simplex (task C.1le, step 4)"
-            ),
+            super::e_node::EClass::LinearInequality => return self.linear_inequality_satisfied(e),
             super::e_node::EClass::Equation => {}
         }
         assert!(

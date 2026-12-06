@@ -12,7 +12,8 @@ use dcm_frustum::app::Application;
 use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::e_node::{EClass, ENode};
+use crate::model::status::NodeStatus;
+use crate::system::e_node::{EClass, ENode, EType};
 use crate::system::nodes::{GNode, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
@@ -359,6 +360,222 @@ impl<F: Application> System<F> {
             .iter()
             .any(|&h| self.d_nodes[self.bonds[h].d_node].depends_on_inequality)
     }
+
+    /// `DCM2_h_node::has_associated_inequality()` (0x61dcb0) of the bond `h`: `DCM2_v_node::has_associated_inequality`
+    /// (0xb86310) of its d node, which asks the owner (slot 309, `variable_g`) of the cf node +128 of the d node: a
+    /// variable that is an inequality variable gives `true`. O(t) in the cf nodes of the variable.
+    #[must_use]
+    pub fn bond_has_associated_inequality(&self, h: Id<crate::system::nodes::Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        self.dimension_variables
+            .get(&d)
+            .is_some_and(|&v| self.inequality_variable(v))
+    }
+
+    /// Slot 155 (`linear_expression`, 0x458170) of the e node `e`: slot 7 of its equation object. A linear equation
+    /// (`DCM2_linear_equation`, the types 0 and 3) and a `DCM2_linear_inequality` (0x45d950, the type 4) give `true`.
+    /// O(1).
+    #[must_use]
+    pub fn e_linear_expression(&self, e: Id<ENode>) -> bool {
+        matches!(
+            self.e_nodes[e].equation.kind,
+            EType::LINEAR | EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY
+        )
+    }
+
+    /// `DCM2_e_node::sum_linear_terms()` (0x459b10) of the linear e node `e`: for each term of the stack (+240) from
+    /// the index 0, s = x·c + s with the value x of the variable in the present state and the cached coefficient c,
+    /// then `value()` of the equation object (`DCM2_linear_inequality::value`, 0x45c950: +40 plus +24, because the
+    /// manager globals byte +146 is 0) plus s. O(t).
+    #[must_use]
+    pub fn sum_linear_terms(&self, e: Id<ENode>) -> f64 {
+        let node = &self.e_nodes[e];
+        let state = self.globals.apply_state;
+        let mut sum = 0.0;
+        for term in &node.terms {
+            let x = self.public_variable(term.variable).value_in(state);
+            // The original adds (x·c) + s: the same bits as s + (x·c).
+            sum += x * term.value;
+        }
+        (node.equation.constant + node.equation.offset) + sum
+    }
+
+    /// `DCM2_linear_inequality_e_node::satisfied(option, k, flag)` (slot 107, 0x65b120): the sum of the linear terms
+    /// ([`Self::sum_linear_terms`]) is not less than the negative threshold (`sum >= −t`, false for a NaN). The
+    /// threshold has the code of `threshold` (0x65bc80): with the flag +304 clear, the angular resolution for an angle
+    /// equation (slot 153), else the linear resolution. O(t).
+    ///
+    /// # Panics
+    ///
+    /// For a linear inequality on an angle variable, as [`Self::inequality_angle_equation`].
+    #[must_use]
+    pub fn linear_inequality_satisfied(&self, e: Id<ENode>) -> bool {
+        let sum = self.sum_linear_terms(e);
+        sum >= -self.inequality_threshold(e)
+    }
+
+    /// `DCM2_linear_inequality_e_node::at_or_outside_bounds()` (0x65bce0): the threshold is not less than the sum of
+    /// the linear terms (`t >= sum`, false for a NaN). O(t).
+    ///
+    /// # Panics
+    ///
+    /// For a linear inequality on an angle variable, as [`Self::inequality_angle_equation`].
+    #[must_use]
+    pub fn at_or_outside_bounds(&self, e: Id<ENode>) -> bool {
+        let sum = self.sum_linear_terms(e);
+        self.inequality_threshold(e) >= sum
+    }
+
+    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) of the public variable `v`. O(t) in the cf nodes.
+    ///
+    /// The result starts with no bound, the valid flag (+32) set, and the tolerance (+24): the linear resolution
+    /// (manager globals +88) for the byte +552 of `v` ([`Self::variable_resolution_byte`]), else the angular resolution
+    /// (+96). A variable that is not an inequality variable keeps this result. Else the walk of the active cf nodes of
+    /// the cf list (+344) from the head reads each e node with slot 160 (`inequality`):
+    ///
+    /// - With option 10420 on: the coefficient c of the term. `jbe(|c|, a)` clears the valid flag and stops the walk,
+    ///   with a the linear accuracy (g2 globals +88) for the byte +552, else the relative tolerance (manager globals
+    ///   +104). Then `required_value` (slot 94) r of the e node: `jbe(c, 0.0)` makes r a maximum (kept if the old
+    ///   maximum is more than r), else a minimum (kept if r is more than the old minimum). A failed `required_value`
+    ///   adds no bound.
+    /// - With option 10420 off: the maximum (slot 18 of the equation object, then `maximum`, 0x65b950) and the minimum
+    ///   (slot 17, then `minimum`, 0x65b920) of the `DCM2_inequality`. The result keeps the least maximum and the
+    ///   largest minimum (`!has || m < max`, `!has || m > min`).
+    #[must_use]
+    pub fn variable_bounds_data(&self, v: Id<GNode>) -> VariableBounds {
+        let r = &self.globals.resolutions;
+        let byte_552 = self.variable_resolution_byte(v);
+        let mut bounds = VariableBounds {
+            minimum: None,
+            maximum: None,
+            tolerance: if byte_552 { r.linear } else { r.angular },
+            valid: true,
+        };
+        if !self.inequality_variable(v) {
+            return bounds;
+        }
+        let small = if byte_552 {
+            self.globals.linear_accuracy
+        } else {
+            r.relative
+        };
+        let linear = self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        for cf in self.active_cfs(v) {
+            let Cf::Equation(e) = cf else {
+                continue;
+            };
+            let node = &self.e_nodes[e];
+            if !node.class.inequality() {
+                continue;
+            }
+            if linear {
+                let c = self.term_of(e, v).value;
+                if jbe(c.abs(), small) {
+                    bounds.valid = false;
+                    return bounds;
+                }
+                let Some(value) = self.linear_required_value(e, v) else {
+                    continue;
+                };
+                if jbe(c, 0.0) {
+                    if bounds.maximum.is_none_or(|m| m > value) {
+                        bounds.maximum = Some(value);
+                    }
+                } else if bounds.minimum.is_none_or(|m| value > m) {
+                    bounds.minimum = Some(value);
+                }
+                continue;
+            }
+            let limits = node.equation.bounds;
+            if let Some(m) = limits.maximum()
+                && bounds.maximum.is_none_or(|x| x > m)
+            {
+                bounds.maximum = Some(m);
+            }
+            if let Some(m) = limits.minimum()
+                && bounds.minimum.is_none_or(|x| m > x)
+            {
+                bounds.minimum = Some(m);
+            }
+        }
+        bounds
+    }
+
+    /// `DCM2_variable_g_node::compute_value_from_inequalities(a1, &value)` (0xb7e7c0, read in the disassembly) of the
+    /// public variable `v`. The result is `false` for bounds that are not valid or that contradict. O(t).
+    ///
+    /// 1. [`Self::variable_bounds_data`]. A result that is not valid gives `false`.
+    /// 2. A minimum and a maximum with `jbe(max, min)` and `jbe(tol, |max − min|)` contradict: `false`.
+    /// 3. Without `a1` (the normal pass), a dimension variable measures its v node (`measure_value_from_vnode`,
+    ///    0xb7d030, [`Self::variable_measure`]), and a measure that does not fail replaces the value.
+    /// 4. A minimum more than the value (`ja`) replaces it. Else a maximum gives `minsd(max, value)`.
+    pub fn compute_value_from_inequalities(&mut self, v: Id<GNode>, a1: bool, value: &mut f64) -> bool {
+        let bounds = self.variable_bounds_data(v);
+        if !bounds.valid {
+            return false;
+        }
+        if let (Some(min), Some(max)) = (bounds.minimum, bounds.maximum)
+            && jbe(max, min)
+            && jbe(bounds.tolerance, (max - min).abs())
+        {
+            return false;
+        }
+        if !a1 && let Some(measured) = self.variable_measure(v) {
+            *value = measured;
+        }
+        if let Some(min) = bounds.minimum
+            && min > *value
+        {
+            *value = min;
+            return true;
+        }
+        if let Some(max) = bounds.maximum {
+            *value = crate::branch::minsd(max, *value);
+        }
+        true
+    }
+
+    /// `DCM2_variable_g_node::compute_with_inequalities(args)` (0xb7e910) of the public variable `v`: the value of a
+    /// variable that `mark_resolved` (0xb7c840) resolved at the level 2 with its inequalities. The result is `true` if
+    /// the variable is solved. O(t).
+    ///
+    /// 1. No active cf node, or a failure of [`Self::compute_value_from_inequalities`] (with `a1` the opposite of the
+    ///    normal pass, and the value of the present state), gives the t status 0 and `false`.
+    /// 2. An incremental compute marks the node (`mark_incremental`).
+    /// 3. Slot 367 (`out_of_range`) is the base function (0x287b80), thus `set_value(value, false, false)` and the
+    ///    result `true`.
+    /// 4. `restore_graph` (0xb7bd80): `activate_transient_bonds` (slot 214), then the status 11 becomes 13.
+    pub fn compute_with_inequalities(&mut self, v: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        let k = self.globals.apply_state.slot();
+        let mut value = self.public_variable(v).value_in(self.globals.apply_state);
+        if self.active_cfs(v).is_empty() || !self.compute_value_from_inequalities(v, !args.normal_pass, &mut value) {
+            self.g_nodes[v].t_status[k] = crate::model::status::TStatus::Failed;
+            return false;
+        }
+        if args.incremental {
+            self.mark_incremental(v);
+        }
+        self.public_variable_set_value(v, value);
+        self.public_variable_activate_transient_bonds(v);
+        if self.s_status(v) == crate::system::resolve::RESOLVED {
+            self.set_node_status(v, NodeStatus::UnderDefined as i32);
+        }
+        true
+    }
+}
+
+/// The result object of `DCM2_variable_g_node::bounds()` (0xb7e4e0): the bytes +0 and +1 (a minimum and a maximum),
+/// the doubles +8 and +16, the tolerance +24, and the valid flag +32.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct VariableBounds {
+    /// The largest minimum (+8 with the byte +0)
+    pub minimum: Option<f64>,
+    /// The least maximum (+16 with the byte +1)
+    pub maximum: Option<f64>,
+    /// The tolerance of the contradiction test (+24)
+    pub tolerance: f64,
+    /// The valid flag (+32): a coefficient near 0.0 clears it
+    pub valid: bool,
 }
 
 #[cfg(test)]
@@ -539,5 +756,85 @@ mod tests {
         assert!(s.just_angles(&sub));
         sub.equations.push(a);
         assert!(!s.just_angles(&sub));
+    }
+
+    /// The free variable 9 of the ineq session 3161 with the linear inequality 10 (v − 1.25 ≥ 0). Measured with `gdb`
+    /// in `compute_value_from_inequalities` (0xb7e7c0): the normal pass gets −0.75 (0xbfe8000000000000) and writes
+    /// the minimum 1.25 (0x3ff4000000000000). The jiggled pass (a1 = 1) gets 0x3ff40185f9ee5fd0, which is inside the
+    /// bound, and keeps it. `compute_with_inequalities` (0xb7e910) then writes the value and the status 13.
+    #[test]
+    fn compute_with_inequalities_writes_the_bound_of_the_original() {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().insert(9, -0.75);
+        app.equations.insert(10, (EType::RIGID_LINEAR_INEQUALITY.0, -1.25));
+        app.coefficients.insert(11, 1.0);
+        let mut s = System::new(app, 1.0e-10, 10000.0);
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 1, || false);
+        let v = s.add_free_variable(AppPtr::from_addr(9));
+        let e = s.add_equation(AppPtr::from_addr(10)).expect("a linear inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(11), e, v), 1);
+        let bounds = s.variable_bounds_data(v);
+        assert_eq!((bounds.minimum, bounds.maximum, bounds.valid), (Some(1.25), None, true));
+        let mut args = crate::compute::ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        s.set_node_status(v, crate::system::resolve::RESOLVED);
+        assert!(s.compute_with_inequalities(v, &args));
+        let value = s.public_variable(v).value_in(s.globals.apply_state);
+        assert_eq!(value.to_bits(), 0x3ff4_0000_0000_0000);
+        assert_eq!(s.s_status(v), NodeStatus::UnderDefined as i32);
+        let jiggled = f64::from_bits(0x3ff4_0185_f9ee_5fd0);
+        s.public_variable_set_value(v, jiggled);
+        args.normal_pass = false;
+        assert!(s.compute_with_inequalities(v, &args));
+        let value = s.public_variable(v).value_in(s.globals.apply_state);
+        assert_eq!(value.to_bits(), jiggled.to_bits());
+    }
+
+    /// `compute_value_from_inequalities` (0xb7e7c0): the bounds v ≤ 2.75 and v ≥ 3.5 contradict, thus the result is
+    /// `false`. The bounds v ≥ 3.5 and v ≤ 3.0 also contradict. A value below the only minimum gets the minimum, and a
+    /// value above the only maximum gets the maximum (`minsd`). A failure of `compute_with_inequalities` gives the t
+    /// status 0.
+    #[test]
+    fn compute_value_from_inequalities_clamps_and_finds_contradictions() {
+        let (mut s, v, _) = rigid_system(&[0, 1]);
+        let mut value = 3.0;
+        assert!(!s.compute_value_from_inequalities(v, true, &mut value));
+        let args = crate::compute::ComputeArgs {
+            normal_pass: false,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        assert!(!s.compute_with_inequalities(v, &args));
+        let k = s.globals.apply_state.slot();
+        assert_eq!(s.g_nodes[v].t_status[k], crate::model::status::TStatus::Failed);
+        let (mut s, v, _) = rigid_system(&[1, 2]);
+        assert!(!s.compute_value_from_inequalities(v, true, &mut value));
+        let (mut s, v, _) = rigid_system(&[1]);
+        let mut value = 2.0;
+        assert!(s.compute_value_from_inequalities(v, true, &mut value));
+        assert_eq!(value, 3.5);
+        let (mut s, v, _) = rigid_system(&[0]);
+        let mut value = 3.0;
+        assert!(s.compute_value_from_inequalities(v, true, &mut value));
+        assert_eq!(value, 2.75);
+    }
+
+    /// `satisfied` (0x65b120) and `at_or_outside_bounds` (0x65bce0) of the linear inequality 21 (v − 3.5 ≥ 0) with the
+    /// linear resolution t = 1e-8: the value 3.0 is not satisfied and outside, 3.5 is satisfied and at the bound, and
+    /// 4.0 is satisfied and inside.
+    #[test]
+    fn a_linear_inequality_is_satisfied_at_and_inside_its_bound() {
+        let (mut s, v, nodes) = rigid_system(&[1]);
+        let e = nodes[0];
+        assert!(!s.linear_inequality_satisfied(e) && s.at_or_outside_bounds(e));
+        s.public_variable_set_value(v, 3.5);
+        assert!(s.linear_inequality_satisfied(e) && s.at_or_outside_bounds(e));
+        s.public_variable_set_value(v, 4.0);
+        assert!(s.linear_inequality_satisfied(e) && !s.at_or_outside_bounds(e));
     }
 }

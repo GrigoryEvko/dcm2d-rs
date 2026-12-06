@@ -2726,8 +2726,8 @@ impl<F: Application> System<F> {
     /// `DCM2_roots::calculate(+128, &keep, view mode 0, allowed)` (0x948440) with `support_h_nodes` (slot 38,
     /// 0x9081f0) and `find_root_number` (slot 39, 0x907f40). O(n).
     ///
-    /// No bond of the slice has an associated inequality, thus the path of the combinations does not run. The
-    /// support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
+    /// A support bond with an associated inequality ([`Self::bond_has_associated_inequality`]) needs the path of the
+    /// combinations, which is a named stop. The support bonds are the active bonds, if `n_constraints(true)` is not 0. `find_root_number` drops the types 12,
     /// 15, and the types of the mask 0x308071F7E700843 from 24, and gives:
     ///
     /// - No bond: the root 0.
@@ -2762,6 +2762,11 @@ impl<F: Application> System<F> {
         } else {
             self.active_bonds(g)
         };
+        assert!(
+            !supports.iter().any(|&h| self.bond_has_associated_inequality(h)),
+            "DCM2_roots::calculate_for_all_combinations (0x948290) of a support with an associated inequality \
+             (DCM2_support_h_nodes::combinations, 0xad88d0) is not ported"
+        );
         let kept: Vec<Id<Bond>> = supports
             .into_iter()
             .filter(|&h| {
