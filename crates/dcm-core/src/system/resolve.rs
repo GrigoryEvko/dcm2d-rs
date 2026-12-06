@@ -1065,6 +1065,14 @@ impl<F: Application> System<F> {
         alt: bool,
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        if let Some(data) = self.g_nodes[g].pgm_hub.as_deref() {
+            let (what, address) = if data.centroid {
+                ("DCM2_pgm_centroid_hub_g_node::resolvable (slot 165)", 0x84_0080)
+            } else {
+                ("DCM2_pgm_loop_hub_g_node::resolvable (slot 165)", 0x83_fe10)
+            };
+            crate::pgm::not_ported(what, address);
+        }
         if self.g_nodes[g].relative_transform.is_some() {
             // `DCM2_relative_transform_node::resolvable` (0x94b990) writes the node into the alt and fills no stack.
             return (self.relative_transform_resolvable(g), Vec::new(), g);
@@ -1096,6 +1104,13 @@ impl<F: Application> System<F> {
             return (code, bonds, g);
         }
         self.g_nodes[g].flags &= !DANGLING;
+        // Decompiled lines 100 thru 103: a rim node of a PGM loop with an active spoke to a hub that is not resolved
+        // gives 0, and so does the point of a centroid with more than one active bond.
+        let (by_hub, centroid) = self.actively_constrained_by_hub_but_not_centroid(g);
+        let active = self.g_nodes[g].bond_counts.0[0];
+        if by_hub || (centroid && active > 1) {
+            return (0, Vec::new(), g);
+        }
         self.g_nodes[g].set_bond_type = 5;
         // The chains of +248 (decompiled lines 119 to 133): a chain that is not `RESOLVED` gives 0.
         if self.g_nodes[g].chains.iter().any(|&c| self.g_status(c) != RESOLVED) {
@@ -1118,8 +1133,13 @@ impl<F: Application> System<F> {
         // `unresolved_offsets(null)` (0x76a510, decompiled line 194), and the last offset of the tree of the node
         // (`gather_offset_tree(.., true, false)`): `true` if it is fixed or frozen (+140 ≤ 1, line 218).
         let unresolved = self.unresolved_offsets(g);
-        let last_fixed = self
-            .offset_tree(g)
+        let tree = self.offset_tree(g);
+        // Decompiled lines 200 thru 223: after the node itself (the first pop), a node of the tree with an active spoke
+        // to a hub that is not resolved gives 0 (LABEL_48).
+        if tree.iter().any(|&o| self.actively_constrained_by_hub_node(o)) {
+            return (0, Vec::new(), g);
+        }
+        let last_fixed = tree
             .last()
             .is_some_and(|&o| self.g_nodes[o].fixed.0 <= FixedState::FROZEN.0);
         if self.g_nodes[g].fixed.0 <= FixedState::FROZEN.0 {

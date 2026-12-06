@@ -212,8 +212,10 @@ impl GlobalData {
 }
 
 /// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 18,
-/// 20, 21, and 24. The original counts them. A parametric curve (4) counts, and goes on to its own stops (task CB.P).
-/// A conic (6) goes on to its own stops (task C.1et), the sets (7 thru 10) and the size (11, task C.1ez) count, and the offset of an ellipse (19) has a port. O(1).
+/// 20, and 21. The original counts them. A parametric curve (4) counts, and goes on to its own stops (task CB.P).
+/// A conic (6) goes on to its own stops (task C.1et), the sets (7 thru 10) and the size (11, task C.1ez) count, the
+/// offset of an ellipse (19) has a port, and the hub of a PGM loop dimension (24) goes on to the stops of
+/// [`crate::pgm::hub`]. O(1).
 ///
 /// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
 /// correct also without this stop.
@@ -223,7 +225,7 @@ impl GlobalData {
 /// For these types: tasks B.3, B.4, and B.5.
 pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
     assert!(
-        !matches!(kind.0, 18 | 20 | 21 | 24),
+        !matches!(kind.0, 18 | 20 | 21),
         "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
         kind.0
     );
@@ -938,7 +940,7 @@ impl<F: Application> System<F> {
     ///
     /// If an internal g node that is not a split child is in a list: `DCM2_g_node::erase` of an application node
     /// sends `erasing` to the partition (task G.7).
-    pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
+    pub(crate) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
         self.clean_up_type_classes(p);
         // Slot 21 of each depth root seed of the list +2640 (the decompiled lines 49 and 50).
@@ -1081,6 +1083,10 @@ impl<F: Application> System<F> {
             self.erase_numerical_g_node(g);
         } else if node.star.is_some() {
             self.erase_star_g_node(g);
+        } else if node.pgm_hub.is_some() {
+            // Slot 55 of a hub is the base function, and its geometry is internal: slot 37 erases it (slot 21,
+            // 0x83a160).
+            self.erase_hub_g_node(g);
         } else if node.symmetric_pair.is_some() {
             // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
             self.erase_symmetric_pair(g);
@@ -1713,7 +1719,7 @@ mod tests {
     #[test]
     #[should_panic(expected = "the geometry type 21 in a solve comes with tasks B.3, B.4, and B.5")]
     fn an_offset_of_a_spline_stops_before_the_count() {
-        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 19, 25, 26] {
+        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 19, 24, 25, 26] {
             assert_counted_geometry(GeometryKind(kind));
         }
         assert_counted_geometry(GeometryKind::OFFSET_SPLINE);

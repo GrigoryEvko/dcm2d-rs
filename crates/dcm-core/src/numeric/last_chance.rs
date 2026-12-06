@@ -1583,14 +1583,13 @@ impl<F: Application> System<F> {
     /// thru 9. O(1).
     ///
     /// `a_pgm_loop_rim_node` gives `false` at once when the dword +120 of the global data (node +56) is 0. That
-    /// dword is the count of the PGM loop hubs (notes section 32, step 7 of `resolve_more`). The port makes no PGM
-    /// loop hub (`valid_scalable_subdiagram` in `decomposition.rs` uses the same fact), thus a free node with the
-    /// status 11 gives `true`.
+    /// dword is the count of the PGM loop hubs (notes section 32, step 7 of `resolve_more`). Refer to
+    /// [`Self::a_pgm_loop_rim_node`].
     fn lc_illegal_support(&self, g: Id<GNode>) -> bool {
         let fixed = self.unmovable(g) || self.lc_fixed(g);
         let status = self.s_status(g);
         if status == RESOLVED && !fixed {
-            return true;
+            return !self.a_pgm_loop_rim_node(g);
         }
         if fixed {
             return false;

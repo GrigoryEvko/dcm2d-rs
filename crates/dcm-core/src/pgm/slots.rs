@@ -1,6 +1,7 @@
 //! The manager functions of the slots of the evaluate script between `set_starting_positions` and the internal
 //! evaluate: 69 (`ensure_dcm_internal_bonds`), 67 (`reset_geometry_transforms`), 68 (`reset_output_statuses`), 89
-//! (`regenerate_parametrics_and_splines`), and 112 (`dynamically_update_roots`).
+//! (`regenerate_parametrics_and_splines`), 112 (`dynamically_update_roots`), 114 (`set_all_bond_roots`), and 109
+//! (`store_temporary_node_statuses`).
 //!
 //! The slots 69, 67, 68, and 89 run in the scope of a `DCM2_internal_evaluate_manager(globals, true)` (0x553080): the
 //! manager globals byte +33 is set during the call if the geometry positions cache exists
@@ -9,7 +10,8 @@
 use dcm_frustum::app::Application;
 
 use super::not_ported;
-use crate::model::kinds::ConstraintKind;
+use crate::model::dimension::flags;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
 
@@ -165,6 +167,67 @@ impl<F: Application> System<F> {
             ok &= self.regenerate_all_splines_and_conics(p, false, a2);
         }
         ok
+    }
+
+    /// `DCM2_idim_sys_manager::set_d_root_numbers(2)` (0x81e100) of slot 114 (`set_all_bond_roots`, 0x811640). The
+    /// result is `true`. O(n) in the d nodes, plus the root measures.
+    ///
+    /// On each partition of the list, with its g2 globals: each d node of the dimension list (+104), of the list +136
+    /// (null in the port), and of the system dimension list (+144), from the head, that has dimension data (slot 40,
+    /// each d node of the port). With the type 2, `is_pgm_d_node` (0x8156e0) does not change the walk, and it has no
+    /// effect. `special_case_pp_on_l_row_d_node` (0x81d730) gives null, then slot 60 (`set_root_number(1)`,
+    /// [`Self::set_root_number_ref`]) and, with no bit 0x40 (`ALIGNMENT_SPECIFIED`) in the flag word of the data,
+    /// `set_circle_root` ([`Self::set_circle_root`]).
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE between two points with a numerical g node in the resolved list (+72): the special case of a
+    /// row of `special_case_pp_on_l_row_d_node` and `set_root_number_for_pp_on_l_row_d_node` (0x81d7f0) have no port.
+    pub(crate) fn set_all_bond_roots(&mut self) -> bool {
+        for p in self.partition_list.clone() {
+            self.use_g2(p);
+            let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
+                .into_iter()
+                .any(|g| self.g_nodes[g].subdiagram.is_some());
+            let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
+            for list in lists {
+                for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                    let [h1, h2] = self.d_nodes[d].bonds;
+                    let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
+                    if numerical
+                        && self.d_nodes[d].kind == ConstraintKind::DISTANCE
+                        && point(self, h1)
+                        && point(self, h2)
+                    {
+                        not_ported(
+                            "special_case_pp_on_l_row_d_node of a DISTANCE between two points in a subdiagram \
+                             (set_d_root_numbers)",
+                            0x81_d730,
+                        );
+                    }
+                    self.set_root_number_ref(d, 1);
+                    if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
+                        self.set_circle_root(d);
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_idim_sys_manager::store_temporary_node_statuses()` (0x8183b0) of slot 109
+    /// (`store_temporary_node_statuses`, 0x811480). The result is `true`. O(1).
+    ///
+    /// The old temporary nodes info cache (manager +2472) goes, and its destructor clears the temporary cache pointer
+    /// of each node in it. The new cache (its byte +0 is 1) gets one entry for each node of the lists of each partition
+    /// (`cache_node_statuses`, 0x815280): the status of the state and the stored statuses of the node, and the node
+    /// gets the entry as its temporary cache pointer. `cache_node_info` (0x7243e0) gives `false` only for a node that
+    /// has a temporary cache pointer, which no node has after the destructor. Only slot 110
+    /// (`restore_temporary_node_statuses`, 0x8114d0) reads the entries, and it has no port: thus the port keeps only
+    /// the existence of the cache ([`super::Pgm::temporary_cache`]).
+    pub(crate) fn store_temporary_node_statuses(&mut self) -> bool {
+        self.pgm.temporary_cache = true;
+        true
     }
 
     /// `DCM2_idim_sys_manager::dynamically_update_roots()` (0x8184c0, slot 112): `DCM2_dynamic_root_update` (0x439b20)
