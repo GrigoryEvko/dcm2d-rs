@@ -7,33 +7,24 @@ use crate::construct::bond::BondData;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::kinds::ConstraintKind;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 
-/// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0) for a point and a line in the present view. O(1).
+/// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0) in the present view: refer to
+/// [`crate::measure::geometries::gm_distance_to_point`]. O(1).
 ///
 /// - A point: `v = q − p` with q from slot 50 `point_value(true)`, then `sqrt(v % v)`.
 /// - A line: `|(p − b) × u|` with b from slot 51 `line_base_point(true)` and u from slot 52 `line_direction(true,
 ///   true)`.
+/// - A circle (the types 2 and 12): `||p − c| − r|`.
 ///
 /// # Panics
 ///
-/// For a geometry that is not a point or a line (the circles and the curves are not on the path of a midpoint).
+/// For an ellipse, whose distance needs the resolutions.
 #[must_use]
 pub fn gm_distance_to_point(p: Vec2, g: &BondGeometry, ctx: &ViewContext) -> f64 {
-    match g.kind {
-        GeometryKind::POINT => {
-            let v = g.value(ctx) - p;
-            d3u::maths::sqrt(v.dot(v))
-        }
-        GeometryKind::LINE => {
-            let u = g.line_direction(ctx, true, true);
-            let b = g.line_base_point(ctx);
-            (p - b).cross(u).abs()
-        }
-        kind => panic!("DCM2_gm_distance_to_point (0x5c2ec0) of the type {kind} for a midpoint comes with task B.4"),
-    }
+    crate::measure::geometries::gm_distance_to_point(p, g, ctx)
 }
 
 impl<F: Application> System<F> {
@@ -166,6 +157,7 @@ mod tests {
     #[test]
     fn the_distance_to_a_point_and_to_a_line() {
         use crate::model::geometry::GeometryValue;
+        use crate::model::kinds::GeometryKind;
         let ctx = ViewContext {
             state: crate::model::view::ApplyState(0),
             angular: 1.0e-10,

@@ -249,12 +249,17 @@ fn the_turning_point_of_two_circles_gives_the_bits_of_the_original() {
 }
 
 #[test]
-#[should_panic(expected = "the concentric circles of circle_turning_point (0x5ce6eb)")]
-fn the_turning_point_of_two_concentric_circles_stops() {
+fn the_turning_point_of_two_concentric_circles_follows_the_help_point_of_the_larger_circle() {
     let (c1, c2, g) = (circle(0.0, 0.0, 1.0), circle(0.0, 0.0, 2.0), globals());
     let h = help_at(Vec2::new(1.0, 0.0));
     let (mut out1, mut out2) = (HelpVector::default(), HelpVector::default());
     help_turning_point(&c1, &h, &c2, &h, &mut out1, &mut out2, &g.view, g.linear, true);
+    assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0)));
+    // A help point of the second circle on the other side gives the opposite direction. The first circle gets the
+    // negative radius on that direction, thus its point stays at its help point.
+    let h2 = help_at(Vec2::new(-1.5, 0.0));
+    help_turning_point(&c1, &h, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, false);
+    assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(-2.0, 0.0)));
 }
 
 #[test]

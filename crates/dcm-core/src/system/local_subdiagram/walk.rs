@@ -71,12 +71,12 @@ pub struct LocalData {
 
 impl LocalData {
     /// `DCM2_flagged_nodes_base::push(g)` (0x500660) on the members: `true` if the node is new. O(n).
-    pub(super) fn push_member(&mut self, g: Id<GNode>) -> bool {
+    pub(crate) fn push_member(&mut self, g: Id<GNode>) -> bool {
         push_new(&mut self.members, g)
     }
 
     /// `push(g)` on the fixed neighbours (+1128): `true` if the node is new. O(n).
-    pub(super) fn push_fixed(&mut self, g: Id<GNode>) -> bool {
+    pub(crate) fn push_fixed(&mut self, g: Id<GNode>) -> bool {
         push_new(&mut self.fixed, g)
     }
 
@@ -544,7 +544,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_local_data::count_v(v)` (0x684ad0): push the v node. A new d node adds its rows, and a new e node adds 1
     /// to the dword +24. The result is `true` for a new node. O(n).
-    pub(super) fn count_v(&self, data: &mut LocalData, v: LocalV) -> bool {
+    pub(crate) fn count_v(&self, data: &mut LocalData, v: LocalV) -> bool {
         if !data.push_v(v) {
             return false;
         }

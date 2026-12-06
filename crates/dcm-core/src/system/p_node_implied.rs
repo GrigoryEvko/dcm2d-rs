@@ -779,13 +779,12 @@ impl<F: Application> System<F> {
     ///    bond is kept.
     /// 2. With a kept bond: the active dependence bonds (the type 15) of `a1` from the top. The first one whose
     ///    dependent (the g node of the first bond) has the class of `a2` gives the kept d node.
-    /// 3. Else the symmetry part: the symmetry bonds (the type 40) of `a1` and `a2` and the concentric points of two
-    ///    circles. With no symmetry bond on `a1`, the result is `None`.
+    /// 3. Else the symmetry part (the private `implied_coincident_by_symmetry`): the symmetry bonds (the type 40) of
+    ///    `a1` and `a2` and the concentric points of two circles. With no symmetry bond on `a1`, the result is `None`.
     ///
     /// # Panics
     ///
-    /// For a symmetry bond on `a1` at step 3: `DCM2_g_node::symmetric`, `equal_radius`, `symmetric_to`, `concentric`,
-    /// and the slots 287, 303, and 304 of the symmetry d nodes have no port in this function.
+    /// As `self_symmetric_with` and `symmetric_to` in the symmetry part.
     #[must_use]
     pub fn implied_coincident(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<ImpliedCoincident> {
         let class = self.g_nodes[a2].identity_class;
@@ -815,13 +814,109 @@ impl<F: Application> System<F> {
                 return Some(Self::plain_implied(d));
             }
         }
-        let mut symmetries = Vec::new();
-        self.store_all_bonds_of_kind(a1, ConstraintKind(SYMMETRY_BOND), None, &mut symmetries);
-        if !symmetries.is_empty() {
-            not_ported(
-                "the symmetry part of implied_coincident (symmetric, equal_radius, and the slots 287, 303, and 304)",
-                0x46_6e70,
-            );
+        self.implied_coincident_by_symmetry(a1, a2)
+    }
+
+    /// The symmetry part of `implied_coincident(a1, a2, &d, &star, &component)` (0x466e70, the decompiled lines 138 to
+    /// 266). O(s₁·s₂·b) in the symmetry bonds of the two nodes and the COINCIDENT bonds.
+    ///
+    /// C1 and C2 are the centres (`concentric_point(g, false)`) of `a1` and `a2` if they are circles (the types 2 and
+    /// 12). S1 and S2 are the symmetry bonds (the type 40) of `a1` and `a2` (`store_all_bonds(40)`, also the passive
+    /// ones), read from the top. For each bond h of S1 with the star partner P1, the d node D1, and the axis X1 (slot
+    /// 287):
+    ///
+    /// 1. A passive h needs C1, `equal_radius(a1, P1, false)`, the centre Q of P1, and Q symmetric to C1 about X1
+    ///    (`DCM2_g_node::symmetric`). Else the next bond.
+    /// 2. If `a2` is symmetric to itself about X1 (slot 261 with `false`): with an active angle component of D1 (slot
+    ///    303), the COINCIDENT of P1 and `a2` (`coincident_to(P1, a2, &d)`) gives the result with the star D1 and the
+    ///    component 2 for a line `a2`. Else the next bond of S1.
+    /// 3. Else each bond k of S2 with the star partner P2, the d node D2, and the axis X2 whose identity class (+144,
+    ///    more than 0) is the class of X1: a passive k needs C2, `equal_radius(a2, P2, false)`, a centre of P2, and the
+    ///    node M = `symmetric_to(C2, X2, false, &D2, false, false)` concentric to P2 (`symmetric_to` can write a new
+    ///    D2). Then, with an active centre component of D2 (slot 304), the COINCIDENT of P1 and P2 gives the result
+    ///    with the star D2 and the component 1 for a line `a2`, or 2 for a circle `a2`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::self_symmetric_with`] and [`Self::symmetric_to`].
+    fn implied_coincident_by_symmetry(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<ImpliedCoincident> {
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let centre = |g: Id<GNode>| circle(g).then(|| self.concentric_point(g, false)).flatten();
+        let (c1, c2) = (centre(a1), centre(a2));
+        let s1 = self.all_bonds_stack(a1, ConstraintKind(SYMMETRY_BOND));
+        let s2 = self.all_bonds_stack(a2, ConstraintKind(SYMMETRY_BOND));
+        let axis_of = |d: Id<DNode>| {
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a SYMMETRY d node (the type 40) is a star d node of a symmetry star");
+            self.star_third_node(star)
+        };
+        let line = self.geometry(a2).kind == GeometryKind::LINE;
+        for &h in &s1 {
+            let (d1, p1) = (self.bonds[h].d_node, self.star_partner(h));
+            let x1 = axis_of(d1);
+            if self.bonds[h].passive {
+                let symmetric = c1.is_some_and(|c1| {
+                    self.equal_radius_classes(a1, p1)
+                        && self
+                            .concentric_point(p1, false)
+                            .is_some_and(|q| self.g_symmetric(q, c1, x1))
+                });
+                if !symmetric {
+                    continue;
+                }
+            }
+            if self.self_symmetric_with(a2, x1, false) {
+                if !self.active_angle_component(d1) {
+                    continue;
+                }
+                let Some(d) = self.coincident_d_node(p1, a2) else {
+                    continue;
+                };
+                return Some(ImpliedCoincident {
+                    d,
+                    star: Some(d1),
+                    component: if line { 2 } else { 0 },
+                });
+            }
+            let class = self.g_nodes[x1].identity_class;
+            for &k in &s2 {
+                let (mut d2, p2) = (self.bonds[k].d_node, self.star_partner(k));
+                if class <= 0 || class != self.g_nodes[axis_of(d2)].identity_class {
+                    continue;
+                }
+                if self.bonds[k].passive {
+                    let Some(c2) = c2 else { continue };
+                    if !self.equal_radius_classes(a2, p2) || self.concentric_point(p2, false).is_none() {
+                        continue;
+                    }
+                    let Some((m, written)) = self.symmetric_to(c2, axis_of(d2)) else {
+                        continue;
+                    };
+                    d2 = written.unwrap_or(d2);
+                    if !self.concentric(m, p2) {
+                        continue;
+                    }
+                }
+                if !self.active_centre_component(d2) {
+                    continue;
+                }
+                let Some(d) = self.coincident_d_node(p1, p2) else {
+                    continue;
+                };
+                let component = if line {
+                    1
+                } else if circle(a2) {
+                    2
+                } else {
+                    0
+                };
+                return Some(ImpliedCoincident {
+                    d,
+                    star: Some(d2),
+                    component,
+                });
+            }
         }
         None
     }

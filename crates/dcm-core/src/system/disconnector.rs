@@ -28,7 +28,10 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the steps after the depth test (the fixed members of the type classes of the shallow supports, the
-    /// transforms to coincide, and the compute of the solver): task K.5.
+    /// transforms to coincide, and the compute of the solver): task K.5. A port of the case with no fixed member (a
+    /// failed `compute(T)` of the solver gives sin 2.5°) moved 5 api models from this stop to a difference and 3 to
+    /// "agree" (task C.1ll): the api seed 3949 then computes one s index less than the original in `resolve_level`
+    /// (`ensure_s_index_set`), thus the case stays a stop.
     #[must_use]
     pub fn disconnector_s_index(&self, g: Id<GNode>, stack: &[Id<Bond>]) -> Option<f64> {
         if !self.use_type_classes() || stack.is_empty() || stack.len() > MAX_SUPPORTS {

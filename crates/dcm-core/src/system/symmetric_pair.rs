@@ -26,12 +26,13 @@ use super::resolve::RESOLVED;
 use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::construct::geometry::BondGeometry;
-use crate::construct::points_lines::two_bonds::t_2d;
+use crate::construct::points_lines::two_bonds::{t_1d_1a, t_2d};
 use crate::construct::points_lines::{r_p_l, t_l_p_translate, t_p_l};
-use crate::construct::symmetry_star::{r_sym_lla_d, r_sym_pp_d};
+use crate::construct::symmetry_star::{r_sym_lla_d, r_sym_lld_a, r_sym_pp_d};
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::TStatus;
@@ -1502,7 +1503,7 @@ impl<F: Application> System<F> {
     ///
     /// - 0 (a point): `DCM2_r_sym_pp_d(B1, B2, B3)` ([`r_sym_pp_d`]).
     /// - 1 (a line) with an angle d node of `h1` (slot 204): `DCM2_r_sym_lla_d(B1, B2, B3)` ([`r_sym_lla_d`]).
-    /// - 1 with a d node of `h1` that is not an angle: `DCM2_r_sym_lld_a` (0xadc700, task B.4).
+    /// - 1 with a d node of `h1` that is not an angle: `DCM2_r_sym_lld_a(B1, B2, B3)` ([`r_sym_lld_a`]).
     /// - Each other alias: −1.
     ///
     /// The bonds hold pointers to the dimension data of the d nodes, thus the root writes of the constructions go to
@@ -1510,7 +1511,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `DCM2_r_sym_lld_a` (task B.4), and as [`r_sym_pp_d`] and [`r_sym_lla_d`].
+    /// As [`r_sym_pp_d`], [`r_sym_lla_d`], and [`r_sym_lld_a`].
     pub fn sym_pair_g_g_root(&mut self, star: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         let d1 = self.bonds[h1].d_node;
         let angle = self.slot_204_angle(d1);
@@ -1519,7 +1520,7 @@ impl<F: Application> System<F> {
         let root = match b1.moving_alias.0 {
             0 => r_sym_pp_d(&mut b1, &mut b2, &b3),
             1 if angle => r_sym_lla_d(&b1, &mut b2, &b3),
-            1 => not_ported("DCM2_r_sym_lld_a in sym_pair_g_g_root", 0xad_c700, "B.4"),
+            1 => r_sym_lld_a(&b1, &b2, &b3),
             _ => -1,
         };
         self.store_bond_roots(h1, b1.dimension);
@@ -1734,14 +1735,13 @@ impl<F: Application> System<F> {
     ///    values v1 and v2. A value that is not valid gives `worse(0, S)`.
     /// 3. The bonds of [`Self::pair_two_support_bonds`] with v1 and v2. The alias (slot 3) of M selects: 0 (a point)
     ///    gives `DCM2_c_sym_pp_d` ([`Self::c_sym_pp_d`]), 1 (a line) with the type 1 (an angle) of `h[0]` gives
-    ///    `DCM2_c_sym_lla_d` ([`Self::c_sym_lla_d`]), 1 with another type gives `DCM2_c_sym_lld_a` (0xadd830, task
-    ///    B.4), and each other alias gives 0.
+    ///    `DCM2_c_sym_lla_d` ([`Self::c_sym_lla_d`]), 1 with another type gives `DCM2_c_sym_lld_a`
+    ///    ([`Self::c_sym_lld_a`]), and each other alias gives 0.
     /// 4. The result is the worse of the status of the construction and S.
     ///
     /// # Panics
     ///
-    /// For `DCM2_c_sym_lld_a` (task B.4), and as [`Self::pair_support_value`], [`Self::c_sym_pp_d`], and
-    /// [`Self::c_sym_lla_d`].
+    /// As [`Self::pair_support_value`], [`Self::c_sym_pp_d`], [`Self::c_sym_lla_d`], and [`Self::c_sym_lld_a`].
     fn pair_two_supports(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], root: i32) -> TStatus {
         let status = self.t_status(self.other_node(h[1]));
         let (e1, e2) = (self.pair_support_value(h[0]), self.pair_support_value(h[1]));
@@ -1752,7 +1752,7 @@ impl<F: Application> System<F> {
         let result = match self.bond_geometry(self.bonds[h[0]].g_node).alias().0 {
             0 => self.c_sym_pp_d(star, h, values, root),
             1 if e1.kind == ConstraintKind::ANGLE => self.c_sym_lla_d(star, h, values, root),
-            1 => not_ported("DCM2_c_sym_lld_a in compute_root", 0xad_d830, "B.4"),
+            1 => self.c_sym_lld_a(star, h, values, root),
             _ => TStatus::Failed,
         };
         result.worse(status)
@@ -1836,6 +1836,51 @@ impl<F: Application> System<F> {
             first
         };
         let status = first.worse(second);
+        if status != TStatus::Failed {
+            self.pair_reflect_second_end(star, h, &mut t);
+        }
+        status
+    }
+
+    /// `DCM2_c_sym_lld_a(B1, B2, B3, root)` (0xadd830): the construction of two symmetric lines with the support B1
+    /// between them (not an angle) and the second support B2 (an angle) of the line M2. `values` are the values of B1
+    /// and B2. O(1).
+    ///
+    /// 1. A new dimension data of the type 0 (DISTANCE) of M2 (the geometry of B2 that moves) and the axis A (the
+    ///    partner of B3): `initialise(true, g2 +138)` and `set_root(root, g2 +138, 0)`. The bond D of M2 and A with
+    ///    that data has the order 1 and the value `0.5·v1`: M2 goes to the distance `v1/2` from the axis.
+    /// 2. T = the identity, and the status is `DCM2_t_1d_1a(D, B2, T, null)` ([`t_1d_1a`]).
+    /// 3. A status that is not 0 moves M2 and reflects the other end ([`Self::pair_reflect_second_end`]).
+    ///
+    /// The writes of the construction go to the new dimension data, which the original then deletes.
+    ///
+    /// # Panics
+    ///
+    /// As [`t_1d_1a`], and for a spline end ([`BondData::detached`]).
+    fn c_sym_lld_a(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], values: [f64; 2], root: i32) -> TStatus {
+        let [b1, b2, b3] = self.pair_two_support_bonds(star, h, values, "DCM2_c_sym_lld_a", 0xad_d830);
+        let globals = b1.globals;
+        let mut data = DimensionData::new(
+            ConstraintKind::DISTANCE,
+            false,
+            0.0,
+            0,
+            None,
+            Some((b2.moving_kind, b3.fixed().kind)),
+        );
+        data.initialise_roots(true);
+        data.set_root(root, globals.root_writes, 0);
+        let mut d = BondData::with_root(
+            Some(*b2.moving()),
+            Some(*b3.fixed()),
+            Some(data),
+            true,
+            1,
+            0.5 * b1.value,
+            globals,
+        );
+        let mut t = Transform2d::IDENTITY;
+        let status = t_1d_1a(&mut d, &b2, &mut t, None);
         if status != TStatus::Failed {
             self.pair_reflect_second_end(star, h, &mut t);
         }

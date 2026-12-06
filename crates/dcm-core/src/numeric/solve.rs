@@ -699,24 +699,76 @@ impl<F: Application> System<F> {
     }
 
     /// LABEL_180 of `solve_constraints(check, rank, count)` (0x766e70): `true` if the result of the caller stays.
-    /// O(1) without the last command 4 or 7.
+    /// O(1) without the last command 4 or 7, else the cost of the solve.
     ///
-    /// `DCM2_idimension_system::apply_move_transforms(subdiagram)` (0x763ca0) acts only with the last command 4 or 7
-    /// (+2800) and without t nodes. Else it gives `false`, and the result stays. With a transform of a member, the
-    /// original solves again (`solve_constraints(0, false)`), asks `numerical_occs_solved`, and calls
-    /// `reset_move_transforms` (0x702120).
+    /// 1. `DCM2_idimension_system::apply_move_transforms(subdiagram)` ([`Self::subdiagram_move_transforms`] with
+    ///    `true`). With the result `false`, the result of the caller stays.
+    /// 2. Else `solve_constraints(0, false)`. After a success, each occurrence row (+312, `occ_row_solved`) and
+    ///    `numerical_occs_solved` must be solved. The port makes no occurrence row (refer to `d_node_compute_row`).
+    /// 3. `reset_move_transforms(subdiagram)` ([`Self::subdiagram_move_transforms`] with `false`) in the two
+    ///    cases. The result is the result of step 2: with `false`, the caller gives the rows their numbers again, and
+    ///    its result is 0.
+    ///
+    /// Measured with `gdb` in the wide models of the seeds 3142 and 4460 (size 30): one call with the last command 4
+    /// and one entry of the model changes, which gives 1.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7: the move transforms of the system (+2664) come with task K.5.
-    fn occurrence_move_transforms(&self, s: &Subdiagram) -> bool {
-        let last = s.partition.map(|p| self.partitions[p].last_command);
-        assert!(
-            !matches!(last, Some(4 | 7)),
-            "DCM2_idimension_system::apply_move_transforms (0x763ca0) of the occurrence path of solve_constraints \
-             (0x766e70) with the last command 4 or 7 comes with task K.5"
-        );
-        true
+    /// As [`Self::subdiagram_move_transforms`] and [`Self::solve_constraints`].
+    fn occurrence_move_transforms(&mut self, s: &mut Subdiagram) -> bool {
+        if !self.subdiagram_move_transforms(s, true) {
+            return true;
+        }
+        let solved = self.solve_constraints(s, 0, false) && self.numerical_occs_solved(s);
+        self.subdiagram_move_transforms(s, false);
+        solved
+    }
+
+    /// `DCM2_idimension_system::apply_move_transforms(subdiagram)` (0x763ca0) with `apply`, else
+    /// `reset_move_transforms(subdiagram)` (0x763ea0). The result is `true` if an entry acted. O(e·n) in the entries
+    /// of the model changes and the records.
+    ///
+    /// The two functions act only with the last command 4 or 7 of the system (+2800) and without t nodes
+    /// ([`Self::use_t_nodes`]). Else the result is `false`. A flag of a `DCM2_auto_reset_flag` goes onto the node of
+    /// each fixed neighbour record (the array +88, `set_flag_on_gnodes(flag, true, false, false)`). Each entry of the
+    /// model changes (+2664) whose node has the flag acts, in the sequence of the arrays:
+    ///
+    /// - With the flags [`crate::system::move_evaluate::SHAPE_CHANGE`]: a spline or a conic gets its update, and a
+    ///   node with no bit 7 of +488 gets `apply_shape_change` (slot 295).
+    /// - Else the apply gives the node its move transform ([`Self::set_move_transform`]), and the reset gives it slot
+    ///   241 (`reset_geometry_transform(false)`: [`Self::reset_transform`] with `false` for a geometry). Then
+    ///   [`Self::solve_equivalences`] of the node.
+    ///
+    /// # Panics
+    ///
+    /// For an entry with a shape change: task B.3. And as [`Self::solve_equivalences`].
+    fn subdiagram_move_transforms(&mut self, s: &Subdiagram, apply: bool) -> bool {
+        let Some(p) = s.partition else {
+            return false;
+        };
+        if !matches!(self.partitions[p].last_command, 4 | 7) || self.use_t_nodes(p) {
+            return false;
+        }
+        let changes = self.partitions[p].model_changes.clone().unwrap_or_default();
+        let mut acted = false;
+        for (i, &g) in changes.nodes.iter().enumerate() {
+            if !s.fixed.iter().any(|r| r.node == g) {
+                continue;
+            }
+            assert!(
+                changes.flags[i] != crate::system::move_evaluate::SHAPE_CHANGE,
+                "the shape change of DCM2_idimension_system::apply_move_transforms (0x763ca0) or \
+                 reset_move_transforms (0x763ea0) of a subdiagram comes with task B.3"
+            );
+            if apply {
+                self.set_move_transform(g, &changes.transforms[i]);
+            } else if !self.geometry(g).is_not_geometry() {
+                self.reset_transform(g, false);
+            }
+            self.solve_equivalences(s, g);
+            acted = true;
+        }
+        acted
     }
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
@@ -2102,39 +2154,59 @@ impl<F: Application> System<F> {
                     continue;
                 }
             };
-            if !self.d_node_satisfied(d) || (self.d_nodes[d].kind.0 == 46 && !self.parameter_bond_satisfied(d)) {
+            if !self.d_node_satisfied(d) || (self.d_nodes[d].kind.0 == 46 && !self.parameter_bond_satisfied(s, d)) {
                 return Some(i);
             }
         }
         None
     }
 
-    /// `DCM2_subdiagram::parameter_bond_satisfied(d)` (0x75fb20) of the PARAMETER_VALUE `d`. O(1) for the paths of
-    /// the port.
+    /// `DCM2_subdiagram::parameter_bond_satisfied(d)` (0x75fb20) of the PARAMETER_VALUE `d` in the subdiagram `s`.
+    /// O(m·k) in the rows and their numeric parameters.
     ///
-    /// The p node of the g node of the first bond h of `d` (`DCM2_g_node::parameter_node(h)`) decides: a p node that is
-    /// not fixed (+248 is not 0), or whose bond (+112) has a d node that is not a TANGENT (the type 7), gives `true`.
+    /// The p node P of the g node G of the first bond h of `d` (`DCM2_g_node::parameter_node(h)`) decides. A p node
+    /// that is not fixed (+248 is not 0), or whose bond (+112) has a d node T that is not a TANGENT (the type 7), gives
+    /// `true`. Else, with t the value of P (`DCM2_p_node::parameter_value`, `p_node_parameter_value`), each row of
+    /// the list +304 from the head whose first row number is 0 or more and whose d node (slot 656, `my_dnode`) is T
+    /// gets `DCM2_matrix_row::parameter_value_at(G, t)` (0x6de7c0): each numeric parameter of the row (slot 216 and
+    /// slot 224) on the geometry of G (+64) must have a value v with `parameter_values_equal(v, t)` (slot 85 of the
+    /// geometry). The first such parameter that is not equal gives `false`.
+    ///
+    /// Measured with `gdb` in the wide model of the seed 10020 (size 30): five calls, each with one call of
+    /// `parameter_value_at`.
     ///
     /// # Panics
     ///
-    /// For no p node (the original reads +248 of null), and for a fixed p node on a TANGENT: the original then asks
-    /// `DCM2_matrix_row::parameter_value_at` of each row of the TANGENT (task N.4).
+    /// For no p node (the original reads +248 of null), and as `parameter_values_equal` (task B.3 for a geometry
+    /// that is not an ellipse, a spline, or a conic).
     #[must_use]
-    pub fn parameter_bond_satisfied(&self, d: Id<DNode>) -> bool {
+    pub fn parameter_bond_satisfied(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         let h = self.d_nodes[d].bonds[0];
+        let g = self.bonds[h].g_node;
         let p = self
-            .parameter_node_of_bond(self.bonds[h].g_node, h)
+            .parameter_node_of_bond(g, h)
             .expect("the first bond of a PARAMETER_VALUE in parameter_bond_satisfied (0x75fb20) has its p node");
         let node = &self.p_nodes.nodes[p];
-        if node.fixed != crate::system::nodes::FixedState::FIXED {
+        let tangent = self.bonds[node.bond].d_node;
+        if node.fixed != crate::system::nodes::FixedState::FIXED
+            || self.d_nodes[tangent].kind != ConstraintKind::TANGENT
+        {
             return true;
         }
-        assert!(
-            self.d_nodes[self.bonds[node.bond].d_node].kind != ConstraintKind::TANGENT,
-            "DCM2_matrix_row::parameter_value_at of a fixed p node on a TANGENT in parameter_bond_satisfied (0x75fb20) \
-             comes with task N.4"
-        );
-        true
+        let t = self.p_node_parameter_value(p);
+        s.rows.iter().rev().all(|row| {
+            let of_tangent = row.numbers.first().is_some_and(|&x| x >= 0)
+                && row.singular.is_none()
+                && row.pattern.is_none()
+                && row.scale.is_none()
+                && row.d == VNode::D(tangent);
+            !of_tangent
+                || row
+                    .numeric_parameters()
+                    .iter()
+                    .filter(|q| q.g == g)
+                    .all(|q| self.parameter_values_equal(g, q.numeric.value, t))
+        })
     }
 
     /// The occurrence path of the Newton loop of `solve_constraints(mode, true)` (0x765850, LABEL_149 thru
