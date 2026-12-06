@@ -541,6 +541,7 @@ impl<F: Application> System<F> {
         node.s_status[k] = UNRESOLVED;
         node.s_status = [node.s_status[k]; 3];
         node.root_number = 0;
+        node.root_combinations = None;
         node.resolvable_type = 0;
         node.depth = -1;
         // The decompiled lines 67 and 70: the graph depth (+448) and its key (+456).

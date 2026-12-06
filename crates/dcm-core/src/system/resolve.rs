@@ -2762,33 +2762,11 @@ impl<F: Application> System<F> {
         } else {
             self.active_bonds(g)
         };
-        assert!(
-            !supports.iter().any(|&h| self.bond_has_associated_inequality(h)),
-            "DCM2_roots::calculate_for_all_combinations (0x948290) of a support with an associated inequality \
-             (DCM2_support_h_nodes::combinations, 0xad88d0) is not ported"
-        );
-        let kept: Vec<Id<Bond>> = supports
-            .into_iter()
-            .filter(|&h| {
-                let t = self.d_nodes[self.bonds[h].d_node].kind.0;
-                match t {
-                    12 | 15 => false,
-                    24..=81 => 0x0308_071F_7E70_0843_u64 & (1 << (t - 24)) == 0,
-                    _ => true,
-                }
-            })
-            .collect();
-        let root = match *kept.as_slice() {
-            [] => 0,
-            _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
-            [h] => self.g_g_root_keep(h, keep),
-            [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
-            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
-            _ => panic!(
-                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
-                kept.len()
-            ),
-        };
+        if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
+            return self.calculate_roots_for_all_combinations(g, &supports, allowed, keep);
+        }
+        self.g_nodes[g].root_combinations = None;
+        let root = self.find_root_number(g, &supports, keep);
         let keep_old = match allowed {
             0 => root < 0,
             2 => root & AMBIGUOUS_ROOT != 0,
@@ -2799,6 +2777,103 @@ impl<F: Application> System<F> {
         }
         self.g_nodes[g].root_number = root;
         true
+    }
+
+    /// The path of the combinations of `DCM2_roots::calculate` (0x948440): the byte +48 becomes 0, the
+    /// `DCM2_support_h_nodes` of the node (made from `supports` if the node has none), and
+    /// `calculate_for_all_combinations` (0x948290). Then `keep` becomes `false`. O(2^k · s) for k inequality supports.
+    ///
+    /// The vector of the roots gets the count of the combinations (new roots are 0). With `allowed` 2, the root of
+    /// each combination with no bit 0x200 goes into its place, and the result is `true`. Else a negative root with
+    /// `allowed` 0 resets the roots (`DCM2_roots::reset`, 0x948130: no combination and the root 0) and gives `false`;
+    /// each other root goes into its place, and the result is `true`.
+    fn calculate_roots_for_all_combinations(
+        &mut self,
+        g: Id<GNode>,
+        supports: &[Id<Bond>],
+        allowed: i32,
+        mut keep: Option<&mut bool>,
+    ) -> bool {
+        if self.g_nodes[g].root_combinations.is_none() {
+            let data = crate::system::root_combinations::RootCombinations::new(supports, |h| {
+                self.bond_has_associated_inequality(h)
+            });
+            self.g_nodes[g].root_combinations = Some(Box::new(data));
+        }
+        let combinations = self.g_nodes[g]
+            .root_combinations
+            .as_ref()
+            .map(|data| data.combinations.clone())
+            .unwrap_or_default();
+        let mut roots = self.g_nodes[g]
+            .root_combinations
+            .as_ref()
+            .map(|data| data.roots.clone())
+            .unwrap_or_default();
+        roots.resize(combinations.len(), 0);
+        let mut result = true;
+        for (i, combination) in combinations.iter().enumerate() {
+            let root = self.find_root_number(g, combination, keep.as_deref_mut());
+            if allowed == 2 {
+                if root & AMBIGUOUS_ROOT == 0 {
+                    roots[i] = root;
+                }
+                continue;
+            }
+            if allowed == 0 && root < 0 {
+                result = false;
+                break;
+            }
+            roots[i] = root;
+        }
+        if let Some(keep) = keep {
+            *keep = false;
+        }
+        if !result {
+            self.g_nodes[g].root_combinations = None;
+            self.g_nodes[g].root_number = 0;
+            return false;
+        }
+        let data = self.g_nodes[g]
+            .root_combinations
+            .as_deref_mut()
+            .expect("the combinations exist");
+        data.roots = roots;
+        let current = data.roots.get(data.current).copied().unwrap_or(0);
+        self.g_nodes[g].root_number = current;
+        true
+    }
+
+    /// `find_root_number(supports, keep, mode)` (slot 39, 0x907f40) of the g node `g`: refer to
+    /// [`Self::calculate_roots`]. O(s).
+    ///
+    /// # Panics
+    ///
+    /// For 4 support bonds (`DCM2_5g_root`, tasks G.6 and G.7), and where [`Self::g_g_g_g_root_keep`] panics.
+    fn find_root_number(&mut self, g: Id<GNode>, supports: &[Id<Bond>], keep: Option<&mut bool>) -> i32 {
+        let kept: Vec<Id<Bond>> = supports
+            .iter()
+            .copied()
+            .filter(|&h| {
+                let t = self.d_nodes[self.bonds[h].d_node].kind.0;
+                match t {
+                    12 | 15 => false,
+                    24..=81 => 0x0308_071F_7E70_0843_u64 & (1 << (t - 24)) == 0,
+                    _ => true,
+                }
+            })
+            .collect();
+        match *kept.as_slice() {
+            [] => 0,
+            _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
+            [h] => self.g_g_root_keep(h, keep),
+            [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
+            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
+            _ => panic!(
+                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
+                kept.len()
+            ),
+        }
     }
 
     /// `DCM2_g_node::set_s_index(case)` (0x901f10): `set_case_and_value` on the s index data, then the mask
