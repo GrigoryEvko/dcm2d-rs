@@ -74,6 +74,7 @@ mod equal_para_prune;
 mod equal_para_walk;
 mod equal_radius_classes;
 pub mod equal_size;
+mod equally_local_pair;
 pub mod equations;
 pub mod erase;
 pub mod ert_star;

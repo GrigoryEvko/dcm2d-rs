@@ -608,6 +608,33 @@ impl<F: Application> System<F> {
         self.local_mark_resolved_collected(&mut s, estimate)
     }
 
+    /// The local subdiagram of `g` with the local data `data` (the constructor 0x684190), then its
+    /// `mark_resolved(estimate, false)` (0x683c90). The result is the state of `DCM2_subdiagram::resolvable`. O(n²)
+    /// and the cost of the rank test.
+    ///
+    /// The constructor writes the set bond type 5 to +3680, copies the arrays from the data (`init_members`, which sets
+    /// the byte +3672), and calls `estimate_size`. With the byte +3672, `collect_members` (slot 96) of `mark_resolved`
+    /// does not walk again. `estimate` is `None` for a null pointer.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the rank test.
+    pub(crate) fn local_mark_resolved_with_data(
+        &mut self,
+        g: Id<GNode>,
+        data: &LocalData,
+        estimate: Option<&mut f64>,
+    ) -> i32 {
+        self.note_subdiagram();
+        let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
+        s.local_kind = Some(5);
+        init_local_members(&mut s, data);
+        self.estimate_size(&mut s);
+        let _ = self.process_members(&mut s);
+        let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
+        self.subdiagram_resolvable(&mut s, &mut params, false, estimate)
+    }
+
     /// The steps of `mark_resolved` (0x683c90) after the collect of slot 96: `process_members` (0xaa7a30), and
     /// [`Self::subdiagram_resolvable`] with the parameters of a single subdiagram and `collect` false. O(n²) and the
     /// cost of the rank test.

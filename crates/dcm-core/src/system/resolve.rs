@@ -1018,8 +1018,9 @@ impl<F: Application> System<F> {
     /// util. O(n) in the bonds.
     ///
     /// The gates that the slice passes: no hub, no set, no s node at +248, no spline set, no shaping or
-    /// curve-length constraint, no scaling bond, and no offset. The caller gives no alt. In a localised mode the
-    /// codes 4 and 5 use `equally_local_pair_resolvable` (task K.5).
+    /// curve-length constraint, no scaling bond, and no offset. The caller gives no alt. In a localised mode with a
+    /// stack, the code 4 of a point or a line, and the codes of a circle and of an ellipse, become 5 if
+    /// `equally_local_pair_resolvable` (0x47b590) gives `true`.
     ///
     /// For the code 6 (a set, `resolvable_within_set`, 0x9014c0), the stack holds the supports of the set
     /// (`enquire_bonds`).
@@ -1164,11 +1165,13 @@ impl<F: Application> System<F> {
         if (with_stack && self.util_any_inequalities(u) && !analytical) || (u.p2 > u.e2 && u.e2 > 0) {
             return 0;
         }
+        let localised = with_stack && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5);
         if t == 3 {
-            // A code other than 0 with a stack in a localised mode goes to `equally_local_pair_resolvable`.
+            // A code other than 0 with a stack in a localised mode goes to `equally_local_pair_resolvable`
+            // (decompiled lines 287 thru 301): `true` gives the code 5.
             let code = self.ellipse_resolvable(g);
-            if code != 0 && with_stack && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {
-                not_in_slice("DCM2_g_node::equally_local_pair_resolvable", 0x90_a110, "K.5");
+            if code != 0 && localised && self.equally_local_pair_resolvable(g, &u.bonds) {
+                return 5;
             }
             return code;
         }
@@ -1211,6 +1214,10 @@ impl<F: Application> System<F> {
             if self.equivalent_supports(g, u) {
                 return self.point(g, u, with_stack);
             }
+            // `LABEL_107`: in a localised mode, `equally_local_pair_resolvable` adds 1 to the code 4.
+            if localised && self.equally_local_pair_resolvable(g, &u.bonds) {
+                return 5;
+            }
             return 4;
         }
         if s > u.dof || u.ang < u.ac || u.int < u.ic || u.pos < u.c {
@@ -1228,6 +1235,10 @@ impl<F: Application> System<F> {
         }
         if r == 0 {
             return self.two(g, u.d, u, want, with_stack);
+        }
+        // Decompiled lines 417 thru 425: in a localised mode, `equally_local_pair_resolvable` gives the code 5.
+        if localised && self.equally_local_pair_resolvable(g, &u.bonds) {
+            return 5;
         }
         r
     }
@@ -1572,7 +1583,7 @@ impl<F: Application> System<F> {
     ///
     /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`]. The path k = 3 of a
     /// point starts at 0x91489b: refer to [`Self::point_three_level`].
-    fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
+    pub(super) fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter, from the top of the stack: an internal equal parameter value (`an_internal_equal_parameter_value`,
         // 0x40caa0) goes onto the stack of e. A d node whose slot 78 (`var_para_d_node`) gives `true`, a
         // `DCM2_var_para_d_node`, goes onto the stack of v. Slot 79 (`a_pgm_loop_spoke_d_node`) is the base function,
@@ -2413,7 +2424,12 @@ impl<F: Application> System<F> {
             23 => return self.locally_numerical_resolve(p, g, unknown),
             7 => return self.resolve_partial_star_rearrangement(p, g, unknown),
             12 => return self.resolve_rigid_star_rearrangement(p, g, unknown),
-            code @ (5 | 13..=15 | 22 | 25 | 26 | 30 | 31) => {
+            5 => not_in_slice(
+                "DCM2_g_node::equally_local_pair_resolve (the DCM2_equally_local_pair of the code 5)",
+                0x47_a2d0,
+                "K.5",
+            ),
+            code @ (13..=15 | 22 | 25 | 26 | 30 | 31) => {
                 panic!("the special resolve {code} of DCM2_g_node::resolve (0x90f230) comes with task B.4")
             }
             _ => {}
@@ -2915,7 +2931,12 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.calculate_rigid_star_rearrangement_s_index(g));
                 return index;
             }
-            5 | 13 | 14 | 30 | 31 => {
+            5 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.equally_local_pair_s_index(g));
+                return index;
+            }
+            13 | 14 | 30 | 31 => {
                 not_in_slice(
                     &format!("the s index of the special resolve {}", node.resolvable_type),
                     0x90_fa80,
