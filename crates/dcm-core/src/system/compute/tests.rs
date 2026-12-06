@@ -856,3 +856,27 @@ fn an_inverted_circle_flips_the_root_of_its_end() {
     let expected = crate::measure::roots::CircleRoot(0x45).flip(2).0;
     assert_eq!(s.d_nodes[d].circle_roots[1], expected);
 }
+
+/// From reading `DCM2_copy_geometry(g)` (0x5bc650): `base_copy` copies the transform slots of `g`, also with "use
+/// best code". The copy has no identity, thus `identical_geom` of two copies is `false`.
+#[test]
+fn the_copy_of_a_rigid_compute_keeps_the_slots_with_use_best_code() {
+    let mut s = system();
+    let mut point = BondGeometry {
+        identity: Some(7),
+        ..BondGeometry::new(
+            GeometryKind::POINT,
+            GeometryValue::Point {
+                position: Vec2::new(1.0, 2.0),
+            },
+        )
+    };
+    point.slots.slots[2] = shift(0.5, -0.25);
+    for best in [false, true] {
+        s.globals.use_best_code = best;
+        let copy = s.rigid_copy(point);
+        assert!(copy.copy);
+        assert_eq!(copy.slots, point.slots, "use best code {best}");
+        assert_eq!(copy.identity, if best { None } else { Some(7) });
+    }
+}
