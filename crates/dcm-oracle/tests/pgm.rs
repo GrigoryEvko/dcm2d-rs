@@ -1,9 +1,10 @@
 //! Play the PGM interface (task C.1lp) on the original: a rectangle with a loop area and a loop centroid, the
-//! profile manager of the application, a solve, the queries, a new area, and a debug transmit. The port stops at the
-//! first step of the PGM with its named cause. If the original is missing, the test stops with no error.
+//! profile manager of the application, a solve, the queries, a new area, and a debug transmit. The port does the setup
+//! and the adds of the loops (task C.1ls), and stops at the solve of the loops with its named cause. If the original
+//! is missing, the test stops with no error.
 
 use dcm_oracle::log::{Entry, Value};
-use dcm_oracle::port::{PGM_STOP, PortRunner};
+use dcm_oracle::port::{PortRunner, REGISTRATION};
 use dcm_oracle::{Runner, Scenario, acquire};
 
 /// The rectangle, its two loop dimensions, and the steps.
@@ -113,6 +114,19 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
             .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "itf.205 transmit_tag"))
     );
     let port = PortRunner.run(&scenario).expect("run the scenario on the port");
-    let stop = port.stop.expect("the port stops at the PGM");
-    assert_eq!((stop.index, stop.op, stop.cause.as_str()), (3, "pgm_setup", PGM_STOP));
+    let stop = port.stop.as_ref().expect("the port stops at the solve of the loops");
+    assert_eq!((stop.index, stop.op), (8, "evaluate"));
+    assert!(stop.cause.contains("high-level PGM d nodes"), "{}", stop.cause);
+    // The setup, the adds of the loops, and their edges give the entries of the original.
+    let before = |entries: &[Entry]| -> Vec<Entry> {
+        entries
+            .iter()
+            .take_while(|entry| !matches!(entry, Entry::Call { name, .. } if name == "DCM_evaluate"))
+            .filter(
+                |entry| !matches!(entry, Entry::Call { name, .. } | Entry::Return { name, .. } if name == REGISTRATION),
+            )
+            .cloned()
+            .collect()
+    };
+    assert_eq!(before(&port.log.entries), before(entries));
 }

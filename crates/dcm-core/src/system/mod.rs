@@ -753,6 +753,9 @@ pub struct System<F> {
     /// `DCM2_idim_sys_manager::enquire_dcm_pgm_interface` (0x8179d0) makes at its first call (the address of a virtual
     /// table, the manager, and 0). The C layer writes the words, and the object goes with the system.
     pub pgm_interface: Option<Box<[usize; 3]>>,
+    /// The PGM layer: the profile manager of the application (manager globals +344) and the high-level PGM d nodes.
+    /// Refer to [`crate::pgm`]
+    pub pgm: crate::pgm::Pgm,
     /// The rigidity analyser of the application (manager +2480): `DCM2_set_analyse_rigidity` makes it
     pub rigidity: Option<rigidity::RigidityAnalyser>,
     /// The repartition stack (manager +2152): the partitions that `partition()` must divide again. The original
@@ -782,8 +785,8 @@ pub struct System<F> {
     /// The partition of each d node list: the list +16 of the original, as for [`Self::owner`]
     pub d_owner: std::collections::HashMap<Id<NodeList<DNode>>, Id<Partition>>,
     /// Manager byte +32: the partitions are active. The constructor (0x6a01c0) writes 1. `partition()` writes 0
-    /// only when it merges all partitions (`configured()`, manager globals byte +242 is 0, or an active PGM),
-    /// which the port does not reach.
+    /// when it merges all partitions (manager globals byte +242 is 0, or an active PGM), and 1 again when the two
+    /// conditions go (refer to `partition_start` in the module `partition`).
     pub partitioned: bool,
     /// Manager byte +56: the depths of the minimum move mode come from the driving dimensions. The constructor
     /// (0x6a01c0) writes 1. `evaluate_internal` (0x69e5a0) and `re_evaluate_internal` (0x69f3e0) write 0 during a
@@ -951,6 +954,7 @@ impl<F: Application> System<F> {
             changed_counter: false,
             partition_shuffle: list_ints::PartitionShuffle::default(),
             pgm_interface: None,
+            pgm: crate::pgm::Pgm::default(),
             rigidity: None,
             repartition: Vec::new(),
             cache_optimiser: None,

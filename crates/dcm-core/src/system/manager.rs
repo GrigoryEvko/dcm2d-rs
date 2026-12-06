@@ -110,6 +110,7 @@ impl<F: Application> System<F> {
     /// distributor (`Run_in_parallel_predicate::operator()`, 0x796da0, the slot 2 of the vtable at 0xd98478) gives
     /// 0. Thus the original calls no `run_multiple_tasks` for it (measured in `cb_tasks`).
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
+        self.pgm_loop_solve_test();
         self.send_frustum_reads();
         // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
         // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
@@ -245,6 +246,7 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> EvaluationType {
         self.assert_no_frustum_reads();
+        self.pgm_solve_test(crate::pgm::Solve::Evaluate);
         self.solve_iteration = 1;
         let result = self.evaluate_internal(partitions, nodes, mode);
         self.send_frustum_reads();
@@ -384,6 +386,7 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> EvaluationType {
         self.assert_no_frustum_reads();
+        self.pgm_solve_test(crate::pgm::Solve::ReEvaluate);
         self.solve_iteration = 1;
         let result = self.re_evaluate_internal(partitions, nodes, flag, mode);
         self.send_frustum_reads();

@@ -374,6 +374,10 @@ pub struct GNode {
     /// The application d list (`DCM2_g_node_origins` at +240): a vector with one entry for each d node, in the
     /// order of the adds
     pub app_d_nodes: Vec<Id<DNode>>,
+    /// The high-level PGM d nodes of the application d list (`DCM2_g_node_origins` at +240): the loop dimensions whose
+    /// edges have this g node (`DCM2_pgm_loop_d_node::update_edge_gnodes`, 0x828d00). The original keeps them in the
+    /// vector of [`Self::app_d_nodes`]. No path of the port reads the order across the two kinds.
+    pub app_pgm_nodes: Vec<Id<crate::pgm::loops::HighLevelD>>,
     /// The record of the resolving bias (+520, its +8): {kind, weight}, or `None`
     pub bias: Option<(i32, f64)>,
     /// The working record of the resolving bias (+520, its +16): `DCM2_resolving_bias::initialise` (0x8fc530)
@@ -601,6 +605,7 @@ impl GNode {
             underdefined: -1,
             previous_underdefined: [-1, -1],
             app_d_nodes: Vec::new(),
+            app_pgm_nodes: Vec::new(),
             bias: None,
             active_bias: None,
             flags: 0,

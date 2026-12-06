@@ -648,6 +648,13 @@ impl PortPlay {
                 let (found, live) = match nodes.get(&id) {
                     Some(PortNode::G(g)) => ('g', g.is_some()),
                     Some(PortNode::D(d)) => ('d', d.is_some()),
+                    Some(PortNode::L(_)) => {
+                        return Err(format!(
+                            "the node {id} is a high-level PGM d node, which a C function of the port does not take \
+                             (task {})",
+                            dcm_core::pgm::TASK
+                        ));
+                    }
                     Some(PortNode::R(r)) => ('r', r.is_some()),
                     Some(PortNode::E(e)) => ('e', e.is_some()),
                     Some(PortNode::V(_)) => ('v', true),
