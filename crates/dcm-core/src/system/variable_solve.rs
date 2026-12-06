@@ -174,16 +174,20 @@ impl<F: Application> System<F> {
     /// node gives the level 1 and the s index case 4. Else the head of the active cf list gives the level, and
     /// `set_s_index()` runs ([`Self::public_variable_s_index`]):
     ///
-    /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
-    ///   +228 gives 0. Only `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets this bit, and
-    ///   `DCM2_v_node::initialise` (0xb85c00) clears it. Thus the bit is 0 for the linear and the non-linear equations.
+    /// - a linear inequality (slot 155, `linear_expression`, and slot 160, `inequality`) gives 2. Else an e node with
+    ///   the bit 0 of +228 gives 0: `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets the
+    ///   bit, and `propagate_depends_on_inequality` (0xb7f250) gives it to each e node that shares a variable with
+    ///   them. Measured with `gdb` in the ineq session 483: the variable 6 of a linear equation with the variable of
+    ///   an inequality gives 0, and the numeric subdiagram of the inequality variable has the variable 6 as a member.
+    ///   Else a linear equation gives 3, and a non-linear equation 2.
     /// - a d node gives 3, unless the variable is the dependee of the d node ([`Self::d_dependee`]), or the d node is
     ///   a DISTANCE with a type 46 partner ([`Self::distance_has_type_46_partner`]). These two cases give 0 with no s
     ///   index and no resolvable type. Measured in `x2_comsol_params` (step 130): the DISTANCE 47 gives 3.
     ///
     /// # Panics
     ///
-    /// For an inequality e node at the head (the bit 0 of +228, task B.2 inequalities).
+    /// For a linear inequality e node at the head (the level 2), and for a `DCM2_e_node` with an inequality equation
+    /// object and no bit 0 of +228 at the head (task B.2 inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -205,12 +209,29 @@ impl<F: Application> System<F> {
             // Slot 3 (`a_d_node`) of an r node is false: the level 3 with no test.
             Some(Cf::Radius(_)) => 3,
             Some(Cf::Equation(e)) => {
-                let kind = self.e_nodes[e].equation.kind;
+                let node = &self.e_nodes[e];
+                let kind = node.equation.kind;
+                // Slot 155 (`linear_expression`, 0x458170) is slot 7 of the equation object: 1 for a linear equation
+                // and for a `DCM2_linear_inequality` (0x45d950). `DCM2_inequality` has the base function
+                // (0x45d770), which gives its `linear_equation`, 0.
+                let linear_expression = matches!(
+                    kind,
+                    EType::LINEAR | EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY
+                );
+                assert!(
+                    !(linear_expression && node.class.inequality()),
+                    "the level 2 of a linear inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) \
+                     comes with task B.2 (inequalities)"
+                );
+                if node.depends_on_inequality {
+                    return 0;
+                }
                 assert!(
                     !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-                    "the bit 0 of +228 of an inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) comes \
-                     with task B.2 (inequalities)"
+                    "an inequality equation object of a DCM2_e_node in DCM2_variable_g_node::mark_resolved \
+                     (0xb7c840) comes with task B.2 (inequalities)"
                 );
+                // Slot 154 (`linear_equation`) plus 2. Slot 154 of an inequality e node class gives 0.
                 if matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
                     3
                 } else {
@@ -1071,11 +1092,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the bit 0 of +228 of an inequality e node")]
+    #[should_panic(expected = "an inequality equation object of a DCM2_e_node")]
     fn mark_resolved_stops_at_an_inequality_at_the_head() {
         let (mut s, [v2, _], [e4, _]) = linear_two_variables();
         s.e_nodes[e4].equation.kind = EType::INEQUALITY;
         let _ = s.public_variable_mark_resolved(v2);
+    }
+
+    /// An e node at the head that depends on an inequality (the bit 0 of +228) gives the level 0, also for a linear
+    /// equation.
+    #[test]
+    fn mark_resolved_gives_0_for_an_equation_that_depends_on_an_inequality() {
+        let (mut s, [v2, _], [e4, _]) = linear_two_variables();
+        s.e_nodes[e4].depends_on_inequality = true;
+        assert_eq!(s.public_variable_mark_resolved(v2), 0);
     }
 
     #[test]

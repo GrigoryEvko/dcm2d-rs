@@ -284,7 +284,7 @@ impl<F: Application> System<F> {
     /// active cf node of the cf list (+344) whose slot 4 (`an_e_node`) is false, else the owner of the cf node +528.
     /// The only cf node of a variable whose owner is not an e node is the cf node of its dimension, thus the result
     /// is that dimension. `None` for a free variable. O(1).
-    fn variable_v(&self, v: Id<GNode>) -> Option<VNode> {
+    pub(crate) fn variable_v(&self, v: Id<GNode>) -> Option<VNode> {
         let node = &self.g_nodes[v];
         if let Some(public) = node.public_variable.as_ref() {
             return public.dimension;
