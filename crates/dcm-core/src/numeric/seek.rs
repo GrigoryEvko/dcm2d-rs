@@ -9,7 +9,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_all, move_to_head, move_to_list, nodes_of};
 use crate::options::keys::SOLVE_NON_ALGEBRAIC;
-use crate::system::nodes::{FixedState, GNode, UNMOVABLE_IF_FIXED};
+use crate::system::nodes::{FixedState, GNode, UNMOVABLE_IF_FIXED, VNode};
 use crate::system::{Partition, System};
 
 /// The type bits of a set geometry (0x4000380).
@@ -97,6 +97,43 @@ impl<F: Application> System<F> {
             || (self.geometry(g).type_bit & SET_TYPE_BITS == 0 && (self.geometry(g).kind == TYPE_15 || free))
     }
 
+    /// The drag test of a variable seed in `seek_numerical` (0x648f90, decompiled lines 226 thru 267): `true` if the
+    /// seed goes back to `unresolved_list` (LABEL_58). O(1).
+    ///
+    /// Slot 309 (`variable_g`) of the seed gives the variable, and `variable_v` its v node. If the v node depends on an
+    /// inequality (the bit 0 of +228), each end of the v node is tested: the circle of the radius bond of an r node
+    /// (slot 7, `an_r_node`), or the ends of the two bonds of a d node (slot 3, `a_d_node`), in this order. An end
+    /// with the fixed state 0 (+140) that is dragged (`being_dragged_complete`, 0x42ece0) gives `true`. Thus, in a
+    /// drag, the variable of a d node to the dragged point is not a seed while the point is fixed: the ineq session
+    /// 534 (measured with `gdb`) then unfixes the point, and the next seek has the point as a member.
+    fn inequality_seed_dragged(&self, seed: Id<GNode>) -> bool {
+        if !self.is_public_variable(seed) && self.g_nodes[seed].variable.is_none() {
+            return false;
+        }
+        let ends = match self.variable_v(seed) {
+            Some(VNode::R(r)) if self.r_nodes[r].depends_on_inequality => {
+                vec![self.radius_bonds[self.r_nodes[r].bond].g_node]
+            }
+            Some(VNode::D(d)) if self.d_nodes[d].depends_on_inequality => {
+                self.d_nodes[d].bonds.iter().map(|&h| self.bonds[h].g_node).collect()
+            }
+            _ => return false,
+        };
+        ends.into_iter()
+            .any(|g| self.g_nodes[g].fixed == FixedState::FIXED && self.being_dragged_complete(g))
+    }
+
+    /// `DCM2_g_node::being_dragged_complete()` (0x42ece0): the drag status of the node, of its graph node (its set),
+    /// or of its original set (`my_original_set`, 0x5e3d20) is not 0. O(1).
+    #[must_use]
+    pub fn being_dragged_complete(&self, g: Id<GNode>) -> bool {
+        self.drag_status(g) != 0
+            || self.drag_status(self.graph_node(g)) != 0
+            || self.g_nodes[g]
+                .original_set
+                .is_some_and(|set| self.drag_status(set) != 0)
+    }
+
     /// `DCM2_idimension_system::seek_numerical(params, single, a3, a4, a5)` (0x648f90, notes section 36.3). The
     /// result is `true` if a subdiagram becomes a plan node.
     ///
@@ -170,12 +207,12 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, seed, Some(unresolved), None);
                 continue;
             }
-            // Slot 309 (`variable_g`) of a variable seed gives the node, and `variable_v` its v node (the decompiled
-            // lines 226 thru 267). The drag tests of the ends of the v node apply only with the bit 0 of its flag word
-            // +228, which only `mark_dependents` of an inequality e node sets (refer to
-            // `System::public_variable_mark_resolved`). Thus a variable seed goes to LABEL_35. Measured with `gdb`
-            // in the generated CAD model of seed 18751 (step 126): the second and the third call give the variable 8
-            // the first `g_hit` of the walk.
+            // Measured with `gdb` in the generated CAD model of seed 18751 (step 126): the second and the third call
+            // give the variable 8 the first `g_hit` of the walk.
+            if self.inequality_seed_dragged(seed) {
+                move_to_list(&mut self.g_nodes, &mut self.g_lists, seed, Some(unresolved), None);
+                continue;
+            }
             if self.user_abort(false) {
                 let (unresolvable, unknown) = (self.partitions[p].plan.unresolvable, self.partitions[p].unknown);
                 if let Some(unresolvable) = unresolvable {

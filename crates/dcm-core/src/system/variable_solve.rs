@@ -174,16 +174,20 @@ impl<F: Application> System<F> {
     /// node gives the level 1 and the s index case 4. Else the head of the active cf list gives the level, and
     /// `set_s_index()` runs ([`Self::public_variable_s_index`]):
     ///
-    /// - a linear equation gives 3, a non-linear equation 2, and a linear inequality 2. An e node with the bit 0 of
-    ///   +228 gives 0. Only `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets this bit, and
-    ///   `DCM2_v_node::initialise` (0xb85c00) clears it. Thus the bit is 0 for the linear and the non-linear equations.
+    /// - a linear inequality (slot 155, `linear_expression`, and slot 160, `inequality`) gives 2. Else an e node with
+    ///   the bit 0 of +228 gives 0: `mark_dependents` of the two inequality e nodes (0x65afb0 and 0x65b030) sets the
+    ///   bit, and `propagate_depends_on_inequality` (0xb7f250) gives it to each e node that shares a variable with
+    ///   them. Measured with `gdb` in the ineq session 483: the variable 6 of a linear equation with the variable of
+    ///   an inequality gives 0, and the numeric subdiagram of the inequality variable has the variable 6 as a member.
+    ///   Else a linear equation gives 3, and a non-linear equation 2.
     /// - a d node gives 3, unless the variable is the dependee of the d node ([`Self::d_dependee`]), or the d node is
     ///   a DISTANCE with a type 46 partner ([`Self::distance_has_type_46_partner`]). These two cases give 0 with no s
     ///   index and no resolvable type. Measured in `x2_comsol_params` (step 130): the DISTANCE 47 gives 3.
     ///
     /// # Panics
     ///
-    /// For an inequality e node at the head (the bit 0 of +228, task B.2 inequalities).
+    /// For a linear inequality e node at the head (the level 2), and for a `DCM2_e_node` with an inequality equation
+    /// object and no bit 0 of +228 at the head (task B.2 inequalities).
     pub fn public_variable_mark_resolved(&mut self, v: Id<GNode>) -> i32 {
         if self.public_variable_resolvable(v) == 0 {
             return 0;
@@ -205,12 +209,29 @@ impl<F: Application> System<F> {
             // Slot 3 (`a_d_node`) of an r node is false: the level 3 with no test.
             Some(Cf::Radius(_)) => 3,
             Some(Cf::Equation(e)) => {
-                let kind = self.e_nodes[e].equation.kind;
+                let node = &self.e_nodes[e];
+                let kind = node.equation.kind;
+                // Slot 155 (`linear_expression`, 0x458170) is slot 7 of the equation object: 1 for a linear equation
+                // and for a `DCM2_linear_inequality` (0x45d950). `DCM2_inequality` has the base function
+                // (0x45d770), which gives its `linear_equation`, 0.
+                let linear_expression = matches!(
+                    kind,
+                    EType::LINEAR | EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY
+                );
+                assert!(
+                    !(linear_expression && node.class.inequality()),
+                    "the level 2 of a linear inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) \
+                     comes with task B.2 (inequalities)"
+                );
+                if node.depends_on_inequality {
+                    return 0;
+                }
                 assert!(
                     !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-                    "the bit 0 of +228 of an inequality e node in DCM2_variable_g_node::mark_resolved (0xb7c840) comes \
-                     with task B.2 (inequalities)"
+                    "an inequality equation object of a DCM2_e_node in DCM2_variable_g_node::mark_resolved \
+                     (0xb7c840) comes with task B.2 (inequalities)"
                 );
+                // Slot 154 (`linear_equation`) plus 2. Slot 154 of an inequality e node class gives 0.
                 if matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
                     3
                 } else {
@@ -661,8 +682,13 @@ impl<F: Application> System<F> {
     /// A fixed variable (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the
     /// jiggler counts one more, and the variable gets its value plus the x of the translation with slot 369
     /// `set_value(value, false, true)`: with a3 `true`, the variable of the terms of a p node does not lock the help
-    /// parameter of its end. The bounds of an inequality variable are not in the port: the variable of a chain has no
-    /// e node.
+    /// parameter of its end.
+    ///
+    /// Then an inequality variable ([`Self::inequality_variable`]) that is not a rho variable (slot 312) gets its
+    /// bounds ([`Self::variable_bounds`]). If the new value is at or outside a bound (`min >= x` or `x >= max`, false
+    /// for a NaN), the value becomes `x − (tx + tx)` with `set_value(value, false, false)`: the jiggle goes to the
+    /// other side. Measured with `gdb` in the ineq session 2236: the variable 6 at its maximum −2.75 gets the jiggled
+    /// value −2.7500930…, thus the jiggled compute keeps the value, and the status is 13 (under defined).
     ///
     /// Measured with `gdb` in the `api` session of the seed 3412: the jiggle of the resolved list in the
     /// `autodim_evaluate` of `DCM_autodimension` does not write +32 of the help parameter of the COINCIDENT on the
@@ -681,9 +707,65 @@ impl<F: Application> System<F> {
         let factor = jiggler.factor();
         let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
         jiggler.inc_jiggle_factor();
-        let value = self.variable_g_value_in(v, self.globals.apply_state);
+        let state = self.globals.apply_state;
+        let value = self.variable_g_value_in(v, state);
         self.variable_g_set_value_with(v, value + t.tx, true);
+        if self.inequality_variable(v) && self.g_nodes[v].rho_variable.is_none() {
+            let (minimum, maximum) = self.variable_bounds(v);
+            let x = self.variable_g_value_in(v, state);
+            if minimum.is_some_and(|m| m >= x) || maximum.is_some_and(|m| x >= m) {
+                self.variable_g_set_value_with(v, x - (t.tx + t.tx), false);
+            }
+        }
         true
+    }
+
+    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) of a public variable: the minimum and the maximum of the active
+    /// inequality e nodes of its cf list (+344, from the head to the first passive cf node). O(t).
+    ///
+    /// A variable that is not an inequality variable has no bound. With option 10420 off, each e node with slot 160
+    /// (`inequality`) gives the maximum of its `DCM2_inequality` (slot 18, then `maximum`, 0x65b950) and the minimum
+    /// (slot 17, then `minimum`, 0x65b920): the result keeps the least maximum and the largest minimum (`!has || m <
+    /// max`, `!has || m > min`). The result object also holds a tolerance (+24) and a flag (+32), which only
+    /// `compute_with_inequalities` (0xb7e910) reads.
+    ///
+    /// # Panics
+    ///
+    /// With option 10420 on, for an inequality e node: its bound is `required_value` (slot 94, 0x45b8f0) of the
+    /// linear inequality (task B.2, inequalities).
+    #[must_use]
+    pub fn variable_bounds(&self, v: Id<GNode>) -> (Option<f64>, Option<f64>) {
+        let (mut minimum, mut maximum) = (None, None);
+        if !self.inequality_variable(v) {
+            return (minimum, maximum);
+        }
+        let linear = self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        for cf in self.active_cfs(v) {
+            let Cf::Equation(e) = cf else {
+                continue;
+            };
+            let node = &self.e_nodes[e];
+            if !node.class.inequality() {
+                continue;
+            }
+            assert!(
+                !linear,
+                "required_value (0x45b8f0) of an inequality e node in DCM2_variable_g_node::bounds (0xb7e4e0) with \
+                 option 10420 comes with task B.2 (inequalities)"
+            );
+            let bounds = node.equation.bounds;
+            if let Some(m) = bounds.maximum()
+                && maximum.is_none_or(|x| x > m)
+            {
+                maximum = Some(m);
+            }
+            if let Some(m) = bounds.minimum()
+                && minimum.is_none_or(|x| m > x)
+            {
+                minimum = Some(m);
+            }
+        }
+        (minimum, maximum)
     }
 
     /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184) and the cf node of
@@ -1071,11 +1153,46 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the bit 0 of +228 of an inequality e node")]
+    #[should_panic(expected = "an inequality equation object of a DCM2_e_node")]
     fn mark_resolved_stops_at_an_inequality_at_the_head() {
         let (mut s, [v2, _], [e4, _]) = linear_two_variables();
         s.e_nodes[e4].equation.kind = EType::INEQUALITY;
         let _ = s.public_variable_mark_resolved(v2);
+    }
+
+    /// The bounds of a variable with option 10420 off: the least maximum and the largest minimum of its inequality e
+    /// nodes. A variable with no inequality e node has no bound.
+    #[test]
+    fn the_bounds_of_a_variable_come_from_its_inequality_e_nodes() {
+        use crate::system::e_node::{Bounds, EClass};
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
+        let _ = s
+            .globals
+            .options
+            .set_key(crate::options::keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        assert_eq!(s.variable_bounds(v2), (None, None));
+        for (e, minimum, maximum) in [(e4, -3.25, 1.0), (e7, -4.0, -2.75)] {
+            s.e_nodes[e].class = EClass::Inequality;
+            s.e_nodes[e].equation.kind = EType::INEQUALITY;
+            s.e_nodes[e].equation.bounds = Bounds {
+                has_minimum: true,
+                has_maximum: true,
+                minimum,
+                maximum,
+            };
+        }
+        assert_eq!(s.variable_bounds(v2), (Some(-3.25), Some(1.0)));
+        // The variable 3 is in the two e nodes: the largest minimum and the least maximum.
+        assert_eq!(s.variable_bounds(v3), (Some(-3.25), Some(-2.75)));
+    }
+
+    /// An e node at the head that depends on an inequality (the bit 0 of +228) gives the level 0, also for a linear
+    /// equation.
+    #[test]
+    fn mark_resolved_gives_0_for_an_equation_that_depends_on_an_inequality() {
+        let (mut s, [v2, _], [e4, _]) = linear_two_variables();
+        s.e_nodes[e4].depends_on_inequality = true;
+        assert_eq!(s.public_variable_mark_resolved(v2), 0);
     }
 
     #[test]

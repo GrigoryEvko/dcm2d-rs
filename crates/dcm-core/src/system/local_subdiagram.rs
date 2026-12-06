@@ -25,7 +25,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
 use crate::numeric::row_lists::{ListOwner, RowList, VariableRow};
-use crate::numeric::subdiagram::{NO_EQUATION_ROW, NumericG, NumericV, Subdiagram};
+use crate::numeric::subdiagram::{NO_EQUATION_ROW, NumericG, NumericV, Subdiagram, VRecord};
 pub use query::LocalQuery;
 pub use walk::{LocalData, LocalV};
 
@@ -177,16 +177,18 @@ impl<F: Application> System<F> {
     ///    freedoms of the type 13 (one freedom, no angular and no internal freedom, from the tables of the port).
     ///    Measured with `gdb` in the step 538 of `x2_comsol_polygon`: each `locally_numerical_resolvable` call from
     ///    the abort count 2630 to 2710 gives the result of the original. Slot 83 of `DCM2_equal_dist` is not measured.
-    /// 3. Each v record removes its freedoms: refer to [`Self::locate_d_record`] for a d record. An r record (slot 7,
-    ///    `an_r_node`) subtracts 1 from a3. A linear e record subtracts 1 from a1 for an angle equation, else from a2.
-    ///    A non-linear e record calls `remove_non_linear_equation` (0x684240), which changes the counts only for a
+    /// 3. Each record of the v array, in its sequence, removes its freedoms. A record whose v node depends on an
+    ///    inequality (the bit 0 of +228) gives `None` at once. Refer to [`Self::locate_d_record`] for a d record. An r
+    ///    record (slot 7, `an_r_node`) subtracts 1 from a3. A linear e record subtracts 1 from a1 for an angle
+    ///    equation, else from a2. An e record of an inequality class (slot 160) that is not linear gives `None`. A
+    ///    non-linear e record calls `remove_non_linear_equation` (0x684240), which changes the counts only for a
     ///    member that is the variable of a dimension (`variable_v`) and a term of the e node.
     ///
     /// # Panics
     ///
-    /// For an e node that is not linear and not non-linear (the inequality bit 0 of +228
-    /// and the rigid linear equations), for an angle equation, for `remove_non_linear_equation` of a dimension
-    /// variable member, and for the panics of the collect and of [`Self::locate_d_record`].
+    /// For a `DCM2_e_node` with an inequality equation object or a rigid linear equation, for an angle equation, for
+    /// `remove_non_linear_equation` of a dimension variable member, and for the panics of the collect and of
+    /// [`Self::locate_d_record`].
     fn locate_subdiagram(&self, s: &mut Subdiagram) -> Option<LocateCounts> {
         self.collect_local_members(s);
         if s.g.is_empty() {
@@ -218,22 +220,34 @@ impl<F: Application> System<F> {
             counts.internal += internal;
         }
         let mut seen = Vec::new();
-        for v in &s.v {
-            match v.node {
-                VNode::D(d) => {
+        for record in s.v_array() {
+            // The decompiled line 152: a v node with the bit 0 of +228 (it depends on an inequality) stops the walk
+            // with the result 0.
+            let depends = match record {
+                VRecord::V(VNode::D(d)) => self.d_nodes[d].depends_on_inequality,
+                VRecord::V(VNode::R(r)) => self.r_nodes[r].depends_on_inequality,
+                VRecord::E(e) => self.e_nodes[e].depends_on_inequality,
+            };
+            if depends {
+                return None;
+            }
+            let e = match record {
+                VRecord::V(VNode::D(d)) => {
                     if !self.locate_d_record(d, &mut counts, &mut seen) {
                         return None;
                     }
+                    continue;
                 }
-                VNode::R(_) => counts.internal -= 1,
+                VRecord::V(VNode::R(_)) => {
+                    counts.internal -= 1;
+                    continue;
+                }
+                VRecord::E(e) => e,
+            };
+            // Slot 160 (`inequality`) of an e node that is not linear gives the result 0 (LABEL_48).
+            if self.e_nodes[e].class.inequality() {
+                return None;
             }
-        }
-        for &e in &s.equations {
-            assert!(
-                !self.e_nodes[e].depends_on_inequality,
-                "an e node that depends on an inequality (the bit 0 of +228) in locate_subdiagram (0x6873a0) comes \
-                 with task C.1kz"
-            );
             match self.e_nodes[e].equation.kind {
                 EType::LINEAR => {
                     assert!(

@@ -19,9 +19,11 @@ use d3u::maths;
 
 use dcm_frustum::app::Application;
 
+use super::e_node::{EClass, EType};
 use super::failure::{FlaggedNodes, SeekFixed};
 use super::nodes::{FixedState, GNode, VNode};
 use super::prepare::maxsd;
+use super::variable_solve::Cf;
 use super::{Globals, Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -497,9 +499,10 @@ impl<F: Application> System<F> {
     /// for a node with no flag of the pass. Then `DCM2_jiggle_misc` and `reset_int` on the resolved and the unresolved
     /// list.
     ///
-    /// The steps that have no effect in the slice:
+    /// Then [`Self::jiggle_off_inequality_limits`] on the resolved list.
     ///
-    /// - `DCM2_jiggle_off_inequality_limits` (0x665780): slot 310 (`variable_g`) gives null for a plain g node.
+    /// The step that has no effect in the slice:
+    ///
     /// - Slot 281 (`value_g_node`, 0x2775e0) gives null.
     ///
     /// Then slot 116 (`DCM2_d_node::jiggle_help_points`, 0x416d00) of each d node with the status 11 of the dimension
@@ -514,6 +517,56 @@ impl<F: Application> System<F> {
     /// G.7 and B.3).
     pub fn jiggle_resolved_list(&mut self, p: Id<Partition>, size: f64) {
         self.jiggle_resolved_list_flagged(p, size, None);
+    }
+
+    /// `DCM2_jiggle_off_inequality_limits(list, global_data)` (0x665780) on the resolved list. O(n·t) in the nodes and
+    /// the cf nodes.
+    ///
+    /// For each node of the list from the head that is an inequality variable
+    /// ([`Self::inequality_variable`]) and not a rho variable (slot 312): v is the value of the present state, and
+    /// slot 92 (`measured_value(&m, null, null)`) of the v node of the variable (`variable_v`) measures m. With no v
+    /// node, or a measure that fails, the node goes on. Else the variable gets m (`set_value(m, false, false)`), the
+    /// first active cf nodes (the count +16) are examined, and the variable gets v again. The auto-reset flag of the
+    /// walk only prevents a second visit of the same variable, and slot 309 of a variable gives the node itself.
+    ///
+    /// Measured with `gdb` in the ineq session 2155: the variable of an ANGLE between a fixed line with no cache and a
+    /// line sends one `line_direction` here in each jiggle of the resolved list.
+    ///
+    /// # Panics
+    ///
+    /// For an active cf node of a `DCM2_linear_inequality_e_node` with the equation object of the type 4:
+    /// `at_or_outside_bounds` (0x65bce0) and the inversion of the transforms of the ends of the v node
+    /// (`invert_transform`, 0x6656e0) come with task B.2 (inequalities).
+    pub fn jiggle_off_inequality_limits(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if !self.inequality_variable(g) || self.g_nodes[g].rho_variable.is_some() {
+                continue;
+            }
+            let state = self.globals.apply_state;
+            let value = self.variable_g_value_in(g, state);
+            let measured = match self.variable_v(g) {
+                Some(VNode::D(d)) => match self.d_measured_value_in_present_state(d) {
+                    (true, m) => Some(m),
+                    (false, _) => None,
+                },
+                Some(v @ VNode::R(_)) => self.removed_measured_value(v),
+                None => None,
+            };
+            let Some(m) = measured else {
+                continue;
+            };
+            self.variable_g_set_value_with(g, m, false);
+            let linear = self.active_cfs(g).into_iter().any(|cf| {
+                matches!(cf, Cf::Equation(e) if self.e_nodes[e].class == EClass::LinearInequality
+                    && self.e_nodes[e].equation.kind == EType::RIGID_LINEAR_INEQUALITY)
+            });
+            assert!(
+                !linear,
+                "at_or_outside_bounds (0x65bce0) of a linear inequality in DCM2_jiggle_off_inequality_limits \
+                 (0x665780) comes with task B.2 (inequalities)"
+            );
+            self.variable_g_set_value_with(g, value, false);
+        }
     }
 
     /// `DCM2_idimension_system::jiggled_geometries_compute()` (0x634b20): `true` if the apply state (the dword +0 of
@@ -558,6 +611,7 @@ impl<F: Application> System<F> {
         }
         self.store_jiggler(p, jiggler);
         self.jiggle_misc(resolved, &jiggler, size, flag);
+        self.jiggle_off_inequality_limits(resolved);
         let unresolved = self.partitions[p].unresolved;
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {

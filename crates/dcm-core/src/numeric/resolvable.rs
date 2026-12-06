@@ -975,8 +975,10 @@ impl<F: Application> System<F> {
     ///    the loop and starts the test of the step 5. Else `resolvable_in_subdiagram` (slot 1440) must be true. For a
     ///    plain g node it is 1 (0x8fed10), thus the stop of the loop changes no result.
     /// 5. With no linear inequality (+372), and with a minimum (+356) or a dragged neighbour, each v record that is an
-    ///    e node (slot 32) asks slot 1280 of its e node (LABEL_49). Slot 32 of a d node of the slice is false, thus
-    ///    the test changes nothing.
+    ///    e node (slot 32) asks slot 160 (+1280, the inequality test) of its e node (slot 69, LABEL_49). An inequality
+    ///    makes the result `true`. Measured with `gdb` in the ineq session 534 (a drag of the command 5): the
+    ///    variables of a DISTANCE to the fixed dragged point and an inequality give the result `true`. Then
+    ///    `unfix_and_resolve` unfixes the point, and the point becomes a member of the next subdiagram.
     /// 6. For each member: `resolvable_in_subdiagram` must be true, and the status must not be 2. An alias parametric
     ///    member has its own test.
     /// 7. For each member: `linear_pattern_not_resolvable` (0xaa8900) and `regenerated_parametric_not_resolvable`
@@ -1026,6 +1028,15 @@ impl<F: Application> System<F> {
             }
         }
         if s.g.len() == 1 && self.geometry(s.g[0].node).type_bit & SET_TYPE_BITS != 0 && s.v.is_empty() {
+            return true;
+        }
+        // The step 4: slot 1440 (`resolvable_in_subdiagram`) of a plain g node is 1, thus only the dragged neighbour
+        // has an effect.
+        let dragged = s.fixed.iter().any(|r| self.being_dragged_directly(r.node, true));
+        if !s.linear_inequalities
+            && (dragged || s.minimum)
+            && s.equations.iter().any(|&e| self.e_nodes[e].class.inequality())
+        {
             return true;
         }
         for r in &s.g {
