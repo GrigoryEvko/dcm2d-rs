@@ -50,6 +50,9 @@ pub struct VectorEnd {
     pub dword_32: i32,
     /// The byte +24 of the help object: `set_undo_for_dynamic` (0x61c450) writes it, and the constructor writes 1
     pub undo_for_dynamic: bool,
+    /// The entry of the help point positions cache of the PGM (+40 of the help object): the index of the entry in
+    /// `crate::pgm::positions::Caches::help`, or `None`
+    pub cache: Option<u32>,
     /// The dword +32 of the dimension end
     pub status: i32,
     /// The flag word +36 of the dimension end. Bit 0: a solve wrote the vector. Bit 3: the cache refresh does not read
@@ -73,6 +76,7 @@ impl VectorEnd {
             dword_28: 0,
             dword_32: 0,
             undo_for_dynamic: true,
+            cache: None,
             status: 0,
             mask: 0,
         })

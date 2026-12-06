@@ -279,15 +279,22 @@ impl<F: Application> System<F> {
     /// `DCM2_pgm_loop_d_node::construct` (0x82b230), which makes the hub g node, a spoke d node for each g node of the
     /// edges, and for a centroid the variable of its value. O(1) with no node.
     ///
+    /// The steps of `construct`: `construct_hub(unknown list)` (slot 334, 0x828b10) makes the hub g node (+384) and
+    /// its slot 194; the count +120 of the global data increases; `stack_non_rim_spokes(system dimension list)` (slot
+    /// 337, 0x82ba40); a `DCM2_pgm_loop_spoke_d_node` (0x138 bytes) between the hub and each g node of the edges (the
+    /// start +16, the curve +32, and the end +24 of each edge, once for each g node); for a centroid the r node of its
+    /// variable (+400, `DCM2_r_node` with a `DCM2_dimension(0, 0.0, NON_RIGID)` in the system radius list); and
+    /// `initialise_dependee_solver` of the hub.
+    ///
     /// # Panics
     ///
-    /// With a node: the hub g nodes and the spoke d nodes have no port.
+    /// With a node: the first step, `construct_hub`, has no port.
     pub(crate) fn process_pgm_loop_dimensions(&mut self) {
         if self.pgm.has_nodes() {
             not_ported(
-                "DCM2_pgm_loop_d_node::construct of process_pgm_loop_dimensions: the hub g node \
-                 (DCM2_pgm_loop_hub_g_node) and the spoke d nodes of a loop",
-                0x82_b230,
+                "DCM2_pgm_loop_d_node::construct_hub, the first step of DCM2_pgm_loop_d_node::construct (0x82b230) \
+                 in process_pgm_loop_dimensions: the hub g node (DCM2_pgm_loop_hub_g_node) of a loop",
+                0x82_8b10,
             );
         }
     }

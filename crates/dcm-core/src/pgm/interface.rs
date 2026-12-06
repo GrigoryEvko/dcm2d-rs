@@ -48,6 +48,21 @@ pub trait Interface {
     /// Slot 51 `cache_geometry_positions(a1, a2)` (0x80fd10).
     fn cache_geometry_positions(&mut self, a1: bool, a2: bool) -> u8;
 
+    /// Slot 61 `set_starting_positions(type, mode, a3)` (0x810340): `mode` is a `DCM_undo_mode`.
+    fn set_starting_positions_with_mode(&mut self, kind: i32, mode: i32, a3: bool) -> u8;
+
+    /// Slot 62 `set_starting_positions(type, a3)` (0x8103b0).
+    fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8;
+
+    /// A slot with no argument and a status: 67 `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
+    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 89 `regenerate_parametrics_and_splines` (0x810cf0), and
+    /// 112 `dynamically_update_roots` (0x811590).
+    ///
+    /// # Panics
+    ///
+    /// For another slot, with the text of [`super::slot_stop_text`].
+    fn plain_slot(&mut self, index: usize) -> u8;
+
     /// A slot that the solves of the profile manager call, and that has no port.
     ///
     /// # Panics
@@ -193,20 +208,25 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::cache_geometry_positions(gpc, hpc, true)` (0x821400): `initialise_for_resolve(false)`
     /// (0x6382d0) on the resolved list, the unknown list, and the unresolved list, and `initialise_help_point_transforms`
     /// on the dimension lists, then the copies of the positions into the caches, and `cache_node_statuses` (0x815280).
-    /// The port keeps no content of the caches ([`super::Pgm::positions_cache`]). The entry of a geometry
-    /// (`DCM2_geometry_positions_cache::cache_geometry_position`) reads the position and writes it back into the
-    /// geometry (`set_fvalue`) after the identity transforms of `initialise_for_resolve`: `gdb` on the `pgm` session of
-    /// the seed 1948 showed that each `set_fvalue` of slot 51 keeps the bits of the point.
+    /// The caches (refer to [`super::positions`]): the old caches go (their destructors clear the links of the
+    /// geometries and of the help objects), and each partition of the stack gets the entries of its geometries
+    /// ([`Self::cache_geometry_positions_of`]) and of its help objects ([`Self::cache_help_point_positions_of`]).
     ///
     /// # Panics
     ///
     /// For the other paths: `a2` true, or `a1` false (the stores of the positions into existing caches,
-    /// `store_from_fvalues`), a help object at an end of a d node, and a variable g node.
+    /// `store_from_fvalues`), an internal evaluate (the byte +24), and the stops of the entries.
     fn cache_geometry_positions_of_manager(&mut self, a1: bool, a2: bool) -> bool {
         if !a1 || a2 {
             not_ported(
                 "DCM2_idim_sys_manager::cache_geometry_positions other than (true, false)",
                 0x82_1610,
+            );
+        }
+        if self.pgm.internal_evaluate {
+            not_ported(
+                "DCM2_idim_sys_manager::cache_geometry_positions in an internal evaluate (manager globals byte +24)",
+                0x82_18e0,
             );
         }
         let stack = self.stack_partitions();
@@ -215,7 +235,10 @@ impl<F: Application> System<F> {
             self.drag_splines_inter_eq_current(p);
             self.splines_and_conics_previous_eq_current(p);
         }
-        self.pgm.positions_cache = true;
+        if let Some(old) = self.pgm.positions.take() {
+            self.drop_positions_caches(&old);
+        }
+        let mut caches = super::positions::Caches::default();
         for &p in &stack {
             self.use_g2(p);
             let partition = &self.partitions[p];
@@ -224,48 +247,112 @@ impl<F: Application> System<F> {
                 self.initialise_for_resolve(list, false);
             }
             self.initialise_help_point_transforms(p);
-            self.assert_no_cached_help_points(p);
-            let variables = lists
-                .into_iter()
-                .flat_map(|list| self.g_list_tree(list))
-                .any(|g| self.is_variable_g(g));
-            if variables {
-                not_ported(
-                    "the cache of a variable g node in cache_geometry_positions \
-                     (DCM2_variable_g_node::cache_geometry_position)",
-                    0x82_5020,
-                );
-            }
+            self.cache_geometry_positions_of(p, &mut caches);
+            self.cache_help_point_positions_of(p, &mut caches);
         }
+        self.pgm.positions = Some(caches);
         true
     }
 
-    /// The help point part of `DCM2_idimension_system::cache_geometry_positions` (0x821400):
-    /// `DCM2_d_node_list::cache_help_point_positions` on the dimension lists gives each help object of an end a cache
-    /// entry (`DCM2_help_point_positions_cache::cache_help_point_position`, 0x6191c0), which writes the help object
-    /// (its +40 and its slot 40). O(n) in the d nodes.
+    /// `DCM2_idim_sys_manager::set_starting_positions(type, mode, a3)` (0x824a60, slot 61) with `Some(mode)`, and
+    /// `set_starting_positions(type, a3)` (0x824d70, slot 62) with `None` (the mode of each entry from its object).
+    /// The result is `true` for success. O(n) in the nodes.
+    ///
+    /// With no caches, slot 61 calls `initialise_for_resolve(false)` on the unknown, the resolved, and the unresolved
+    /// list of the main partition, and the two slots give the manager globals byte +24. Else, in the scope of a
+    /// `DCM2_internal_evaluate_manager` (the byte +33):
+    ///
+    /// 1. The geometry entries ([`Self::set_geometry_starting_positions`]).
+    /// 2. On each partition of the list: `update_spline_internal_geometries_from_splines(true)` (0x824720) on the
+    ///    resolved, the unknown, and the unresolved list, then `update_copy_geometry_transforms_from_originals(false)`
+    ///    (0x8209f0) on the same lists.
+    /// 3. The help point entries ([`Self::set_help_starting_positions`]).
+    /// 4. With `a3`, `initialise_pattern_values` on the lists of each partition, which acts only on a pattern.
+    /// 5. On each partition from the second of the ring: `regenerate_some_parametrics(2)` (0x635f70) and
+    ///    `regenerate_all_splines_and_conics(false, false)`.
+    /// 6. With `DCM_JOU_OPT_ON` and `DCM_JOU_OPT_XMIT`, `xmit_into_journal` with the section of `CSWTCH_1904` (the
+    ///    types 2 thru 6 give 2, 2, 6, 6, and 4, the other types 0).
     ///
     /// # Panics
     ///
-    /// For a d node with a help object at an end: the entries and their writes have no port.
-    fn assert_no_cached_help_points(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        let lists = [partition.dimensions, partition.system_dimensions];
-        let help = lists
-            .into_iter()
-            .flat_map(|list| crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list))
-            .any(|d| {
-                let node = &self.d_nodes[d];
-                core::iter::once(&node.data)
-                    .chain(node.internal.as_deref())
-                    .any(|data| (0..2).any(|i| data.parameters[i].is_some() || data.vectors[i].is_some()))
-            });
-        if help {
-            not_ported(
-                "the help point positions cache of cache_geometry_positions (DCM2_dim_end::cache_help_point_positions)",
-                0x61_91c0,
-            );
+    /// For a spline (its internal geometries), a copy geometry, a pattern with `a3`, a regenerated parametric, and the
+    /// stops of the entries.
+    fn set_starting_positions_of_manager(&mut self, kind: i32, mode: Option<i32>, a3: bool) -> bool {
+        let Some(mut caches) = self.pgm.positions.take() else {
+            if mode.is_some() {
+                let main = self.main;
+                self.use_g2(main);
+                let partition = &self.partitions[main];
+                let lists = [partition.unknown, partition.resolved, partition.unresolved];
+                for list in lists {
+                    self.initialise_for_resolve(list, false);
+                }
+            }
+            return self.pgm.internal_evaluate;
+        };
+        let saved = std::mem::replace(&mut self.pgm.in_pgm_internal_evaluate, true);
+        let mut ok = self.set_geometry_starting_positions(&mut caches, mode);
+        let partitions = self.partition_list.clone();
+        for &p in &partitions {
+            let partition = &self.partitions[p];
+            let lists = [partition.resolved, partition.unknown, partition.unresolved];
+            for list in lists {
+                for g in self.g_list_tree(list) {
+                    let geometry = self.geometry(g);
+                    if geometry.type_bit & 0x0A70_3800 != 0 {
+                        continue;
+                    }
+                    if geometry.kind == crate::model::kinds::GeometryKind::SPLINE {
+                        not_ported(
+                            "update_spline_internal_geometries_from_splines of a spline in set_starting_positions",
+                            0x82_4720,
+                        );
+                    }
+                    if geometry.original.is_some() {
+                        not_ported(
+                            "update_copy_geometry_transforms_from_originals of a copy geometry in \
+                             set_starting_positions (slot 360 of the copy)",
+                            0x82_09f0,
+                        );
+                    }
+                }
+            }
         }
+        ok &= self.set_help_starting_positions(&caches, mode);
+        if a3 {
+            let patterns = partitions.iter().any(|&p| {
+                let partition = &self.partitions[p];
+                [
+                    Some(partition.unknown),
+                    partition.plan.level_1_list,
+                    Some(partition.resolved),
+                    Some(partition.unresolved),
+                ]
+                .into_iter()
+                .flatten()
+                .flat_map(|list| self.g_list_tree(list))
+                .any(|g| matches!(self.geometry(g).kind.0, 16 | 17))
+            });
+            if patterns {
+                not_ported(
+                    "initialise_pattern_values of a pattern in set_starting_positions",
+                    0x82_4a60,
+                );
+            }
+        }
+        self.pgm.positions = Some(caches);
+        ok &= self.regenerate_ring(false);
+        if self.app.journaller().options().0 & 3 == 3 {
+            let section = match kind {
+                2 | 3 => crate::journal_xmit::XmitSection::StartReEval,
+                4 | 5 => crate::journal_xmit::XmitSection::StartDynEval,
+                6 => crate::journal_xmit::XmitSection::StartMoveEval,
+                _ => crate::journal_xmit::XmitSection::StartEval,
+            };
+            self.xmit_into_journal(section);
+        }
+        self.pgm.in_pgm_internal_evaluate = saved;
+        ok
     }
 
     /// `DCM2_idim_sys_manager::update_cache(stack, call, type, mask)` (0x69a3a0) for the PGM: the refresh of the
@@ -344,5 +431,25 @@ impl<F: Application> Interface for System<F> {
 
     fn cache_geometry_positions(&mut self, a1: bool, a2: bool) -> u8 {
         status(self.cache_geometry_positions_of_manager(a1, a2))
+    }
+
+    fn set_starting_positions_with_mode(&mut self, kind: i32, mode: i32, a3: bool) -> u8 {
+        status(self.set_starting_positions_of_manager(kind, Some(mode), a3))
+    }
+
+    fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8 {
+        status(self.set_starting_positions_of_manager(kind, None, a3))
+    }
+
+    fn plain_slot(&mut self, index: usize) -> u8 {
+        let ok = match index {
+            67 => self.reset_geometry_transforms(),
+            68 => self.reset_output_statuses(),
+            69 => self.ensure_dcm_internal_bonds(),
+            89 => self.regenerate_parametrics_and_splines(),
+            112 => self.dynamically_update_roots(),
+            _ => slot_not_ported(index),
+        };
+        status(ok)
     }
 }

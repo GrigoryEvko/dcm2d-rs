@@ -70,6 +70,9 @@ pub struct Geometry {
     /// excited solver, and `DCM2_gm_make_radii_equal`. The port has none of them, thus the word stays 0. The other
     /// writers (`set_stored_inverted`, `restore_transform`, and the resets) only copy or clear the bits.
     pub inversion_376: u32,
+    /// The entry of the geometry positions cache of the PGM (+384, `set_cache_pointer` 0x825200): the index of the
+    /// entry in `crate::pgm::positions::Caches::geometry`, or `None`. The constructors write null.
+    pub position_cache: Option<u32>,
     /// The original of a `DCM2_copy_geometry` (+392, `set_original` 0x5bc2f0), or `None` for a geometry that is not a
     /// copy. A copy has no cached value of its own. It reads the value of its original with no transform, and then
     /// applies its own slots (`circle_centre` 0x5b7480, `circle_radius` 0x5b8a20, `value` 0x5b7520). Use
@@ -155,6 +158,7 @@ impl Geometry {
             cached,
             flags_372: 1,
             inversion_376: 0,
+            position_cache: None,
             original: None,
             frustum_reads: false,
             answers: None,
@@ -194,6 +198,7 @@ impl Geometry {
             cached: None,
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
+            position_cache: None,
             original: None,
             frustum_reads: true,
             answers: None,
@@ -240,6 +245,7 @@ impl Geometry {
             cached: None,
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
+            position_cache: None,
             original: Some(parent.original.unwrap_or(id)),
             frustum_reads: parent.frustum_reads,
             answers: None,

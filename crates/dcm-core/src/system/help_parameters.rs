@@ -279,8 +279,8 @@ impl<F: Application> System<F> {
     /// an ellipse comes from `frustum_dimension_parameter` (0x386860): the callback `ellipse_dimension_parameter`
     /// through the wrapper 0x55fe50, with the result `answer != 1`. Then `a2` = `true` writes
     /// `set_value(map_to_parametric_limits(t))` (slots 15 and 30), and `a2` = `false` writes `new_parameter(t)` (slot 8).
-    /// The positions cache (manager globals +360) is null in the port (interpretation, not measured), thus
-    /// `store_in_cache` has no effect.
+    /// Then `store_in_cache` gives the help object an entry in the help point positions cache of the PGM (manager
+    /// globals +360), if the cache exists and the help object has no entry (`System::store_help_in_cache`).
     ///
     /// # Panics
     ///
@@ -289,7 +289,28 @@ impl<F: Application> System<F> {
     /// parameter from `dimension_point` (task B.3).
     /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
     pub(crate) fn update_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
-        self.assert_no_positions_cache("the help point positions cache of update_hp_cache");
+        let data = self.data(v);
+        let (mask, locked) = match (data.parameters[i], data.vectors[i]) {
+            (Some(end), _) => (end.mask, end.help.locked()),
+            (None, Some(end)) => (end.mask, end.locked()),
+            (None, None) => (0, false),
+        };
+        self.update_hp_cache_of_end(v, i, a2);
+        // Each path that refreshes the help object ends with `DCM2_help_point::store_in_cache` (0x61c460) into the
+        // help point positions cache of the PGM (manager globals +360).
+        if mask & 8 == 0 && !(a2 && locked) && self.pgm.positions.is_some() {
+            match v {
+                VNode::D(d) => self.store_help_in_cache(d, i),
+                VNode::R(_) => crate::pgm::not_ported(
+                    "store_in_cache of the help object of an r node (the help point positions cache of the PGM)",
+                    0x61_c460,
+                ),
+            }
+        }
+    }
+
+    /// The refresh of [`Self::update_hp_cache`] before `store_in_cache`. O(1).
+    fn update_hp_cache_of_end(&mut self, v: VNode, i: usize, a2: bool) {
         let data = self.data(v);
         if data.vectors[i].is_some() {
             self.update_vector_hp_cache(v, i, a2);
@@ -359,7 +380,7 @@ impl<F: Application> System<F> {
     /// original (0x386960, the decompiled lines 76 to 86): in a `DCM2_apply_transforms` of the state 0,
     /// `frustum_dimension_point(first)` (0x3860c0) asks `dimension_point` for the geometry of the end. Then `a2` =
     /// `true` writes `set_value(point)` (slot 29) in the state 0, thus into slot 0, and `a2` = `false` writes
-    /// `new_vector(point)` (slot 7). The positions cache is null in the port, thus `store_in_cache` has no effect.
+    /// `new_vector(point)` (slot 7). [`Self::update_hp_cache`] then does `store_in_cache`.
     ///
     /// # Panics
     ///

@@ -34,6 +34,8 @@
 pub mod interface;
 pub mod loops;
 pub mod manager;
+pub mod positions;
+mod slots;
 
 pub use interface::Interface;
 pub use manager::ProfileManager;
@@ -287,7 +289,7 @@ pub const SLOTS: [Slot; 225] = [
 ];
 
 /// The task of the port of the PGM layer.
-pub const TASK: &str = "C.1ls";
+pub const TASK: &str = "C.1lv";
 
 /// Return the cause of a stop at the slot `index` of the interface, which has no port: the slot, its name, and its
 /// address.
@@ -336,11 +338,16 @@ pub struct Pgm {
     pub main_solving_loop: bool,
     /// The manager globals byte +372: `update_geometry_cache_for_PGM` (0x818000) writes 1 during its refresh
     pub geometry_update: bool,
-    /// The positions caches of the PGM exist: the geometry positions cache (manager globals +352), the help point
-    /// positions cache (+360), and the nodes info cache (manager +2464). Slot 51 (`cache_geometry_positions`) makes
-    /// them. The port keeps no content: each reader and each writer of the caches stops while they exist (refer to
-    /// `assert_no_positions_cache`)
-    pub positions_cache: bool,
+    /// The positions caches of the PGM: the geometry positions cache (manager globals +352) and the help point
+    /// positions cache (+360). Slot 51 (`cache_geometry_positions`) makes them, and they stay until the next slot 51.
+    /// The nodes info cache (manager +2464) has no content in the port. The readers and the writers of the caches
+    /// with no port stop while they exist (refer to `assert_no_positions_cache`)
+    pub positions: Option<positions::Caches>,
+    /// The manager globals byte +24: an internal evaluate of the PGM (slot 70) is in progress
+    pub internal_evaluate: bool,
+    /// The manager globals byte +33 (`set_in_pgm_internal_evaluate`, 0x5a69f0): `DCM2_internal_evaluate_manager`
+    /// (0x553080) sets it during the PGM work with the positions caches, and its destructor writes the old value back
+    pub in_pgm_internal_evaluate: bool,
     /// The update type (`DCM2_update_type`) of the refresh of the geometries: 0 for the refreshes of the library, 2
     /// for slot 46, and 1 for slot 47 (refer to `update_cache_ok` in the module `refresh`)
     pub update_type: u32,
@@ -433,15 +440,15 @@ impl<F: dcm_frustum::app::Application> crate::system::System<F> {
         }
     }
 
-    /// Stop if the positions caches of the PGM exist ([`Pgm::positions_cache`]): `site` is a function of the
-    /// original that writes or reads them (for example `DCM2_geometry::store_in_cache`, 0x8251c0, or slot 320 of a g
-    /// node). The port has no content of the caches.
+    /// Stop if the positions caches of the PGM exist ([`Pgm::positions`]): `site` is a function of the original that
+    /// writes or reads them (for example `DCM2_geometry::store_in_cache`, 0x8251c0, or slot 320 of a g node), and
+    /// that has no port.
     ///
     /// # Panics
     ///
     /// With the caches.
     pub fn assert_no_positions_cache(&self, site: &str) {
-        if self.pgm.positions_cache {
+        if self.pgm.positions.is_some() {
             panic!("{site} with the positions caches of the PGM (slot 51) has no port (task {TASK})");
         }
     }
