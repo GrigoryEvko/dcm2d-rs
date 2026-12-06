@@ -113,11 +113,17 @@ fn the_along_walk_follows_a_concentric_bond_to_a_fixed_circle() {
 #[test]
 fn the_partial_star_test_needs_the_best_code_and_a_line() {
     let (mut s, g, _) = ladder_system();
-    assert_eq!(s.partial_star_resolvable(g[2]), 0);
+    assert_eq!(s.partial_star_resolvable(g[2], None), 0);
     s.globals.use_best_code = true;
-    assert_eq!(s.partial_star_resolvable(g[1]), 0, "a point");
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.partial_star_resolvable(g[2])));
-    assert!(result.is_err(), "a line with the best code stops (0x919740)");
+    assert_eq!(s.partial_star_resolvable(g[1], None), 0, "a point");
+    assert_eq!(
+        s.find_partial_star_configuration(g[2]),
+        None,
+        "the line has no PARALLEL bond and star bond pair"
+    );
+    let mut alt = g[1];
+    assert_eq!(s.partial_star_resolvable(g[2], Some(&mut alt)), 0);
+    assert_eq!(alt, g[1]);
 }
 
 #[test]
@@ -414,15 +420,10 @@ fn a_symmetry_star_implies_no_parallel() {
 
 #[test]
 fn the_rearrangement_needs_the_best_code_and_the_types_follow_the_geometry() {
-    let (mut s, g, _) = ladder_system();
-    assert_eq!(s.rigid_star_rearrangement_resolvable(g[1]), 0);
+    let (s, g, _) = ladder_system();
+    assert_eq!(s.rigid_star_rearrangement_resolvable(g[1], None), 0);
     assert_eq!(s.ladder_types(g[1]), (1, 0));
     assert_eq!(s.ladder_types(g[2]), (0, 3));
-    s.globals.use_best_code = true;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        s.rigid_star_rearrangement_resolvable(g[1])
-    }));
-    assert!(result.is_err(), "the best code stops at the rearrangement (0x91a500)");
 }
 
 #[test]

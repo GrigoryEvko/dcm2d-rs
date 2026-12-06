@@ -30,6 +30,22 @@ pub const RADIUS_TYPE_BITS: u32 = 0x404;
 /// The type bits of the geometries that have a position (`value(true)`, slot 169).
 pub const POSITION_TYPE_BITS: u32 = 0xF847F;
 
+/// The maximum count of the support relationships of one bond. A solver has three bonds or less, and one call of
+/// `DCM2_g_node::add_support_relationships` (0x904cf0) adds one entry to each of two bonds.
+pub const SUPPORT_CAPACITY: usize = 4;
+
+/// One entry of the support relationships of a bond: `DCM2_support_relationship` (24 bytes, the list +304 and the
+/// count +312 of `DCM2_bond_data`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SupportEntry {
+    /// The key of the other bond (+0, a pointer to the bond data): [`BondData::support_key`] of that bond
+    pub other: u32,
+    /// The constraint type of the relationship (+8)
+    pub kind: ConstraintKind,
+    /// The value of an ANGLE (+16), else 0.0
+    pub value: f64,
+}
+
 /// The globals of a bond. The original reads them from the geometry at +32 (`globals_seed`, 0x2beb30): its
 /// manager globals (+16) and its g2 globals (+8).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -155,6 +171,14 @@ pub struct BondData<'a> {
     /// bond whose pattern moves, [`Self::pattern_multiplier`] is 0: the pair `(partner, pattern)` is not the pair of
     /// the d node.
     pub ends_multiplier: i32,
+    /// The support relationships of the bond (+304, the count +312), in the order of the adds
+    /// ([`Self::add_support_relationship`]). The constructors write an empty list.
+    pub support: [Option<SupportEntry>; SUPPORT_CAPACITY],
+    /// The key of the partner geometry of the bond (+8), for the test of [`Self::support_relationship`]: the
+    /// original compares the pointer +8 of the other bond with the pointer +8 of the bond of an entry. The caller
+    /// of [`Self::add_support_relationship`] writes the key (the slot of the partner g node), and the constructors
+    /// write `None`.
+    pub support_key: Option<u32>,
 }
 
 impl<'a> BondData<'a> {
@@ -207,6 +231,8 @@ impl<'a> BondData<'a> {
             pattern_multiplier: 0,
             pattern_2d_multipliers: [0, 0],
             ends_multiplier: 0,
+            support: [None; SUPPORT_CAPACITY],
+            support_key: None,
         }
     }
 
@@ -769,18 +795,38 @@ impl<'a> BondData<'a> {
     }
 
     /// Return `true` if the list of the support relationships of this bond has an entry for `other` with the type
-    /// `kind`: `DCM2_bond_data::support_relationship(other, kind, null)` (0x2beff0).
+    /// `kind`: `DCM2_bond_data::support_relationship(other, kind, null)` (0x2beff0). O(n) in the entries.
     ///
-    /// The original keeps the list at +304 (the entries) and +312 (the count). Only `add_support_relationship`
-    /// (0x2bed50, 0x2bee90) adds an entry. In the s index of a node, `DCM2_g_node::add_support_relationships`
-    /// (0x904cf0) calls it, and only with the g2 globals byte +8 (correct s indices). The port stops at that call
-    /// (task K.5), thus the list is empty and the result is `false`. `DCM2_variable_circle_set_g_g_g_root` (0x9474c0)
-    /// also adds entries: the port keeps them in [`super::dispatch::GeometrySolver::support_relationships`], and no
-    /// caller of this function sees that list.
+    /// The original keeps the list at +304 (the entries) and +312 (the count). An entry is for `other` if its bond is
+    /// `other`, or if the partner geometry (+8) of its bond is the partner geometry of `other`. The solver holds
+    /// copies of the bonds of its caller, thus only the second test can be true there. The port compares the keys
+    /// of the partner geometries ([`Self::support_key`]). A bond with no key has no entry.
+    ///
+    /// Only `add_support_relationship` (0x2bed50, 0x2bee90) adds an entry: in the s index of a node,
+    /// `DCM2_g_node::add_support_relationships` (0x904cf0) with the g2 globals byte +8 (correct s indices).
+    /// `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) also adds entries: the port keeps them in
+    /// [`super::dispatch::GeometrySolver::support_relationships`], and no caller of this function sees that list.
     #[must_use]
     pub fn support_relationship(&self, other: &Self, kind: ConstraintKind) -> bool {
-        let _ = (other, kind);
-        false
+        let Some(key) = other.support_key else {
+            return false;
+        };
+        self.support.iter().flatten().any(|e| e.other == key && e.kind == kind)
+    }
+
+    /// `DCM2_bond_data::add_support_relationship(other, kind, value)` (0x2bed50 with the value 0.0, and 0x2bee90): an
+    /// entry for the bond with the key `other` goes onto the list. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the list has [`SUPPORT_CAPACITY`] entries.
+    pub fn add_support_relationship(&mut self, other: u32, kind: ConstraintKind, value: f64) {
+        let free = self
+            .support
+            .iter_mut()
+            .find(|e| e.is_none())
+            .expect("a bond has four support relationships or less");
+        *free = Some(SupportEntry { other, kind, value });
     }
 
     /// The bond with no borrow of a spline curve: [`BondGeometry::detached`] of each geometry. O(1).
@@ -834,6 +880,8 @@ impl<'a> BondData<'a> {
             pattern_multiplier: self.pattern_multiplier,
             pattern_2d_multipliers: self.pattern_2d_multipliers,
             ends_multiplier: self.ends_multiplier,
+            support: self.support,
+            support_key: self.support_key,
         }
     }
 }

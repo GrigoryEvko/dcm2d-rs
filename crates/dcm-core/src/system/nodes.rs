@@ -287,6 +287,32 @@ impl Geometry {
             self.inversion_376 = if word & 2 == 0 { word & !4 } else { word | 4 };
         }
     }
+
+    /// `DCM2_geometry::toggle_inversion_flag()` (0x6636e0): for a circle (the type bits 0x404), bit 2 of
+    /// [`Self::inversion_376`] changes its value.
+    pub const fn toggle_inversion_flag(&mut self) {
+        if self.type_bit & 0x404 != 0 {
+            self.inversion_376 ^= 4;
+        }
+    }
+
+    /// `DCM2_geometry::set_inverted_through_infinity(on)` (0x6638e0): for a circle (the type bits 0x404), bit 3 of
+    /// [`Self::inversion_376`] becomes `on`.
+    pub const fn set_inverted_through_infinity(&mut self, on: bool) {
+        if self.type_bit & 0x404 != 0 {
+            self.inversion_376 = if on {
+                self.inversion_376 | 8
+            } else {
+                self.inversion_376 & !8
+            };
+        }
+    }
+
+    /// `DCM2_geometry::inverted_through_infinity()` (0x663910): bit 3 of [`Self::inversion_376`].
+    #[must_use]
+    pub const fn inverted_through_infinity(&self) -> bool {
+        self.inversion_376 & 8 != 0
+    }
 }
 
 /// Bit 3 of the g node flag word +492 ([`GNode::flags_492`]). `DCM2_g_node::unmovable` (0x5e6530) reads it: with the

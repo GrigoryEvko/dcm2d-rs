@@ -85,6 +85,8 @@ const TYPE_43: i32 = 43;
 const NUMERICAL_RESOLVE_METHOD: i32 = 1_000_510;
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// Option 1038300 (`DCM2_localised_solving_improvements`).
+const LOCALISED_IMPROVEMENTS: i32 = 1_038_300;
 /// `CSWTCH_172_0` (0xb97c40): the geometry types 0 thru 27 of `valid_scalable_subdiagram` (0x591530).
 const SCALABLE_TYPES: [bool; 28] = [
     true, true, true, true, false, false, false, true, false, false, false, true, false, true, true, true, true, true,
@@ -408,6 +410,15 @@ impl<F: Application> System<F> {
         (self.seek_numerical(p, params, false, a1, false, false), false)
     }
 
+    /// The localised test of `DCM2_scalable` (0x95b740) and `DCM2_scale_or_affine` (0x95a4d0) for the system of `g`:
+    /// `a_localised_solving_mode` (the modes 4 and 5) with option 1038300 (`LocalisedSolvingImprovements`) at 1 or
+    /// 15. `DCM2_scalable` gives the result to the byte +40 of its scalable searches, and the two functions then run
+    /// no affine search. O(1).
+    fn localised_search_count(&self, g: Id<GNode>) -> bool {
+        matches!(self.partitions[self.partition_of(g)].mode, 4 | 5)
+            && matches!(self.globals.options.get(LOCALISED_IMPROVEMENTS), 1 | 15)
+    }
+
     /// `DCM2_scalable(system, flag)` (0x95b740). The result is `true` if a search changes the plan. O(n²) in the
     /// nodes and the bonds.
     ///
@@ -416,8 +427,11 @@ impl<F: Application> System<F> {
     ///    (`scalable_searches`).
     /// 2. After a `perform`, the ends of the scale d nodes go back to the lists (`scalable_release_ds_list`), and the
     ///    result is `true` with no affine search.
-    /// 3. Else the flags go. In a mode that is not localised, the same loop with an affine search. Its test of the
-    ///    counts gives `possible` and `perform`.
+    /// 3. Else the flags go. Without the localised test (`localised_search_count`), the same loop with an affine
+    ///    search. Its test of the counts gives `possible` and `perform`.
+    ///
+    /// The localised test also sets the byte +40 of each scalable search: the hits then count the freedoms and the
+    /// rows (task K.5).
     ///
     /// Measured with `gdb` in `gen_14581_30` (step 53): `perform` makes a `DCM2_d_scalable_g_node`, and
     /// `subdiagram_decomposition` calls `remove_depth()`. The compute of the plan calls `DCM2_scalable_g_node::compute`,
@@ -425,26 +439,24 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (task K.5), for the `perform` of an affine search (the constructor of
+    /// For the counts of the byte +40 (task K.5), for the `perform` of an affine search (the constructor of
     /// `DCM2_affine_g_node`, task N.3), and where the hits, `possible`, and `perform` panic.
     pub fn scalable(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let Some(head) = self.g_lists[unresolved].head() else {
             return false;
         };
-        // `a_localised_solving_mode`, and option 1038300 in the localised modes.
-        assert!(
-            !matches!(self.partitions[p].mode, 4 | 5),
-            "DCM2_scalable (0x95b740) in a localised mode comes with task K.5"
-        );
+        // Decompiled lines 90 thru 106: `a_localised_solving_mode` with option 1038300 at 1 or 15 gives the byte +40
+        // of each scalable search, and no affine search runs.
+        let count = self.localised_search_count(head);
         let ds = self.g_lists.insert(NodeList::new());
-        let performed = self.scalable_searches(p, head, ds);
+        let performed = self.scalable_searches(p, head, ds, count);
         if performed {
             self.scalable_release_ds_list(p, ds);
         }
         self.g_lists.remove(ds);
-        if performed {
-            return true;
+        if performed || count {
+            return performed;
         }
         let Some(head) = self.g_lists[unresolved].head() else {
             return false;
@@ -512,7 +524,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// Where the searches and `perform` panic.
-    fn scalable_searches(&mut self, p: Id<Partition>, head: Id<GNode>, ds: Id<NodeList<GNode>>) -> bool {
+    fn scalable_searches(&mut self, p: Id<Partition>, head: Id<GNode>, ds: Id<NodeList<GNode>>, count: bool) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let mut flags = WalkFlags::default();
         let mut performed = false;
@@ -520,7 +532,7 @@ impl<F: Application> System<F> {
         loop {
             let next = self.g_nodes[g].links.next().expect("a node of a list has a next node");
             if !flags.g.contains(&g) && self.geometry(g).type_bit & SEARCH_SKIP_BITS == 0 {
-                let mut search = Search::new(SearchKind::Scalable, false);
+                let mut search = Search::new(SearchKind::Scalable, count);
                 search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
                 self.search_walk(g, &mut search, &mut flags);
                 if self.search_progress(&search) {
@@ -575,20 +587,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (option 1038300, task K.5), and where the hits and `possible` panic.
+    /// Where the hits and `possible` panic. In a localised mode with option 1038300 at 1 or 15, the affine phase
+    /// does not run (`LABEL_65`).
     pub(crate) fn scale_or_affine_searches(
         &self,
         starts: &[Id<GNode>],
         mut sets: Option<[&mut Vec<Id<GNode>>; 2]>,
     ) -> bool {
         for (k, kind) in [SearchKind::Scalable, SearchKind::Affine].into_iter().enumerate() {
-            if kind == SearchKind::Affine {
-                assert!(
-                    !starts
-                        .iter()
-                        .any(|&g| matches!(self.partitions[self.partition_of(g)].mode, 4 | 5)),
-                    "DCM2_scale_or_affine (0x95a4d0) in a localised mode comes with task K.5"
-                );
+            // `LABEL_65` (decompiled lines 317 thru 334): in a localised mode of the system of a1 with option 1038300 at
+            // 1 or 15, the affine phase walks no node, and a6 does not change.
+            if kind == SearchKind::Affine && starts.first().is_some_and(|&g| self.localised_search_count(g)) {
+                continue;
             }
             // The local flagged nodes v112 of the phase: a copy of a5 (a6). The g hitter of each search adds the nodes
             // that it registers when the search is not valid.
