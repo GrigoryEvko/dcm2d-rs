@@ -319,7 +319,11 @@ impl<F: Application> System<F> {
     /// the head of its bond list, that is a coincidence with `b` at its other end. The walk passes each bond that is
     /// passive with a passive partner. A null `a` gives `None`, because the slot gives no curve (the original reads
     /// +168 of a null pointer only for a null curve, which the generator does not give). O(b) in the bonds of `a`.
-    fn find_active_coincidence_between(&self, a: Option<Id<GNode>>, b: Option<Id<GNode>>) -> Option<Id<DNode>> {
+    pub(crate) fn find_active_coincidence_between(
+        &self,
+        a: Option<Id<GNode>>,
+        b: Option<Id<GNode>>,
+    ) -> Option<Id<DNode>> {
         let a = a?;
         let list = self.g_nodes[a].bonds;
         nodes_of(&self.bonds, &self.bond_lists, list)

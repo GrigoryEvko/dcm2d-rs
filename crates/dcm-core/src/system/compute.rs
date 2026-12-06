@@ -2092,6 +2092,10 @@ impl<F: Application> System<F> {
     /// For the open paths of a circle and an ellipse (task G.7), and for the incremental marks of the types 4 to 6
     /// (task K.5).
     pub fn g_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
+        // Slot 185 of a hub is `DCM2_pgm_loop_hub_g_node::compute` (0x840fb0).
+        if self.g_nodes[g].pgm_hub.is_some() {
+            return self.hub_compute(g);
+        }
         if self.g_nodes[g].chain.is_some() {
             return self.chain_compute(g, args);
         }
@@ -2695,6 +2699,7 @@ impl<F: Application> System<F> {
         let distance = distance.filter(|h| h.is_needed());
         let angle = angle.filter(|_| !steps_off);
         let cache = (angle.is_some() || distance.is_some()).then(|| self.store_status_cache(p));
+        self.store_hub_gnode_data_of(p);
         match (angle, cache.as_ref()) {
             (Some(h), Some(cache)) => {
                 self.compute_in_steps(p, &mut steps::StepHandler::Angle(h), cache, jiggled, incremental);

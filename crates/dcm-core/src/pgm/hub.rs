@@ -57,7 +57,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::loops::{HighLevelD, LoopKind};
+use super::loops::{Edge, HighLevelD, LoopKind};
 use super::not_ported;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -81,6 +81,23 @@ pub struct HubData {
     /// with an active spoke to a hub that is not resolved is not resolvable (refer to
     /// [`System::actively_constrained_by_hub_node`])
     pub resolved: bool,
+    /// The internal edges (+560): the edges of the loop with the graph replacement nodes. `store_hub_gnode_data`
+    /// (0x839a90) writes them. Refer to [`super::hub_resolve`]
+    pub internal_edges: Vec<Edge>,
+    /// The external edges (+568): the edges of the loop with the copies of the dependee solver (+368)
+    pub external_edges: Vec<Edge>,
+    /// The byte +553: `store_hub_gnode_data` writes 0 at its start and 1 at its end
+    pub edges_stored: bool,
+    /// The computing g nodes (the stack +648), in the sequence of the pushes
+    pub computing: Vec<Id<GNode>>,
+    /// The other rim g nodes (the stack +656), in the sequence of the pushes
+    pub supporting: Vec<Id<GNode>>,
+    /// The d nodes between the computing g nodes and the rim (the stack +664), in the sequence of the pushes
+    pub computing_d: Vec<Id<crate::system::nodes::DNode>>,
+    /// The compute case (+640): 1 nothing to compute, 2 isotropic, 3 anisotropic, 4 numeric, 5 translation
+    pub case: i32,
+    /// The dependee solver of the computing g nodes (+672): `resolvable` (0x83fe10) makes it
+    pub solver: Option<Id<crate::system::dependee_solver::DependeeSolver>>,
 }
 
 impl<F: Application> System<F> {
@@ -159,6 +176,14 @@ impl<F: Application> System<F> {
             loop_node: h,
             centroid: matches!(self.pgm.nodes[h].kind, LoopKind::Centroid(_)),
             resolved: false,
+            internal_edges: Vec::new(),
+            external_edges: Vec::new(),
+            edges_stored: false,
+            computing: Vec::new(),
+            supporting: Vec::new(),
+            computing_d: Vec::new(),
+            case: 0,
+            solver: None,
         }));
         hub
     }
@@ -391,7 +416,15 @@ impl<F: Application> System<F> {
         {
             node.hub = None;
         }
-        // `DCM2_g_node::erase` deletes the dependee solver (+368) after the geometry.
+        // The hub deletes its solver +672 first, and `DCM2_g_node::erase` deletes the dependee solver (+368) after the
+        // geometry.
+        if let Some(solver) = self.g_nodes[g]
+            .pgm_hub
+            .as_deref_mut()
+            .and_then(|data| data.solver.take())
+        {
+            self.drop_dependee_solver(solver);
+        }
         if let Some(solver) = self.g_nodes[g].dependee_solver.take() {
             self.drop_dependee_solver(solver);
         }
@@ -517,6 +550,26 @@ mod tests {
         let ds = s.partitions[p].ds.system.expect("the ds system of the solver");
         assert!(!s.partition_list.contains(&ds));
         assert_eq!(s.partitions[p].ds.copies, 3);
+        // The internal edge has the original nodes, and the external edge the copies of the solver.
+        s.store_hub_gnode_data(hub);
+        let data = s.g_nodes[hub].pgm_hub.as_deref().expect("the hub data");
+        let internal = data.internal_edges[0];
+        assert_eq!(
+            (internal.start, internal.curve, internal.end),
+            (Some(g[0]), Some(g[1]), Some(g[2]))
+        );
+        assert!(internal.start_coincidence.is_some() && internal.end_coincidence.is_some());
+        let external = data.external_edges[0];
+        let master = |x: Option<Id<GNode>>| x.and_then(|c| s.g_nodes[c].ds_master);
+        assert_eq!(master(external.curve), Some(g[1]));
+        assert_eq!((master(external.start), master(external.end)), (Some(g[0]), Some(g[2])));
+        assert!(data.edges_stored);
+        // Each rim node has only its spoke and the coincidences of the edge: the hub can move each one.
+        s.determine_computing_gnodes(hub);
+        let data = s.g_nodes[hub].pgm_hub.as_deref().expect("the hub data");
+        assert_eq!(data.computing, [g[0], g[2], g[1]]);
+        assert!(data.supporting.is_empty());
+        assert_eq!(data.computing_d.len(), 2);
         // The clean up erases the hub, its solver, and the ds system.
         s.clean_up_nodes(p);
         assert!(s.dependee_solvers.get(id).is_none());

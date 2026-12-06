@@ -294,6 +294,15 @@ impl<F: Application> System<F> {
     /// Without `final`: `set_not_consistent(8)`, slot 72 with F, and slot 29 with the status 9
     /// (`NOT_CONSISTENT_PENDING`).
     pub fn set_uncomputed_statuses(&mut self, g: Id<GNode>, last: bool) {
+        // `DCM2_pgm_loop_hub_g_node::set_uncomputed_statuses` (slot 71, 0x83cb50): slot 29 with the status 6 and
+        // `set_status_on_computed_nodes(6)` (0x8387c0) first.
+        if let Some(data) = self.g_nodes[g].pgm_hub.as_deref() {
+            assert!(
+                data.computing.is_empty(),
+                "set_status_on_computed_nodes (0x8387c0) of a hub with computing g nodes comes with task C.1ma"
+            );
+            self.set_g_status(g, 6);
+        }
         let mut flagged = FlaggedNodes::new();
         if last {
             let v = self.set_not_consistent(g, FIND_STATUS);

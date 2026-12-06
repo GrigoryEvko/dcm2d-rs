@@ -545,7 +545,7 @@ impl<F: Application> System<F> {
     /// null, true, true, false, false)` (0x606310). The walk pushes `g`, then goes depth first through each node that
     /// an identity d node (bit 0 of +296) connects, over the active and the passive bonds. The result is in the
     /// sequence of the pushes. O(n + b) in the identicals.
-    fn stack_all_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn stack_all_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut stack = Vec::new();
         let mut flagged = HashSet::new();
         self.stack_all_identicals_from(g, &mut flagged, &mut stack);
@@ -871,6 +871,22 @@ impl<F: Application> System<F> {
             },
             _ => (-1, false),
         }
+    }
+
+    /// `DCM2_dependee_solver::find_substitute(g, false)` (0x356340): the first copy of the g node list of the solver
+    /// `id` (+16), from the head, whose original has the split original (slot 62) of `g`, else `g`. O(n) in the
+    /// copies.
+    #[must_use]
+    pub fn ds_find_substitute(&self, id: Id<DependeeSolver>, g: Id<GNode>) -> Id<GNode> {
+        let wanted = self.split_original(g);
+        nodes_of(&self.g_nodes, &self.g_lists, self.dependee_solvers[id].nodes)
+            .into_iter()
+            .find(|&c| {
+                self.g_nodes[c]
+                    .ds_master
+                    .is_some_and(|m| self.split_original(m) == wanted)
+            })
+            .unwrap_or(g)
     }
 
     /// `DCM2_g_node_util::found_dependence_loop(g)` (0x60da30): [`Self::found_dependence_loop`] with a new flag.

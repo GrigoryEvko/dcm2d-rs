@@ -1905,6 +1905,12 @@ impl<F: Application> System<F> {
     ///
     /// Where the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
+        if self.g_nodes[g].pgm_hub.is_some() {
+            crate::pgm::not_ported(
+                "DCM2_pgm_loop_hub_g_node::lc_stack_immediate_supports (slot 219, centroid 0x82c070)",
+                0x82_bf20,
+            );
+        }
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");
         let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);

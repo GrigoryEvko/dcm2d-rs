@@ -1,6 +1,6 @@
 //! Play the PGM interface (task C.1lp) on the original: a rectangle with a loop area and a loop centroid, the
 //! profile manager of the application, a solve, the queries, a new area, and a debug transmit. The port does the setup
-//! and the adds of the loops (task C.1ls), and stops at the dependee solver of the first hub (task C.1lx) with its
+//! and the adds of the loops (task C.1ls), and stops at the resolvable test of the first hub (task C.1ma) with its
 //! named cause. If the original
 //! is missing, the test stops with no error.
 
