@@ -353,7 +353,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`geometries_coincident`].
-    fn nodes_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+    pub(crate) fn nodes_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
         let globals = self.bond_globals();
         let r = self.globals.resolutions;
         geometries_coincident(

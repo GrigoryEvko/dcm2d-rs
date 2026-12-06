@@ -487,7 +487,7 @@ impl<F: Application> System<F> {
     /// ([`Self::erase_between_fixed`]). The erase of each bond deletes its type class data first: the star items of
     /// the first star d node go ([`Self::erase_bond_items`]). The erase of the star g node deletes its type nodes
     /// (`delete_type_nodes`), then [`Self::erase_star_g_node`].
-    fn erase_midpoint_star(&mut self, p: Id<Partition>, d: Id<DNode>, star: Id<GNode>) {
+    pub(crate) fn erase_midpoint_star(&mut self, p: Id<Partition>, d: Id<DNode>, star: Id<GNode>) {
         self.partitions[p].global_data.midstar_centres -= 1;
         for x in self.star_d_nodes(star) {
             let [first, second] = self.d_nodes[x].bonds;
