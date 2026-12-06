@@ -33,6 +33,29 @@ impl EType {
     pub const RIGID_LINEAR_INEQUALITY: Self = Self(4);
 }
 
+/// The class of an e node. `add_e` (0x62cc90) and `add_e(double, void *)` (0x62ce20) select it from the type of the
+/// callback `equation_type` and from option 10420 (`BLOCK_OLD_INEQUALITIES`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum EClass {
+    /// `DCM2_e_node` (0x128 bytes, vtable 0xdbea40). Its `inequality()` (slot 160, 0x4581f0) gives 0, also for an
+    /// equation object of an inequality type.
+    Equation,
+    /// `DCM2_inequality_e_node` (0x138 bytes, vtable 0xde5620): the type `DCM_INEQUALITY` with option 10420 off. Its
+    /// `inequality()` (0x65af20) gives 1.
+    Inequality,
+    /// `DCM2_linear_inequality_e_node` (0x138 bytes, vtable 0xde5b48): the type `DCM_RIGID_LINEAR_INEQUALITY` with
+    /// option 10420 on. Its `inequality()` (0x65bdb0) gives 1.
+    LinearInequality,
+}
+
+impl EClass {
+    /// `DCM2_e_node::inequality()` (slot 160 of the vtable, +1280): 1 for the two inequality classes. O(1).
+    #[must_use]
+    pub const fn inequality(self) -> bool {
+        matches!(self, Self::Inequality | Self::LinearInequality)
+    }
+}
+
 /// The equation object of an e node (+264): `DCM2_linear_equation` (0x30 bytes) or `DCM2_non_linear_equation` (0x30
 /// bytes). Each field gives its offset in the equation object.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -81,6 +104,8 @@ pub struct Term {
 pub struct ENode {
     /// The list fields (+8, +16, +24): the list is the e node list of the partition (+184)
     pub links: Links<ENode>,
+    /// The class of the node (its vtable)
+    pub class: EClass,
     /// The equation object (+264)
     pub equation: Equation,
     /// The stack of the v node terms and of the g node terms (+240), the newest term first
@@ -228,21 +253,36 @@ impl<F: Application> System<F> {
     /// 3. Slot 50 (`update_cache(true)`, [`Self::update_e_cache`]): for a linear equation, `equation_constant_value`.
     /// 4. The manager deletes the two checkers. Slot 31 (`new_v_node`) is the base function.
     ///
+    /// The types 2 and 4 depend on option 10420 (`BLOCK_OLD_INEQUALITIES`): the type 2 (`DCM_INEQUALITY`) gives a
+    /// `DCM2_inequality_e_node` with the option off, and the type 4 (`DCM_RIGID_LINEAR_INEQUALITY`) gives a
+    /// `DCM2_linear_inequality_e_node` with the option on. In the other two cases the partition gives null: the
+    /// manager has called `next_idim_sys` before, and it deletes the two checkers after.
+    ///
     /// # Panics
     ///
-    /// For an inequality (the types 2 and 4) and for a rigid linear equation (the type 3), which come with a
-    /// subsequent part of task B.2.
+    /// For the two inequality e nodes (task C.1kw: the scenario `cb_inequalities` is the first target) and for a rigid
+    /// linear equation (the type 3), which come with a subsequent part of task B.2.
     pub fn add_equation(&mut self, ae: AppPtr) -> Option<Id<ENode>> {
+        let p = self.next_idim_sys();
         let kind = EType(self.app.equation_type(ae).0);
+        let block_old = self.globals.options.flag(keys::BLOCK_OLD_INEQUALITIES);
+        let refused =
+            (kind == EType::INEQUALITY && block_old) || (kind == EType::RIGID_LINEAR_INEQUALITY && !block_old);
+        if refused {
+            self.re_evaluate_checker = None;
+            self.dynamic_checker = None;
+            return None;
+        }
         assert!(
             !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-            "the inequality e nodes of add_e (0x62cc90) come with task B.2 (inequalities)"
+            "the inequality e node of the type {} of add_e (0x62cc90) comes with task C.1kw (the bounds, the resolve, \
+             and the compute of an inequality variable)",
+            kind.0
         );
         assert!(
             kind != EType::RIGID_LINEAR,
             "the rigid linear equation of add_e (0x62cc90) comes with task B.2 (rigid equations)"
         );
-        let p = self.next_idim_sys();
         let e = self.insert_e_node(
             p,
             Equation {
@@ -268,11 +308,12 @@ impl<F: Application> System<F> {
     }
 
     /// The constructor of `DCM2_e_node` (0x459360, 0x459530, 0x459690, and 0x459760) with the equation object
-    /// `equation` at the head of the e node list `list`. O(1).
+    /// `equation` at the head of the e node list `list`. The class is [`EClass::Equation`]. O(1).
     pub(crate) fn insert_e_node_into(&mut self, list: Id<NodeList<ENode>>, equation: Equation) -> Id<ENode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let e = self.e_nodes.insert(ENode {
             links: Links::default(),
+            class: EClass::Equation,
             equation,
             terms: Vec::new(),
             creation_number: self.globals.node_counter,
@@ -698,6 +739,21 @@ mod tests {
         );
         assert_eq!(s.e_nodes[e].equation.constant, -3.0);
         assert_eq!(s.equation_status(e), 0);
+    }
+
+    /// Option 10420 on (the default) refuses the type 2, and option 10420 off refuses the type 4. A refused equation
+    /// reads only `equation_type`.
+    #[test]
+    fn option_10420_refuses_one_of_the_two_inequality_types() {
+        let mut s = system();
+        s.app.equations.insert(8, (EType::INEQUALITY.0, 1.0));
+        s.app.equations.insert(9, (EType::RIGID_LINEAR_INEQUALITY.0, 1.0));
+        assert!(s.add_equation(AppPtr::from_addr(8)).is_none());
+        assert_eq!(s.app.take_log(), vec!["equation_type(8) = 2"]);
+        let _ = s.globals.options.set_key(keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        assert!(s.add_equation(AppPtr::from_addr(9)).is_none());
+        assert_eq!(s.app.take_log(), vec!["equation_type(9) = 4"]);
+        assert!(s.e_nodes.iter().next().is_none());
     }
 
     #[test]

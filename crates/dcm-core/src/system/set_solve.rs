@@ -306,7 +306,7 @@ impl<F: Application> System<F> {
         centre_fixed: bool,
     ) -> bool {
         let members = self.set_members(g);
-        let mut s = Subdiagram::new(g, true);
+        let mut s = Subdiagram::new(g, true).with_simplex(self.simplex());
         s.scalable_set = true;
         s.scaling_centre_fixed = centre_fixed;
         self.collect_scalable_set_members(&mut s);

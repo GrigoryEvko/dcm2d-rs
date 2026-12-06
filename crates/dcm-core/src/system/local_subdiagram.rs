@@ -372,7 +372,7 @@ impl<F: Application> System<F> {
             return 0;
         }
         self.note_subdiagram();
-        let mut s = new_local_subdiagram(g);
+        let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
         let Some(c) = self.locate_subdiagram(&mut s) else {
             return 0;
         };
@@ -491,7 +491,7 @@ impl<F: Application> System<F> {
              five constraints comes with task N.3"
         );
         self.note_subdiagram();
-        let mut s = new_local_subdiagram(g);
+        let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
         let mut estimate = 0.0;
         let level = self.local_mark_resolved(&mut s, &mut estimate, code == 22);
         if level != 1 {
@@ -581,7 +581,7 @@ impl<F: Application> System<F> {
     /// For the panics of the collect and of the rank test.
     pub fn local_mark_resolved_with_query(&mut self, g: Id<GNode>, query: LocalQuery<F>, estimate: &mut f64) -> i32 {
         self.note_subdiagram();
-        let mut s = new_local_subdiagram(g);
+        let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
         if let Some(data) = self.collect_local_query_data(g, query) {
             init_local_members(&mut s, &data);
         }
@@ -627,7 +627,7 @@ impl<F: Application> System<F> {
              locally_numerical_resolve (0x903b00) comes with task N.3"
         );
         self.note_subdiagram();
-        let mut s = new_local_subdiagram(g);
+        let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
         self.collect_local_members(&mut s);
         let _ = self.process_members(&mut s);
         let node = self.new_numerical_g_node_without_sequence(p, s);

@@ -335,10 +335,8 @@ impl<F: Application> System<F> {
                 (VNode::R(n), _) => self.write_radius_derivative(s, row, n, j),
             }
         }
-        assert!(
-            !s.linear_inequalities,
-            "the inequality rows of derivatives (0xabd360) are not in the slice"
-        );
+        // The inequality rows of the list +328 come next. The port has none (no inequality e node), and the function
+        // does not read +372.
         // The dependence rows of the list +344 from its head: first `zero_derivatives_in_parallel_with_dependence`
         // (0x7142f0) of each row, then slot 280 of each row.
         for row in s.dependence_rows.iter().rev() {
@@ -1002,16 +1000,14 @@ impl<F: Application> System<F> {
     /// [`Self::subdiagram_derivatives`], and then `DCM2_matrix_rank(globals, g2, J, null, &estimate, &count,
     /// singular, false, strategy, null, null)` (0x6812f0). The maths frustum of the port has no LAPACK.
     ///
+    /// With +372, the function first calls slot 416 of the first inequality row of the list +328. The port has no
+    /// inequality row (no inequality e node), thus that step does nothing.
+    ///
     /// # Panics
     ///
-    /// With linear inequalities (+372), which call slot 416 of the first inequality row, and for the panics of the
-    /// derivatives.
+    /// For the panics of the derivatives.
     #[must_use]
     pub fn subdiagram_matrix_rank(&mut self, s: &Subdiagram, singular: bool, strategy: i32) -> MatrixRank {
-        assert!(
-            !s.linear_inequalities,
-            "the linear inequalities of matrix_rank (0x765090) are not in the slice"
-        );
         let side = usize::try_from(s.side).expect("the side is not negative");
         let n = usize::try_from(s.n).expect("n is not negative");
         let mut j = Matrix::zeros(side, side);
@@ -1062,10 +1058,7 @@ impl<F: Application> System<F> {
     /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
     #[must_use]
     pub fn subdiagram_row_dependence(&mut self, s: &Subdiagram) -> Vec<f64> {
-        assert!(
-            !s.linear_inequalities,
-            "the linear inequalities of matrix_rank (0x765090) are not in the slice"
-        );
+        // With +372, slot 416 of the first inequality row: the port has none (refer to `subdiagram_matrix_rank`).
         let side = usize::try_from(s.side).expect("the side is not negative");
         let n = usize::try_from(s.n).expect("n is not negative");
         let mut j = Matrix::zeros(side, side);
