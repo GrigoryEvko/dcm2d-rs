@@ -20,9 +20,8 @@
 //! # The port
 //!
 //! The stacks are vectors in the sequence of the pushes. The functions read them from the top where the original
-//! does. The tests that need a dependee solve of the computing g nodes (`DCM2_dependee_solver::initialise(stack,
-//! stack)`, 0x35a270), the isotropic and the anisotropic tests, and the computes of the cases 2, 3, and 5 stop with
-//! their addresses.
+//! does. The flags of the original are sets. The anisotropic test is in [`super::hub_aniso`]. The dependee solve of
+//! the computing g nodes of a centroid and the computes of the cases 2, 3, and 5 stop with their addresses.
 
 use std::collections::HashSet;
 
@@ -48,6 +47,19 @@ enum EdgePosition {
     Start,
     /// The end point (+24): 2
     End,
+}
+
+/// The centre of an isotropic scale that `isotropically_resolvable` (0x834000) finds.
+#[derive(Clone, Copy, Debug)]
+enum Centre {
+    /// No centre: the fields +584 thru +600 stay null
+    None,
+    /// A fixed point (+584)
+    Point(Id<GNode>),
+    /// A fixed line (+592)
+    Line(Id<GNode>),
+    /// Two fixed lines (+592, +600)
+    Lines(Id<GNode>, Id<GNode>),
 }
 
 impl<F: Application> System<F> {
@@ -196,7 +208,7 @@ impl<F: Application> System<F> {
     }
 
     /// The next edge of the edge `i` of the hub: the link +56 of `store_hub_gnode_data`. O(1).
-    fn hub_edge_next(&self, hub: Id<GNode>, i: usize) -> Option<usize> {
+    pub(super) fn hub_edge_next(&self, hub: Id<GNode>, i: usize) -> Option<usize> {
         let data = self.hub_data(hub);
         let n = data.internal_edges.len();
         if i + 1 < n {
@@ -207,7 +219,7 @@ impl<F: Application> System<F> {
     }
 
     /// The edge before the edge `i` of the hub: the link +64 of `store_hub_gnode_data`. O(1).
-    fn hub_edge_prev(&self, hub: Id<GNode>, i: usize) -> Option<usize> {
+    pub(super) fn hub_edge_prev(&self, hub: Id<GNode>, i: usize) -> Option<usize> {
         let data = self.hub_data(hub);
         let n = data.internal_edges.len();
         if i > 0 {
@@ -221,12 +233,12 @@ impl<F: Application> System<F> {
     }
 
     /// The data of the hub `hub`. O(1).
-    fn hub_data(&self, hub: Id<GNode>) -> &super::hub::HubData {
+    pub(super) fn hub_data(&self, hub: Id<GNode>) -> &super::hub::HubData {
         self.g_nodes[hub].pgm_hub.as_deref().expect("a hub g node has its data")
     }
 
     /// The data of the hub `hub`, to change it. O(1).
-    fn hub_data_mut(&mut self, hub: Id<GNode>) -> &mut super::hub::HubData {
+    pub(super) fn hub_data_mut(&mut self, hub: Id<GNode>) -> &mut super::hub::HubData {
         self.g_nodes[hub]
             .pgm_hub
             .as_deref_mut()
@@ -469,12 +481,15 @@ impl<F: Application> System<F> {
     /// dependee solve of the computing g nodes. More than one gives 0.
     ///
     /// A loop hub with a passive r bond at the head of its r bond list (+176, a variable) has the case 1 and the code
-    /// 4. Else [`Self::determine_computing_gnodes`], then the isotropic test.
+    /// 4. Else [`Self::determine_computing_gnodes`], then the isotropic test ([`Self::isotropically_resolvable`]) and,
+    /// if it gives `false`, the anisotropic test ([`Self::anisotropically_resolvable`]). Two `false` results give 0.
+    /// Else the solver +672 (made one time) gets `initialise(supporting, computing)`
+    /// ([`Self::dependee_solver_initialise_stacks`]), and after the anisotropic test each chain of +608 gets its own
+    /// solver ([`Self::initialise_chain_dependee_solver`]). The code is 4.
     ///
     /// # Panics
     ///
-    /// At `DCM2_dependee_solver::initialise(stack, stack)` (0x35a270) of a centroid, and at
-    /// `isotropically_resolvable` (0x834000) of a loop hub.
+    /// At `DCM2_dependee_solver::initialise(stack, stack)` (0x35a270) of a centroid.
     pub(crate) fn hub_resolvable(&mut self, hub: Id<GNode>) -> i32 {
         if self.hub_data(hub).centroid {
             let spokes = self
@@ -510,10 +525,210 @@ impl<F: Application> System<F> {
             return 4;
         }
         self.determine_computing_gnodes(hub);
-        not_ported(
-            "DCM2_pgm_loop_hub_g_node::isotropically_resolvable (DCM2_pgm_loop_hub_g_node::resolvable 0x83fe10)",
-            0x83_4000,
-        );
+        let computing: HashSet<Id<GNode>> = self.hub_data(hub).computing.iter().copied().collect();
+        let isotropic = self.isotropically_resolvable(hub, &computing);
+        if !isotropic && !self.anisotropically_resolvable(hub, &computing) {
+            return 0;
+        }
+        let id = match self.hub_data(hub).solver {
+            Some(id) => id,
+            None => {
+                let id = self.new_dependee_solver(hub);
+                self.hub_data_mut(hub).solver = Some(id);
+                id
+            }
+        };
+        let data = self.hub_data(hub);
+        let (supporting, computing_stack) = (data.supporting.clone(), data.computing.clone());
+        // The original does not read the results.
+        self.dependee_solver_initialise_stacks(id, &supporting, &computing_stack);
+        if !isotropic {
+            for chain in self.hub_data(hub).compute_chains.clone() {
+                self.initialise_chain_dependee_solver(hub, chain, &computing);
+            }
+        }
+        4
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::isotropically_resolvable(F)` (0x834000) of the hub `hub`, with F the flag of the
+    /// computing g nodes (`computing`): `true` if a scale of the computing rim about one fixed centre can give the
+    /// value of the loop. O(e·i) in the edges and the identicals.
+    ///
+    /// The centre point (+584), the centre lines (+592, +600), and the case (+640) are 0 first. A `true` result
+    /// writes the case 2 and one of these centres:
+    ///
+    /// - No edge: no centre (and the case stays 0).
+    /// - One edge: refer to [`Self::isotropic_single_edge`].
+    /// - More edges: each edge with a node that is not computing goes onto an edge stack, and each such start, end,
+    ///   and curve onto a node stack (one time for each identity class of a point, `set_flag_on_identicals`). A
+    ///   curve that is not computing must be a line. More than two edges or more than three nodes give `false`. No
+    ///   edge gives no centre. One edge gives the fixed point of the edge, or its line if the two points are
+    ///   computing. Two adjacent edges A, B (A before B) give the fixed point between them, or the two lines.
+    ///
+    /// # Panics
+    ///
+    /// For an edge with no start or end point, which the original reads.
+    fn isotropically_resolvable(&mut self, hub: Id<GNode>, computing: &HashSet<Id<GNode>>) -> bool {
+        {
+            let data = self.hub_data_mut(hub);
+            data.centre_point = None;
+            data.centre_lines = [None, None];
+            data.case = 0;
+        }
+        let edges = self.hub_data(hub).internal_edges.clone();
+        match edges.len() {
+            0 => return true,
+            1 => return self.isotropic_single_edge(hub, &edges[0], computing),
+            _ => {}
+        }
+        let f = |g: Id<GNode>| computing.contains(&g);
+        let ends = |e: &Edge| match (e.start, e.curve, e.end) {
+            (Some(s), Some(c), Some(t)) => (s, c, t),
+            _ => not_ported(
+                "isotropically_resolvable of a loop of two or more edges with an edge with no start or end point (the \
+                 original reads a null g node)",
+                0x83_4000,
+            ),
+        };
+        let mut edge_stack: Vec<usize> = Vec::new();
+        let mut node_stack: Vec<Id<GNode>> = Vec::new();
+        let mut flag: HashSet<Id<GNode>> = HashSet::new();
+        for (i, edge) in edges.iter().enumerate() {
+            let (start, curve, end) = ends(edge);
+            if f(start) && f(curve) && f(end) {
+                continue;
+            }
+            edge_stack.push(i);
+            if edge_stack.len() > 2 {
+                break;
+            }
+            let mut full = false;
+            for point in [start, end] {
+                if !f(point) && !flag.contains(&point) {
+                    self.flag_identicals(point, &mut flag);
+                    node_stack.push(point);
+                    if node_stack.len() > 3 {
+                        full = true;
+                        break;
+                    }
+                }
+            }
+            if full {
+                break;
+            }
+            if !f(curve) && !flag.contains(&curve) {
+                flag.insert(curve);
+                node_stack.push(curve);
+                if self.geometry(curve).kind != GeometryKind::LINE {
+                    return false;
+                }
+                if node_stack.len() > 3 {
+                    break;
+                }
+            }
+        }
+        if edge_stack.len() > 2 || node_stack.len() > 3 {
+            return false;
+        }
+        let centre = match *edge_stack.as_slice() {
+            [] => Centre::None,
+            [i] => {
+                let (start, curve, end) = ends(&edges[i]);
+                match (f(start), f(end)) {
+                    (false, false) => return false,
+                    (true, true) => Centre::Line(curve),
+                    (true, false) => Centre::Point(end),
+                    (false, true) => Centre::Point(start),
+                }
+            }
+            [first, second] => {
+                // The top of the stack is the later edge. A is the edge before B in the loop.
+                let (a, b) = if self.hub_edge_next(hub, second) == Some(first) {
+                    (second, first)
+                } else if self.hub_edge_next(hub, first) == Some(second) {
+                    (first, second)
+                } else {
+                    return false;
+                };
+                let ((a_start, a_curve, a_end), (b_start, b_curve, b_end)) = (ends(&edges[a]), ends(&edges[b]));
+                let (fas, fae, fbs, fbe) = (f(a_start), f(a_end), f(b_start), f(b_end));
+                if fae && fas && fbs && fbe {
+                    Centre::Lines(a_curve, b_curve)
+                } else if fae && fas && fbe {
+                    Centre::Point(b_start)
+                } else if !fae && fas && fbe {
+                    Centre::Point(a_end)
+                } else if fae && fbs && self.hub_edge_next(hub, b) == Some(a) {
+                    Centre::Point(a_start)
+                } else {
+                    return false;
+                }
+            }
+            _ => unreachable!("the edge stack holds two edges or less"),
+        };
+        self.set_isotropic_centre(hub, centre);
+        true
+    }
+
+    /// The test of `isotropically_resolvable` (0x834000, decompiled lines 125 thru 197) for a loop of one edge. O(b).
+    ///
+    /// A computing curve: with no start point, no centre. Else a computing end and a fixed start gives the start, a
+    /// computing start and a fixed end gives the end, and two computing points give no centre. Two fixed points must
+    /// be coincident (`coincident_to`, 0x5f2150), and the start is the centre.
+    ///
+    /// A curve that is not computing must be a line. Then the same tests of the points, but two computing points (or
+    /// no start point) give the line.
+    ///
+    /// # Panics
+    ///
+    /// For an edge with a start point and no end point, which the original reads.
+    fn isotropic_single_edge(&mut self, hub: Id<GNode>, edge: &Edge, computing: &HashSet<Id<GNode>>) -> bool {
+        let f = |g: Id<GNode>| computing.contains(&g);
+        let curve = edge.curve.expect("store_hub_gnode_data gives each edge its curve");
+        let curve_computing = f(curve);
+        if !curve_computing && self.geometry(curve).kind != GeometryKind::LINE {
+            return false;
+        }
+        let points = edge.start.map(|start| {
+            let Some(end) = edge.end else {
+                not_ported(
+                    "isotropically_resolvable of an edge with a start point and no end point (the original reads a \
+                     null g node)",
+                    0x83_4000,
+                );
+            };
+            (start, end)
+        });
+        let centre = match points {
+            None if curve_computing => Centre::None,
+            None => Centre::Line(curve),
+            Some((start, end)) => match (f(start), f(end)) {
+                (false, true) => Centre::Point(start),
+                (true, false) => Centre::Point(end),
+                (true, true) if curve_computing => Centre::None,
+                (true, true) => Centre::Line(curve),
+                (false, false) => {
+                    if !self.coincident_to(start, end) {
+                        return false;
+                    }
+                    Centre::Point(start)
+                }
+            },
+        };
+        self.set_isotropic_centre(hub, centre);
+        true
+    }
+
+    /// Write the centre of a `true` result of `isotropically_resolvable` (0x834000) and the case 2. O(1).
+    fn set_isotropic_centre(&mut self, hub: Id<GNode>, centre: Centre) {
+        let data = self.hub_data_mut(hub);
+        match centre {
+            Centre::None => {}
+            Centre::Point(p) => data.centre_point = Some(p),
+            Centre::Line(l) => data.centre_lines[0] = Some(l),
+            Centre::Lines(a, b) => data.centre_lines = [Some(a), Some(b)],
+        }
+        data.case = 2;
     }
 
     /// The PGM hub step of `resolve_more` (0x64a0a0, decompiled lines 299 thru 342): with hubs in the global data of
@@ -545,21 +760,60 @@ impl<F: Application> System<F> {
         best
     }
 
-    /// `DCM2_pgm_loop_hub_g_node::calculate_and_set_s_index()` (0x8368c0): with no computing and no supporting g
-    /// node, `set_s_index_by_value(9e99)`. O(1).
+    /// `DCM2_pgm_loop_hub_g_node::calculate_and_set_s_index()` (0x8368c0). O(e·b).
+    ///
+    /// With c computing and s supporting g nodes, c + s = 0 gives `set_s_index_by_value(9e99)`. Else the s index is
+    /// c / (c + s) minus the count of the unique rim g nodes ([`Self::unique_rim_gnodes`]) that are dragged directly
+    /// (`being_dragged_directly(false)`) or have a drag partner.
+    fn calculate_and_set_s_index(&mut self, hub: Id<GNode>) {
+        let data = self.hub_data(hub);
+        let c = f64::from(i32::try_from(data.computing.len()).unwrap_or(i32::MAX));
+        let total = f64::from(i32::try_from(data.supporting.len()).unwrap_or(i32::MAX)) + c;
+        if total == 0.0 {
+            self.set_s_index_by_value(hub, 9.0e99);
+            return;
+        }
+        let ratio = c / total;
+        let dragged = self
+            .unique_rim_gnodes(hub)
+            .into_iter()
+            .filter(|&g| self.being_dragged_directly(g, false) || self.drag_partner(g).is_some())
+            .count();
+        let value = if dragged == 0 {
+            ratio
+        } else {
+            ratio - f64::from(i32::try_from(dragged).unwrap_or(i32::MAX))
+        };
+        self.set_s_index_by_value(hub, value);
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::stack_unique_rim_gnodes(stack)` (0x836160): the start, the curve, and the end of
+    /// each internal edge, one time each, in the sequence of the pushes. O(e).
     ///
     /// # Panics
     ///
-    /// With computing or supporting g nodes: `stack_unique_rim_gnodes` (0x836160) has no port.
-    fn calculate_and_set_s_index(&mut self, hub: Id<GNode>) {
-        let data = self.hub_data(hub);
-        if !data.computing.is_empty() || !data.supporting.is_empty() {
+    /// For a regenerated parametric curve: its `stack_all_dependees` has no port.
+    fn unique_rim_gnodes(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
+        let edges = &self.hub_data(hub).internal_edges;
+        let mut stack: Vec<Id<GNode>> = Vec::new();
+        for edge in edges {
+            for g in [edge.start, edge.curve, edge.end].into_iter().flatten() {
+                if !stack.contains(&g) {
+                    stack.push(g);
+                }
+            }
+        }
+        if edges
+            .iter()
+            .filter_map(|e| e.curve)
+            .any(|c| self.a_regenerated_parametric(c, false))
+        {
             not_ported(
-                "DCM2_pgm_loop_hub_g_node::stack_unique_rim_gnodes in calculate_and_set_s_index (0x8368c0)",
+                "stack_all_dependees of a regenerated parametric curve in DCM2_pgm_loop_hub_g_node::stack_unique_rim_gnodes",
                 0x83_6160,
             );
         }
-        self.set_s_index_by_value(hub, 9.0e99);
+        stack
     }
 
     /// `DCM2_pgm_centroid_hub_g_node::translation_resolvable()` (0x83cd90) of the hub `hub`. O(s·b) in the
@@ -602,12 +856,10 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 174 (`resolve`) of a hub: `DCM2_pgm_loop_hub_g_node::resolve(R, U, D)` (0x83cc20). +576 = 1 during the
-    /// call. Each computing g node gets its own slot 174, then the root −1 and slot 75; then the base
+    /// call. The computing g nodes, each pass from the top of the stack: first each regenerated parametric gets its
+    /// own slot 174 ([`Self::resolve_node`], the result does not count), then each other node. Then each node gets
+    /// the root number −1 and slot 75 (`set_undo_for_dynamic(false, false, true)`). Then the base
     /// `DCM2_g_node::resolve` of the hub ([`Self::resolve_node`], which reads +576). O(n) in the bonds.
-    ///
-    /// # Panics
-    ///
-    /// For a computing g node: the resolve of the computing g nodes has no port.
     pub(crate) fn hub_resolve(
         &mut self,
         p: crate::model::arena::Id<crate::system::Partition>,
@@ -615,11 +867,17 @@ impl<F: Application> System<F> {
         unknown: Id<NodeList<GNode>>,
     ) -> bool {
         self.hub_data_mut(hub).resolved = true;
-        if !self.hub_data(hub).computing.is_empty() {
-            not_ported(
-                "the resolve of the computing g nodes in DCM2_pgm_loop_hub_g_node::resolve",
-                0x83_cc20,
-            );
+        let computing = self.hub_data(hub).computing.clone();
+        for regenerated in [true, false] {
+            for &g in computing.iter().rev() {
+                if self.a_regenerated_parametric(g, false) == regenerated {
+                    self.resolve_node(p, g, unknown);
+                }
+            }
+        }
+        for &g in computing.iter().rev() {
+            self.g_nodes[g].root_number = -1;
+            self.set_g_undo_for_dynamic_with(g, false, true);
         }
         let result = self.resolve_node(p, hub, unknown);
         self.hub_data_mut(hub).resolved = false;

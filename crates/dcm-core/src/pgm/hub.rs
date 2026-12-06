@@ -98,6 +98,20 @@ pub struct HubData {
     pub case: i32,
     /// The dependee solver of the computing g nodes (+672): `resolvable` (0x83fe10) makes it
     pub solver: Option<Id<crate::system::dependee_solver::DependeeSolver>>,
+    /// The fixed point at the centre of the isotropic scale (+584): `isotropically_resolvable` (0x834000) writes it
+    pub centre_point: Option<Id<GNode>>,
+    /// The fixed lines through the centre of the isotropic scale (+592, +600): one line, or two lines whose
+    /// intersection is the centre
+    pub centre_lines: [Option<Id<GNode>>; 2],
+    /// The edge chains of the anisotropic compute (+608): (first, last) indices of the internal edges.
+    /// `anisotropically_resolvable` (0x835320) writes the three chain vectors
+    pub compute_chains: Vec<(usize, usize)>,
+    /// The edge chains that can scale along one direction (+616)
+    pub scale_chains: Vec<(usize, usize)>,
+    /// The edge chains at the two ends of an open loop (+624)
+    pub end_chains: Vec<(usize, usize)>,
+    /// The dependee solvers of the compute chains (+632), in the sequence of the appends
+    pub chain_solvers: Vec<Id<crate::system::dependee_solver::DependeeSolver>>,
 }
 
 impl<F: Application> System<F> {
@@ -184,6 +198,12 @@ impl<F: Application> System<F> {
             computing_d: Vec::new(),
             case: 0,
             solver: None,
+            centre_point: None,
+            centre_lines: [None, None],
+            compute_chains: Vec::new(),
+            scale_chains: Vec::new(),
+            end_chains: Vec::new(),
+            chain_solvers: Vec::new(),
         }));
         hub
     }
@@ -236,7 +256,7 @@ impl<F: Application> System<F> {
 
     /// One call of `set_flag_on_dependees` (0x351730) on `g`: refer to [`Self::stack_dependees`]. The stack is also
     /// the flag. O(r·b).
-    fn push_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+    pub(crate) fn push_dependees(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
         let kind = self.geometry(g).kind.0;
         let parametric = |s: &Self, x: Id<GNode>| matches!(s.geometry(x).kind.0, 4..=6);
         let others: Vec<Id<GNode>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
@@ -423,6 +443,14 @@ impl<F: Application> System<F> {
             .as_deref_mut()
             .and_then(|data| data.solver.take())
         {
+            self.drop_dependee_solver(solver);
+        }
+        let chain_solvers = self.g_nodes[g]
+            .pgm_hub
+            .as_deref_mut()
+            .map(|data| std::mem::take(&mut data.chain_solvers))
+            .unwrap_or_default();
+        for solver in chain_solvers {
             self.drop_dependee_solver(solver);
         }
         if let Some(solver) = self.g_nodes[g].dependee_solver.take() {
