@@ -494,6 +494,8 @@ impl<F: Application> System<F> {
     ) {
         self.note_subdiagram();
         let mut lc = LastChance::new(root);
+        // The base constructor (0xabd7d0) reads the byte +388 (`Subdiagram::with_simplex`).
+        lc.sub.linear_inequalities = self.simplex();
         lc.sub.partition = Some(p);
         self.lc_execute(p, &mut lc, flags, result);
         self.lc_destroy_drag(&mut lc);

@@ -699,7 +699,7 @@ impl<F: Application> System<F> {
     /// result 1 gives the code 23 for the estimate e = 0.0, with `set_s_index_by_value(0.0)` of the set, and else the
     /// code 4. Each other result gives the code 0. O(n + m) and the cost of the rank test.
     fn scalable_set_numeric_test(&mut self, set: Id<GNode>) -> i32 {
-        let mut s = crate::numeric::subdiagram::Subdiagram::new(set, true);
+        let mut s = crate::numeric::subdiagram::Subdiagram::new(set, true).with_simplex(self.simplex());
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
         let _ = self.process_members(&mut s);

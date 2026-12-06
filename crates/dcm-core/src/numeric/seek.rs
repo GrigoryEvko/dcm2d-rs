@@ -185,7 +185,7 @@ impl<F: Application> System<F> {
                 break;
             }
             self.note_subdiagram();
-            let mut subdiagram = Subdiagram::new(seed, single);
+            let mut subdiagram = Subdiagram::new(seed, single).with_simplex(self.simplex());
             subdiagram.partition = Some(p);
             let mut estimate = 0.0;
             let state = self.subdiagram_resolvable(&mut subdiagram, &mut params, true, Some(&mut estimate));

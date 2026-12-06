@@ -335,17 +335,11 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_nr::build(subdiagram)` (0xad74a0, notes section 63.1) and `initialise_internal_data` (slot 0,
     /// [`Self::initialise_internal_data`]). O(n) and the arrays.
     ///
-    /// With no inequality row (the list +328), the class is `DCM2_subdiagram_nr` (vtable 0xd99e78). The arrays are J
-    /// (s × s), the limits (n), the residuals (s), and the step (n), all 0.
-    ///
-    /// # Panics
-    ///
-    /// For a linear inequality (the classes `DCM2_subdiagram_nr_old_inequalities` and `DCM2_subdiagram_nr_simplex`).
+    /// With no inequality row (the list +328 is empty, the port has no inequality e node), the class is
+    /// `DCM2_subdiagram_nr` (vtable 0xd99e78), also with +372: the function reads +372 only after the test of the
+    /// first inequality row. The classes `DCM2_subdiagram_nr_old_inequalities` and `DCM2_subdiagram_nr_simplex` need
+    /// an inequality row. The arrays are J (s × s), the limits (n), the residuals (s), and the step (n), all 0.
     pub fn newton_build(&self, s: &mut Subdiagram) -> NewtonLoop {
-        assert!(
-            !s.linear_inequalities,
-            "the inequality classes of DCM2_subdiagram_nr::build (0xad74a0) are not in the slice"
-        );
         let data = self.initialise_internal_data(s);
         let side = usize::try_from(data.side).expect("the side is not negative");
         let n = usize::try_from(data.n).expect("n is not negative");
@@ -525,13 +519,9 @@ impl<F: Application> System<F> {
     /// 2. With `jiggle` (LABEL_10): `jiggle_and_restart(1.0, true)`, the jiggle counter (+36) increments, the last
     ///    residual (+16) gets `residuals` of the arrays +368, and the byte +46 becomes 0.
     /// 3. Slot 10 (`deactivate_minimisation`, 0xad7b10) gives 0 for `DCM2_subdiagram_nr`.
-    /// 4. A subdiagram with no linear inequality row (`has_linear_inequality_rows`) gives the status 0 (+0) and the
-    ///    byte +32, which stops the loop.
-    ///
-    /// # Panics
-    ///
-    /// For a subdiagram with linear inequality rows: the jiggles with the factors 0.125, 0.0625, and 0.03125 of a
-    /// last chance come with task N.4. [`Self::newton_build`] stops before at such a subdiagram.
+    /// 4. A subdiagram with no linear inequality row (`has_linear_inequality_rows`, 0xab0220, reads the list +328 and
+    ///    not +372) gives the status 0 (+0) and the byte +32, which stops the loop. The port has no inequality row,
+    ///    thus the jiggles with the factors 0.125, 0.0625, and 0.03125 of the inequality rows do not occur.
     pub fn change_conditions_and_try_again_if_possible(
         &mut self,
         s: &mut Subdiagram,
@@ -549,10 +539,6 @@ impl<F: Application> System<F> {
             nr.data.state.byte_46 = false;
             return;
         }
-        assert!(
-            !s.linear_inequalities,
-            "the inequality jiggles of change_conditions_and_try_again_if_possible (0xad2320) come with task N.4"
-        );
         nr.status = 0;
         nr.stopped = true;
     }
@@ -690,20 +676,15 @@ impl<F: Application> System<F> {
     /// give the status 2 or 0. The polish of `polish_singular_roots` runs only with the manager globals byte +240
     /// (`DCM2_set_compute_singular`), which is 0 in the port.
     ///
-    /// `update_inequalities(r, false)` (0x75a240) writes m (+152) and gives 2 for m > n. Else it gives the dword +24
-    /// of the inequality tracker, which is 0 with no inequality row (measured with `gdb` in the CAD session 2082, 30
-    /// calls). The result 2 gives the status 0. Else the strict test (slot 15, `check_convergence(true)`) gives the
-    /// status 2, or 0 if it fails.
-    ///
-    /// # Panics
-    ///
-    /// Where [`Self::update_inequalities`] panics.
+    /// [`Self::update_inequalities`] with `false` (measured with `gdb` in the CAD session 2082, 30 calls). The result
+    /// 2 gives the status 0. Else the strict test (slot 15, `check_convergence(true)`) gives the status 2, or 0 if it
+    /// fails.
     pub fn post_process_result(&self, s: &mut Subdiagram, nr: &mut NewtonLoop) {
         if nr.data.state.iteration != nr.data.state.limit && !nr.ended {
             return;
         }
-        self.update_inequalities(s);
-        nr.status = if s.m <= s.n && self.check_convergence(s, &nr.r, true) {
+        // The result 1 (slot 4, `update_residual`) needs an inequality row.
+        nr.status = if self.update_inequalities(s) != 2 && self.check_convergence(s, &nr.r, true) {
             SOLVED_LOOSE
         } else {
             0

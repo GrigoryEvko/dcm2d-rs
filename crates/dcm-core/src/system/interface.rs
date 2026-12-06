@@ -38,13 +38,22 @@ impl<F: Application> System<F> {
         outcome.code
     }
 
-    /// Tell if a partition of the system has an inequality. Only the permit function of option 10420 asks.
+    /// Tell if a partition of the system has an inequality. Only the permit function of option 10420 asks. O(p + e)
+    /// in the partitions and the e nodes.
     ///
-    /// `allow_changing_block_old_ineqs` (0x3363c0) walks the partitions of the manager and calls
+    /// `allow_changing_block_old_ineqs` (0x3363c0) walks the partitions of the manager (+24) and calls
     /// `DCM2_idimension_system::has_currently_any_inequalities` (0x636320) for each one. That function walks the e
-    /// list of the partition (+184) and asks each e node. The port has no e node, thus the answer is `false`. O(1).
-    const fn any_inequalities(&self) -> bool {
-        false
+    /// node list of the partition (+184) and asks slot 160 (`inequality()`, +1280) of each e node. The function has
+    /// no side effect, thus the sequence of the walk has no effect on the result.
+    #[must_use]
+    pub fn any_inequalities(&self) -> bool {
+        self.partitions.iter().any(|(_, partition)| {
+            partition.equations.is_some_and(|list| {
+                crate::model::list::nodes_of(&self.e_nodes, &self.e_lists, list)
+                    .into_iter()
+                    .any(|e| self.e_nodes[e].class.inequality())
+            })
+        })
     }
 }
 
@@ -90,5 +99,32 @@ mod tests {
         assert_ne!(s.globals.options, before);
         assert_eq!(s.set_option2(keys::STATUSES_MODE, 0), SetOptionReturn::OkChange);
         assert_eq!(s.set_option2(keys::STATUSES_MODE, 0), SetOptionReturn::OkNoChange);
+    }
+
+    /// Option 10420 changes only if no partition has an inequality e node. An equation of an inequality type with
+    /// the class `DCM2_e_node` is not an inequality (slot 160 gives 0).
+    #[test]
+    fn option_10420_changes_only_with_no_inequality_e_node() {
+        let mut s = solved();
+        let e = s.add_e_value(1.0);
+        s.e_nodes[e].equation.kind = crate::system::e_node::EType::INEQUALITY;
+        assert!(!s.any_inequalities());
+        assert_eq!(
+            s.set_option2(keys::BLOCK_OLD_INEQUALITIES, 0),
+            SetOptionReturn::OkChange
+        );
+        assert_eq!(
+            s.set_option2(keys::BLOCK_OLD_INEQUALITIES, 1),
+            SetOptionReturn::OkChange
+        );
+        s.e_nodes[e].class = crate::system::e_node::EClass::LinearInequality;
+        assert!(s.any_inequalities());
+        assert_eq!(s.set_option2(keys::BLOCK_OLD_INEQUALITIES, 0), SetOptionReturn::Error);
+        // The same typed value asks no partition.
+        assert_eq!(
+            s.set_option2(keys::BLOCK_OLD_INEQUALITIES, 1),
+            SetOptionReturn::OkNoChange
+        );
+        assert!(s.globals.options.flag(keys::BLOCK_OLD_INEQUALITIES));
     }
 }

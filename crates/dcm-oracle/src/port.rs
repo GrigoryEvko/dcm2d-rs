@@ -3469,27 +3469,13 @@ impl PortPlay {
     /// `DCM_set_option2`: the raw value of a key. A key with `post_change_reset` then resets the system with (false,
     /// false), also when the value does not change.
     fn set_option2(&mut self, key: i32, value: i32) -> StepOutcome {
-        let mut asked = false;
-        self.system.globals.options.clone().set_key(key, value, || {
-            asked = true;
-            false
-        });
-        if asked {
-            return Err(format!(
-                "the key {key} asks if a system has inequalities, and the port has no inequalities"
-            ));
-        }
         self.call(
             "DCM_set_option2",
             vec![Value::Int(key.into()), Value::Int(value.into())],
         );
         let code = self.guarded(|system| {
             journal::set_option2(system, key, value, |s| {
-                let outcome = s.globals.options.set_key(key, value, || false);
-                if outcome.reset {
-                    s.reset_manager(false, false);
-                }
-                ffi::DCM_set_option_return::from(outcome.code).0
+                ffi::DCM_set_option_return::from(s.set_option2(key, value)).0
             })
         })?;
         self.finish_return("DCM_set_option2", Some(Value::Int(code.into())));

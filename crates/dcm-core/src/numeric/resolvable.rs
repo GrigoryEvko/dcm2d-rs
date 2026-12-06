@@ -86,8 +86,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. Set the diagnostic mode (+177), and copy the parameter bytes 2 and 0 to +374 and +375.
     /// 2. If `collect` is set: `collect_members` (slot 96) and `process_members`.
-    /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`). The
-    ///    slice has no inequality.
+    /// 3. Clear +357. Set +372 if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`,
+    ///    0xab0190). The port has no inequality e node, thus +372 keeps the value of the constructor (the byte +388
+    ///    of `DCM2_toggle_simplex_for_inequalities`).
     /// 4. If `not_resolvable` is true, or the abort test of the application (option 10040) is true, the result is 0.
     /// 5. `regenerate_required_parametrics`, `estimate_size`, `re_order_nodes`, and `store_transform_substitutions`.
     /// 6. Set +144 if a member is `numerically_singular`. Write 0 into the state (+196). `move_help_points(true)` and
@@ -142,7 +143,6 @@ impl<F: Application> System<F> {
             s.flag_357 = self.process_members(s);
         }
         s.flag_357 = false;
-        s.linear_inequalities = false;
         if self.not_resolvable(s) || self.user_abort(false) {
             s.diagnostic = false;
             return 0;
