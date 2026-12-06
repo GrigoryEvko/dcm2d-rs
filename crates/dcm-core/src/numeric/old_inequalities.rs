@@ -182,10 +182,12 @@ impl<F: Application> System<F> {
     ///   a simple inequality variable.
     /// - `DCM2_equation_row` (0x6cfbf0): 0 for a scale invariant equation (slot 108, [`Self::e_scale_invariant`]),
     ///   else 1. `DCM2_nl_equation_row` (0x6cfc10): 1.
+    /// - `DCM2_pp_on_l_row` (0x6d31a0): as a dimension row with no test of the type, but the rigidity bit (+232 bit
+    ///   0) of the d node also gives 0.
     ///
     /// # Panics
     ///
-    /// For a row of another class (the `DCM2_pp_on_l_row`, 0x6d31a0, reads the word +232 of its d node).
+    /// For a row of another class.
     #[must_use]
     pub fn omit_from_solve_overconstrained(&self, s: &Subdiagram, at: RowAt) -> i32 {
         let row = match at {
@@ -198,8 +200,21 @@ impl<F: Application> System<F> {
             }
             RowAt::Matrix(i) => &s.rows[i],
         };
-        let plain = row.pp_on_l.is_none()
-            && row.singular.is_none()
+        let simple = |v: Option<Id<crate::system::nodes::GNode>>| v.is_some_and(|v| self.simple_inequality_variable(v));
+        if row.pp_on_l.is_some() {
+            // `DCM2_pp_on_l_row::omit_from_solve_overconstrained` (0x6d31a0): the d node (+96) needs no type test,
+            // but an internal equal dimension or the rigidity bit (+232 bit 0) gives 0.
+            let d = row.d_node("DCM2_pp_on_l_row::omit_from_solve_overconstrained (0x6d31a0)");
+            if self.an_internal_equal_dimension(d) || self.d_nodes[d].rigid {
+                return 0;
+            }
+            let variable = self.variable_of_dimension(d);
+            if variable.is_some() && simple(variable) {
+                return 2;
+            }
+            return i32::from(!self.d_nodes[d].depends_on_inequality);
+        }
+        let plain = row.singular.is_none()
             && row.pattern.is_none()
             && row.parametric.is_none()
             && row.midstar.is_none()
@@ -211,7 +226,6 @@ impl<F: Application> System<F> {
             "omit_from_solve_overconstrained (slot 55) of a row other than a dimension row or a radius row is not in \
              the slice"
         );
-        let simple = |v: Option<Id<crate::system::nodes::GNode>>| v.is_some_and(|v| self.simple_inequality_variable(v));
         match row.d {
             VNode::D(d) => {
                 if !super::cache::a_dimension(self.d_nodes[d].kind) || self.an_internal_equal_dimension(d) {
