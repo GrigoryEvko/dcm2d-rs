@@ -149,7 +149,8 @@ impl<F: Application> System<F> {
     /// ([`curve_line_normal_np`]).
     ///
     /// The `nr_info` of the original gives no discontinuity for the curves of the port. The result of the original
-    /// (0 for a failed solve) is not returned: `prepare_for_resolve` (0x743750) does not read it.
+    /// (0 for a failed solve) is in [`Self::curve_normal_help_points_with_result`]: `prepare_for_resolve` (0x743750)
+    /// does not read it.
     ///
     /// # Panics
     ///
@@ -157,6 +158,26 @@ impl<F: Application> System<F> {
     /// - For the near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
     /// - For the panics of [`Self::relax_normal_curve`], [`curve_line_normal_tp`], and [`curve_line_normal_np`].
     pub(super) fn curve_normal_help_points(&self, d: Id<DNode>, relax: bool) -> [EndHelp; 2] {
+        self.curve_normal_help_points_with_result(d, relax).0
+    }
+
+    /// [`Self::curve_normal_help_points`] with the result of `get_help_points` (0x73fa20), or `None` for the paths
+    /// of `relax_normal_parameters` and `DCM2_gm_intersection_point` (only `relax` takes them). O(k) in the
+    /// iterations of the solve.
+    ///
+    /// - A line first with a side of the p node that is not 2 gives 1 with no `DCM2_gm_normal_tp`.
+    /// - `DCM2_gm_normal_tp` gives its result: 1 for an ellipse (the line case of `DCM2_ellipse_normal_tp`, 0x4485a0,
+    ///   gives 1), and the result of `DCM2_parametric_normal_tp` (0x783620) for the other curves.
+    /// - `DCM2_gm_normal_np` of an ellipse gives 1 (the line case of `DCM2_ellipse_normal_np`, 0x449160).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::curve_normal_help_points`].
+    pub(super) fn curve_normal_help_points_with_result(
+        &self,
+        d: Id<DNode>,
+        relax: bool,
+    ) -> ([EndHelp; 2], Option<bool>) {
         let [b1, b2] = self.d_nodes[d].bonds;
         let [g1, g2] = [b1, b2].map(|h| self.bonds[h].g_node);
         let line_first = self.geometry(g1).kind == GeometryKind::LINE;
@@ -186,6 +207,7 @@ impl<F: Application> System<F> {
             hc.new_parameter(0.0, limits, tol);
         }
         let rotation = relax && self.normal_rotation(d);
+        let result;
         if has_help {
             let (projected, failed) = gm_projected_point(help_parameter_point(&gc, &hc, ctx), &gl, &globals);
             if !failed {
@@ -193,6 +215,7 @@ impl<F: Application> System<F> {
             }
             if rotation {
                 (hc, hl) = self.relax_normal_curve(&gc, hc, &gl, &globals);
+                result = None;
             } else {
                 // A line first asks the side of the p node of the curve (`parameter_node`, then `discon_side`) only
                 // after the projection. A side that is not 2 keeps the two help points (the result 1).
@@ -202,15 +225,21 @@ impl<F: Application> System<F> {
                 } else {
                     PN_DEFAULT
                 };
-                if side == PN_DEFAULT
-                    && let Some((c, l)) = curve_line_normal_tp(&gc, &hc, &gl, limits, &globals, hc)
-                {
-                    (hc, hl) = (c, l);
+                if side == PN_DEFAULT {
+                    let tp = curve_line_normal_tp(&gc, &hc, &gl, limits, &globals, hc);
+                    result = Some(tp.is_some());
+                    if let Some((c, l)) = tp {
+                        (hc, hl) = (c, l);
+                    }
+                } else {
+                    result = Some(true);
                 }
             }
         } else if !rotation {
             (hc, hl) = curve_line_normal_np(&gc, &gl, &globals);
+            result = Some(true);
         } else {
+            result = None;
             let Some((t, p)) = curve_line_intersection(&gc, &hc, &gl, &globals) else {
                 panic!(
                     "DCM2_gm_near_point (0x5ccef0) of a line and a curve with no intersection in get_help_points \
@@ -221,7 +250,7 @@ impl<F: Application> System<F> {
             hl = p;
         }
         let (hc, hl) = (EndHelp::Parameter(hc), EndHelp::Vector(hl));
-        if line_first { [hl, hc] } else { [hc, hl] }
+        (if line_first { [hl, hc] } else { [hc, hl] }, result)
     }
 
     /// `relax_normal_parameters(g1, h1, g2, h2, data, nr)` (0x73d850) of a curve with the help parameter `hc` and a
