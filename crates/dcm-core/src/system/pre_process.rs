@@ -420,7 +420,7 @@ impl<F: Application> System<F> {
             );
             let status = match state {
                 0 => not_in_slice("the result 0 (a set) of passify_unusable_dimensions", 0x63_05b0, "B.4"),
-                1 => match self.between_fixed_status(p, d) {
+                1 => match self.between_fixed_status(d) {
                     Some(status) => status,
                     None => {
                         self.set_lock_end_statuses(d);
@@ -532,10 +532,14 @@ impl<F: Application> System<F> {
     /// `satisfied(1, 0, 0)`) gets `REDUNDANT`, and each other d node gives `None`: the walk goes to LABEL_58
     /// ([`Self::set_lock_end_statuses`]).
     ///
+    /// The tests of the modes 4 and 5 that follow (decompiled lines 128 to 134) also go to LABEL_58 only if
+    /// `collection_of_partial_resolving_allowed` (0x798520) is `true`, which it is not in the port. Thus the status
+    /// stays in each mode.
+    ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (task K.5), and as [`Self::d_fixed_value`] and [`Self::d_node_satisfied`].
-    fn between_fixed_status(&self, p: Id<Partition>, d: Id<DNode>) -> Option<NodeStatus> {
+    /// As [`Self::d_fixed_value`] and [`Self::d_node_satisfied`].
+    fn between_fixed_status(&self, d: Id<DNode>) -> Option<NodeStatus> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let status = if self.fixing_by_lock(self.bonds[h1].g_node) || self.fixing_by_lock(self.bonds[h2].g_node) {
             if !self.d_fixed_value(d) || !self.d_node_satisfied_option(d, 1) {
@@ -545,10 +549,6 @@ impl<F: Application> System<F> {
         } else {
             NodeStatus::BetweenFixed
         };
-        assert!(
-            !matches!(self.partitions[p].mode, 4 | 5),
-            "the partial resolve tests of passify_unusable_dimensions (0x6305b0) come with task K.5"
-        );
         Some(status)
     }
 
