@@ -1358,16 +1358,26 @@ impl<F: Application> System<F> {
     /// node that is not the defining one. The port measures m of two points with `dm_measured_value` in the present
     /// view, as [`Self::internal_distance_satisfied`] does.
     ///
+    /// For other ends, slot 93 is the general measure of a DISTANCE with no direction:
+    /// `DCM2_d_node::measure_undirected_distance` (0x40a310), with the help points of the data.
+    ///
     /// # Panics
     ///
-    /// For an end that is not a point (task B.4).
+    /// For a d node of an offset tree (bit 2 of +296: `measure_offset_dimension` of slot 93, task B.4), for a d node
+    /// that is not a DISTANCE with no direction, and for the panics of slot 92 of the measure.
     pub fn activate_internal_distance_value(&mut self, d: Id<DNode>) {
         let [g1, g2] = self.equal_ends(d);
-        assert!(
-            [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT),
-            "the measure of activate (0x414b30) of an internal distance that is not between two points comes with \
-             task B.4"
-        );
+        if ![g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT) {
+            assert!(
+                self.d_nodes[d].flags & 4 == 0,
+                "the measure of activate (0x414b30) of an internal distance of an offset tree (measure_offset_dimension \
+                 of slot 93, 0x415ac0) comes with task B.4"
+            );
+            if let Some(m) = self.measure_undirected_distance(d) {
+                self.d_nodes[d].data.set_value(m);
+            }
+            return;
+        }
         let ends = [g1, g2].map(|x| self.view_value(x));
         let angular = self.globals.resolutions.angular;
         if let Some(m) = dm_measured_value(ConstraintKind::DISTANCE, &ends[0], &ends[1], angular) {
