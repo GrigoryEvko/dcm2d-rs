@@ -14,14 +14,17 @@ impl<F: Application> System<F> {
     /// and of a new equation (`add_e`, 0x68f8c0). O(1) amortized.
     ///
     /// Without the manager byte +32 ([`Self::partitioned`]), the result is main. Else the result is a new partition
-    /// (constructor 0x63ed40) at the position of main in the manager list, as [`Self::new_partition`] does. Then
-    /// `set_apply_transforms(0)` (the argument is `xor esi, esi` at 0x6ac571) changes nothing, because the g2
-    /// globals of a new partition have the state 0.
+    /// (constructor 0x63ed40) at the position of main in the manager list, as [`Self::new_partition`] does. The
+    /// constructor writes the state 1 into its g2 globals, then `set_apply_transforms(0)` (the argument is `xor esi,
+    /// esi` at 0x6ac571) writes the state 0. Measured with `gdb` in the ineq session 4180: `DCM_value` of the variable
+    /// of the new partition then reads the state 0.
     pub(crate) fn next_idim_sys(&mut self) -> Id<Partition> {
         if !self.partitioned {
             return self.main;
         }
-        self.new_partition()
+        let p = self.new_partition();
+        self.set_partition_apply_state(p, crate::model::view::ApplyState(0));
+        p
     }
 
     /// Return the system e node list of a partition (+200), and make it at the first use. O(1).

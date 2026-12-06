@@ -631,11 +631,9 @@ impl<F: Application> System<F> {
     /// 2. Else, with the drag mode not 0, no dragged node, or no `last_chance_solve_drag` (option 10080) of the value
     ///    2 and a manager that is not configuring: with the byte +21770 set, or with no fixed record whose variable g
     ///    node (slot 309) is an inequality variable that is not unmovable and not `lc_fixed`, the result is `None`.
-    ///    Else the byte +21770 becomes 1, and the next collect gets the byte +24.
-    ///
-    /// The port has no inequality variable: `add_e` stops at the inequality types 2 and 4, thus no e node makes a
-    /// variable an inequality variable (`inequality_variable`, 0xb7e380). Thus step 2 gives `None`.
-    ///
+    ///    Else the byte +21770 becomes 1, and the next collect gets the byte +24 (`v15` is the result 1 of
+    ///    `inequality_variable`, 0xb7e380). Slot 309 (vtable offset 2472) is `variable_g`: the node itself for a
+    ///    public variable, else null.
     /// 3. Else (the drag mode 0, a dragged node, and the option or a configuring manager): the drag mode becomes 2,
     ///    the drag step (the collect argument dword +64) becomes 1, and the count of the dragged nodes goes into the
     ///    drag count (`v71`). The next collect gets the byte +24 of this pass. Slot 21 of the manager
@@ -653,7 +651,18 @@ impl<F: Application> System<F> {
             lc.drag_count = i32::try_from(lc.dragged.len()).expect("the count of fl_dragged fits an i32");
             return Some(reset);
         }
-        None
+        if lc.flag_21770 {
+            return None;
+        }
+        let movable_inequality = lc.sub.fixed.iter().any(|r| {
+            let v = r.node;
+            self.is_public_variable(v) && self.inequality_variable(v) && !self.lc_fixed(v)
+        });
+        if !movable_inequality {
+            return None;
+        }
+        lc.flag_21770 = true;
+        Some(true)
     }
 
     /// The count of `execute` (0x67c830, decompiled lines 209 thru 235): each g record from the record 0 whose node

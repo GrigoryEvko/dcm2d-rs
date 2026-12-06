@@ -325,6 +325,17 @@ impl<F: Application> System<F> {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let supports = self.set_support_h_nodes(set);
+        if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
+            // The path of the combinations of `DCM2_roots::calculate` (0x948440) with the slot 39 of the set: measured
+            // with `gdb` in the ineq session 4879, the set of a point with the only support a distance of an inequality
+            // variable gets the root −1 for the combination with no support, and the set does not resolve.
+            let ok = self.calculate_roots_for_all_combinations_with(set, &supports, 0, Some(keep), |s, g, c, k| {
+                s.set_find_root_number_keep(g, c, k)
+            });
+            self.globals.apply_state = saved;
+            return ok;
+        }
+        self.g_nodes[set].root_combinations = None;
         let root = self.set_find_root_number_keep(set, &supports, Some(keep));
         self.globals.apply_state = saved;
         if root < 0 {
@@ -399,6 +410,11 @@ impl<F: Application> System<F> {
             self.set_restore_graph(set);
             return true;
         }
+        assert!(
+            self.g_nodes[set].root_combinations.is_none(),
+            "the DCM2_computer loop over the inequality combinations of a resolved set (the_internal_compute_method, \
+             0x8fdcb0) comes with task C.1lu"
+        );
         let mut t = Transform2d::IDENTITY;
         let supports = self.set_support_h_nodes(set);
         let status = self.set_compute_root(set, &supports, args.transform_propagation, &mut t);
