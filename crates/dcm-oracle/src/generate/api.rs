@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod feat;
 pub mod ineq;
+pub mod matrix;
 pub mod pgm;
 
 use super::*;
