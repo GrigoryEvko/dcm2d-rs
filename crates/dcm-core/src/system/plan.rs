@@ -416,7 +416,7 @@ impl<F: Application> System<F> {
 
     /// The level-1 list (+64) and the unresolvable list (+88) of a partition. The port makes them at the first
     /// call, and the owner map gets them.
-    fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
+    pub(crate) fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
         let plan = &self.partitions[p].plan;
         if let (Some(a), Some(b)) = (plan.level_1_list, plan.unresolvable) {
             return (a, b);

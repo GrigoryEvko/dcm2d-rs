@@ -117,12 +117,9 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
     let port = PortRunner.run(&scenario).expect("run the scenario on the port");
     let stop = port.stop.as_ref().expect("the port stops at the solve of the loops");
     assert_eq!((stop.index, stop.op), (8, "evaluate"));
-    // The hub of each loop has a rim of lines with coincident end points: the dependee solver of the hub.
-    assert!(
-        stop.cause.contains("DCM2_dependee_solver::add_dependee"),
-        "{}",
-        stop.cause
-    );
+    // The hub of each loop has a rim of lines with coincident end points: the dependee solver of the hub resolves its
+    // copies, and the resolve of the hub follows.
+    assert!(stop.cause.contains("_hub_g_node::resolvable"), "{}", stop.cause);
     // The setup, the adds of the loops, and their edges give the entries of the original.
     let before = |entries: &[Entry]| -> Vec<Entry> {
         entries

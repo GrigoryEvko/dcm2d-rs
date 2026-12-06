@@ -51,7 +51,8 @@
 //!   `scale_invariant`, and `a_pgm_loop_spoke_d_node` ([`System::is_pgm_spoke`]).
 //! - The slots of the table above get their ports in the dispatch of the resolve and of the compute. A slot with no
 //!   port stops with [`super::not_ported`] and its address.
-//! - The dependee solver has no port: a hub whose `copy_graph` finds work stops at `add_dependee` (0x359180).
+//! - The dependee solver of the hub (+368) is a [`crate::system::dependee_solver::DependeeSolver`]: refer to that
+//!   module.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -63,10 +64,6 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode, Geometry};
-
-/// The geometry types of the curves that `copy_graph` (0x3591a0) copies: the bits of 0x3C107E (the types 1 thru 6,
-/// 12, and 18 thru 21).
-const COPIED_CURVES: u32 = 0x003C_107E;
 
 /// The data of a hub g node: the fields of `DCM2_pgm_loop_hub_g_node` after its `DCM2_g_node` part.
 ///
@@ -197,64 +194,6 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `DCM2_g_node::initialise_dependee_solver()` (0x35a660) of the hub `hub`. O(r·b) in the rim g nodes and their
-    /// bonds.
-    ///
-    /// A node that is not a regenerated parametric and that has the type 24 gets a new `DCM2_dependee_solver`
-    /// (0x352860), and `DCM2_dependee_solver::initialise` (0x35a580) runs. Its first step is `copy_graph` (0x3591a0).
-    /// If `copy_graph` is `false`, the solver goes and +368 stays null. The constructor and the destructor of the
-    /// solver add and remove one solver of the `DCM2_ds_data` of the partition (`add_solver` 0x3526c0, `remove_solver`
-    /// 0x3527f0): the first solver makes the second partition, and the last one deletes it. Thus a solver with no
-    /// graph leaves no change.
-    ///
-    /// # Panics
-    ///
-    /// If `copy_graph` finds a rim curve with two coincident rim points: `DCM2_dependee_solver::add_dependee`
-    /// (0x359180) has no port.
-    fn initialise_dependee_solver(&mut self, hub: Id<GNode>) {
-        if self.found_dependence_loop(hub, &mut Vec::new()) {
-            return;
-        }
-        let dependees = self.stack_dependees(hub);
-        // `copy_graph` reads the stack from its top. The second partition has no node before the first
-        // `add_dependee`, thus no curve is a copy yet.
-        for &g in dependees.iter().rev() {
-            let kind = self.geometry(g).kind.0;
-            let copied = u32::try_from(kind).is_ok_and(|bit| bit <= 21 && COPIED_CURVES >> bit & 1 != 0);
-            if copied && self.coincident_dependee_points(g, &dependees) > 1 {
-                not_ported(
-                    "DCM2_dependee_solver::add_dependee of a rim curve with two coincident rim points (the dependee \
-                     solver of a PGM loop hub, DCM2_dependee_solver::copy_graph 0x3591a0)",
-                    0x35_9180,
-                );
-            }
-        }
-    }
-
-    /// The count of the points of `dependees` that a COINCIDENT d node (the type 6) connects to the curve `g`: the walk
-    /// of `copy_graph` (0x3591a0, decompiled lines 92 thru 190) over each bond of `g`, active or passive, from the tail
-    /// of the list. A second `DCM2_flag` counts each point one time. O(b·r) in the bonds and the rim g nodes.
-    fn coincident_dependee_points(&self, g: Id<GNode>, dependees: &[Id<GNode>]) -> usize {
-        let mut points: Vec<Id<GNode>> = Vec::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            let bond = &self.bonds[h];
-            if self.d_nodes[bond.d_node].kind != ConstraintKind::COINCIDENT {
-                continue;
-            }
-            let Some(pair) = bond.pair else {
-                continue;
-            };
-            let other = self.bonds[pair].g_node;
-            if self.geometry(other).kind == GeometryKind::POINT
-                && dependees.contains(&other)
-                && !points.contains(&other)
-            {
-                points.push(other);
-            }
-        }
-        points.len()
-    }
-
     /// `set_flag_on_dependees(g, flag, stack)` (0x351730) from the hub `hub`: the dependees in the sequence of their
     /// pushes (the index 0 is the bottom of the stack). O(r·b) in the rim g nodes and their bonds.
     ///
@@ -264,7 +203,7 @@ impl<F: Application> System<F> {
     /// node data, [`Self::offset_root`]) is pushed if it is not flagged. A node of the types 4 thru 6 walks its
     /// dependence d nodes (`DCM2_d_node::dependee`, the types 15, 24, 43, and 66) where it is the dependent, in the same
     /// way. Each other node has no dependees.
-    fn stack_dependees(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn stack_dependees(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
         let mut stack = Vec::new();
         self.push_dependees(hub, &mut stack);
         stack
@@ -411,7 +350,7 @@ impl<F: Application> System<F> {
     /// (0x60da30): `true` if a walk from `g` along the dependence d nodes (dependent to dependee) gets to a node of the
     /// walk again. The walk reads the active bonds only (the count +16), and it removes the flag of a node when it
     /// returns from it. O(n·b) in the nodes of the walk.
-    fn found_dependence_loop(&self, g: Id<GNode>, path: &mut Vec<Id<GNode>>) -> bool {
+    pub(crate) fn found_dependence_loop(&self, g: Id<GNode>, path: &mut Vec<Id<GNode>>) -> bool {
         if path.contains(&g) {
             return true;
         }
@@ -451,6 +390,10 @@ impl<F: Application> System<F> {
             && let Some(node) = self.pgm.nodes.get_mut(data.loop_node)
         {
             node.hub = None;
+        }
+        // `DCM2_g_node::erase` deletes the dependee solver (+368) after the geometry.
+        if let Some(solver) = self.g_nodes[g].dependee_solver.take() {
+            self.drop_dependee_solver(solver);
         }
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the hub is in the arena");
@@ -547,15 +490,38 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dependee_solver::add_dependee")]
-    fn a_line_with_two_coincident_rim_points_needs_the_dependee_solver() {
+    fn a_line_with_two_coincident_rim_points_gets_a_dependee_solver() {
         let shapes = [
             Shape::Point([0.0, 0.0]),
             Shape::Line([0.0, 0.0], [1.0, 0.0]),
             Shape::Point([3.0, 0.0]),
         ];
-        let (mut s, _, _) = loop_system(&shapes, &[(0, 1), (1, 2)], (Some(0), 1, Some(2)));
+        let (mut s, g, h) = loop_system(&shapes, &[(0, 1), (1, 2)], (Some(0), 1, Some(2)));
         s.process_pgm_loop_dimensions();
+        let hub = s.pgm.nodes[h].hub.expect("the loop has its hub");
+        let id = s.g_nodes[hub].dependee_solver.expect("the hub has a dependee solver");
+        let solver = &s.dependee_solvers[id];
+        let masters: Vec<_> = nodes_of(&s.g_nodes, &s.g_lists, solver.nodes)
+            .into_iter()
+            .map(|c| s.g_nodes[c].ds_master.expect("a copy has its original"))
+            .collect();
+        // The line resolves first (the index 10). Its two points then have no active bond (the index 0). The list of
+        // the solver holds the last resolved node first.
+        assert_eq!(masters.len(), 3);
+        assert_eq!(masters[2], g[1]);
+        assert!(masters[..2].contains(&g[0]) && masters[..2].contains(&g[2]));
+        let d_nodes = nodes_of(&s.d_nodes, &s.d_lists, solver.d_nodes);
+        assert_eq!(d_nodes.len(), 2);
+        assert!(d_nodes.iter().all(|&d| s.d_nodes[d].kind == ConstraintKind::COINCIDENT));
+        let p = s.main;
+        let ds = s.partitions[p].ds.system.expect("the ds system of the solver");
+        assert!(!s.partition_list.contains(&ds));
+        assert_eq!(s.partitions[p].ds.copies, 3);
+        // The clean up erases the hub, its solver, and the ds system.
+        s.clean_up_nodes(p);
+        assert!(s.dependee_solvers.get(id).is_none());
+        assert!(s.partitions[p].ds.system.is_none() && s.partitions.get(ds).is_none());
+        assert_eq!(s.partitions[p].ds.copies, 0);
     }
 
     #[test]
@@ -570,5 +536,9 @@ mod tests {
         let hub = s.pgm.nodes[h].hub.expect("the loop has its hub");
         let spokes = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[hub].bonds);
         assert_eq!(spokes.len(), 3);
+        // `copy_graph` finds no curve with two coincident points: the solver and the ds system go again.
+        assert!(s.g_nodes[hub].dependee_solver.is_none());
+        assert!(s.partitions[s.main].ds.system.is_none());
+        assert!(s.dependee_solvers.is_empty());
     }
 }
