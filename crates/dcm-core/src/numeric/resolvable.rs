@@ -1145,7 +1145,7 @@ impl<F: Application> System<F> {
     }
 
     /// The g nodes of the two bonds of a d node: the first bond (+120) and its pair (+64). O(1).
-    pub(super) fn d_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+    pub(crate) fn d_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         [self.bonds[first].g_node, self.bonds[pair].g_node]

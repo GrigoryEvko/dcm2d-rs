@@ -326,6 +326,12 @@ pub struct GNode {
     pub heap_key: f64,
     /// The depth (+272). −1 means none.
     pub depth: i32,
+    /// The graph depth (+448): the depth of the first `DCM2_graph_depth_propagation` of the localised modes. The
+    /// constructor (0x5e4ee0) and `initialise` (0x5fa9b0) write −1. Refer to [`super::depth_propagation`].
+    pub graph_depth: i32,
+    /// The key of the graph depth (+456): the measured distance from the root of the graph depth. The constructor
+    /// and `initialise` write −1.0.
+    pub graph_key: f64,
     /// The plan sequence number (+320). The constructor writes 0, and `initialise` −1.
     pub sequence: i32,
     /// The internal statuses of the s node (+72, +76, +80): `DCM2_node_status` values. The constructor writes
@@ -552,6 +558,8 @@ impl GNode {
             t_status: [TStatus::Exact; 6],
             heap_key: 0.0,
             depth: -1,
+            graph_depth: -1,
+            graph_key: -1.0,
             sequence: 0,
             s_status: [16; 3],
             status: 0,

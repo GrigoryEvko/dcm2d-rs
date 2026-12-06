@@ -1586,8 +1586,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. With a2 = `false` (the call of `DCM2_split_child_data::unsplit`): the system PARALLEL d nodes of the class
     ///    ([`Self::collect_system_parallels`]) go, from the top of their stack. A d node with the bit 1 or the bit 21
-    ///    of +296 (the mask 0x200002) stays. The erase is `DCM2_depth_root_seed_list::erasing` (no seed in the port)
-    ///    and slot 21.
+    ///    of +296 (the mask 0x200002) stays. The erase is `DCM2_depth_root_seed_list::erasing`
+    ///    ([`Self::erase_depth_seeds`]) and slot 21.
     /// 2. [`Self::add_required_parallels`] on `g` with D.
     /// 3. With a2 = `true` (the call of `check_split_equivalents` after a split), the same on the last child of `g`
     ///    (`child(0)`).
@@ -1616,6 +1616,7 @@ impl<F: Application> System<F> {
                         0x5f_edd0,
                     );
                 }
+                self.erase_depth_seeds(p, d);
                 self.split_nodes.copies.remove(&d);
                 self.erase_between_fixed(d);
             }
@@ -2501,8 +2502,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The head of the bond list of p, if p has an active bond.
     /// 2. Each bond at the head of the list of c:
-    ///    - An active bond of a splitting equivalence: the d node goes (`DCM2_depth_root_seed_list::erasing`, which
-    ///      has no seed in the port, then slot 21). Measured: the copies of `copy_bond`.
+    ///    - An active bond of a splitting equivalence: the d node goes (`DCM2_depth_root_seed_list::erasing`,
+    ///      [`Self::erase_depth_seeds`], then slot 21). Measured: the copies of `copy_bond`.
     ///    - A system PARALLEL with the bit 3 of +296 (`add_required_parallels`), no bit 12, not in the auto dimension
     ///      list (+2912, empty in the port), and ends of one identity class (+144, not 0): the d node goes in the same
     ///      way. It is a system d node of the system dimension list (+144).
@@ -2537,6 +2538,8 @@ impl<F: Application> System<F> {
                         0x9a_f9e0,
                     );
                 }
+                let partition = self.partition_of(p);
+                self.erase_depth_seeds(partition, d);
                 self.split_nodes.copies.remove(&d);
                 self.erase_between_fixed(d);
                 continue;

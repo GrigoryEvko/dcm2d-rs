@@ -612,8 +612,7 @@ impl<F: Application> System<F> {
     /// - A point with no set and the byte +245 clear becomes fixed (`set_fixed_state(0, 1)`).
     /// - A point in a set (`my_set(false)`) with the byte +245 clear, and a circle with a drag type other than 8, get
     ///   a point partner: `make_drag_partner(POINT, true)`. Then `DCM2_depth_root_seed_list::replace(node, partner)`
-    ///   (0x35c130) on the seed list +2640. The port does not keep that list (refer to
-    ///   [`Self::set_minimum_move_depths`]), thus the replace has no effect.
+    ///   (0x35c130) on the seed list +2640 ([`Self::replace_depth_seed`]).
     /// - A circle with the drag type 8 becomes fixed (`set_fixed_state(0, 1)`).
     /// - The other geometry types do not change.
     pub fn set_drag_position(&mut self, g: Id<GNode>, kind: i32) {
@@ -622,14 +621,16 @@ impl<F: Application> System<F> {
                 if self.globals.backdoor.force_min_dist_drag {
                     self.add_minimum_constraint(g, g);
                 } else if self.my_set(g).is_some() {
-                    self.make_drag_partner(g, GeometryKind::POINT, true);
+                    let partner = self.make_drag_partner(g, GeometryKind::POINT, true);
+                    self.replace_depth_seed(self.partition_of(g), g, partner);
                 } else {
                     self.set_fixed_state(g, FixedState::FIXED, 1);
                 }
             }
             2 if kind == DRAG_OLD_RADIUS => self.set_fixed_state(g, FixedState::FIXED, 1),
             2 => {
-                self.make_drag_partner(g, GeometryKind::POINT, true);
+                let partner = self.make_drag_partner(g, GeometryKind::POINT, true);
+                self.replace_depth_seed(self.partition_of(g), g, partner);
             }
             _ => {}
         }
