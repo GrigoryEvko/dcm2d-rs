@@ -105,7 +105,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `v` is not a term of `e`.
-    fn term_of(&self, e: Id<ENode>, v: Id<GNode>) -> &super::e_node::Term {
+    pub(crate) fn term_of(&self, e: Id<ENode>, v: Id<GNode>) -> &super::e_node::Term {
         self.e_nodes[e]
             .terms
             .iter()

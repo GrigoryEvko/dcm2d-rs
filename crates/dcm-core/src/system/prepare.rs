@@ -48,6 +48,10 @@ pub struct GlobalData {
     pub fixed: i32,
     /// The count of the frozen g nodes (+4)
     pub frozen: i32,
+    /// The count of the variable g nodes (+8): `DCM2_variable_g_node::initialise` (0xb7f7f0) adds 1 after the base
+    /// function. `activate` does not count a variable, thus the count of `prepare_balance` stays 0. Measured with a
+    /// `gdb` watchpoint in the ineq session 2314: only that initialise and `zero` write +8.
+    pub variables: i32,
     /// The count of the circles (+12): `count_geometry` (0x5a6230) for the type 2
     pub circles: i32,
     /// The count of the nodes with a resolving bias that is not kind 1 (+160)
@@ -502,6 +506,10 @@ impl<F: Application> System<F> {
             self.partitions[p].global_data.copies += 1;
         }
         self.initialise_base_g_node(p, g);
+        if self.is_variable_g(g) {
+            // `DCM2_variable_g_node::initialise` (0xb7f7f0) counts the variable (+8) after the base function.
+            self.partitions[p].global_data.variables += 1;
+        }
     }
 
     /// The body of `DCM2_g_node::initialise()` (slot 194, 0x5fa9b0): refer to [`Self::initialise_g_node`]. The

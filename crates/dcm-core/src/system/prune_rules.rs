@@ -29,7 +29,6 @@
 //! |---|---|---|
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
-//! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
 //! | 849 | `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
