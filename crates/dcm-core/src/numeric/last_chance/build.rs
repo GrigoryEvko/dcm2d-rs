@@ -32,8 +32,8 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
+use super::LastChance;
 use super::dependants::{LcCf, LcStacks, LcVisitor, NO_LC_BOND};
-use super::{LastChance, not_ported};
 use crate::model::arena::Id;
 use crate::numeric::subdiagram::VRecord;
 use crate::system::System;
@@ -184,13 +184,12 @@ impl<F: Application> System<F> {
     ///    stack unless the g node of one of its terms (the stack +240, also the passive terms) is on the stack of the
     ///    sub-dependants (decompiled lines 715 thru 731).
     /// 4. Each equal size from the top of the local stack goes onto the new g stack, if it has no defining hes node
-    ///    (`DCM2_equal_size::defining`, 0x487770), or if an end of the d node of that hes node has the flag F.
+    ///    (`DCM2_equal_size::defining`, 0x487770), or if an end of the d node of that hes node has the flag F. Else it
+    ///    gets the flag +1056 and goes onto the stack of the sub-dependants.
     ///
     /// # Panics
     ///
-    /// For the branch that no scenario measured (task N.6, part b): an equal size whose defining d node has no end
-    /// with the flag F, which pushes onto the stack of the sub-dependants. Also where [`Self::lc_push_sub_dependant`]
-    /// and the query walk panic.
+    /// Where [`Self::lc_push_sub_dependant`] and the query walk panic.
     pub(crate) fn lc_build(&self, lc: &mut LastChance, input: &LcStacks) -> LcStacks {
         let mut flag = BTreeSet::new();
         for &g in input.g.iter().rev() {
@@ -271,14 +270,13 @@ impl<F: Application> System<F> {
                     .iter()
                     .any(|&h| flag.contains(&self.bonds[h].g_node))
             });
-            if !to_g {
-                not_ported(
-                    "DCM2_lc_sub_dependants::build of an equal size with no end of its defining d node in the flag F",
-                    0x67_22dd,
-                    "N.6 (part b)",
-                );
+            if to_g {
+                out.g.push(size);
+            } else {
+                // The size gets the flag +1056 and goes onto the stack of the sub-dependants, with no test of the
+                // flag (0x6722dd).
+                lc.sub_dependants.push(size);
             }
-            out.g.push(size);
         }
         out
     }

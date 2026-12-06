@@ -492,9 +492,15 @@ impl<F: Application> System<F> {
     /// `q`, has the type of `q`, has the identity class (+144) of `q` (more than 0), and its geometry has no slot 84
     /// (`requires_parameter`). O(1).
     ///
+    /// `DCM2_geometry::requires_parameter` (0x770540) gives `true` for the types of the mask 0x340070, else slot 108
+    /// or slot 109 (`parametric_lower_extension` and `parametric_upper_extension`) must not be null. A point, a line,
+    /// and a circle (the type 2) have the base slots of `DCM2_geometry`, which give null (the vtable of `DCM2_circle`
+    /// measured with `gdb`).
+    ///
     /// # Panics
     ///
-    /// For a geometry `f` that is not a point or a line: slot 84 of the other types is not read (task X.6).
+    /// For a geometry `f` that is not a point, a line, or a circle (the type 2): slot 84 of the other types is not read
+    /// (task X.6).
     fn implies_bond(&self, q: Id<GNode>, f: Id<GNode>) -> bool {
         let class = self.g_nodes[q].identity_class;
         let kind = self.geometry(f).kind;
@@ -502,7 +508,7 @@ impl<F: Application> System<F> {
             return false;
         }
         assert!(
-            matches!(kind, GeometryKind::POINT | GeometryKind::LINE),
+            matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE),
             "slot 84 of the geometry type {} in DCM2_add_implied_line_point_coincidences (0x9f2340) comes with task \
              X.6",
             kind.0

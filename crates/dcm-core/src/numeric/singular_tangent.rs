@@ -765,8 +765,8 @@ impl<F: Application> System<F> {
     /// `tangent_corresponds(subdiagram, data)` (0x978040): `true` if the TANGENT of the data can touch the curves at
     /// the point. O(1).
     ///
-    /// The p nodes of g3 (`DCM2_g_node::parameter_node`) come first: a line and a circle have no p node. The +80 of
-    /// the two bonds (the `DCM2_tc_h_node`) come next: the port has no such field. Then the types of g2 and g3 decide:
+    /// The p nodes of g3 come first ([`Self::tangent_equal_para`]). The +80 of the two bonds (the `DCM2_tc_h_node`)
+    /// come next: the port has no such field. Then the types of g2 and g3 decide:
     ///
     /// - g2 a line: `true` for g3 of the types 2, 3, and 12.
     /// - g2 a circle (the types 2 and 12): `true` for g3 of the types 1, 2, and 12.
@@ -777,7 +777,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a parametric g3 (the types 3 to 6 and 18 to 21, the p nodes), for the two variants
+    /// For the two variants
     /// `tangent_corresponds_c_pa` (0x977ce0) and `tangent_corresponds_pa_pa` (0x977830), which need the parametric
     /// curves (task N.3, part s), and for the panics of [`Self::tangent_corresponds_l_pa`].
     #[must_use]
@@ -786,9 +786,8 @@ impl<F: Application> System<F> {
             .g
             .map(|g| g.expect("tangent_corresponds (0x978040) of a data with three g nodes"));
         let (k2, k3) = (self.geometry(g2).kind.0, self.geometry(g3).kind.0);
-        let parametric = |k: i32| matches!(k, 3..=6 | 18..=21);
-        if parametric(k3) {
-            not_ported("the p nodes of tangent_corresponds", 0x97_8040, "N.3 (part s)");
+        if self.tangent_equal_para(data) {
+            return true;
         }
         let variant = |name: &str, address: u32| -> bool { not_ported(name, address, "N.3 (part s)") };
         match k2 {
@@ -811,6 +810,32 @@ impl<F: Application> System<F> {
                 3..=6 | 18..=21 => variant("tangent_corresponds_pa_pa", 0x97_7830),
                 _ => false,
             },
+            _ => false,
+        }
+    }
+
+    /// The first test of `tangent_corresponds` (0x978040): `true` if g3 has a p node for the d node of the other
+    /// COINCIDENT (+56) and for the d node of the TANGENT (+64) (`DCM2_g_node::parameter_node`,
+    /// [`Self::existing_p_node`]), and `find_equal_para(g3, g1, p₁, false)` and `find_equal_para(g3, g2, p₂, false)`
+    /// ([`Self::find_equal_para`]) give two equal sizes of the same class (+544). A line and a circle have no p node.
+    /// O(b) in the bonds of g3.
+    #[must_use]
+    pub fn tangent_equal_para(&self, data: &SingTangData) -> bool {
+        let [g1, g2, g3] = data
+            .g
+            .map(|g| g.expect("tangent_corresponds (0x978040) of a data with three g nodes"));
+        // A data with no bond (only in the unit tests) has no p node.
+        let p_of = |h: Option<Id<Bond>>| h.and_then(|h| self.existing_p_node(g3, self.bonds[h].d_node));
+        let Some(p1) = p_of(data.other) else {
+            return false;
+        };
+        let Some(p2) = p_of(data.tangent) else {
+            return false;
+        };
+        let first = self.find_equal_para(g3, g1, p1, false);
+        let second = self.find_equal_para(g3, g2, p2, false);
+        match (first, second) {
+            (Some(a), Some(b)) => self.equal_size(a).class == self.equal_size(b).class,
             _ => false,
         }
     }

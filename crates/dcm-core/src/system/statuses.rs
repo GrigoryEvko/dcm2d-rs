@@ -401,7 +401,7 @@ impl<F: Application> System<F> {
         };
         let (d, a) = dist_ang_thresholds(self.globals.linear_accuracy, &self.globals.resolutions, t0, t_at, a3, f);
         if self.regenerated_anywhere(g) {
-            return self.regenerated_underdefined_statuses(g, at, false, d, a);
+            return self.regenerated_underdefined_statuses(g, f, at, false, (d, a));
         }
         let bits = self.underdefined_calculate(g, d, a, at, a5);
         // An offset node with a regenerated parametric base (`a_regenerated_parametric(base, true)`, with the base of

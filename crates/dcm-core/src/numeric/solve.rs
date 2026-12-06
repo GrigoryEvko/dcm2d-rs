@@ -1526,8 +1526,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an r node of a type other than 3, 10, 11, 27, 35, or 39 (DISTANCE_SIZE_VALUE, the size of slot 377), for a
-    /// row with no active row number, and for a renormalise r node of an ellipse.
+    /// For an r node of the types 0, 56 thru 59, and 73 thru 75 (the measures of slot 92 and of a type 24 node), for a
+    /// row with no active row number, and for a renormalise r node of an ellipse. Each other type (LOCK_CENTRE, 33,
+    /// for example) is the default case of the switch: the measure −1000000.0.
     pub fn write_radius_residual(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, r: &mut [f64]) {
         let node = &self.r_nodes[n];
         if node.kind.0 == 27 {
@@ -1543,11 +1544,29 @@ impl<F: Application> System<F> {
             r[number] = residual;
             return;
         }
+        // The types 0 (the measure of a type 24 node), 56 thru 59, and 73 thru 75 (slot 92) measure a value. The
+        // default case of the switch keeps the start value −1000000.0 as the measure: LOCK_CENTRE (33), for example.
         assert!(
-            matches!(node.kind.0, 3 | 10 | 11 | 35),
+            !matches!(node.kind.0, 0 | 56..=59 | 73..=75),
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
             node.kind.0
         );
+        if !matches!(node.kind.0, 3 | 10 | 11 | 35) {
+            let target = self
+                .renormalise_effective_value(n)
+                .unwrap_or_else(|| self.r_effective_value(n));
+            let circular = self.geometry(self.radius_bond_owner(n)).kind.0 == 17;
+            let residual = r_node_residual(
+                node.kind,
+                None,
+                target,
+                r_node_an_angle(node.kind, circular),
+                s.scales.scales[0],
+            );
+            let number = usize::try_from(row.numbers[0]).expect("the radius row has an active row number");
+            r[number] = residual;
+            return;
+        }
         // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`,
         // or the node of the parent record after `remove_children` (decompiled 0x93f930 and 0xab0460).
         let owner = self.radius_bond_owner(n);
@@ -2008,11 +2027,12 @@ impl<F: Application> System<F> {
     /// its d node. Out of the diagnostic mode, a record with no singular tangent iq (+64) and a row with the status 0
     /// asks it. The d node (slot 3, then slot 65) is not solved if slot 107 (`satisfied(0, 0, 0)`,
     /// [`Self::d_node_satisfied`]) is `false`. An r node (slot 7, then slot 67, which gives the node itself) is not
-    /// solved if its slot 107 ([`Self::r_node_satisfied`]) is `false`.
+    /// solved if its slot 107 ([`Self::r_node_satisfied`]) is `false`. A satisfied PARAMETER_VALUE (46) is not solved if
+    /// [`Self::parameter_bond_satisfied`] gives `false`.
     ///
     /// # Panics
     ///
-    /// For the type 46 (`parameter_bond_satisfied`), and for the panics of [`Self::d_node_satisfied`] and
+    /// For the panics of [`Self::parameter_bond_satisfied`], [`Self::d_node_satisfied`], and
     /// [`Self::r_node_satisfied`].
     #[must_use]
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
@@ -2038,15 +2058,39 @@ impl<F: Application> System<F> {
                     continue;
                 }
             };
-            assert!(
-                self.d_nodes[d].kind.0 != 46,
-                "parameter_bond_satisfied of numerical_occs_solved (0x75fbe0) comes with task N.4"
-            );
-            if !self.d_node_satisfied(d) {
+            if !self.d_node_satisfied(d) || (self.d_nodes[d].kind.0 == 46 && !self.parameter_bond_satisfied(d)) {
                 return Some(i);
             }
         }
         None
+    }
+
+    /// `DCM2_subdiagram::parameter_bond_satisfied(d)` (0x75fb20) of the PARAMETER_VALUE `d`. O(1) for the paths of
+    /// the port.
+    ///
+    /// The p node of the g node of the first bond h of `d` (`DCM2_g_node::parameter_node(h)`) decides: a p node that is
+    /// not fixed (+248 is not 0), or whose bond (+112) has a d node that is not a TANGENT (the type 7), gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For no p node (the original reads +248 of null), and for a fixed p node on a TANGENT: the original then asks
+    /// `DCM2_matrix_row::parameter_value_at` of each row of the TANGENT (task N.4).
+    #[must_use]
+    pub fn parameter_bond_satisfied(&self, d: Id<DNode>) -> bool {
+        let h = self.d_nodes[d].bonds[0];
+        let p = self
+            .parameter_node_of_bond(self.bonds[h].g_node, h)
+            .expect("the first bond of a PARAMETER_VALUE in parameter_bond_satisfied (0x75fb20) has its p node");
+        let node = &self.p_nodes.nodes[p];
+        if node.fixed != crate::system::nodes::FixedState::FIXED {
+            return true;
+        }
+        assert!(
+            self.d_nodes[self.bonds[node.bond].d_node].kind != ConstraintKind::TANGENT,
+            "DCM2_matrix_row::parameter_value_at of a fixed p node on a TANGENT in parameter_bond_satisfied (0x75fb20) \
+             comes with task N.4"
+        );
+        true
     }
 
     /// The occurrence path of the Newton loop of `solve_constraints(mode, true)` (0x765850, LABEL_149 thru

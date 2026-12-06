@@ -1020,6 +1020,21 @@ impl<F: Application> System<F> {
     ///
     /// For the angle component of a g node term (the factor `1.0 / L`, task N.3).
     fn nl_second_term(&self, s: &Subdiagram, e: Id<ENode>, t: usize) -> Option<(CfTerm, usize, f64)> {
+        let (term, column, factor) = self.nl_term_column(s, e, t)?;
+        if let CfTerm::Geometry(g, c) = term {
+            assert!(
+                usize::try_from(self.subdiagram_angle_component(s, g)).ok() != Some(c),
+                "the angle component of DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) comes with task N.3"
+            );
+        }
+        Some((term, column, factor))
+    }
+
+    /// The cf node of the term `t` of the non-linear equation `e` in the subdiagram `s` and its column, with the
+    /// factor `1.0 / L` of a variable g node (1.0 for a g node term), as `DCM2_nl_equation_row::write_2nd_derivatives`
+    /// (0x703a90) and `non_zero_2nd_derivative_entries` (0x704040) select them. Refer to [`Self::nl_second_term`].
+    /// O(n) in the records.
+    fn nl_term_column(&self, s: &Subdiagram, e: Id<ENode>, t: usize) -> Option<(CfTerm, usize, f64)> {
         let term = self.e_nodes[e].terms[t];
         let g = term.variable;
         if self.active_dependees(g) {
@@ -1037,11 +1052,20 @@ impl<F: Application> System<F> {
             return None;
         }
         let column = usize::try_from(r.columns[c]).expect("a free component has a column");
-        assert!(
-            usize::try_from(self.subdiagram_angle_component(s, r.node)).ok() != Some(c),
-            "the angle component of DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) comes with task N.3"
-        );
         Some((CfTerm::Geometry(g, c), column, 1.0))
+    }
+
+    /// `DCM2_nl_equation_row::non_zero_2nd_derivative_entries(v)` (slot 296, 0x704040) of the non-linear equation
+    /// `e`: the column of each term of [`Self::nl_term_column`], in the order of the columns. The p node terms (+256)
+    /// are not in the port. O(t·n) in the terms and the records.
+    pub(crate) fn nl_non_zero_2nd_derivative_entries(&self, s: &Subdiagram, e: Id<ENode>, n: usize) -> Vec<usize> {
+        let mut marks = vec![false; n];
+        for t in 0..self.e_nodes[e].terms.len() {
+            if let Some((_, column, _)) = self.nl_term_column(s, e, t) {
+                marks[column] = true;
+            }
+        }
+        (0..n).filter(|&i| marks[i]).collect()
     }
 
     /// `DCM2_nl_equation_row::write_2nd_derivatives(M, limits, k, &flag)` (slot 288, 0x703a90) of the non-linear

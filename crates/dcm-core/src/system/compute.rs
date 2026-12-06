@@ -1466,25 +1466,88 @@ impl<F: Application> System<F> {
             p.copy_from(&slot);
             return;
         }
-        match mg.slots.rigid_copy {
-            Some(_)
-                if pg.slots.rigid_copy.is_some()
-                    && pg.kind == GeometryKind::ELLIPSE
-                    && mg.kind == GeometryKind::LINE =>
+        match (mg.slots.rigid_copy, pg.slots.rigid_copy) {
+            (Some(rigid), Some(own))
+                if pg.kind == GeometryKind::ELLIPSE
+                    && mg.kind == GeometryKind::LINE
+                    && !self.ellipse_rigid_transform_applies(partner, me, &own, &rigid) =>
             {
-                not_ported("the ellipse case of apply_rigid_transform", 0x5b_c7c0, "B.3")
+                p.set_identity();
             }
-            Some(rigid) => p.copy_from(&rigid),
-            None if matches!(pg.kind.0, 8 | 9) => not_ported(
+            (Some(rigid), _) => p.copy_from(&rigid),
+            (None, _) if matches!(pg.kind.0, 8 | 9) => not_ported(
                 "the directed identity of transform_for_propagation_onto",
                 0x5b_ca70,
                 "B.5",
             ),
-            None => p.set_identity(),
+            (None, _) => p.set_identity(),
         }
         let (a, e) = (self.globals.resolutions.angular, self.globals.resolutions.relative);
         pg.slots.slots[1].compose_onto(p, a, e, false);
         slot.compose_onto(p, a, e, false);
+    }
+
+    /// The ellipse case of `apply_rigid_transform(ellipse, line, T₁, T₂)` (0x5bc7c0): an ellipse `partner` with its
+    /// rigid transform T₁ (+344) and a line `me` with its rigid transform T₂. `false` if the line moved with the
+    /// scale of the ellipse, else `true`. O(1).
+    ///
+    /// 1. T₁ must change only its offsets and its scale: `am_i_offset_and_scale_only(E, L)`
+    ///    ([`Transform2d::am_i_offset_and_scale_only`], with E at manager globals +104 and L the linear accuracy of
+    ///    the g2 globals +88), and its scale must be the identity to E (slot 136 of the scale). Else the result is
+    ///    `true`.
+    /// 2. A copy of the ellipse (`DCM2_copy_geometry`) gets T₁, and a copy of the line gets T₂ (`apply_transform` with
+    ///    `false`).
+    /// 3. If the major radius of the ellipse (slot 57 with `true`) is not more than E, the result is `true`.
+    /// 4. a′ is the major radius of the copy (`DCM2_copy_geometry::ellipse_major_radius(true)`, 0x43f9d0): the
+    ///    cached radius of the ellipse, with the offset 1 of the copy for a state other than 0. a is slot 57 of the
+    ///    ellipse, c its centre (slot 55), d the direction of the line (slot 52 with `true`, `true`), and q its base
+    ///    point (slot 51). m = (q − c) × d. q′ is the cached base point of the line, with the transform of the copy for
+    ///    a state other than 0, and m′ = (q′ − c) × d.
+    /// 5. The result is `false` if |m′| > E and A > |a′/a − m′/m| (A at manager globals +96), else `true`.
+    ///
+    /// The line reads its direction, its base point, and the base point of the copy, in this order. Measured with
+    /// `gdb` in the `wide` session 3046: T₁ and T₂ are the same translation (0, 0x3FA3EB56D4D4B600), thus step 1
+    /// gives `true` (L is 4.3e-14).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the ellipse reads (a scale of a kind other than 0).
+    fn ellipse_rigid_transform_applies(
+        &self,
+        partner: Id<GNode>,
+        me: Id<GNode>,
+        own: &Transform2d,
+        rigid: &Transform2d,
+    ) -> bool {
+        let res = self.globals.resolutions;
+        let tol_r = res.relative;
+        if !own.am_i_offset_and_scale_only(tol_r, self.globals.linear_accuracy) {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let ellipse = self.bond_geometry(partner);
+        let line = self.bond_geometry(me);
+        let mut ellipse_copy = ellipse;
+        ellipse_copy.copy = true;
+        ellipse_copy.apply_transform(own, &view);
+        let mut line_copy = line;
+        line_copy.copy = true;
+        line_copy.apply_transform(rigid, &view);
+        let major = ellipse.ellipse_major_radius(&view, true);
+        if major <= tol_r || major.is_nan() {
+            return true;
+        }
+        let cached = ellipse_copy.ellipse_major_radius(&view, false);
+        let copied = if view.state.0 != 0 {
+            ellipse_copy.apply_offset_1_to(cached, &view)
+        } else {
+            cached
+        };
+        let centre = ellipse.ellipse_centre(&view, true);
+        let d = line.line_direction(&view, true, true);
+        let m = (line.line_base_point(&view) - centre).cross(d);
+        let moved = (line_copy.line_base_point(&view) - centre).cross(d);
+        !(moved.abs() > tol_r && res.angular > (copied / major - moved / m).abs())
     }
 
     /// `DCM2_g_node::perpendicular(a, b)` (0x48d0d0): `true` if the parallel class (+148) of `a` is not 0 and the sum
