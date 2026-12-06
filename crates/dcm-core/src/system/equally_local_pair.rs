@@ -39,11 +39,6 @@ const D_FLAG_0: u32 = 1;
 /// blocks of 328 bytes).
 const SOLVER_BONDS: usize = 5;
 
-/// Panic for a path of the original that the port does not have.
-fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
-    panic!("{function} ({address:#x}) comes with task {task}")
-}
-
 impl<F: Application> System<F> {
     /// Bit 0 of the byte +472 of a g node: the node is a `DCM2_equally_local_pair`. The port makes no such node (the
     /// code 5 of `DCM2_g_node::resolve` stops), thus the result is `false`. O(1).
@@ -157,33 +152,6 @@ impl<F: Application> System<F> {
             42 => !matches!(end(1).0, 16 | 17),
             _ => false,
         }
-    }
-
-    /// `DCM2_g_node::resolvable_dangling(null, null)` (0x9052a0): 0 outside a localised mode (the modes 4 and 5).
-    /// In a localised mode, the active bonds without a general equivalence ([`Self::general_equivalence`]) go onto a
-    /// stack. With no general equivalence bond, the stack holds all the bonds, and the result is 0. O(b) in the
-    /// bonds.
-    ///
-    /// # Panics
-    ///
-    /// In a localised mode, for an active bond with a general equivalence: `collect_dangling` (0x905140) and slot 165
-    /// with the loaded stack come with task K.5.
-    pub(crate) fn resolvable_dangling_code(&self, g: Id<GNode>) -> i32 {
-        if !matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {
-            return 0;
-        }
-        if self
-            .active_bonds(g)
-            .into_iter()
-            .any(|h| self.general_equivalence(self.bonds[h].d_node))
-        {
-            not_in_slice(
-                "DCM2_g_node::collect_dangling of a general equivalence in resolvable_dangling",
-                0x90_52a0,
-                "K.5",
-            );
-        }
-        0
     }
 
     /// `DCM2_g_node::equally_local_pair_resolvable(stack)` (0x47b590): `true` if `g` and one equally local partner
@@ -302,7 +270,8 @@ impl<F: Application> System<F> {
         }
         let code = self.resolvable_code(q);
         if kind == 3 {
-            if self.resolvable_dangling_code(q) != 0 || !matches!(code, 23 | 4) {
+            let p = self.partition_of(q);
+            if self.resolvable_dangling(q, p).0 != 0 || !matches!(code, 23 | 4) {
                 return false;
             }
         } else if !matches!(code, 4 | 1) {

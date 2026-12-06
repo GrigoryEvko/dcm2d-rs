@@ -45,8 +45,7 @@ pub const RESOLVED: i32 = 11;
 const STATUS_2: i32 = 2;
 /// The mask of +488 that tells that the node has an s index for this pass.
 pub const S_INDEX_SET: u32 = 0x2000_0000;
-/// The mask of +488 that `resolvable` clears first (the dangling resolve, byte +491 bit 0).
-const DANGLING: u32 = 0x0100_0000;
+use super::dangling::DANGLING;
 /// The mask of +488 that the equal parameter pruner sets.
 pub(crate) const PRUNED: u32 = 2;
 /// The bit of +296 of a d node that `n_constraints(true)` and `move_supports` skip.
@@ -156,6 +155,12 @@ pub struct ResolvingUtil {
     /// The offsets of the node of `resolvable` (not a field of the original util, the locals of 0x90a110):
     /// `unresolved_offsets` (line 194), and `true` if the last offset of the tree is fixed or frozen (line 218)
     pub offsets: (bool, bool),
+    /// `true` if the caller of `resolvable` gives the bonds (the argument a4 of 0x90a110, which `load_bonds` reads):
+    /// then the label WITHIN does not ask `resolvable_dangling`.
+    pub loaded: bool,
+    /// The stack of the caller of `resolvable` after `resolvable_dangling` (0x9052a0) in a localised mode, with the
+    /// bottom first, or `None` if the stack keeps the bonds of `stack_active`.
+    pub out_stack: Option<Vec<Id<Bond>>>,
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -1040,6 +1045,26 @@ impl<F: Application> System<F> {
         with_stack: bool,
         alt: bool,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        self.resolvable_from(g, want, with_stack, alt, None)
+    }
+
+    /// Slot 165 with the bonds of the caller: `resolvable(null, null, false, stack)`, as `resolvable_dangling`
+    /// (0x9052a0) calls it. `bonds` is in the sequence of the pushes of `load_bonds` (0x922cf0). The result is the
+    /// code. O(n) in the bonds.
+    pub(super) fn resolvable_of_loaded_bonds(&mut self, g: Id<GNode>, bonds: Vec<Id<Bond>>) -> i32 {
+        self.resolvable_from(g, false, false, false, Some(bonds)).0
+    }
+
+    /// The body of [`Self::resolvable_with`]: `loaded` holds the bonds of the argument a4 of 0x90a110, which replace
+    /// `stack_active`. O(n) in the bonds.
+    fn resolvable_from(
+        &mut self,
+        g: Id<GNode>,
+        want: bool,
+        with_stack: bool,
+        alt: bool,
+        loaded: Option<Vec<Id<Bond>>>,
+    ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].relative_transform.is_some() {
             // `DCM2_relative_transform_node::resolvable` (0x94b990) writes the node into the alt and fills no stack.
             return (self.relative_transform_resolvable(g), Vec::new(), g);
@@ -1107,7 +1132,13 @@ impl<F: Application> System<F> {
             };
             return (code, Vec::new(), g);
         }
-        let mut u = self.resolving_util(g);
+        let mut u = match loaded {
+            Some(bonds) => ResolvingUtil {
+                loaded: true,
+                ..self.resolving_util_of_bonds(g, bonds)
+            },
+            None => self.resolving_util(g),
+        };
         u.alt = alt.then_some(g);
         u.offsets = (unresolved, last_fixed);
         let bonds = u.bonds.clone();
@@ -1115,6 +1146,10 @@ impl<F: Application> System<F> {
         // The alt holds the last node that the tree wrote into it: the head of a set for the code 6
         // (`resolvable_within_set`), or the end of the chain of `star_set_resolvable` (0x921840), also for its code 0.
         let alt = u.alt.unwrap_or(g);
+        // `resolvable_dangling` empties the stack of the caller in a localised mode, and fills it for a dangling node.
+        if let Some(stack) = u.out_stack {
+            return (code, stack, alt);
+        }
         if code == 6 {
             // `enquire_bonds` (0x922e40) pushes the bonds of the util from its top.
             return (code, u.bonds.iter().rev().copied().collect(), alt);
@@ -1274,6 +1309,20 @@ impl<F: Application> System<F> {
         let r = self.resolvable_within_set(g, u, with_stack);
         if r != 0 {
             return r;
+        }
+        // `resolvable_dangling(alt, stack)` (0x9052a0), only if the caller gives no bonds (the argument a4).
+        if !u.loaded {
+            let p = self.partition_of(g);
+            let (code, stack) = self.resolvable_dangling(g, p);
+            if with_stack && let Some(stack) = stack {
+                u.out_stack = Some(stack);
+            }
+            if code != 0 {
+                if u.alt.is_some() {
+                    u.alt = Some(g);
+                }
+                return code;
+            }
         }
         let pair = self.star_set_resolvable(g, u.alt.as_mut());
         if pair != 0 {
@@ -2398,7 +2447,7 @@ impl<F: Application> System<F> {
             }
         }
         if self.g_nodes[g].flags & DANGLING != 0 {
-            not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
+            return self.dangling_resolve(p, g, unknown);
         }
         match self.g_nodes[g].resolvable_type {
             1 => match self.geometry(g).kind.0 {
@@ -3005,19 +3054,25 @@ impl<F: Application> System<F> {
     /// other code, the code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a
     /// bond whose d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and
     /// the bonds for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain
-    /// d node. The other bonds go on the stack in the order of the list. The mask 1 of +491 (`remove_dangling`) is
-    /// clear, because `resolvable` clears it first.
+    /// d node. The other bonds go on the stack in the order of the list. At the end, a node with the dangling flag
+    /// (the mask 1 of +491) gets `remove_dangling` (0x9056c0, of the module `dangling`).
     ///
     /// # Panics
     ///
-    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), for the mask 1 of +491 (task K.5), and for the
-    /// panics of [`Self::find_external_bonds`].
+    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), and for the panics of
+    /// [`Self::find_external_bonds`].
     #[must_use]
     pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
-        let node = &self.g_nodes[g];
-        if node.flags & DANGLING != 0 {
-            not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
+        let mut stack = self.get_active_bonds_of_code(g);
+        if self.g_nodes[g].flags & DANGLING != 0 {
+            self.remove_dangling(&mut stack);
         }
+        stack
+    }
+
+    /// The switch on the resolvable type of [`Self::get_active_bonds`]. O(n) in the active bonds.
+    fn get_active_bonds_of_code(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let node = &self.g_nodes[g];
         match node.resolvable_type {
             6 => return self.find_external_bonds(g, node.set_bond_type),
             8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),

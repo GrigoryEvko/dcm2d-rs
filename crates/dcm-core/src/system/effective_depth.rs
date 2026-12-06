@@ -98,20 +98,27 @@ impl<F: Application> System<F> {
     /// - The types 3, 4, 7, 12 thru 21, 23, 24, 28, 29, and 31: the node with its component.
     /// - Each other type that the switch does not name: no component.
     ///
+    /// A node with bit 24 of +488 (the dangling flag) first gives the nodes of its dangling trees
+    /// (`dangling_components` of the module `dangling`).
+    ///
     /// # Panics
     ///
-    /// For a node with bit 24 of +488 (`stack_dangling`), and for the types 6 (the possibly resolvable sets), 8 and 9
-    /// (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30 (task K.5).
+    /// For the types 6 (the possibly resolvable sets), 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25,
+    /// 26, 27, and 30 (task K.5).
     #[must_use]
     pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
+        let mut components = if self.g_nodes[g].flags & G_DANGLING != 0 {
+            self.dangling_components(g)
+        } else {
+            Vec::new()
+        };
+        components.extend(self.resolving_components_of_type(g));
+        components
+    }
+
+    /// The switch on the resolvable type of [`Self::resolving_components`]. O(1) for the cases of the port.
+    fn resolving_components_of_type(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
         let node = &self.g_nodes[g];
-        if node.flags & G_DANGLING != 0 {
-            not_ported(
-                "DCM2_g_node::stack_dangling in stack_resolving_components",
-                0x90_c520,
-                "K.5",
-            );
-        }
         let comp = GComp::of_kind(self.geometry(g).kind);
         match node.resolvable_type {
             1 | 22 => vec![(g, GComp(comp.0 & !1))],

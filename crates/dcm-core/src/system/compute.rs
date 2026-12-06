@@ -1590,20 +1590,36 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The copy of the geometry that moves in a rigid compute: `DCM2_copy_geometry::reset_original` (0x5bc390)
-    /// sets identity slots, and `copy_transforms_from` copies the slots of the geometry when the manager globals
-    /// byte +19 ("use best code") is 0. The result is a copy ([`BondGeometry::copy`]). The copy of a part child reads
-    /// the child, thus it keeps [`BondGeometry::frustum`].
+    /// The copy of the geometry that moves in a rigid compute: the constructor `DCM2_copy_geometry(g)` (0x5bc650).
+    /// The result is a copy ([`BondGeometry::copy`]). The copy of a part child reads the child, thus it keeps
+    /// [`BondGeometry::frustum`].
+    ///
+    /// The constructor copies the five transform slots of `g` (`DCM2_geometry::base_copy`, 0x5b1800). When the
+    /// manager globals byte +19 ("use best code") is 0, `copy_transforms_from` then copies the slots of slot 114 of
+    /// `g` (the original of a copy, else `g`), thus the same slots. With "use best code", the slots of `g` stay. The
+    /// copy is a different object: the pointer compare of `DCM2_bond_data::identical_geom` (0x2bdd60) is `false`
+    /// for it, thus it has no identity. Measured with `gdb` in the jiggled compute of the api seed 2627
+    /// (`DCM_evaluate_partitions` with `DCM_LOCALISED_SOLVE`): `t_pp_pl_translate` reads the jiggled position of
+    /// the point that moves, and its translation takes the point back onto its constraints.
+    ///
+    /// # Panics
+    ///
+    /// With "use best code", for an offset curve (the type bits 0xF0000): `set_original` (0x5bc2f0) makes a second
+    /// copy of the original at +400, and the constructor sets identity slots that keep their offset 1 (task B.3).
     fn rigid_copy<'a>(&self, g: BondGeometry<'a>) -> BondGeometry<'a> {
-        let g = if self.globals.use_best_code {
-            BondGeometry {
-                frustum: g.frustum,
-                ..BondGeometry::new(g.kind, g.value)
-            }
-        } else {
-            g
-        };
-        BondGeometry { copy: true, ..g }
+        if !self.globals.use_best_code {
+            return BondGeometry { copy: true, ..g };
+        }
+        assert!(
+            g.kind.type_bit() & 0x000F_0000 == 0,
+            "the copy of an offset curve with use best code (DCM2_copy_geometry, 0x5bc650, the second copy of \
+             set_original) comes with task B.3"
+        );
+        BondGeometry {
+            copy: true,
+            identity: None,
+            ..g
+        }
     }
 
     /// Move a node with one bond as a rigid body: `DCM2_rigid_set_g_compute(h, root, prop, b4, T, null)`
