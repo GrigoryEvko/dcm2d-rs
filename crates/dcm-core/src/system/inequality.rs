@@ -150,6 +150,11 @@ impl<F: Application> System<F> {
     /// If a d node of the partition of `g` depends on an inequality.
     #[track_caller]
     pub(crate) fn stop_at_marked_partition(&self, g: Id<GNode>, reader: &str, address: u32) {
+        // The test of the marks comes first: a node of these readers can be in a list with no partition (for example
+        // a member of an internal set), whose partition the port does not look up.
+        if !self.d_nodes.iter().any(|(_, node)| node.depends_on_inequality) {
+            return;
+        }
         let p = self.partition_of(g);
         let marked = self
             .d_nodes
