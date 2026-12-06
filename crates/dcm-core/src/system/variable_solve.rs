@@ -682,8 +682,13 @@ impl<F: Application> System<F> {
     /// A fixed variable (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the
     /// jiggler counts one more, and the variable gets its value plus the x of the translation with slot 369
     /// `set_value(value, false, true)`: with a3 `true`, the variable of the terms of a p node does not lock the help
-    /// parameter of its end. The bounds of an inequality variable are not in the port: the variable of a chain has no
-    /// e node.
+    /// parameter of its end.
+    ///
+    /// Then an inequality variable ([`Self::inequality_variable`]) that is not a rho variable (slot 312) gets its
+    /// bounds ([`Self::variable_bounds`]). If the new value is at or outside a bound (`min >= x` or `x >= max`, false
+    /// for a NaN), the value becomes `x − (tx + tx)` with `set_value(value, false, false)`: the jiggle goes to the
+    /// other side. Measured with `gdb` in the ineq session 2236: the variable 6 at its maximum −2.75 gets the jiggled
+    /// value −2.7500930…, thus the jiggled compute keeps the value, and the status is 13 (under defined).
     ///
     /// Measured with `gdb` in the `api` session of the seed 3412: the jiggle of the resolved list in the
     /// `autodim_evaluate` of `DCM_autodimension` does not write +32 of the help parameter of the COINCIDENT on the
@@ -702,9 +707,65 @@ impl<F: Application> System<F> {
         let factor = jiggler.factor();
         let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
         jiggler.inc_jiggle_factor();
-        let value = self.variable_g_value_in(v, self.globals.apply_state);
+        let state = self.globals.apply_state;
+        let value = self.variable_g_value_in(v, state);
         self.variable_g_set_value_with(v, value + t.tx, true);
+        if self.inequality_variable(v) && self.g_nodes[v].rho_variable.is_none() {
+            let (minimum, maximum) = self.variable_bounds(v);
+            let x = self.variable_g_value_in(v, state);
+            if minimum.is_some_and(|m| m >= x) || maximum.is_some_and(|m| x >= m) {
+                self.variable_g_set_value_with(v, x - (t.tx + t.tx), false);
+            }
+        }
         true
+    }
+
+    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) of a public variable: the minimum and the maximum of the active
+    /// inequality e nodes of its cf list (+344, from the head to the first passive cf node). O(t).
+    ///
+    /// A variable that is not an inequality variable has no bound. With option 10420 off, each e node with slot 160
+    /// (`inequality`) gives the maximum of its `DCM2_inequality` (slot 18, then `maximum`, 0x65b950) and the minimum
+    /// (slot 17, then `minimum`, 0x65b920): the result keeps the least maximum and the largest minimum (`!has || m <
+    /// max`, `!has || m > min`). The result object also holds a tolerance (+24) and a flag (+32), which only
+    /// `compute_with_inequalities` (0xb7e910) reads.
+    ///
+    /// # Panics
+    ///
+    /// With option 10420 on, for an inequality e node: its bound is `required_value` (slot 94, 0x45b8f0) of the
+    /// linear inequality (task B.2, inequalities).
+    #[must_use]
+    pub fn variable_bounds(&self, v: Id<GNode>) -> (Option<f64>, Option<f64>) {
+        let (mut minimum, mut maximum) = (None, None);
+        if !self.inequality_variable(v) {
+            return (minimum, maximum);
+        }
+        let linear = self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        for cf in self.active_cfs(v) {
+            let Cf::Equation(e) = cf else {
+                continue;
+            };
+            let node = &self.e_nodes[e];
+            if !node.class.inequality() {
+                continue;
+            }
+            assert!(
+                !linear,
+                "required_value (0x45b8f0) of an inequality e node in DCM2_variable_g_node::bounds (0xb7e4e0) with \
+                 option 10420 comes with task B.2 (inequalities)"
+            );
+            let bounds = node.equation.bounds;
+            if let Some(m) = bounds.maximum()
+                && maximum.is_none_or(|x| x > m)
+            {
+                maximum = Some(m);
+            }
+            if let Some(m) = bounds.minimum()
+                && minimum.is_none_or(|x| m > x)
+            {
+                minimum = Some(m);
+            }
+        }
+        (minimum, maximum)
     }
 
     /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184) and the cf node of
@@ -1097,6 +1158,32 @@ mod tests {
         let (mut s, [v2, _], [e4, _]) = linear_two_variables();
         s.e_nodes[e4].equation.kind = EType::INEQUALITY;
         let _ = s.public_variable_mark_resolved(v2);
+    }
+
+    /// The bounds of a variable with option 10420 off: the least maximum and the largest minimum of its inequality e
+    /// nodes. A variable with no inequality e node has no bound.
+    #[test]
+    fn the_bounds_of_a_variable_come_from_its_inequality_e_nodes() {
+        use crate::system::e_node::{Bounds, EClass};
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
+        let _ = s
+            .globals
+            .options
+            .set_key(crate::options::keys::BLOCK_OLD_INEQUALITIES, 0, || false);
+        assert_eq!(s.variable_bounds(v2), (None, None));
+        for (e, minimum, maximum) in [(e4, -3.25, 1.0), (e7, -4.0, -2.75)] {
+            s.e_nodes[e].class = EClass::Inequality;
+            s.e_nodes[e].equation.kind = EType::INEQUALITY;
+            s.e_nodes[e].equation.bounds = Bounds {
+                has_minimum: true,
+                has_maximum: true,
+                minimum,
+                maximum,
+            };
+        }
+        assert_eq!(s.variable_bounds(v2), (Some(-3.25), Some(1.0)));
+        // The variable 3 is in the two e nodes: the largest minimum and the least maximum.
+        assert_eq!(s.variable_bounds(v3), (Some(-3.25), Some(-2.75)));
     }
 
     /// An e node at the head that depends on an inequality (the bit 0 of +228) gives the level 0, also for a linear
