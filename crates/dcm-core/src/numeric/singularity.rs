@@ -530,7 +530,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the second derivatives.
     fn second_derivatives_in_null_space(
-        &self,
+        &mut self,
         s: &Subdiagram,
         dependence: &RowDependence,
         kernel1: &Matrix,
@@ -542,24 +542,26 @@ impl<F: Application> System<F> {
         let mut out = Matrix::zeros(rows.len(), k2 * k1);
         let mut zero = true;
         for (t, &(dependent, _)) in rows.iter().enumerate() {
-            let (index, component) = match dependent {
-                Dependent::Row(index, component) => (index, component),
+            let mut h = Matrix::zeros(n, n);
+            let variables = match dependent {
+                Dependent::Row(index, component) => {
+                    let row = &s.rows[index];
+                    if self.write_2nd_derivatives(s, row, component, &mut h) {
+                        return None;
+                    }
+                    self.non_zero_2nd_derivative_entries(s, row, n)
+                }
                 Dependent::Equation(index) => {
                     // Slots 288 and 296 of a `DCM2_equation_row` (0x703930 and 0x703940) write nothing and give no
-                    // variable.
-                    assert!(
-                        self.e_nodes[s.equations[index]].equation.kind != EType::NON_LINEAR,
-                        "DCM2_nl_equation_row::write_2nd_derivatives (0x703a90) is not in the slice"
-                    );
-                    continue;
+                    // variable. The slots of a `DCM2_nl_equation_row` (0x703a90 and 0x704040) set no failure.
+                    let e = s.equations[index];
+                    if self.e_nodes[e].equation.kind != EType::NON_LINEAR {
+                        continue;
+                    }
+                    self.nl_write_2nd_derivatives(s, e, &mut h);
+                    self.nl_non_zero_2nd_derivative_entries(s, e, n)
                 }
             };
-            let row = &s.rows[index];
-            let mut h = Matrix::zeros(n, n);
-            if self.write_2nd_derivatives(s, row, component, &mut h) {
-                return None;
-            }
-            let variables = self.non_zero_2nd_derivative_entries(s, row, n);
             if variables.is_empty() {
                 continue;
             }

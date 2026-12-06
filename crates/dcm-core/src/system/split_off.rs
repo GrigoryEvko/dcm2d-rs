@@ -2700,8 +2700,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with a variable, and a curve length with its two ends on one node (task B.5). A d node internal
-    /// to a set gives no `d_hit` ([`Self::all_con_hn_skips`]).
+    /// For a curve length with its two ends on one node (task B.5). A d node internal to a set gives no `d_hit`
+    /// ([`Self::all_con_hn_skips`]). A d node with a variable walks no more: slot 7 of the data gives 0.
     fn find_perpendicular_walk(
         &self,
         g: Id<GNode>,
@@ -2727,12 +2727,10 @@ impl<F: Application> System<F> {
             if self.all_con_hn_skips(g, d, variable) {
                 continue;
             }
-            if variable {
-                not_ported(
-                    "all_con_hn of a d node with a variable (DCM2_find_perpendicular_data)",
-                    0x5d_f770,
-                );
-            }
+            // After `d_hit`, the cf node (+128) of a d node with a variable goes to slot 7 (+56) of the data, which a
+            // `DCM2_find_perpendicular_data` does not override: `xor eax, eax` (0x269b00), thus no walk. Measured with
+            // `gdb` in the `wide` session 7855. A d node with a variable also skips the equal size of an internal
+            // equal dimension.
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             let node = &self.d_nodes[d];
             let active = !self.bonds[h].passive && !self.bonds[pair].passive;
