@@ -144,8 +144,8 @@ pub(crate) enum PassStop {
     Abort,
     /// A rule gave `true`: the rules start again at 0x6447d0, after [`RuleFlags::start_again`]
     Again,
-    /// `DCM2_prune_identical_equal_distances` (line 684) gave `true`: the rules start again at 0x6447d0, after
-    /// [`RuleFlags::start_again_after_equal_distances`]
+    /// `DCM2_prune_identical_equal_distances` (line 684) or `DCM2_process_rigid_inequalities` (line 694) gave `true`
+    /// (LABEL_313): the rules start again at 0x6447d0, after [`RuleFlags::start_again_after_equal_distances`]
     AgainAfterEqualDistances,
     /// `DCM2_imply_equal_radii_from_rigid_radii` (line 635) gave `true`: the rules start again at 0x6447d0, after
     /// [`RuleFlags::start_again_after_equal_radii`]
@@ -603,6 +603,11 @@ impl<F: Application> System<F> {
         // `DCM2_prune_identical_equal_distances(unknown_list, global data)` (line 684, 0x644cd8). The call site writes
         // the result into `[rbp−0x1AD0]`: the result `false` keeps the value `false` of the line 601.
         if self.prune_identical_equal_distances(p) {
+            return Err(PassStop::AgainAfterEqualDistances);
+        }
+        // `DCM2_process_rigid_inequalities` (line 694) after `imply_parallels_from_symmetries` (line 691, which needs a
+        // SYMMETRIC). A result `true` goes to the same label (LABEL_313) as the line 684.
+        if self.process_rigid_inequalities(p) {
             return Err(PassStop::AgainAfterEqualDistances);
         }
         self.guard_occ_circle_radius_distances(p);
