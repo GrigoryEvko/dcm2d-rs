@@ -52,6 +52,7 @@ pub mod model;
 pub mod numeric;
 pub mod options;
 pub mod partition;
+pub mod pgm;
 pub mod resolve;
 pub mod system;
 

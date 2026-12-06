@@ -160,6 +160,7 @@ impl<F: Application> System<F> {
     /// of `DCM2_geometry::transform` only reads the transform of `g`, and `store_in_cache` has no positions cache in
     /// the port.
     pub fn new_internal_point(&mut self, g: Id<GNode>, depth: i32, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
+        self.assert_no_positions_cache("store_in_cache of new_internal_point");
         let view = self.bond_globals().view;
         let position = self.bond_geometry(g).value(&view);
         let point = self.new_initialised_point(position, unknown);

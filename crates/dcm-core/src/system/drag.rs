@@ -102,6 +102,7 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
         self.assert_no_frustum_reads();
+        self.pgm_solve_test(crate::pgm::Solve::DynamicEvaluate);
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_internal(drags, option, mode as i32);
         // `output_signatures_and_checksums_drag` (0x698a90): the fill of the transformation achieved signature.

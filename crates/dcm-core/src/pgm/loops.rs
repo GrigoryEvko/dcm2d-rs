@@ -1,0 +1,326 @@
+//! The high-level PGM d nodes: the loop dimensions of the profile manager (`DCM2_high_level_pgm_d_node`,
+//! `DCM2_pgm_loop_d_node`, and its three classes for the length, the area, and the centroid).
+//!
+//! The slots 13, 14, and 15 of the interface add a node (`DCM2_idimension_system::add_pgm_loop_length_d` 0x829d00,
+//! `add_pgm_loop_area_d` 0x829e20, and `add_pgm_loop_centroid_d` 0x82a1e0). Slot 18 (`update_loop_d_gnodes`,
+//! 0x82a350) gives the edges of the loop.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::{Pgm, not_ported};
+use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
+use crate::model::list::nodes_of;
+use crate::system::System;
+use crate::system::nodes::{DNode, GNode};
+
+/// The option 1000580: the adds of the interface give a label to the new node (`DCM2_idim_sys_manager::set_label`).
+const OPTION_LABEL: i32 = 1_000_580;
+
+/// The option 10430 (`INCREMENTAL_RIGID_DIMENSION_UPDATE`): the refresh reads the value of a rigid node too.
+const OPTION_INCREMENTAL_RIGID: i32 = 10_430;
+
+/// The kind of a high-level PGM d node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LoopKind {
+    /// The length of the loop (`DCM2_pgm_loop_length_d_node`, the type word 68)
+    Length,
+    /// The area of the loop (`DCM2_pgm_loop_area_d_node`, the type word 69)
+    Area,
+    /// The centroid of the loop at a point (`DCM2_pgm_loop_centroid_d_node`, the type word 70, the point at +408)
+    Centroid(Id<GNode>),
+}
+
+impl LoopKind {
+    /// Return the type word +236 of the node: the answer of `d_identify` (slot 131).
+    #[must_use]
+    pub const fn type_word(self) -> i32 {
+        match self {
+            Self::Length => 68,
+            Self::Area => 69,
+            Self::Centroid(_) => 70,
+        }
+    }
+}
+
+/// One edge of a loop: `DCM2_pgm_edge` (0x78 bytes). The links +56 (the next edge) and +64 (the edge before) are the
+/// sequence of [`HighLevelD::edges`], and a closed loop links the last edge to the first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Edge {
+    /// The sense of the coedge (+8)
+    pub sense: bool,
+    /// The start point (+16), or `None`
+    pub start: Option<Id<GNode>>,
+    /// The end point (+24), or `None`
+    pub end: Option<Id<GNode>>,
+    /// The curve (+32), or `None`
+    pub curve: Option<Id<GNode>>,
+    /// The active coincidence between the curve and the start point (+40)
+    pub start_coincidence: Option<Id<DNode>>,
+    /// The active coincidence between the curve and the end point (+48)
+    pub end_coincidence: Option<Id<DNode>>,
+}
+
+/// A high-level PGM d node.
+#[derive(Clone, Debug)]
+pub struct HighLevelD {
+    /// The kind
+    pub kind: LoopKind,
+    /// The application pointer (+312)
+    pub app: AppPtr,
+    /// The frustum pointer (+320): the answer of slot 98 of the profile manager
+    pub frustum: AppPtr,
+    /// The value (+336): the frustum function `dimension_value` of the frustum pointer. A centroid has none
+    pub value: f64,
+    /// The byte +344: the second argument of the constructor (0x80e080). The three adds give `false`
+    pub flag_344: bool,
+    /// The rigidity bit (v node +232 bit 0): `set_rigidity` (slot 12 of the interface). The constructor writes 0
+    pub rigid: bool,
+    /// The loop is closed (+392): the first flag of slot 18
+    pub closed: bool,
+    /// The byte +393: the second flag of slot 18
+    pub flag_393: bool,
+    /// The byte +394: the third flag of slot 18
+    pub flag_394: bool,
+    /// The edges (the array +352), in sequence
+    pub edges: Vec<Edge>,
+    /// The coedges of the application (the array +368), one for each edge
+    pub coedges: Vec<AppPtr>,
+}
+
+impl HighLevelD {
+    /// The constructor `DCM2_high_level_pgm_d_node(app, false, list, ...)` (0x80e080) and the constructor of the loop
+    /// class: no edges, and the flags +392 thru +394 are 0.
+    fn new(kind: LoopKind, app: AppPtr, frustum: AppPtr) -> Self {
+        Self {
+            kind,
+            app,
+            frustum,
+            value: 0.0,
+            flag_344: false,
+            rigid: false,
+            closed: false,
+            flag_393: false,
+            flag_394: false,
+            edges: Vec::new(),
+            coedges: Vec::new(),
+        }
+    }
+}
+
+/// The edges of slot 18 of the interface (`update_loop_d_gnodes`), one entry of each array for each edge.
+#[derive(Clone, Copy, Debug)]
+pub struct EdgeInput<'a> {
+    /// The senses of the coedges
+    pub senses: &'a [bool],
+    /// The start points: `None` for a null entry
+    pub starts: &'a [Option<Id<GNode>>],
+    /// The end points
+    pub ends: &'a [Option<Id<GNode>>],
+    /// The curves
+    pub curves: &'a [Option<Id<GNode>>],
+    /// The coedges of the application
+    pub coedges: &'a [AppPtr],
+}
+
+impl Pgm {
+    /// Return the node `h`.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not in the arena.
+    #[must_use]
+    pub fn node(&self, h: Id<HighLevelD>) -> &HighLevelD {
+        &self.nodes[h]
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The adds of the slots 13, 14, and 15 of the interface (`DCM2_profile_itf_impl::add_loop_length_d` 0x814580,
+    /// `add_loop_area_d` 0x814630, and `add_loop_centroid_d` 0x8146e0). O(n) in the nodes of the main partition (the
+    /// reset).
+    ///
+    /// `DCM2_idim_sys_manager::add_pgm_loop_*_d` (0x68f140) asks the slot `allowed_to_add_v` of the manager (the base
+    /// function, thus always), and calls the add of the main partition: the reset `reset(false, false, true, false)`
+    /// (0x641bd0), the constructor of the node with the frustum pointer of slot 98 of the profile manager, the head of
+    /// the high-level list, and `update_cache_for_PGM(true)` (0x80e160): the value from the frustum function
+    /// `dimension_value` of the frustum pointer, except for a centroid. Then the manager deletes its two checkers.
+    ///
+    /// # Panics
+    ///
+    /// With no profile manager (the original reads a null pointer), and with the option 1000580 (the label of the add,
+    /// `DCM2_idim_sys_manager::set_label`).
+    pub fn add_pgm_loop_d(&mut self, app: AppPtr, kind: LoopKind) -> Id<HighLevelD> {
+        let main = self.main;
+        self.reset_with(main, false, false, true, false);
+        let frustum = match self.pgm.manager() {
+            Some(manager) => manager.frustum_pointer(app),
+            None => not_ported(
+                "a high-level PGM d node with no profile manager (the constructor reads a null pointer)",
+                0x80_e080,
+            ),
+        };
+        let mut node = HighLevelD::new(kind, app, frustum);
+        if !matches!(kind, LoopKind::Centroid(_)) {
+            node.value = self.app.dimension_value(frustum);
+        }
+        let h = self.pgm.nodes.insert(node);
+        self.pgm.order.insert(0, h);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        if self.globals.options.get(OPTION_LABEL) != 0 {
+            not_ported(
+                "the label of a high-level PGM d node with the option 1000580 (DCM2_idim_sys_manager::set_label)",
+                0x81_4580,
+            );
+        }
+        h
+    }
+
+    /// `DCM2_idim_sys_manager::update_loop_d_gnodes` (0x68f520, slot 18 of the interface) with
+    /// `DCM2_idimension_system::update_loop_d_gnodes` (0x82a350). The result is `true` for success. O(e) in the edges,
+    /// plus the reset of the main partition when the edges change.
+    ///
+    /// The same flags and the same edges (the sense and the three g nodes of each edge) give `true` with no change.
+    /// Else the reset of the main partition, the flags, `clear_edges` (0x82a0b0), and `update_edge_gnodes` (0x828d00):
+    /// for each edge the coincidences between the curve and its two points
+    /// (`DCM2_g_node_util::find_active_coincidence_between`, 0x607750), and the node goes into the application d list
+    /// of the start, the curve, and the end. The manager deletes its two checkers in each case.
+    ///
+    /// # Panics
+    ///
+    /// For a count of 0 or less with a change: the original reads the edge −1 of an empty array.
+    pub fn update_loop_d_gnodes(&mut self, h: Id<HighLevelD>, flags: [bool; 3], input: &EdgeInput<'_>) -> bool {
+        let result = self.update_loop_edges(h, flags, input);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        result
+    }
+
+    /// The partition part of [`Self::update_loop_d_gnodes`] (0x82a350).
+    fn update_loop_edges(&mut self, h: Id<HighLevelD>, flags: [bool; 3], input: &EdgeInput<'_>) -> bool {
+        // Slot 121 of the node (`a_pgm_loop_d_node`, 0x82ba10) is `true` for the three kinds: the centroid class is a
+        // loop class too (its virtual table 0xe06fb0 has the same slot).
+        let n = input.senses.len();
+        let node = &self.pgm.nodes[h];
+        let same = [node.closed, node.flag_393, node.flag_394] == flags
+            && node.edges.len() == n
+            && node.edges.iter().enumerate().all(|(i, edge)| {
+                edge.sense == input.senses[i]
+                    && edge.start == input.starts[i]
+                    && edge.end == input.ends[i]
+                    && edge.curve == input.curves[i]
+            });
+        if same {
+            return true;
+        }
+        let main = self.main;
+        self.reset_with(main, false, false, true, false);
+        let node = &mut self.pgm.nodes[h];
+        [node.closed, node.flag_393, node.flag_394] = flags;
+        self.clear_loop_edges(h);
+        if n == 0 {
+            not_ported(
+                "update_edge_gnodes with no edge (the edge -1 of an empty array)",
+                0x82_8d00,
+            );
+        }
+        for i in 0..n {
+            let edge = Edge {
+                sense: input.senses[i],
+                start: input.starts[i],
+                end: input.ends[i],
+                curve: input.curves[i],
+                start_coincidence: self.find_active_coincidence_between(input.curves[i], input.starts[i]),
+                end_coincidence: self.find_active_coincidence_between(input.curves[i], input.ends[i]),
+            };
+            let node = &mut self.pgm.nodes[h];
+            node.edges.push(edge);
+            node.coedges.push(input.coedges[i]);
+            for g in [edge.start, edge.curve, edge.end].into_iter().flatten() {
+                let list = &mut self.g_nodes[g].app_pgm_nodes;
+                if !list.contains(&h) {
+                    list.push(h);
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::update_cache(full)` (0x80dd20) on the high-level list of the main partition,
+    /// from its head. O(n) in the nodes.
+    ///
+    /// Each node of the three loop classes has slot 50 `DCM2_pgm_loop_d_node::update_cache` (0x828ee0): the cache
+    /// status 2 of the main partition (`update_cache_status`, 0x63a870), then `update_cache_for_PGM(full)` (0x80e160).
+    /// A centroid (the type word 70) reads no value. Another node reads the value from the frustum function
+    /// `dimension_value` of its frustum pointer if `full` is set, if the node is not rigid, or with the option 10430.
+    pub(crate) fn update_high_level_cache(&mut self, full: bool) {
+        for h in self.pgm.order.clone() {
+            self.update_cache_status(2);
+            self.update_cache_for_pgm(h, full);
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node::update_cache_for_PGM(full)` (0x80e160). O(1).
+    fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
+        let node = &self.pgm.nodes[h];
+        if matches!(node.kind, LoopKind::Centroid(_)) {
+            return;
+        }
+        if full || !node.rigid || self.globals.options.get(OPTION_INCREMENTAL_RIGID) != 0 {
+            let frustum = node.frustum;
+            self.pgm.nodes[h].value = self.app.dimension_value(frustum);
+        }
+    }
+
+    /// `DCM2_idimension_system::process_pgm_loop_dimensions` (0x82b960) of the main partition, step 12 of
+    /// `pre_process_constraints` (0x644050): each loop node of the high-level list with no hub g node gets
+    /// `DCM2_pgm_loop_d_node::construct` (0x82b230), which makes the hub g node, a spoke d node for each g node of the
+    /// edges, and for a centroid the variable of its value. O(1) with no node.
+    ///
+    /// # Panics
+    ///
+    /// With a node: the hub g nodes and the spoke d nodes have no port.
+    pub(crate) fn process_pgm_loop_dimensions(&mut self) {
+        if self.pgm.has_nodes() {
+            not_ported(
+                "DCM2_pgm_loop_d_node::construct of process_pgm_loop_dimensions: the hub g node \
+                 (DCM2_pgm_loop_hub_g_node) and the spoke d nodes of a loop",
+                0x82_b230,
+            );
+        }
+    }
+
+    /// `DCM2_pgm_loop_d_node::clear_edges` (0x82a0b0): the node leaves the application d list of the g nodes of its
+    /// edges (`DCM2_g_node::remove_application_d_node`, 0x5e71a0), and the two arrays become empty. O(e) in the edges.
+    pub(crate) fn clear_loop_edges(&mut self, h: Id<HighLevelD>) {
+        let node = &mut self.pgm.nodes[h];
+        let edges = std::mem::take(&mut node.edges);
+        node.coedges.clear();
+        for edge in edges {
+            for g in [edge.start, edge.end, edge.curve].into_iter().flatten() {
+                self.g_nodes[g].app_pgm_nodes.retain(|&other| other != h);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_util::find_active_coincidence_between(a, b)` (0x607750): the d node of the first bond of `a`, from
+    /// the head of its bond list, that is a coincidence with `b` at its other end. The walk passes each bond that is
+    /// passive with a passive partner. A null `a` gives `None`, because the slot gives no curve (the original reads
+    /// +168 of a null pointer only for a null curve, which the generator does not give). O(b) in the bonds of `a`.
+    fn find_active_coincidence_between(&self, a: Option<Id<GNode>>, b: Option<Id<GNode>>) -> Option<Id<DNode>> {
+        let a = a?;
+        let list = self.g_nodes[a].bonds;
+        nodes_of(&self.bonds, &self.bond_lists, list)
+            .into_iter()
+            .find_map(|bond| {
+                let pair = self.bonds[bond].pair?;
+                if self.bonds[bond].passive && self.bonds[pair].passive {
+                    return None;
+                }
+                let d = self.bonds[bond].d_node;
+                (self.d_nodes[d].kind == ConstraintKind::COINCIDENT && Some(self.bonds[pair].g_node) == b).then_some(d)
+            })
+    }
+}

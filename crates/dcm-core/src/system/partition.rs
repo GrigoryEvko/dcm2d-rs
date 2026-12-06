@@ -134,8 +134,18 @@ impl<F: Application> System<F> {
     pub fn partition(&mut self) -> bool {
         // The byte +242 of the manager globals is a test of this function. The other values of the backdoors have
         // their readers in the solve after it.
-        self.assert_backdoor_defaults("DCM2_idim_sys_manager::partition (0x6ac5a0)");
-        self.partitioned = true;
+        let mut others = self.globals.backdoor.clone();
+        others.partitioning = true;
+        if let Some((name, offset)) = others.first_changed() {
+            panic!(
+                "DCM2_idim_sys_manager::partition (0x6ac5a0): the backdoor {name} changed the byte {offset} of the \
+                 manager globals, and its readers in the solver have no port (task C.1fj)"
+            );
+        }
+        if !self.partition_start() {
+            self.update_partition_solve_sigs();
+            return false;
+        }
         let main = self.main;
         if self.repartition.is_empty() && self.is_empty_partition(main) {
             // LABEL_10: `update_partition_solve_sigs` (0x68c3d0).
@@ -197,6 +207,33 @@ impl<F: Application> System<F> {
         }
         self.shuffle_partitions();
         self.update_partition_solve_sigs();
+        true
+    }
+
+    /// The tests at the start of `partition()` (0x6ac5a0) on the manager byte +32 ([`System::partitioned`]), the
+    /// partitioning of the manager globals (+242, `DCM2_disable_partitioning`), and slot 5 of the profile manager. The
+    /// slot `configured` of the manager is the base function (`false`). The result is `false` for LABEL_10 (only the
+    /// solve signatures, and the result 0) and `true` for LABEL_15 (the partitioning). O(n) in the nodes for a merge.
+    ///
+    /// - With active partitions: no partitioning, or an active PGM, merges all partitions (`merge_all(null)`,
+    ///   0x6a7540), and the partitions become inactive. The test of the profile manager comes after the test of +242.
+    /// - With inactive partitions: no partitioning stops at once. Else an active PGM stops, and an inactive PGM makes
+    ///   the partitions active again.
+    fn partition_start(&mut self) -> bool {
+        let partitioning = self.globals.backdoor.partitioning;
+        let pgm_active = |s: &Self| s.pgm.manager().is_some_and(crate::pgm::ProfileManager::is_active);
+        if self.partitioned {
+            if !partitioning || pgm_active(self) {
+                self.merge_all();
+                self.partitioned = false;
+                return false;
+            }
+            return true;
+        }
+        if !partitioning || pgm_active(self) {
+            return false;
+        }
+        self.partitioned = true;
         true
     }
 
