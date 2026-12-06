@@ -436,6 +436,8 @@ impl<F: Application> System<F> {
     ///   `DCM2_geometry::identical(g1, g2, L, A, false)` is true, else 2L.
     /// - TANGENT: with no directed chain (+272), `DCM2_dm_distance` with the target 0.0, as slot 92.
     /// - EQUAL_RADIUS: |r1 − r2| of the two radii (slot 54, `circle_radius(true)`).
+    /// - NORMAL: |h1 − h2| of the help points of `get_help_points(h1, h2, null, false)` (0x73fa20,
+    ///   [`Self::normal_get_help_points_with_result`]), with the result of that function.
     ///
     /// # Panics
     ///
@@ -497,15 +499,21 @@ impl<F: Application> System<F> {
                 let r2 = self.bond_geometry(g2).radius(&view);
                 Some((r1 - r2).abs())
             }
-            // NORMAL: two new help points of the ends (`DCM2_help_point(g, false)`), then
-            // `DCM2_normal_d_node::get_help_points(h1, h2, null, false)` (0x73fa20) of a node with no supports, and m is
-            // |h1 − h2| (the vector of h2 first). The result is the result of `get_help_points`.
-            18 => panic!(
-                "DCM2_normal_d_node::get_help_points (0x73fa20) with no supports of the geometry types {} and {} in \
-                 the slot 93 (0x415ac0) of check_d_node comes with task CC.2",
-                self.geometry(g1).kind.0,
-                self.geometry(g2).kind.0
-            ),
+            // NORMAL: two new help points of the ends of the two bonds (`DCM2_help_point(g, false)`), then
+            // `DCM2_normal_d_node::get_help_points(h1, h2, null, false)` (0x73fa20), and m is |h1 − h2| (the vector of
+            // h2 first, `vector(true)`). The result is the result of `get_help_points`.
+            18 => {
+                let (points, result) = self.normal_get_help_points_with_result(d, false);
+                let ok = result.expect("get_help_points (0x73fa20) with no relax gives its result");
+                let ends = node.bonds.map(|h| self.bonds[h].g_node);
+                let [p1, p2] = [0, 1].map(|i| match points[i] {
+                    super::normal_help::EndHelp::Vector(v) => v,
+                    super::normal_help::EndHelp::Parameter(h) => {
+                        crate::construct::spline_root::help_parameter_point(&self.bond_geometry(ends[i]), &h, &view)
+                    }
+                });
+                ok.then(|| (p1 - p2).length())
+            }
             t => panic!("the slot 93 (0x415ac0) of the type {t} in check_d_node (0x2db8a0) comes with task CC.2"),
         }
     }

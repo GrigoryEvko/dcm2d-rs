@@ -337,7 +337,10 @@ pub struct Subdiagram {
     pub scales: DerivativeScales,
     /// The byte +357: `process_members` sets it, and `resolvable` clears it after `process_members`
     pub flag_357: bool,
-    /// The byte +372: a v record is a linear inequality
+    /// The byte +372: the subdiagram uses the simplex tracker of the inequality rows. The constructor sets it with the
+    /// manager globals byte +388 ([`Self::with_simplex`]), and `resolvable` (0xaca400) and `compute` (0x762f50) set it
+    /// if a v record is a linear inequality (`contains_linear_inequalities_in_v_array`, 0xab0190). No function clears
+    /// it. The port has no inequality e node, thus only the byte +388 sets it.
     pub linear_inequalities: bool,
     /// The byte +374: the byte 2 of the parameters of `resolvable`
     pub params_374: bool,
@@ -545,6 +548,18 @@ impl Subdiagram {
     #[must_use]
     pub fn row_of_record(&self, i: usize) -> Option<usize> {
         self.rows.iter().position(|row| row.attaches(i))
+    }
+
+    /// The last step of the constructor `DCM2_subdiagram(system, seed, flag)` (0xabd7d0): with the manager globals
+    /// byte +388 (`DCM2_toggle_simplex_for_inequalities`), +372 becomes 1. Each subclass constructor (the local, the
+    /// last-chance, and the scalable set subdiagrams) calls the base constructor. The production callers of the port
+    /// give the byte +388 of the system; the tests of a numeric function give `false`.
+    #[must_use]
+    pub const fn with_simplex(mut self, simplex: bool) -> Self {
+        if simplex {
+            self.linear_inequalities = true;
+        }
+        self
     }
 
     /// The subdiagram part of `DCM2_last_chance_subdiag(system, root)` (0x676810): `DCM2_subdiagram(system, root,

@@ -56,7 +56,8 @@ impl<F: Application> System<F> {
             [h1, h7] => self.symmetric_pair_two_bond_s_index(g, h7, h1, d40),
             [_, _, _] => {
                 self.note_subdiagram();
-                let mut s = crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 1);
+                let mut s =
+                    crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 1).with_simplex(self.simplex());
                 s.local_symmetric_pairs = true;
                 let mut estimate = 0.0;
                 if self.local_mark_resolved(&mut s, &mut estimate, false) == 1 {

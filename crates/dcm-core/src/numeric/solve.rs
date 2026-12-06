@@ -1039,7 +1039,8 @@ impl<F: Application> System<F> {
     /// O(s + m·k).
     ///
     /// The vector becomes zero. Each row from the head of the list +304 with an active row number writes its
-    /// residuals ([`Self::write_residual`]). The slice has no inequality row. The sum adds `r_i · r_i` to 0.0 in
+    /// residuals ([`Self::write_residual`]). The inequality rows of the list +328 come next; the port has none (no
+    /// inequality e node), and the function does not read +372. The sum adds `r_i · r_i` to 0.0 in
     /// the order of the index.
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
@@ -1059,10 +1060,6 @@ impl<F: Application> System<F> {
                 None => self.write_residual(s, row, r),
             }
         }
-        assert!(
-            !s.linear_inequalities,
-            "the inequality rows of residuals (0x75e3e0) are not in the slice"
-        );
         r.iter().fold(0.0, |sum, x| sum + x * x)
     }
 

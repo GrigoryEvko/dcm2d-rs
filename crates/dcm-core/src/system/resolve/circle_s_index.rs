@@ -219,7 +219,8 @@ impl<F: Application> System<F> {
             SIndexCase::LARGE => SIndex::new(SIndexCase::LARGE),
             SIndexCase::NO_VALUE => {
                 self.note_subdiagram();
-                let mut sub = new_local_subdiagram_of_kind(g, self.g_nodes[g].set_bond_type);
+                let mut sub =
+                    new_local_subdiagram_of_kind(g, self.g_nodes[g].set_bond_type).with_simplex(self.simplex());
                 let mut estimate = 0.0;
                 let mut index = s;
                 if self.local_mark_resolved(&mut sub, &mut estimate, false) == 1 {

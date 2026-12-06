@@ -301,8 +301,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For linear inequalities, and for a member with
-    /// bounds of a type other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
+    /// For a member with bounds of a type other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;
@@ -322,10 +321,8 @@ impl<F: Application> System<F> {
                 self.parameter_correct_jiggle_sign(s, &e.parameter, &mut v);
             }
         }
-        assert!(
-            !s.linear_inequalities,
-            "the inequality rows of jiggle_and_restart (0x761b90) are not in the slice"
-        );
+        // Decompiled line 166: with +372, slot 416 of the first inequality row of the list +328. The port has no
+        // inequality row (no inequality e node), thus the step does nothing.
         for r in &s.g {
             let kind = self.geometry(r.node).kind;
             if r.children != 0 || kind == TYPE_27 {

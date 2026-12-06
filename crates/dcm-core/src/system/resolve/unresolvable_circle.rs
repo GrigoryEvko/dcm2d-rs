@@ -123,7 +123,7 @@ impl<F: Application> System<F> {
             return true;
         }
         self.note_subdiagram();
-        let mut s = crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 0);
+        let mut s = crate::system::local_subdiagram::new_local_subdiagram_of_kind(g, 0).with_simplex(self.simplex());
         // The original gives a null estimate. The state does not read the estimate.
         let mut estimate = 0.0;
         self.local_mark_resolved(&mut s, &mut estimate, false) != 1

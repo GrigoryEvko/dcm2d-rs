@@ -253,8 +253,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With linear inequalities (+372: slot 416 of the first inequality row), for slot 584 of a pattern row (the d
-    /// node +544 of its star), and for the panics of [`Self::mark_occ_row`] (task N.4).
+    /// For slot 584 of a pattern row (the d node +544 of its star), and for the panics of [`Self::mark_occ_row`] (task
+    /// N.4).
     pub fn remove_overconstraining_equation(
         &mut self,
         s: &mut Subdiagram,
@@ -265,10 +265,8 @@ impl<F: Application> System<F> {
         if s.single || (s.rows.is_empty() && s.equations.is_empty()) {
             return 0;
         }
-        assert!(
-            !s.linear_inequalities,
-            "slot 416 of the first inequality row in remove_overconstraining_equation (0x765490) is not in the slice"
-        );
+        // With +372, slot 416 of the first inequality row of the list +328. The port has no inequality row (no
+        // inequality e node), thus that step does nothing.
         self.maths_frustum_svd_line(j);
         let res = &self.globals.resolutions;
         let (rank, values) =
@@ -364,6 +362,12 @@ impl<F: Application> System<F> {
     pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
         // Slot 584 of a scale row is 0x6cfce0, which gives 0.
         if row.scale.is_some() {
+            return false;
+        }
+        // The two parametric subclasses of the singular tangent row have 0x6cfce0, which gives 0.
+        if let Some(st) = &row.singular
+            && st.class != super::singular_tangent_row::SingularClass::Tangent
+        {
             return false;
         }
         if row.parametric.is_some() || row.singular.is_some() {

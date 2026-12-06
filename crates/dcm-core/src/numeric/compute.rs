@@ -109,8 +109,9 @@ impl<F: Application> System<F> {
     /// 3. Slot 6 (+48, `lc_modify_transforms`): the base function does nothing. A last-chance subdiagram calls
     ///    `lc_modify_transforms` (0x679c70) with `modify`, the data of the last chance. No member has a linear pattern
     ///    node (slot 1096 is the base function), thus the byte +18 is 0.
-    /// 4. No v record is a linear inequality. A subdiagram with a minimum (+356) and no linear inequality (+372)
-    ///    gets +373 = 1 and [`Self::minimise`], and the pass loop does not run. A result of 1 or less with the byte
+    /// 4. No v record is a linear inequality. A subdiagram with a minimum (+356) and with +372 clear gets +373 = 1 and
+    ///    [`Self::minimise`], and the pass loop does not run. With +372 (the byte +388 of the constructor), a minimum
+    ///    goes to the step 5. A result of 1 or less with the byte
     ///    +378 calls `minimise` again with +377 = 1. Then the step 8.
     /// 5. With `limited`, [`Self::attempt_limited_dof_pass`]. Then [`Self::attempt_fixed_hp_pass`].
     /// 6. The pass loop: [`ComputeStatus::try_this_pass`] for each row of [`PASS_CONFIGS`]. The first pass that
@@ -134,7 +135,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For linear inequalities (+372), for `propagate`
+    /// For `propagate`
     /// (`propagate_support_transforms`, 0x75ef90), for the homotopy (`solve_numerically_using_homotopy`, 0x760300),
     /// for a last-chance subdiagram with no `modify`, and for the panics of the steps.
     #[allow(
@@ -188,11 +189,9 @@ impl<F: Application> System<F> {
             let lc = modify.expect("the compute of a last-chance subdiagram has the data of the last chance");
             self.lc_modify_transforms(lc);
         }
-        assert!(
-            !s.linear_inequalities,
-            "the linear inequalities (+372) of compute (0x762f50) are not in the slice"
-        );
-        if s.minimum {
+        // Decompiled lines 178 thru 182: `contains_linear_inequalities_in_v_array` is false (the port has no inequality
+        // e node). With +372 (the byte +388 of `DCM2_toggle_simplex_for_inequalities`), a minimum goes to the passes.
+        if s.minimum && !s.linear_inequalities {
             // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
             // and +372 clear, call `minimise` one time, and each `minimise` gives 3.
             s.flag_373 = true;
