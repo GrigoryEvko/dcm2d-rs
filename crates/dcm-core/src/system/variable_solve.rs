@@ -140,9 +140,8 @@ impl<F: Application> System<F> {
     ///
     /// The status 2 gives 0. `resolvable_within_spline_set` needs a bond, which a public variable does not have. A
     /// bond gives 0. With the manager globals byte +252 and option 10420, the original counts the active cf nodes with
-    /// `n_active_coefficients_collapsing_inequalities` (0xb7c610), which gives the same count with no inequality e
-    /// node (refer to [`crate::system::backdoors::BackdoorGlobals::first_changed`]). A fixed
-    /// variable (+140 = 0) with an active cf node gives 0.
+    /// `n_active_coefficients_collapsing_inequalities` (0xb7c610, [`Self::n_active_collapsing_inequalities`]), else
+    /// it takes the count +16 of the cf list. A fixed variable (+140 = 0) with an active cf node gives 0.
     ///
     /// # Panics
     ///
@@ -156,7 +155,13 @@ impl<F: Application> System<F> {
             self.g_nodes[v].bond_counts.0[0] == 0,
             "a public variable with a bond (resolvable_within_spline_set, 0xb7c6c0) comes with task B.3"
         );
-        let active = self.active_cfs(v).len();
+        let collapse = self.globals.backdoor.linear_inequalities_analytical
+            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        let active = if collapse {
+            self.n_active_collapsing_inequalities(v)
+        } else {
+            self.active_cfs(v).len()
+        };
         if active > 1 || (self.g_nodes[v].fixed == FixedState::FIXED && active > 0) {
             return 0;
         }
@@ -424,6 +429,11 @@ impl<F: Application> System<F> {
             return true;
         }
         let cfs = self.active_cfs(v);
+        assert!(
+            !cfs.iter()
+                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].class.inequality())),
+            "DCM2_variable_g_node::compute_with_inequalities (0xb7e910) comes with task C.1kz"
+        );
         let k = self.globals.apply_state.slot();
         if cfs.len() > 1 {
             self.g_nodes[v].t_status[k] = TStatus::Failed;
@@ -702,6 +712,13 @@ impl<F: Application> System<F> {
                 node.s_status = [UNRESOLVED; 3];
                 if iteration == 1 {
                     node.previous_status = [node.status; 2];
+                }
+                // `DCM2_v_node::initialise` (0xb85c00) clears the bits 0, 1, and 4 of +228.
+                node.depends_on_inequality = false;
+                // `DCM2_linear_inequality_e_node::initialise` (0x65bd70) adds 1 to the dword +208 of the global data.
+                if node.class == super::e_node::EClass::LinearInequality {
+                    let data = &mut self.partitions[p].global_data;
+                    data.linear_inequalities = data.linear_inequalities.wrapping_add(1);
                 }
             }
         }

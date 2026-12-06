@@ -233,11 +233,12 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[node].public_variable.is_some() {
             // `DCM2_variable_g_node::update_cache` (slot 45, 0xb7f790): the base function does nothing for the type
-            // bits 0xA703800, then the resolving bias (0x5f5f20) with slot 298 (`v_transform_bias`, 0xb7f390). The
-            // angle start value (0xb7b790) needs the byte +131, which only an angle variable sets (task B.2).
+            // bits 0xA703800, then the resolving bias (0x5f5f20) with slot 298 (`v_transform_bias`, 0xb7f390), then
+            // the angle start value (0xb7b790).
             if all && opts & 2 == 2 {
                 self.update_resolving_bias(node);
             }
+            self.update_angle_start_value(node);
             return;
         }
         if self.is_external_equal_dist(node) {

@@ -54,6 +54,8 @@ pub struct TestApp {
     pub variables: RefCell<HashMap<usize, f64>>,
     /// The type and the constant of each equation pointer
     pub equations: HashMap<usize, (i32, f64)>,
+    /// The answers of `inequality_minimum` and `inequality_maximum` of each equation pointer. No entry gives no bound
+    pub bounds: HashMap<usize, (Option<f64>, Option<f64>)>,
     /// The value of each coefficient pointer
     pub coefficients: HashMap<usize, f64>,
     /// The answer of `pattern_multiplier` for each patterned dimension pointer
@@ -437,6 +439,18 @@ impl Equations for TestApp {
     fn variable_new_value(&self, value: f64, v: AppPtr) {
         self.record(format!("variable_new_value({value}, {})", v.addr()));
         self.variables.borrow_mut().insert(v.addr(), value);
+    }
+
+    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+        let minimum = self.bounds.get(&e.addr()).and_then(|&(minimum, _)| minimum);
+        self.record(format!("inequality_minimum({}) = {minimum:?}", e.addr()));
+        minimum
+    }
+
+    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+        let maximum = self.bounds.get(&e.addr()).and_then(|&(_, maximum)| maximum);
+        self.record(format!("inequality_maximum({}) = {maximum:?}", e.addr()));
+        maximum
     }
 
     fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {

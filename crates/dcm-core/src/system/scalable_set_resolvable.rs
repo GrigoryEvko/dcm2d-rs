@@ -186,6 +186,7 @@ impl<F: Application> System<F> {
     /// angle, one part, and one row, and each other N that is not 0 gives 0.
     pub(crate) fn scalable_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         const ADDRESS: u32 = 0x73_3250;
+        self.stop_at_marked_partition(set, "DCM2_scalable_set_g_node::resolvable", ADDRESS);
         let node = &self.g_nodes[set];
         let mut c = ScalableCounts::default();
         if node.radius_bonds.is_some() {
@@ -466,6 +467,7 @@ impl<F: Application> System<F> {
     /// (`always_resolvable_renormalised_bond`) ends the walk of the members, and the tail reads the counts.
     pub(crate) fn ani_scalable_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         const ADDRESS: u32 = 0x27_6190;
+        self.stop_at_marked_partition(set, "DCM2_ani_scalable_set_g_node::resolvable", ADDRESS);
         let centre = self.scaling_centre_set(set, ADDRESS);
         let members = self.set_members(set);
         if self.ani_set_equal_sizes_inside(&members) {
