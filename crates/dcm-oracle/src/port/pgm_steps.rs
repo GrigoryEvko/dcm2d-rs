@@ -107,11 +107,10 @@ impl ProfileManager for PortManager {
             itf.set_starting_positions_with_mode(kind as i32, 0, false)
         });
         self.itf_simple(62, &[kind, 0], || itf.set_starting_positions(kind as i32, false));
-        for index in [69, 67, 68, 89, 112] {
+        for index in [69, 67, 68, 89, 112, 114, 109] {
             self.itf_simple(index, &[], || itf.plain_slot(index));
         }
-        self.itf_call(114, &[]);
-        itf.slot_without_port(114)
+        itf.slot_without_port(70)
     }
 
     fn is_active(&self) -> bool {
@@ -350,7 +349,7 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), byte(status));
                 Ok(())
             }
-            67 | 68 | 69 | 89 | 112 => {
+            67 | 68 | 69 | 89 | 109 | 112 | 114 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
                 let status = self.guarded(|s| Interface::plain_slot(s, index))?;

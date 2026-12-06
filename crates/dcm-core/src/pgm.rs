@@ -346,6 +346,9 @@ pub struct Pgm {
     pub positions: Option<positions::Caches>,
     /// The manager globals byte +24: an internal evaluate of the PGM (slot 70) is in progress
     pub internal_evaluate: bool,
+    /// The temporary nodes info cache (manager +2472) exists: slot 109 (`store_temporary_node_statuses`, 0x811480)
+    /// makes it, and slot 110 (`restore_temporary_node_statuses`, 0x8114d0, no port) reads and deletes it
+    pub temporary_cache: bool,
     /// The manager globals byte +33 (`set_in_pgm_internal_evaluate`, 0x5a69f0): `DCM2_internal_evaluate_manager`
     /// (0x553080) sets it during the PGM work with the positions caches, and its destructor writes the old value back
     pub in_pgm_internal_evaluate: bool,
