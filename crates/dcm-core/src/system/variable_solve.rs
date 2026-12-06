@@ -155,8 +155,7 @@ impl<F: Application> System<F> {
             self.g_nodes[v].bond_counts.0[0] == 0,
             "a public variable with a bond (resolvable_within_spline_set, 0xb7c6c0) comes with task B.3"
         );
-        let collapse = self.globals.backdoor.linear_inequalities_analytical
-            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        let collapse = self.linear_inequalities_analytical();
         let active = if collapse {
             self.n_active_collapsing_inequalities(v)
         } else {

@@ -74,7 +74,7 @@ impl<F: Application> System<F> {
         };
         let node = &mut self.e_nodes[e];
         node.depends_on_inequality = true;
-        node.threshold = threshold;
+        node.threshold.set(threshold);
         self.propagate_depends_on_inequality(v);
     }
 
@@ -342,6 +342,15 @@ impl<F: Application> System<F> {
         self.set_e_status(e, crate::system::resolve::RESOLVED);
     }
 
+    /// The test of the manager globals byte +252 (`DCM2_set_linear_inequalities_analytical_resolving`) and option 10420
+    /// (block the old inequalities) that the resolve functions do after `any_inequalities` and in `mark_resolved`:
+    /// `true` permits the analytical resolve of the linear inequalities. O(1).
+    #[must_use]
+    pub(crate) fn linear_inequalities_analytical(&self) -> bool {
+        self.globals.backdoor.linear_inequalities_analytical
+            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES)
+    }
+
     /// `DCM2_resolving_util::any_inequalities()` (0x923b50): `true` if the v node (+56) of a bond of the util has the
     /// bit 0 of +228. O(b) in the bonds of the util.
     #[must_use]
@@ -437,6 +446,23 @@ mod tests {
         // More rows than unknowns give 2.
         sub.n = 0;
         assert_eq!(s.update_inequalities(&mut sub, &[], true), 2);
+    }
+
+    /// The flag +304 of the threshold: the first read replaces a value of `mark_dependents` with the linear
+    /// resolution, and a value that `mark_dependents` writes after the first read stays (the second evaluate of the
+    /// ineq session 2913 reads 10ε).
+    #[test]
+    fn the_threshold_keeps_a_later_value_of_mark_dependents() {
+        let mut s = system();
+        let v2 = s.add_free_variable(AppPtr::from_addr(2));
+        let a = s.add_equation(AppPtr::from_addr(8)).expect("an inequality");
+        assert_eq!(s.add_term(AppPtr::from_addr(10), a, v2), 1);
+        let linear = s.globals.resolutions.linear;
+        let relative = s.globals.resolutions.relative;
+        s.e_nodes[a].threshold.set(relative);
+        assert_eq!(s.inequality_threshold(a).to_bits(), linear.to_bits());
+        s.e_nodes[a].threshold.set(relative);
+        assert_eq!(s.inequality_threshold(a).to_bits(), relative.to_bits());
     }
 
     /// A free variable 2 with three rigid linear inequalities (option 10420 on): 20 gives v ≤ 2.75, 21 gives v ≥ 3.5,

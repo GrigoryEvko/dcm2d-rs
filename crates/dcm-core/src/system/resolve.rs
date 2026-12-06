@@ -1159,8 +1159,7 @@ impl<F: Application> System<F> {
         // Decompiled lines 268 thru 278: with a stack, a bond of a v node that depends on an inequality
         // (`DCM2_resolving_util::any_inequalities`, 0x923b50) gives 0, unless the manager globals byte +252 and option
         // 10420 permit the analytical resolve of the linear inequalities.
-        let analytical = self.globals.backdoor.linear_inequalities_analytical
-            && self.globals.options.flag(crate::options::keys::BLOCK_OLD_INEQUALITIES);
+        let analytical = self.linear_inequalities_analytical();
         // The code 0 sends the node to the numeric resolve with the inequality rows.
         if (with_stack && self.util_any_inequalities(u) && !analytical) || (u.p2 > u.e2 && u.e2 > 0) {
             return 0;
