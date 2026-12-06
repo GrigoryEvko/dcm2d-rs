@@ -538,7 +538,9 @@ impl<F: Application> System<F> {
     /// 5. No regenerated parametric (`contains_a_regenerated_parametric`, 0xaaffd0).
     /// 6. The dimension system byte +2753 (`compute_in_steps`) is clear, or +2754 (`try_harder_steps`, the try-harder
     ///    distance step mode) is set.
-    /// 7. No v record is a linear inequality (`compute` stops at them before the passes).
+    /// 7. No v record is a linear inequality ([`Self::contains_linear_inequalities_in_v_array`], 0xab0190). Measured
+    ///    with `gdb` in the ineq session 4445: the jiggled compute of a numeric node with a linear inequality after a
+    ///    failed last chance calls `solve_numerically` one time, with no homotopy.
     #[must_use]
     pub fn try_homotopy_solving(&mut self, p: Id<Partition>, s: &Subdiagram) -> bool {
         if self.user_abort(false) || !self.globals.options.flag(LARGE_CHANGE_SOLVING) || s.last_chance || s.scalable_set
@@ -546,7 +548,9 @@ impl<F: Application> System<F> {
             return false;
         }
         let partition = &self.partitions[p];
-        !self.contains_a_regenerated_parametric(s) && (!partition.compute_in_steps || partition.try_harder_steps)
+        !self.contains_a_regenerated_parametric(s)
+            && (!partition.compute_in_steps || partition.try_harder_steps)
+            && !self.contains_linear_inequalities_in_v_array(s)
     }
 
     /// `DCM2_subdiagram::contains_a_regenerated_parametric()` (0xaaffd0): `true` if an end of a d node record is a
