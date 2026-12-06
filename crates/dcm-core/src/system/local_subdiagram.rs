@@ -24,6 +24,7 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
+use crate::numeric::row_lists::{ListOwner, RowList, VariableRow};
 use crate::numeric::subdiagram::{NO_EQUATION_ROW, NumericG, NumericV, Subdiagram};
 pub use query::LocalQuery;
 pub use walk::{LocalData, LocalV};
@@ -647,8 +648,10 @@ impl<F: Application> System<F> {
     /// gets one row with the next row number. `next` is the index of the next e record of [`Subdiagram::equations`].
     /// O(e).
     ///
-    /// The record of an e node is `required` (one new row with the status 3), and `DCM2_subdiagram::list` (0xaaa6c0)
-    /// gives the row list +304, because the port has no simple inequality variable. A linear equation (slot 1232) gets
+    /// The record of an e node is `required` (one new row with the status 3). `DCM2_subdiagram::list` (0xaaa6c0,
+    /// [`Self::subdiagram_list`]) gives the list of the row: the row list +304, the list +320 for a term of a simple
+    /// inequality variable ([`Subdiagram::variable_rows`]), or in the diagnostic mode no list and no row. A linear
+    /// equation (slot 1232) gets
     /// a `DCM2_equation_row` (0x6da500), a conic rho equation (slot 1256) a `DCM2_nl_equation_row` with the vtable
     /// 0xdf27a0, and a non-linear equation a `DCM2_nl_equation_row` (0x6da560). Each row has one active row
     /// (`n_active_rows`).
@@ -659,8 +662,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a rigid linear equation: task B.2 (rigid equations). For a row of a simple inequality variable (the list
-    /// +320).
+    /// For a rigid linear equation: task B.2 (rigid equations).
     pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize, compute: bool) {
         if *next == 0 {
             s.nl_rows.clear();
@@ -682,16 +684,37 @@ impl<F: Application> System<F> {
                 *next += 1;
                 continue;
             }
+            let list = self.subdiagram_list(s, ListOwner::Equation(e));
+            s.equation_order.push(s.equation_row_after.len());
+            let Some(list) = list else {
+                // No list (the diagnostic mode): `process_for_resolve` makes no row (decompiled line 396).
+                s.nl_rows.push(-1);
+                s.equation_row_after.push(NO_EQUATION_ROW);
+                *next += 1;
+                continue;
+            };
             let kind = self.e_nodes[e].equation.kind;
             assert!(
                 matches!(kind, EType::LINEAR | EType::NON_LINEAR),
                 "the row of a rigid linear e record in process_for_resolve (0xac7e40) comes with task B.2 (rigid \
                  equations)"
             );
-            let variables: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
-            self.stop_at_simple_inequality_row_list(s, &variables);
+            if list == RowList::Variable {
+                // The row goes to the list +320 with the number m. `process_for_compute` (0xac8e20, decompiled line
+                // 504) does not add it to m, and `process_for_resolve` (line 492) adds it.
+                s.nl_rows.push(-1);
+                s.equation_row_after.push(NO_EQUATION_ROW);
+                s.variable_rows.push(VariableRow::Equation {
+                    record: *next,
+                    number: s.m,
+                });
+                if !compute {
+                    s.m += 1;
+                }
+                *next += 1;
+                continue;
+            }
             s.nl_rows.push(s.m);
-            s.equation_order.push(s.equation_row_after.len());
             s.equation_row_after.push(s.rows.len());
             s.m += 1;
             *next += 1;

@@ -277,18 +277,7 @@ impl<F: Application> System<F> {
             self.store_active_bonds(g, None, &mut stack);
             stack.reverse();
             let u = self.resolving_util_of_bonds(g, stack);
-            if self.util_not_resolvable(&u) {
-                return 0;
-            }
-            assert!(
-                !self
-                    .r_nodes
-                    .iter()
-                    .any(|(_, r)| r.g_node == g && r.depends_on_inequality),
-                "DCM2_g_node::internally_resolvable (0x8fee40) of a radius node that depends on an inequality comes \
-                 with task C.1kz"
-            );
-            if !self.internally_resolvable(g, &u) {
+            if self.util_not_resolvable(&u) || !self.internally_resolvable(g, &u) {
                 return 0;
             }
         }

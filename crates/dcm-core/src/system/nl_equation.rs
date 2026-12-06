@@ -413,15 +413,25 @@ impl<F: Application> System<F> {
     /// linear resolution (manager globals +88) is more than |0.0 − r|, with r the residual of slot 83 (`residual(0)`,
     /// 0x458120). O(t) in the terms.
     ///
-    /// `verify_transform_substitutions` and `clear_transform_substitutions` have no state in the port.
+    /// `verify_transform_substitutions` and `clear_transform_substitutions` have no state in the port. The slot of a
+    /// `DCM2_inequality_e_node` is [`Self::inequality_satisfied`] (0x65b630).
     ///
     /// # Panics
     ///
     /// For a linear equation with a variable of an angle: `angle_equation` (0x458c70) and
-    /// `minimum_residual_in_angle_equation` (0x45ad60) come with task B.2 (angle equations).
+    /// `minimum_residual_in_angle_equation` (0x45ad60) come with task B.2 (angle equations). For a linear
+    /// inequality (0x65b120, the simplex).
     #[must_use]
     pub fn e_node_satisfied(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
+        match node.class {
+            // Slot 107 of a `DCM2_inequality_e_node` (0x65b630): the bounds with the threshold.
+            super::e_node::EClass::Inequality => return self.inequality_satisfied(e),
+            super::e_node::EClass::LinearInequality => panic!(
+                "DCM2_linear_inequality_e_node::satisfied (0x65b120) comes with the simplex (task C.1le, step 4)"
+            ),
+            super::e_node::EClass::Equation => {}
+        }
         assert!(
             node.equation.kind == EType::NON_LINEAR
                 || node

@@ -35,6 +35,7 @@ use super::children::{Record, index_record};
 use super::equal_derivative_row::EqualDerivativeRow;
 use super::parameter_row::{ParameterRow, ParameterRowKind};
 use super::parametric_row::{ParametricRow, SubdiagramParameter};
+use super::row_lists::{ListOwner, RowList, VariableRow};
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::construct::spline_root::PN_DEFAULT;
@@ -710,10 +711,31 @@ impl<F: Application> System<F> {
             self.is_public_variable(v),
             "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
         );
+        if self.public_variable(v).dimension.is_none() {
+            return;
+        }
         let old = self.public_variable(v).value_in(self.globals.apply_state);
         let resolutions = self.globals.resolutions;
-        let measured = match self.public_variable(v).dimension {
-            None => return,
+        let mut value = self.variable_measure(v).unwrap_or(old);
+        // Slot 368 (`preserve_winding`) is 1 for the winding angle g node of an arc length (0x287c60).
+        if self.arc_lengths.values().any(|a| a.angle_variable == Some(v)) {
+            value = closest_equivalent_angle(value, old, resolutions.angular);
+        }
+        self.public_variable_set_value(v, value);
+    }
+
+    /// `DCM2_variable_g_node::measure(&v)` (0xb7cf50) and `measure_value_from_vnode(&v, variable_v)` (0xb7d030) of the
+    /// public variable `v`: the value of its v node (+528), or `None` for a free variable or a failed measure. O(1).
+    ///
+    /// Slot 94 (`required_value`) of the v node with its cf node (+128) measures the value. For an angle d node (slot
+    /// 105) the value becomes `D3U_closest_equivalent_angle(v, c, R)`, with c the value of the present state and R the
+    /// relative resolution (manager globals +104). Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640).
+    /// `add_radius_variable` makes no variable of an angle r node.
+    pub fn variable_measure(&mut self, v: Id<GNode>) -> Option<f64> {
+        let old = self.public_variable(v).value_in(self.globals.apply_state);
+        let resolutions = self.globals.resolutions;
+        match self.public_variable(v).dimension {
+            None => None,
             Some(VNode::D(d)) => {
                 let measured = self.d_required_value(d);
                 if self.d_an_angle(d) {
@@ -722,16 +744,8 @@ impl<F: Application> System<F> {
                     measured
                 }
             }
-            // Slot 94 of an r node is `DCM2_v_node::required_value` (0xb85640). `add_radius_variable` makes no
-            // variable of an angle r node.
             Some(VNode::R(r)) => self.r_required_value(r),
-        };
-        let mut value = measured.unwrap_or(old);
-        // Slot 368 (`preserve_winding`) is 1 for the winding angle g node of an arc length (0x287c60).
-        if self.arc_lengths.values().any(|a| a.angle_variable == Some(v)) {
-            value = closest_equivalent_angle(value, old, resolutions.angular);
         }
-        self.public_variable_set_value(v, value);
     }
 
     /// `DCM2_subdiagram::update_number_size()` (0xabd160): for the last commands 4 and 7 of the partition (+2800), a
@@ -2042,14 +2056,20 @@ impl<F: Application> System<F> {
             if self.pattern_row_flagged(s, j) || !required(&s.v[j]) || s.v[j].duplicate {
                 continue;
             }
-            let variable = match s.v[j].node {
-                VNode::D(d) => self.variable_of_dimension(d),
-                VNode::R(r) => self.r_nodes[r].variable,
-            };
-            if let Some(v) = variable {
-                self.stop_at_simple_inequality_row_list(s, &[v]);
+            let list = self.subdiagram_list(s, ListOwner::V(s.v[j].node));
+            // Found in the ineq session 739 (step 81, `evaluate`): the diagnostic resolve of a DISTANCE of two points
+            // with a simple inequality variable gives no row, and the later reads of the callbacks
+            // (`variable_start_value` before `dimension_parameter`) are in a different sequence.
+            assert!(
+                list.is_some() || !matches!(s.v[j].node, VNode::D(_)),
+                "the d record of a simple inequality variable with no list in the diagnostic mode \
+                 (DCM2_subdiagram::list, 0xaaa6c0) gives a different sequence of reads (task C.1le)"
+            );
+            if list.is_none() && matches!(s.v[j].node, VNode::R(_)) {
+                // `process_for_resolve` (0xac7e40, decompiled line 467): an r record with no list gets no row.
+                continue;
             }
-            let minimum = matches!(s.v[j].node, VNode::D(d) if self.minimum_row_list(s, d));
+            let minimum = list == Some(RowList::Minimum);
             if let VNode::D(d) = s.v[j].node
                 && self.pattern_star_of_d(d).is_some()
             {
@@ -2070,6 +2090,9 @@ impl<F: Application> System<F> {
                 VNode::D(d) if s.params_374 => self.d_node_overdef_row(s, d, &mut state),
                 VNode::D(d) => self.d_node_diag_row(s, d, &mut state),
             };
+            if !matches!(list, Some(RowList::Main | RowList::Minimum)) {
+                self.stop_at_special_row_out_of_main_list(&state, list);
+            }
             if let Some(made) = state.made.take() {
                 let row = self.singular_matrix_row(s, made, s.m);
                 self.store_singular_iq(s, row.singular.as_ref().expect("a singular tangent row"));
@@ -2183,6 +2206,11 @@ impl<F: Application> System<F> {
                 VNode::D(d) if self.pp_on_l_candidate(d) => self.pp_on_l_row(s, j),
                 _ => None,
             };
+            // With no list, `pp_on_l_row` writes the root of its d node and gives no row, and `d_node_row` makes no
+            // `DCM2_dimension_row` (LABEL_16 needs the list). Thus the record gets no row and no `set_nrows`.
+            let Some(list) = list else {
+                continue;
+            };
             // A `DCM2_pp_on_l_row` and a `DCM2_radius_row` have no `DCM2_dimension_row` part.
             if let (VNode::D(d), None) = (s.v[j].node, &pp_on_l) {
                 self.regenerate_row_ends(s, d, &mut regenerated);
@@ -2190,6 +2218,15 @@ impl<F: Application> System<F> {
             s.v[j].set_nrows(k);
             let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
             row.pp_on_l = pp_on_l;
+            if list == RowList::Variable {
+                // `process_for_compute` (0xac8e20, decompiled line 504) adds only the rows of the list +304 to m.
+                // `process_for_resolve` (0xac7e40, decompiled line 492) adds the row of each list.
+                if !compute {
+                    s.m += row.n_active_rows();
+                }
+                s.variable_rows.push(VariableRow::Matrix(Box::new(row)));
+                continue;
+            }
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
@@ -2921,19 +2958,44 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// The list of the row of a minimum d node: `DCM2_subdiagram::list(v)` (0xaaa6c0) asks `is_a_minimum` (slot
-    /// 976, 0xaaa867) after `variable_g` (the v node +128, null in the port) and `an_e_node` (slot 32, false). O(1).
+    /// Stop at a row of a class other than a `DCM2_dimension_row`, a `DCM2_pp_on_l_row`, or a `DCM2_radius_row` for a
+    /// record whose list (`DCM2_subdiagram::list`, 0xaaa6c0) is the list +320 or no list. O(1).
     ///
-    /// In the diagnostic mode (+177, `diagnostic_mode`, 0x2d9f70), a minimum d node with a `required` record gets
-    /// the row list +304, and with a record that is not required no list. `d_node_row` (0xab1720, 0xab182d) then
-    /// makes a `DCM2_dimension_row` with `n_constraints` rows in the list +304, as for a d node that is not a
-    /// minimum. Thus the port makes the row in [`Subdiagram::rows`]. The rows of `make_rows` come only from required
-    /// records.
+    /// With no list, `d_node_row` (0xab1720) makes no row for most classes, but the parametric row (0x6e02d0) has a
+    /// row in no list that `process_for_resolve` (0xac7e40) adds to m. A singular tangent row, a symmetry row, or a
+    /// parameter row of a value dimension with a simple inequality variable is not in the slice.
     ///
-    /// Outside the diagnostic mode, the list of a minimum d node is the list +336 of the minimum rows
-    /// ([`Subdiagram::min_rows`]). Then the result is `true`.
-    fn minimum_row_list(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
-        self.is_a_minimum(d) && !s.diagnostic
+    /// # Panics
+    ///
+    /// If `state` holds such a row.
+    fn stop_at_special_row_out_of_main_list(&self, state: &SingularRowState, list: Option<RowList>) {
+        let class = if state.made.is_some() {
+            Some("singular tangent row")
+        } else if state.symmetry.is_some() {
+            Some("symmetry row")
+        } else if state.midstar.is_some() {
+            Some("midstar row")
+        } else if state.equal_derivative.is_some() {
+            Some("equal derivative row")
+        } else if state.parameter.is_some() {
+            Some("parameter row")
+        } else if state.dependence.is_some() {
+            Some("dependence row")
+        } else if state.parametric.is_some() {
+            Some("parametric row")
+        } else {
+            None
+        };
+        if let Some(class) = class {
+            let list = match list {
+                Some(RowList::Variable) => "the list +320",
+                _ => "no list",
+            };
+            panic!(
+                "the {class} of a simple inequality variable with {list} (DCM2_subdiagram::list, 0xaaa6c0) is not in \
+                 the slice"
+            );
+        }
     }
 }
 
@@ -3268,12 +3330,14 @@ mod tests {
     #[test]
     fn a_minimum_row_goes_to_the_list_336_out_of_the_diagnostic_mode() {
         let (mut s, mut sub, _, d) = prepared();
-        assert!(!s.minimum_row_list(&sub, d[2]));
+        let list = |s: &System<_>, sub: &Subdiagram, d| s.subdiagram_list(sub, ListOwner::V(VNode::D(d)));
+        assert_eq!(list(&s, &sub, d[2]), Some(RowList::Main));
         s.minimum_d_nodes.insert(d[2]);
-        assert!(sub.diagnostic && !s.minimum_row_list(&sub, d[2]));
+        assert!(sub.diagnostic);
+        assert_eq!(list(&s, &sub, d[2]), Some(RowList::Main));
         sub.diagnostic = false;
-        assert!(!s.minimum_row_list(&sub, d[3]));
-        assert!(s.minimum_row_list(&sub, d[2]));
+        assert_eq!(list(&s, &sub, d[3]), Some(RowList::Main));
+        assert_eq!(list(&s, &sub, d[2]), Some(RowList::Minimum));
     }
 
     /// Two fixed points are coincident if their distance is less than L. A point and a line are coincident if the
