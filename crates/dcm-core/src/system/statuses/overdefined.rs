@@ -350,6 +350,7 @@ impl<F: Application> System<F> {
             .chain(&plan.closed_circular_angle_loops)
             .chain(&plan.collapse_loops)
             .chain(&plan.conic_control_loops)
+            .chain(&plan.singular_loops)
         {
             let nodes = members
                 .iter()

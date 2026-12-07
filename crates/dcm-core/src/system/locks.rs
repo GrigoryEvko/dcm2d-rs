@@ -375,6 +375,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.closed_circular_angle_loops.clear();
         self.partitions[p].plan.collapse_loops.clear();
         self.partitions[p].plan.conic_control_loops.clear();
+        self.partitions[p].plan.singular_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };

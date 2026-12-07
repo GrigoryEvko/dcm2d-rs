@@ -203,6 +203,10 @@ pub struct PlanState {
     /// two COINCIDENT d nodes, the two TANGENT d nodes, the path of the two points, and the new COINCIDENT.
     /// `clean_up_nodes` (0x640850) empties the loop list.
     pub conic_control_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 0) "DCM2_rewrite_singular::process_point_case_2(implied)" and
+    /// "(occ)" of `replace_point_distances` (0x925650): the pruned DISTANCE, and the new DISTANCE or the COINCIDENT
+    /// d node and the existing DISTANCE. `clean_up_nodes` (0x640850) empties the loop list.
+    pub singular_loops: Vec<Vec<super::nodes::VNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

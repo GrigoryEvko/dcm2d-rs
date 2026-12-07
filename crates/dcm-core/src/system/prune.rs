@@ -724,12 +724,16 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         again(self.imply_spline_control_constraints(unknown, system, false))?;
-        // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
-        // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
-        // The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi` (line 1073, a guard), and four tests.
+        // The six tests of the lines 1063 thru 1106. The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi`
+        // (line 1073, a guard), the test of the line 1076, `DCM2_make_t_node_implications(2)` (line 1079, `false` with
+        // no t node), the test of the line 1082, `DCM2_rewrite_singular_cases_p1` (line 1085, the module
+        // `graph_rules::singular_rewrite`), and the two tests of the lines 1097 and 1106 with the rules between them
+        // (refer to the table of the module `prune_rules`).
         self.aborts(2)?;
         self.guard_imply_conic_coi(p);
-        self.aborts(4)?;
+        self.aborts(2)?;
+        again(self.rewrite_singular_cases_p1(p))?;
+        self.aborts(2)?;
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
         if best {
