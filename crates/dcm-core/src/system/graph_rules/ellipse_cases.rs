@@ -1242,7 +1242,8 @@ impl<F: Application> System<F> {
             if c.includes_contradiction() || c.kind() != GComp::LINE {
                 continue;
             }
-            if self.d_node_satisfied(d) && self.sub_class_of(partner, GComp::DIRECTION) == Some(axis) {
+            // `satisfied(1, 0, false)` (slot 107): the option 1 measures with no correction.
+            if self.d_node_satisfied_option(d, 1) && self.sub_class_of(partner, GComp::DIRECTION) == Some(axis) {
                 return Some(partner);
             }
         }
@@ -1272,7 +1273,8 @@ impl<F: Application> System<F> {
             if c.includes_contradiction() || c.kind() != GComp::LINE || Some(partner) == line_1 {
                 continue;
             }
-            if self.sub_class_of(partner, GComp::DIRECTION) != Some(axis) || !self.d_node_satisfied(d) {
+            // `satisfied(1, 0, false)` (slot 107): the option 1 measures with no correction.
+            if self.sub_class_of(partner, GComp::DIRECTION) != Some(axis) || !self.d_node_satisfied_option(d, 1) {
                 continue;
             }
             match line_2 {
@@ -1331,7 +1333,8 @@ impl<F: Application> System<F> {
             if !node.rigid {
                 return false;
             }
-            if !self.d_node_satisfied(d) {
+            // `satisfied(1, 0, false)` (slot 107 at 0xa2a5e0): the option 1 measures with no correction.
+            if !self.d_node_satisfied_option(d, 1) {
                 continue;
             }
             let partner = self.partner_class(item);

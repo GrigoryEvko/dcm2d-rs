@@ -135,12 +135,19 @@ impl<F: Application> Writer<'_, '_, F> {
     /// For the code 2 with a geometry: the g node of the application pointer has no port (task B.7, part b).
     fn scaling_centre(&mut self, g: Id<GNode>) {
         if !self.asks() {
-            // With the byte +146 clear, the cached centre of the node data (+56) and its code (+64): no question. The
-            // spline of the port keeps no centre (its cache stops in `update_scaling_centre_cache`), and a conic keeps
-            // its centre g node.
-            let cached = self.s.geometry(g).kind == GeometryKind::CONIC && {
-                let conic = self.s.conic(g);
-                conic.scaling_code == CENTRE_GEOMETRY && conic.scaling_centre.is_some()
+            // With the byte +146 clear, the cached centre of the node data (+56) and its code (+64): no question. A
+            // spline keeps the code and the application pointer of `update_scaling_centre_cache` (0x989660), and a
+            // conic keeps its centre g node.
+            let geometry = self.s.geometry(g);
+            let cached = match geometry.kind {
+                GeometryKind::CONIC => {
+                    let conic = self.s.conic(g);
+                    conic.scaling_code == CENTRE_GEOMETRY && conic.scaling_centre.is_some()
+                }
+                _ => geometry
+                    .spline
+                    .as_deref()
+                    .is_some_and(|s| s.scaling_centre == CENTRE_GEOMETRY && !s.scaling_centre_geometry.is_null()),
             };
             if cached {
                 not_ported("the FSCALING_CENTRE TAG of a curve with a cached scaling centre geometry");

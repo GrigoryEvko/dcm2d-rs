@@ -277,3 +277,50 @@ fn the_second_write_of_the_second_help_point_takes_the_far_point() {
     help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, true);
     assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(4.0, 0.0)));
 }
+
+#[test]
+fn the_measured_root_of_a_circle_and_an_ellipse_gives_the_bits_of_the_original() {
+    // The DISTANCE 10 of the circle 2 and the ellipse 3 of `feat_337_12` (step 10, `add_d`), with no help point.
+    // Measured with gdb in `measured_circle_root` (0x2b7070): the start parameter of the projection of the centre in
+    // `DCM2_ellipse_turning_point` (0x446fb0), its result, the two vectors of the help points, and the root 1.
+    let g = globals();
+    let c = circle(100.0, -24.8, 1.150_000_000_000_000_1);
+    let e = BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        crate::model::geometry::GeometryValue::Ellipse {
+            centre: Vec2::new(103.0, -25.150_000_000_000_002),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 1.5,
+            minor_radius: 0.8,
+        },
+    );
+    let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
+    // `DCM2_gm_near_point(&q, g2, g1)`: the point on the circle g1, and q on the ellipse g2.
+    let (on_circle, on_ellipse, failed) = gm_near_point_with_globals(&e, &c, g.linear, &g);
+    assert!(!failed);
+    let mut he = HelpParameter::new(false);
+    he.base = help_parameter_of_vector(&e, on_ellipse, &g).expect("an ellipse");
+    assert_eq!(he.base.to_bits(), 0x4008_5CAE_F88A_AF34, "the start parameter");
+    let mut hc = HelpVector::default();
+    hc.new_vector(on_circle);
+    let (input, input_c, mut he_out) = (he, hc, he);
+    ellipse_circle_turning_point(&e, &input, &c, &input_c, &mut he_out, &mut hc, &g);
+    assert_eq!(
+        he_out.base.to_bits(),
+        0x4008_5CAE_F88A_AF34,
+        "the parameter of the turning point"
+    );
+    assert_eq!(
+        bits(hc.base),
+        (0x4059_486B_B868_9628, 0xC039_0149_DBF6_E59E),
+        "the point of the circle"
+    );
+    assert_eq!(
+        bits(help_parameter_point(&e, &he_out, &g.view)),
+        (0x4059_6071_F462_68C2, 0xC039_12B3_5F8A_1903),
+        "the point of the ellipse"
+    );
+    let kinds = (GeometryKind::CIRCLE, GeometryKind::ELLIPSE);
+    let data = DimensionData::new(ConstraintKind::DISTANCE, true, 3.16, 0, None, Some(kinds));
+    assert_eq!(measured_curve_circle_root(&c, &e, &data, false, &g), CircleRoot(1));
+}
