@@ -1554,25 +1554,26 @@ impl Equations for PortApp {
         )
     }
 
-    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
-        self.bound("inequality_minimum", e)
+    fn inequality_minimum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        self.bound("inequality_minimum", e, value)
     }
 
-    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
-        self.bound("inequality_maximum", e)
+    fn inequality_maximum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        self.bound("inequality_maximum", e, value)
     }
 }
 
 impl PortApp {
     /// The body of `inequality_minimum` and `inequality_maximum`, as `misc::bound` of the test application: the bound
-    /// of the scenario, or `None` (the C result `DCM_FALSE`).
+    /// of the scenario goes into `value` with the result 1, and a scenario with no bound gives the result 0
+    /// (`DCM_FALSE`) and does not write `value`.
     ///
     /// # Panics
     ///
     /// If the scenario does not register the callback, because the original has no default and calls the null field.
-    fn bound(&self, name: &'static str, e: AppPtr) -> Option<f64> {
+    fn bound(&self, name: &'static str, e: AppPtr, value: &mut f64) -> i32 {
         let unregistered = || -> Option<f64> { panic!("the scenario does not register {name}, which has no default") };
-        self.callback(name, unregistered, None, |state| {
+        let bound = self.callback(name, unregistered, None, |state| {
             let id = app(e)?;
             match state.model.values(id, name) {
                 Some(&[value]) => Ok((
@@ -1586,7 +1587,14 @@ impl PortApp {
                 Some(other) => Err(format!("{name} needs one value, and the scenario gives {other:?}")),
                 None => Ok(((vec![Value::App(id)], Vec::new(), Some(Value::Int(0))), None)),
             }
-        })
+        });
+        match bound {
+            Some(bound) => {
+                *value = bound;
+                1
+            }
+            None => 0,
+        }
     }
 }
 
