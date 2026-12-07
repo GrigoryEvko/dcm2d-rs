@@ -16,7 +16,7 @@ use dcm_frustum::app::Application;
 
 use std::collections::BTreeSet;
 
-use super::{LastChance, LcCf, not_ported};
+use super::{LastChance, LcCf};
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
 use crate::numeric::subdiagram::VRecord;
@@ -60,14 +60,15 @@ impl<F: Application> System<F> {
     ///    (0x840 bytes, empty stacks) and `DCM2_subdiagram::compute(normal, prop, true, true)`. The increment of the
     ///    counter +2400 of the manager has no reader in the port. After the result 0, the loop of the removed
     ///    components occurs only if `a_localised_solving_mode` (0x635b20) of the system of the seed gives `true`: the
-    ///    solving mode (+2432) is 4 or 5.
+    ///    solving mode (+2432) is 4 or 5. Each pass of the loop calls `DCM2_removed_components::remove` (0x6765a0) and
+    ///    computes again, until the stack "to be removed" is empty, the cost (+26064) is more than half of the cost
+    ///    limit (+26060), or the result is 1, 2, or 3.
     /// 6. `passify_active`. The result 0 or 1 of the compute gives 1, and the results 2 and 3 go to
     ///    [`Self::lc_solved`].
     ///
     /// # Panics
     ///
-    /// For the result 0 of the compute in a localised solving mode (the loop of the removed components): task N.6,
-    /// part b. Also where the compute and [`Self::lc_solved`] panic.
+    /// Where the compute and [`Self::lc_solved`] panic.
     pub(crate) fn lc_compute(
         &mut self,
         p: Id<Partition>,
@@ -172,18 +173,26 @@ impl<F: Application> System<F> {
         let modify = super::modify::LcModify::of(lc);
         lc.sub.last_chance_cost = lc.cost;
         lc.sub.last_chance_drag_mode = lc.drag_mode;
-        lc.sub.removed_components = Some(Vec::new());
-        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
-        lc.cost = lc.sub.last_chance_cost;
+        lc.sub.removed_components = Some(crate::numeric::subdiagram::RemovedComponents::default());
+        let mut result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
         let seed = self.partition_of(lc.sub.seed);
         if result == 0 && matches!(self.partitions[seed].mode, 4 | 5) {
-            not_ported(
-                "the loop of the removed components after the result 0 in the compute of the last chance in a \
-                 localised solving mode",
-                0x67_8c80,
-                "N.6 (part b)",
-            );
+            // The loop of the removed components: each pass moves the top of the stack "to be removed" to the stack
+            // "removed", which `process_for_compute` fixes, and computes again. A cost (+26064) more than half of the
+            // cost limit (+26060), or a result 1 thru 3, stops the loop.
+            let mut stop = false;
+            while !stop
+                && lc
+                    .sub
+                    .removed_components
+                    .as_mut()
+                    .is_some_and(crate::numeric::subdiagram::RemovedComponents::remove)
+            {
+                result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
+                stop = lc.sub.last_chance_cost > lc.cost_limit / 2 || (1..=3).contains(&result);
+            }
         }
+        lc.cost = lc.sub.last_chance_cost;
         lc.sub.removed_components = None;
         self.lc_passify_active(activations);
         if result <= 1 {

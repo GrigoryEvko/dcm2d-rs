@@ -38,6 +38,46 @@ const BOX_TYPE_BITS: u32 = 0x0A70_3800;
 /// The type bits of a set (0x4000380): `box_geometry_except_lines` (0xabcff0) boxes the members of a set.
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
+/// The `DCM2_removed_components` object (0x840 bytes, constructor 0x676430) of a last chance: two stacks of pairs of a
+/// g node and a component. Each stack grows down, thus the index 0 of each `Vec` is the top (the most recent item).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemovedComponents {
+    /// The stack "to be removed" (+1024): the components that `post_iteration_check` (0x75d8a0) fixed. The original
+    /// function `n_removed` (0x6767f0) gives its count (+1040).
+    pub to_be_removed: Vec<(Id<GNode>, usize)>,
+    /// The stack "removed" (+2080): the components that `process_for_compute` (0xac8e20) fixes. The original function
+    /// `n_to_be_removed` (0x676800) gives `true` if its count (+2096) is more than 0.
+    pub removed: Vec<(Id<GNode>, usize)>,
+}
+
+impl RemovedComponents {
+    /// `DCM2_removed_components::add(g, c)` (0x6766c0): push the pair onto the stack "to be removed" if that stack does
+    /// not hold it. The stack "removed" is not read. O(n) in the stack.
+    pub fn add(&mut self, g: Id<GNode>, c: usize) {
+        if !self.to_be_removed.contains(&(g, c)) {
+            self.to_be_removed.insert(0, (g, c));
+        }
+    }
+
+    /// `DCM2_removed_components::remove()` (0x6765a0): move the top of the stack "to be removed" onto the stack
+    /// "removed". The result is `false` if the stack "to be removed" is empty. O(n) in the stacks.
+    pub fn remove(&mut self) -> bool {
+        if self.to_be_removed.is_empty() {
+            return false;
+        }
+        let item = self.to_be_removed.remove(0);
+        self.removed.insert(0, item);
+        true
+    }
+
+    /// `DCM2_removed_components::is_removed(g, c)` (0x676560): `true` if the stack "removed" holds the pair. O(n) in the
+    /// stack.
+    #[must_use]
+    pub fn is_removed(&self, g: Id<GNode>, c: usize) -> bool {
+        self.removed.contains(&(g, c))
+    }
+}
+
 /// The geometry types that `box_geometry_except_lines` (0xabcff0) gives to `DCM2_gm_box` (the mask 0xA100D: the
 /// types 0, 2, 3, 12, 17, and 19).
 const BOXED_TYPES: u64 = 0xA_100D;
@@ -476,12 +516,12 @@ pub struct Subdiagram {
     /// (0x687bd0) does nothing, thus the field stays 0 for each other subdiagram.
     pub last_chance_cost: i32,
     /// The `DCM2_removed_components` object (0x840 bytes) of a last chance (`DCM2_last_chance_subdiag` +26048, slot 3
-    /// `removed_components`, 0x67d2a0): the stack "to be removed" (+1024), the most recent item first, as pairs of a g
-    /// node and a component. `compute` (0x678490) makes the object before `DCM2_subdiagram::compute` and deletes it
-    /// after, thus `None` at each other time and for each other subdiagram. `post_iteration_check` (0x75d8a0) adds the
-    /// components that it fixes (`DCM2_removed_components::add`, 0x6766c0, adds no pair two times). Only the loop of
-    /// the removed components in a localised solving mode reads the stack.
-    pub removed_components: Option<Vec<(Id<GNode>, usize)>>,
+    /// `removed_components`, 0x67d2a0). `compute` (0x678490) makes the object before `DCM2_subdiagram::compute` and
+    /// deletes it after, thus `None` at each other time and for each other subdiagram. `post_iteration_check`
+    /// (0x75d8a0) adds the components that it fixes. The loop of the removed components in a localised solving mode
+    /// moves them to the stack "removed", which `process_for_compute` (0xac8e20) and `fix_scaling_freedom` (0xab1670)
+    /// read.
+    pub removed_components: Option<RemovedComponents>,
     /// The byte +378: the help-point residual of `DCM2_dimension_row::write_residual` (0x719da0) sets it if
     /// `DCM2_dm_residual_distance` gives the side flag `false`. `compute` (0x762f50) reads it. The residual reads the
     /// subdiagram only, thus the byte is a cell.

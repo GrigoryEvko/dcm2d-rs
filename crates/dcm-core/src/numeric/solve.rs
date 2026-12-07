@@ -2152,10 +2152,8 @@ impl<F: Application> System<F> {
                         0 => node,
                         index => s.record(super::children::index_record(index)).node,
                     };
-                    if let Some(stack) = s.removed_components.as_mut()
-                        && !stack.contains(&(owner, c))
-                    {
-                        stack.insert(0, (owner, c));
+                    if let Some(removed) = s.removed_components.as_mut() {
+                        removed.add(owner, c);
                     }
                 } else if let Some((value, max)) = maximum {
                     // `v34 >= v36` as `comisd` with `jb`: a NaN does not fix the component.
@@ -2528,7 +2526,10 @@ mod tests {
         sub.g = vec![record(large)];
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, true));
         sub.g.push(record(small));
-        sub.removed_components = Some(vec![(large, 0)]);
+        sub.removed_components = Some(crate::numeric::subdiagram::RemovedComponents {
+            to_be_removed: vec![(large, 0)],
+            removed: Vec::new(),
+        });
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
         assert_eq!(
             (sub.g[0].fixed.clone(), sub.g[1].fixed.clone()),
@@ -2537,7 +2538,10 @@ mod tests {
         assert!(!sub.g[1].inverted);
         sub.g[1].fixed[2] = 0;
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
-        assert_eq!(sub.removed_components, Some(vec![(small, 2), (large, 0)]));
+        assert_eq!(
+            sub.removed_components.map(|r| r.to_be_removed),
+            Some(vec![(small, 2), (large, 0)])
+        );
     }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the
