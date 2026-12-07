@@ -549,7 +549,13 @@ impl<F: Application> System<F> {
     /// 0x5f6323), thus the port gives no flag.
     pub fn update_ambiguous_roots(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].root_combinations.is_some() {
-            self.calculate_roots(g, 0);
+            // `DCM2_roots::calculate` reads the slots 38 and 39 of the node: a resolved set has its own supports and
+            // its own root function.
+            if self.g_nodes[g].set.is_some() {
+                self.set_calculate_roots_in_state(g, None);
+            } else {
+                self.calculate_roots(g, 0);
+            }
             return;
         }
         let node = &self.g_nodes[g];

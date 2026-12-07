@@ -532,8 +532,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of a star d node: the midpoint test of
-    /// [`Self::midstar_satisfied`] for the types 47 and 48, and [`Self::symmetry_star_satisfied`] for the types 40
-    /// and 41. O(1).
+    /// [`Self::midstar_satisfied`] for the types 47 and 48, [`Self::symmetry_star_satisfied`] for the types 40
+    /// and 41, and [`Self::patt2d_star_satisfied`] for the type 62. O(1).
     ///
     /// The type 64 (decompiled lines 1820 to 1828) reads slot 282 (`star_orig_gact`), slot 283 (`star_orig_goth`),
     /// slot 295, and slot 95 (`solved_value`), and goes to `LABEL_20`: the result is `true`. The reads have no side
@@ -546,6 +546,7 @@ impl<F: Application> System<F> {
     pub fn star_d_node_satisfied(&self, d: Id<DNode>) -> bool {
         match self.d_nodes[d].kind.0 {
             40 | 41 => self.symmetry_star_satisfied(d),
+            62 => self.patt2d_star_satisfied(d),
             64 => true,
             65 => self.ert_centre_satisfied(d),
             _ => self.midstar_satisfied(d),
