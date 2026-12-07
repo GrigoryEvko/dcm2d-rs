@@ -44,11 +44,6 @@ impl<F: Application> System<F> {
     ///
     /// Then the bit 0 of +228 of the e node, and `propagate_depends_on_inequality` of v. The flag +304 does not change.
     /// An equation of the base class does nothing.
-    ///
-    /// # Panics
-    ///
-    /// For a linear inequality on an angle variable: `DCM2_e_node::angle_equation` (0x458c70) of the class comes with
-    /// task B.2 (angle equations).
     fn mark_dependents(&mut self, e: Id<ENode>) {
         let node = &self.e_nodes[e];
         let Some(term) = node.terms.first() else {
@@ -127,24 +122,19 @@ impl<F: Application> System<F> {
 
     /// Slot 153 (`angle_equation`) of an inequality e node. A `DCM2_inequality_e_node` (0x65aeb0) gives `true` if the
     /// variable of its newest term has angular freedoms (slot 83, `DCM2_variable_g_node::angular_freedoms`, 0xb7c2b0:
-    /// the v node of the variable is an angle). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a `DCM2_linear_inequality_e_node` on an angle variable: its slot is `DCM2_e_node::angle_equation`
-    /// (0x458c70), which asks the equation object (slot 7) and slot 41 of each cf node (task B.2, angle equations).
+    /// the v node of the variable is an angle). O(1). The slot of a `DCM2_linear_inequality_e_node` is the base
+    /// `DCM2_e_node::angle_equation` (0x458c70, [`Self::angle_equation`], read in the vtable with `gdb`): slot 7 of the
+    /// equation object (`DCM2_linear_inequality::linear_expression`, 0x45d950, gives 1) and slot 41 of each cf node of
+    /// the stack. O(t).
     #[must_use]
     pub fn inequality_angle_equation(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
-        let angle = node.terms.first().is_some_and(|term| {
-            self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1
-        });
-        assert!(
-            !(angle && node.class == EClass::LinearInequality),
-            "DCM2_e_node::angle_equation (0x458c70) of a linear inequality on an angle variable comes with task B.2 \
-             (angle equations)"
-        );
-        angle
+        if node.class == EClass::LinearInequality {
+            return self.angle_equation(e);
+        }
+        node.terms
+            .first()
+            .is_some_and(|term| self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1)
     }
 
     /// Stop at a reader of the bit 0 of +228 of the d nodes that the port does not have (the resolvable functions of
@@ -407,10 +397,6 @@ impl<F: Application> System<F> {
     /// ([`Self::sum_linear_terms`]) is not less than the negative threshold (`sum >= −t`, false for a NaN). The
     /// threshold has the code of `threshold` (0x65bc80): with the flag +304 clear, the angular resolution for an angle
     /// equation (slot 153), else the linear resolution. O(t).
-    ///
-    /// # Panics
-    ///
-    /// For a linear inequality on an angle variable, as [`Self::inequality_angle_equation`].
     #[must_use]
     pub fn linear_inequality_satisfied(&self, e: Id<ENode>) -> bool {
         let sum = self.sum_linear_terms(e);
@@ -419,10 +405,6 @@ impl<F: Application> System<F> {
 
     /// `DCM2_linear_inequality_e_node::at_or_outside_bounds()` (0x65bce0): the threshold is not less than the sum of
     /// the linear terms (`t >= sum`, false for a NaN). O(t).
-    ///
-    /// # Panics
-    ///
-    /// For a linear inequality on an angle variable, as [`Self::inequality_angle_equation`].
     #[must_use]
     pub fn at_or_outside_bounds(&self, e: Id<ENode>) -> bool {
         let sum = self.sum_linear_terms(e);

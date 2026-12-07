@@ -159,13 +159,16 @@ impl<F: Application> System<F> {
     /// the first loop of `symmetric_pair_resolvable` (0x920ce0, decompiled lines 98 to 115). O(b) in the active
     /// bonds.
     ///
-    /// The result is `None` for a second bond of the type 40, and for a bond of another type whose d node has bit 0
-    /// of the v node flag word +228. The port keeps no such bit: no writer of the slice sets it.
+    /// The result is `None` for a second bond of the type 40, and for a bond of another type whose d node depends on
+    /// an inequality (bit 0 of the v node flag word +228, [`DNode::depends_on_inequality`]).
     fn pair_star_bond(&self, g: Id<GNode>) -> Option<(Id<GNode>, Id<DNode>)> {
         let mut found = None;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].kind != ConstraintKind::SYMMETRY {
+                if self.d_nodes[d].depends_on_inequality {
+                    return None;
+                }
                 continue;
             }
             if found.is_some() {
@@ -187,7 +190,7 @@ impl<F: Application> System<F> {
     /// A d node in `flagged` (the `DCM2_auto_reset_flag` of the original) does not count again. A type 40 bond must
     /// have `other` as its star partner. The types 15, 24, 41, 47, 48, and a d node with bit 0 of +296 give `false`.
     /// An `EQUAL_RADIUS` (12) from a node that is not a fixed-radius circle to `other` does not count. For each other
-    /// bond, a help point (`n_help_points`) with an ellipse at the other end, slot 79 (`a_pgm_loop_spoke_d_node`,
+    /// bond, a d node that depends on an inequality (bit 0 of +228, decompiled lines 199 and 321), a help point (`n_help_points`) with an ellipse at the other end, slot 79 (`a_pgm_loop_spoke_d_node`,
     /// `false` for a d node of the port), and the type 71 give `false`. Then the bond counts and goes on the stack.
     fn pair_count_bonds(
         &self,
@@ -217,6 +220,9 @@ impl<F: Application> System<F> {
             }
             if t == 12 && !fixed_radius && self.other_node(h) == other {
                 continue;
+            }
+            if self.d_nodes[d].depends_on_inequality {
+                return false;
             }
             let help = self.d_nodes[d].data.help_points.contains(&true);
             if help && self.geometry(self.other_node(h)).kind.0 == 3 {
@@ -264,7 +270,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::symmetric_pair_resolvable()` (0x920ce0). The result is the code 8 (`symmetric_pair_resolve`), 9
     /// (`position_only_symmetric_pair_resolve`), or 0. O(b) in the active bonds of the two ends.
     ///
-    /// 1. The node has one active type 40 bond, and its star partner P (the graph node of slot 277) is movable (slot
+    /// 1. The node has one active type 40 bond and no other active bond whose d node depends on an inequality (bit 0
+    ///    of +228), and its star partner P (the graph node of slot 277) is movable (slot
     ///    94), has no active cf, and has no type bit of 0x4000380.
     /// 2. If the node or P is dragged directly (`being_dragged_directly(false)`), a DISTANCE bond of the node to the
     ///    identity class of P gives 0 (`pair_dragged_distance`).
@@ -283,7 +290,6 @@ impl<F: Application> System<F> {
     ///    rows. Each other type gives 8.
     #[must_use]
     pub fn symmetric_pair_resolvable(&self, g: Id<GNode>) -> i32 {
-        self.stop_at_marked_partition(g, "DCM2_g_node::symmetric_pair_resolvable", 0x92_0ce0);
         let Some((partner, d40)) = self.pair_star_bond(g) else {
             return 0;
         };

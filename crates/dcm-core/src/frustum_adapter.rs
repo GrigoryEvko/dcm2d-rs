@@ -1191,14 +1191,58 @@ impl<F: Application> AppFrustum<F> {
         value
     }
 
+    /// `DCM2_application_frustum::equation_residual` (0x5473d0): the line `e out`, then `e out ) : status` for a status
+    /// that is not `DCM_EQUATION_OK`, else `e &value ) : DCM_EQUATION_OK`. The function writes no comment for a
+    /// default.
     pub(crate) fn equation_residual(&self, e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64) {
-        self.unported("DCM_equation_residual");
-        self.app.equation_residual(e, values)
+        self.equation_value("DCM_equation_residual", &[e], false, || {
+            self.app.equation_residual(e, values)
+        })
     }
 
+    /// `DCM2_application_frustum::equation_derivative_value` (0x546eb0): the lines of [`Self::equation_residual`] with
+    /// the three pointers `e v c`, and the comment of the default between them.
     pub(crate) fn equation_derivative_value(&self, e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
-        self.unported("DCM_equation_derivative_value");
-        self.app.equation_derivative_value(e, v, c)
+        self.equation_value("DCM_equation_derivative_value", &[e, v, c], true, || {
+            self.app.equation_derivative_value(e, v, c)
+        })
+    }
+
+    /// The two lines of an equation callback with the application pointers `pointers`, an output value, and a
+    /// status, around `run`. With `comment`, the comment of a default comes between the two lines.
+    fn equation_value(
+        &self,
+        name: &'static str,
+        pointers: &[AppPtr],
+        comment: bool,
+        run: impl FnOnce() -> (ffi::DCM_equation_status, f64),
+    ) -> (ffi::DCM_equation_status, f64) {
+        let mut call = self.frustum(name);
+        let out = 0.0_f64;
+        let address = std::ptr::from_ref(&out).addr();
+        call.line(|l| {
+            for p in pointers {
+                l.pointer(p.addr());
+            }
+            l.pointer(address);
+        });
+        if comment {
+            self.default_comment(&call, &name[4..]);
+        }
+        let (status, value) = run();
+        call.line(|l| {
+            for p in pointers {
+                l.pointer(p.addr());
+            }
+            if status == ffi::DCM_equation_status::DCM_EQUATION_OK {
+                l.contents_double(value);
+            } else {
+                l.pointer(address);
+            }
+            l.returning()
+                .enumeration(texts::DCM_equation_status(status.0), status.0);
+        });
+        (status, value)
     }
 }
 
@@ -1461,9 +1505,24 @@ impl<F: Application> AppFrustum<F> {
         self.app.size_transform(g, value);
     }
 
+    /// `DCM2_application_frustum::variable_angle_value` (0x5467d0): the line `v out` with the address of the output
+    /// value, the comment of the default, and the line `v &value ) : status`. The caller
+    /// (`DCM2_variable::update_angle_start_value`, 0xb7b790) gives the output value 0.0, and the default (0x540fc0)
+    /// writes nothing and gives `DCM_VARIABLE_ANGLE_KEEP`.
     pub(crate) fn variable_angle_value(&self, v: AppPtr) -> (ffi::DCM_variable_angle_return, f64) {
-        self.unported("DCM_variable_angle_value");
-        self.app.variable_angle_value(v)
+        const NAME: &str = "DCM_variable_angle_value";
+        let mut call = self.frustum(NAME);
+        let out = 0.0_f64;
+        call.line(|l| {
+            l.pointer(v.addr()).pointer(std::ptr::from_ref(&out).addr());
+        });
+        self.default_comment(&call, &NAME[4..]);
+        let (status, value) = self.app.variable_angle_value(v);
+        call.line(|l| {
+            l.pointer(v.addr()).contents_double(value).returning();
+            l.enumeration(texts::DCM_variable_angle_return(status.0), status.0);
+        });
+        (status, value)
     }
 
     pub(crate) fn equation_p_node_derivative_value(
@@ -1476,14 +1535,35 @@ impl<F: Application> AppFrustum<F> {
         self.app.equation_p_node_derivative_value(e, p, c)
     }
 
+    /// `DCM2_application_frustum::inequality_minimum` (frus_app.cpp): the lines of [`Self::inequality_bound`].
     pub(crate) fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
-        self.unported("DCM_inequality_minimum");
-        self.app.inequality_minimum(e)
+        self.inequality_bound("DCM_inequality_minimum", e, || self.app.inequality_minimum(e))
     }
 
+    /// `DCM2_application_frustum::inequality_maximum` (frus_app.cpp): the lines of [`Self::inequality_bound`].
     pub(crate) fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
-        self.unported("DCM_inequality_maximum");
-        self.app.inequality_maximum(e)
+        self.inequality_bound("DCM_inequality_maximum", e, || self.app.inequality_maximum(e))
+    }
+
+    /// The two lines of `inequality_minimum` and `inequality_maximum` around `run`: `out e`, then `&value e ) : TRUE`
+    /// for a bound, else `out e ) : FALSE`. The functions write no comment for a default. The original writes the
+    /// integer result with `DCU_boolean`; the trait gives a bound for each result that is not 0, thus the port writes
+    /// `TRUE`.
+    fn inequality_bound(&self, name: &'static str, e: AppPtr, run: impl FnOnce() -> Option<f64>) -> Option<f64> {
+        let mut call = self.frustum(name);
+        let out = 0.0_f64;
+        let address = std::ptr::from_ref(&out).addr();
+        call.line(|l| {
+            l.pointer(address).pointer(e.addr());
+        });
+        let bound = run();
+        call.line(|l| {
+            match bound {
+                Some(value) => l.contents_double(value).pointer(e.addr()).returning().boolean(1),
+                None => l.pointer(address).pointer(e.addr()).returning().boolean(0),
+            };
+        });
+        bound
     }
 }
 

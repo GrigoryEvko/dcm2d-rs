@@ -2141,7 +2141,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///
     /// # Panics
     ///
-    /// For a directed distance, the start angle of an angle variable, and the half spaces (task B.7, part b).
+    /// For a directed distance and the half spaces (task B.7, part b).
     fn dimension_lines(&mut self, d: Id<DNode>, expression: i32) {
         let node = &self.s.d_nodes[d];
         let (data, kind, bonds) = (node.data, node.kind.0, node.bonds);
@@ -2210,8 +2210,12 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
         if data.kind.0 == 1 {
             self.lines.entry_int("FDCM_ANGLE", 1);
-            if kind == 1 && variable.is_some() {
-                not_ported("the start angle of an angle variable in write_dimension (0x33d2c0)");
+            // `DCM2_variable::angle_start_value` (0xb7b830): the start value (+56) for the angle status (+136) 1.
+            if let Some(v) = variable.filter(|_| kind == 1) {
+                let public = self.s.public_variable(v);
+                if public.angle_status == 1 {
+                    self.lines.entry_double("START_ANGLE", public.start);
+                }
             }
         }
         if let Some(v) = variable {
@@ -2826,14 +2830,10 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
 impl<F: Application> Writer<'_, '_, F> {
     /// `xmit_enodes(globals)` (0x3449d0) for the e nodes of `set_lists` in the sequence of their creation numbers: a
     /// linear equation (e node slot 154, `linear_equation`, which a `DCM2_linear_equation` gives, 0x45d870) takes the next
-    /// position and the next row for [`Self::write_linear_equation`], and a non-linear equation takes the next row
-    /// for [`Self::write_non_linear_equation`], which takes its positions itself. Then the integer of the node, the
-    /// number of its partition, its handle, and the separator.
-    ///
-    /// # Panics
-    ///
-    /// For an inequality (`write_inequality`, 0x3445d0, and `write_linear_inequality`, 0x342780): these writers have
-    /// no port (task B.7, part b).
+    /// position and the next row for [`Self::write_linear_equation`], an inequality (slot 160) takes them for
+    /// [`Self::write_linear_inequality`] (the type 4) or [`Self::write_inequality`] (the type 2), and a non-linear
+    /// equation takes the next row for [`Self::write_non_linear_equation`], which takes its positions itself. Then the
+    /// integer of the node, the number of its partition, its handle, and the separator.
     pub(super) fn e_nodes(&mut self, nodes: &[Id<ENode>]) {
         for &e in nodes {
             match self.s.e_nodes[e].equation.kind {
@@ -2846,10 +2846,19 @@ impl<F: Application> Writer<'_, '_, F> {
                     let row = self.next_row();
                     self.write_non_linear_equation(e, row);
                 }
-                kind => not_ported(&format!(
-                    "the inequality of the e type {} of xmit_enodes (0x3449d0)",
-                    kind.0
-                )),
+                // Slot 160 (`inequality`): slot 155 (`linear_expression`) gives `write_linear_inequality` for the type
+                // 4 and `write_inequality` for the type 2.
+                EType::RIGID_LINEAR_INEQUALITY => {
+                    let position = self.next_position();
+                    let row = self.next_row();
+                    self.write_linear_inequality(e, position, row);
+                }
+                EType::INEQUALITY => {
+                    let position = self.next_position();
+                    let row = self.next_row();
+                    self.write_inequality(e, position, row);
+                }
+                kind => not_ported(&format!("the e type {} of xmit_enodes (0x3449d0)", kind.0)),
             }
             let number = self.s.e_nodes[e].number;
             let partition = self.partition_number(self.s.partition_of_e(e));
@@ -2865,9 +2874,98 @@ impl<F: Application> Writer<'_, '_, F> {
     /// (100, 128 − 6 · row), its labels, the list `TERMS` and the expression of [`Self::expression`], and the given
     /// flags of the constant, of the pointer, and of each coefficient.
     fn write_linear_equation(&mut self, e: Id<ENode>, position: i32, row: i32) {
+        self.write_linear(e, position, row, false);
+    }
+
+    /// `write_linear_inequality(e, position, row)` (0x342780): the lines of [`Self::write_linear_equation`] with the
+    /// `CLASS LINEAR_INEQUALITY`, no `RIGID_LINEAR_EQN`, and `>=0` at the end of the text.
+    fn write_linear_inequality(&mut self, e: Id<ENode>, position: i32, row: i32) {
+        self.write_linear(e, position, row, true);
+    }
+
+    /// `write_inequality(e, position, row)` (0x3445d0): the `CLASS INEQUALITY` (with no tagged node), its status, its
+    /// place (100, 128 − 6 · row), its labels, and the text `min<=vk<=max` in `FSTRING`. O(n) in the variables.
+    ///
+    /// The variable is the g node of the first term of the stack (+240) with slot 309 (`variable_g`), if it is not a
+    /// system node (slot 55). Then the bounds have the scale 180/π for a variable with angular freedoms (slot 83), and
+    /// `k` is the place of the variable in the array of the variables (0 if it is not there). With no term or a system
+    /// variable, the text has no variable and the scale is 1.0. A bound comes only if the equation object has it
+    /// (slots 17 and 18, the bytes +40 and +41). `DCM2_inequality_e_node::minimum` (0x65b920) and `maximum` (0x65b950)
+    /// call slots 15 and 16 of the equation object (0x45cc90, 0x45cc10): with the manager globals byte +146 set, the
+    /// callbacks `inequality_minimum` and `inequality_maximum`, else the cached values (+48, +56).
+    fn write_inequality(&mut self, e: Id<ENode>, position: i32, row: i32) {
+        let tag = self.next_tag();
+        self.lines.entry_int("CLASS INEQUALITY", tag);
+        self.lines.entry_int("POSITION", position);
+        self.lines.entry_int("VISIBLE", 2);
+        self.lines.entry_int("FVIS", 1);
+        let picking = self.next_picking();
+        self.lines.entry_int("PICKING_TAG", picking);
+        let slot = self.e_status_slot(e);
+        let node = &self.s.e_nodes[e];
+        let (equation, status, internal) = (node.equation, node.status, node.s_status[slot]);
+        let first = node.terms.first().map(|term| term.variable);
+        self.write_v_status(status, internal);
+        self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
+        self.lines.entry_pointer("USER_LABEL", equation.app.addr());
+        let label = self.label(crate::system::delete::e_handle(e));
+        self.lines.entry_pointer("DCM_LABEL", label);
+        if let Some(text) = self.text_label(Walked::E(e)) {
+            self.lines.entry_text("TEXT_LABEL", &text);
+        }
+        let bounds = equation.bounds;
+        let minimum = || {
+            if self.asks() {
+                self.s.app.inequality_minimum(equation.app).unwrap_or(bounds.minimum)
+            } else {
+                bounds.minimum
+            }
+        };
+        let maximum = || {
+            if self.asks() {
+                self.s.app.inequality_maximum(equation.app).unwrap_or(bounds.maximum)
+            } else {
+                bounds.maximum
+            }
+        };
+        let mut text = String::new();
+        let variable = first.filter(|&v| self.s.is_variable_g(v) && !self.s.system_node(v));
+        let scale = match variable {
+            Some(v) => {
+                let angle = self.s.is_public_variable(v) && self.s.public_variable(v).kind == 1;
+                let scale = if angle { 57.295_779_513_082_32 } else { 1.0 };
+                if bounds.has_minimum {
+                    text.push_str(&xmit_double_text(minimum() * scale));
+                    text.push_str("<=");
+                }
+                text.push_str(&format!("v{}", self.variable_index(v)));
+                scale
+            }
+            None => {
+                if bounds.has_minimum {
+                    text.push_str(&xmit_double_text(minimum()));
+                    text.push_str("<=");
+                }
+                1.0
+            }
+        };
+        if bounds.has_maximum {
+            text.push_str("<=");
+            text.push_str(&xmit_double_text(maximum() * scale));
+        }
+        self.lines.entry_text("FSTRING", &text);
+    }
+
+    /// The shared code of `write_linear_equation` (0x3423d0) and `write_linear_inequality` (0x342780).
+    fn write_linear(&mut self, e: Id<ENode>, position: i32, row: i32, inequality: bool) {
         self.set_tag(Tagged::E(e), self.tag);
         let tag = self.next_tag();
-        self.lines.entry_int("CLASS EQUATION", tag);
+        let class = if inequality {
+            "CLASS LINEAR_INEQUALITY"
+        } else {
+            "CLASS EQUATION"
+        };
+        self.lines.entry_int(class, tag);
         self.lines.entry_int("POSITION", position);
         self.lines.entry_int("VISIBLE", 2);
         self.lines.entry_int("FVIS", 1);
@@ -2877,8 +2975,10 @@ impl<F: Application> Writer<'_, '_, F> {
         let node = &self.s.e_nodes[e];
         let (equation, status, internal) = (node.equation, node.status, node.s_status[slot]);
         // Slot 158 (`explicitly_rigid_linear_equation`): the type 3 of the `DCM2_linear_equation` (0x45d880).
-        self.lines
-            .entry_int("RIGID_LINEAR_EQN", i32::from(equation.kind == EType::RIGID_LINEAR));
+        if !inequality {
+            self.lines
+                .entry_int("RIGID_LINEAR_EQN", i32::from(equation.kind == EType::RIGID_LINEAR));
+        }
         self.write_v_status(status, internal);
         self.lines.entry_vector("FPOSITION", [100.0, f64::from(128 - 6 * row)]);
         self.lines.entry_pointer("USER_LABEL", equation.app.addr());
@@ -2891,7 +2991,8 @@ impl<F: Application> Writer<'_, '_, F> {
         let expression = self.expression(e);
         self.lines.list_end();
         self.lines.entry_double("FCONST", expression.constant);
-        self.lines.entry_text("FSTRING", &format!("{}=0", expression.text));
+        let end = if inequality { ">=0" } else { "=0" };
+        self.lines.entry_text("FSTRING", &format!("{}{end}", expression.text));
         self.lines
             .entry_int("FGIVEN_CONSTANT", i32::from(equation.flags & 1 != 0));
         self.lines

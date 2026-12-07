@@ -444,7 +444,6 @@ impl<F: Application> System<F> {
     /// equal dimension or with a variable (`coupled_constraints`).
     #[must_use]
     pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
-        self.stop_at_marked_partition(g, "DCM2_g_node::ladder_resolved_set_resolvable", 0x91_fc90);
         if self.store_active_along(g, along, true).len() != 1 {
             return 0;
         }
@@ -705,8 +704,8 @@ impl<F: Application> System<F> {
     /// code 10 or 0. O(e) for the e external bonds.
     ///
     /// Each external bond from the top gives 0 if its d node is a CONCENTRIC or a type of
-    /// [`LADDER_SUPPORT_STOP_TYPES`], if its partner has the flag of the sets (`flagged`), if its d node is a
-    /// `DCM2_directed_d_node` (bit 0 of v node +228), or if its d node has help points and its partner is an alias
+    /// [`LADDER_SUPPORT_STOP_TYPES`], if its partner has the flag of the sets (`flagged`), if its d node depends on an
+    /// inequality (bit 0 of v node +228, decompiled line 317), or if its d node has help points and its partner is an alias
     /// parametric. Else its rows (`n_constraints`) add to the angle rows (slot 204 gives `true`) or to the other rows.
     ///
     /// A line gives 0 for more than one angle row, and the code 10 for two rows in sum. A point or a circle (the types
@@ -722,12 +721,8 @@ impl<F: Application> System<F> {
                 return 0;
             }
             let partner = self.other_node(h);
-            let directed = matches!(
-                self.d_nodes[d].directed_class,
-                Some(crate::system::directed::DirectedClass::Directed { .. })
-            );
             if flagged.contains(&partner)
-                || directed
+                || self.d_nodes[d].depends_on_inequality
                 || (self.n_help_points(d) > 0 && self.an_alias_parametric(partner))
             {
                 return 0;
