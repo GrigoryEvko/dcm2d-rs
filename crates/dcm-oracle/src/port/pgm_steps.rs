@@ -170,6 +170,35 @@ impl ProfileManager for PortManager {
         self.record(98, vec![value.clone()], Some(value));
         app
     }
+
+    /// Slot 96: the answer of the mock (`slot96` of [`crate::pgm::mock`]), [`crate::model::Model::pgm_loop_value`].
+    /// An error gives the error entry of the mock and the value 0.
+    fn trimmed_loop_value(&self, app: AppPtr, index: i32) -> f64 {
+        let answer = {
+            let state = self.state.borrow();
+            crate::model::app_id(app.as_raw())
+                .ok_or_else(|| format!("the pointer {:p} is not an application pointer", app.as_raw()))
+                .and_then(|id| state.model.pgm_loop_value(id, index))
+        };
+        match answer {
+            Ok(value) => {
+                let pointer = self.state.borrow_mut().pointer(app);
+                self.record(
+                    96,
+                    vec![pointer, Value::Int(index.into())],
+                    Some(Value::F64(value.into())),
+                );
+                value
+            }
+            Err(text) => {
+                self.state.borrow_mut().entries.push(Entry::Error {
+                    context: "pgm.96".to_owned(),
+                    text,
+                });
+                0.0
+            }
+        }
+    }
 }
 
 /// Return the log value of a C++ `bool` or a status of a slot with the result [`Ret::Byte`].
