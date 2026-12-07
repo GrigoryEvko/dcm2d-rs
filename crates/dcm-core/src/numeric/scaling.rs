@@ -490,6 +490,36 @@ impl<F: Application> System<F> {
         })
     }
 
+    /// `DCM2_subdiagram::scalable_subdiagram_resolved()` (0xaaf230): `true` if a node of the resolved list (+72) of
+    /// the dimension system (+32) gives `true` for slot 224 (`scaling_distance_in_subdiagram(s)`, at +0x700). The
+    /// base slot (0x277490) gives `false`. The overrides:
+    ///
+    /// - `DCM2_d_scalable_g_node` (0x35d760): `contains(g, true, true)` (0xaafea0) of the g node of the first bond of
+    ///   the scale d node, and then of the g node of its pair.
+    /// - `DCM2_r_scalable_g_node` (0x35d520): `contains(g, false, true)` of the g node of the radius bond of the scale
+    ///   r node.
+    /// - `DCM2_affine_g_node` (0x35d4a0): the port makes no affine g node (task N.3), thus no node of the list has
+    ///   this slot.
+    ///
+    /// O(l·n) in the resolved list and the members.
+    fn scalable_subdiagram_resolved(&self, s: &Subdiagram) -> bool {
+        use crate::system::decomposition::scalable_node::ScaleNode;
+        let p = self.subdiagram_partition(s);
+        let resolved = self.partitions[p].resolved;
+        let contains =
+            |g: Id<GNode>, fixed: bool| self.contains_member(s, g) || (fixed && s.fixed.iter().any(|r| r.node == g));
+        crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, resolved)
+            .into_iter()
+            .any(|g| match self.g_nodes[g].scalable.map(|data| data.scale) {
+                Some(ScaleNode::D(d)) => self.d_nodes[d]
+                    .bonds
+                    .iter()
+                    .all(|&h| contains(self.bonds[h].g_node, true)),
+                Some(ScaleNode::R(r)) => contains(self.radius_bond_owner(r), false),
+                None => false,
+            })
+    }
+
     /// The member loops of `correct_fix_scaling_freedom` (0xab0e50, from 0xab1376). v57 is 0 here, thus each return
     /// of v57 gives `false`. O(n) in the members.
     ///
@@ -508,8 +538,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a subdiagram in the diagnostic mode that gets to `scalable_subdiagram_resolved`, and for the panics of
-    /// `initialise_variable`.
+    /// For the panics of `initialise_variable`.
     fn correct_fix_scaling_members(&mut self, s: &mut Subdiagram) -> bool {
         let mut v55 = false;
         let mut v58 = false;
@@ -535,13 +564,13 @@ impl<F: Application> System<F> {
             }
         }
         if !v55 {
-            assert!(
-                !s.diagnostic,
-                "DCM2_subdiagram::scalable_subdiagram_resolved (0xaaf230) in correct_fix_scaling_freedom comes with \
-                 task N.3"
-            );
             // The byte +368 is clear in the port (refer to `initialise_rigid_centres`).
-            if v58 {
+            let go_on = if s.diagnostic {
+                self.scalable_subdiagram_resolved(s)
+            } else {
+                !v58
+            };
+            if !go_on {
                 return true;
             }
         }

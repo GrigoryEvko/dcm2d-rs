@@ -3320,8 +3320,10 @@ impl<F: Application> System<F> {
     ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
     ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
     ///    geometries again.
-    /// 3. Two `DCM2_copy_geometry` objects, which only `map_set_resolve_bond` (the code 6) uses. With the correct s
-    ///    indices (the g2 globals byte +8), `add_support_relationships(h1, h2, b1, b2)` (0x904cf0,
+    /// 3. Two `DCM2_copy_geometry` objects, which only [`Self::map_set_resolve_bond`] (the code 6) uses. With the
+    ///    correct s indices (the g2 globals byte +8), the code 6 maps the bond h2 into the frame of h1 if the partner of
+    ///    h2 has a position (the type bits 0xF047F), else h1 into the frame of h2 if the partner of h1 has a position.
+    ///    Then `add_support_relationships(h1, h2, b1, b2)` (0x904cf0,
     ///    [`Self::add_support_relationships`]) gives b1 an entry for b2 and b2 an entry for b1
     ///    ([`crate::construct::bond::BondData::add_support_relationship`]), which the s index functions read.
     /// 4. The solver of the two bonds ([`GeometrySolver::from_two`]). The byte +1657 becomes `code == 1`.
@@ -3341,30 +3343,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `map_set_resolve_bond` of the code 6 (task K.5), for the panics of [`Self::disconnector_s_index`], for an
-    /// error of
+    /// For the panics of [`Self::disconnector_s_index`] and of [`Self::map_set_resolve_bond`], for an error of
     /// [`Self::add_support_relationships`], and for the panics of [`Self::load_into_bond_of_node`] and
     /// [`GeometrySolver::s_index`].
     fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
         let node = &self.g_nodes[g];
         let correct = self.globals.correct_s_indices_required;
-        // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
-        // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
-        // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position. A port of the map
-        // (copies of the geometries, a half turn of a reversed line, and `DCM2_gm_align` of the copy onto the member
-        // of the other bond) moved 2 api models from this stop to a difference and none to "agree" (task C.1ll), thus
-        // it stays a stop.
-        if correct && node.resolvable_type == 6 {
-            let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
-            if position(h2) || position(h1) {
-                not_in_slice(
-                    "map_set_resolve_bond of the code 6 in calculate_s_index",
-                    0x90_f7b0,
-                    "K.5",
-                );
-            }
-        }
         let relationship = if correct {
             self.add_support_relationships(h1, h2).unwrap_or_else(|reason| {
                 panic!("{reason}: add_support_relationships (0x904cf0) of calculate_s_index comes with task K.5")
@@ -3388,6 +3373,18 @@ impl<F: Application> System<F> {
             if kind != 73 && self.star_of_d(d).is_none() {
                 b.load_geom(self.bond_geometry(self.bonds[h].g_node), false);
                 b.load_geom_f(self.bond_geometry(self.other_node(h)));
+            }
+        }
+        // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
+        // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
+        // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position.
+        if correct && node.resolvable_type == 6 {
+            let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
+            let [b1, b2] = &mut bonds;
+            if position(h2) {
+                self.map_set_resolve_bond(b1, b2);
+            } else if position(h1) {
+                self.map_set_resolve_bond(b2, b1);
             }
         }
         // `add_support_relationships(h1, h2, b1, b2)` (0x904cf0): b1 gets the entry for b2, then b2 for b1. The keys
@@ -3446,6 +3443,52 @@ impl<F: Application> System<F> {
             s.set_case_from_value();
         }
         s
+    }
+
+    /// `map_set_resolve_bond(reference, map, A, B)` (0x90f7b0, a static function of `calculate_s_index`): map the bond
+    /// `map` of one member of a possibly resolvable set into the frame of the bond `reference` of a different member.
+    /// O(1).
+    ///
+    /// 1. The copies A and B (`DCM2_copy_geometry::reset_original`, 0x5bc390) of the geometry that moves (+0) and of
+    ///    the partner (+8) of `map`. `reset_original` calls slot 0 (`DCM2_geometry::base_copy`, 0x5b1800) with the
+    ///    original, thus a copy keeps the transforms of the original.
+    /// 2. If the geometry that moves of `reference` is a line (+140 is 1) and the directions of the two bonds
+    ///    (`gm_direction`) have a negative dot product, A gets a half turn about the value of `map` (`gm_value`):
+    ///    `set_rotation(p, 0.0, −1.0, Lg)` with the linear accuracy of the g2 globals (+88).
+    /// 3. `DCM2_gm_align(T, A, reference +0, null, null, true)` (0x5c7260) from the identity. A success moves A and B
+    ///    by T.
+    /// 4. `load_geom(A, false)` and `load_geom_f(B)` into `map`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::gm_align_geometries`] (the types of A that it does not have).
+    fn map_set_resolve_bond(
+        &self,
+        reference: &crate::construct::bond::BondData,
+        map: &mut crate::construct::bond::BondData,
+    ) {
+        use crate::construct::geometry::BondGeometry;
+        let view = map.globals.view;
+        let mut a = BondGeometry {
+            copy: true,
+            ..*map.moving()
+        };
+        let mut b = BondGeometry {
+            copy: true,
+            ..*map.fixed()
+        };
+        if reference.moving_kind == GeometryKind::LINE && reference.gm_direction().dot(map.gm_direction()) < 0.0 {
+            let mut half = crate::model::transform::Transform2d::IDENTITY;
+            half.set_rotation_about(map.gm_value(), 0.0, -1.0, map.globals.accuracy);
+            a.apply_transform(&half, &view);
+        }
+        let (t, aligned) = self.gm_align_geometries(&a, reference.moving(), None, true);
+        if aligned {
+            a.apply_transform(&t, &view);
+            b.apply_transform(&t, &view);
+        }
+        map.load_geom(a, false);
+        map.load_geom_f(b);
     }
 
     /// The test of a point between two perpendicular lines in `calculate_s_index` (decompiled lines 466 to 489,

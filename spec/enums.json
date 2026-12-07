@@ -2445,7 +2445,19 @@
     "value": 16777216
    }
   ],
-  "added_from_code": [],
+  "added_from_code": [
+   8192,
+   16384,
+   32768,
+   65536,
+   131072,
+   262144,
+   1048576,
+   2097152,
+   4194304,
+   8388608,
+   16777216
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -3194,7 +3206,9 @@
     "value": 39
    }
   ],
-  "added_from_code": [],
+  "added_from_code": [
+   1
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {
@@ -4775,7 +4789,14 @@
     "value": 4194304
    }
   ],
-  "added_from_code": [],
+  "added_from_code": [
+   65536,
+   262144,
+   524288,
+   1048576,
+   2097152,
+   4194304
+  ],
   "members_basis": "the results of the library's enum_to_string function for this type. The list can be incomplete"
  },
  {

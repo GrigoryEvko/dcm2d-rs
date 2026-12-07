@@ -2622,34 +2622,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             not_ported("the normal alignment of write_constraint (0x33bde0)");
         }
         if self.s.imply_aligned_parallel(d) || matches!(kind, 4 | 5 | 9) {
-            // `DCM2_dimension_data::pp_alignment` (0x385d50): the frustum with no internal source (+136).
+            // `DCM2_dimension_data::pp_alignment` (0x385d50): the frustum wrapper with no internal source (+136). A
+            // SYMMETRIC asks `symmetry_alignment` (measured in the api sessions 1968 and 2780).
             let value = if self.asks() && data.has_app && data.internal_source.is_none() {
-                // `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): the data type 9 (SYMMETRIC) asks
-                // `symmetry_alignment` (measured in the `api` session of the seed 2780), a circular pattern asks
-                // `circular_pattern_alignment`, and each other type `dimension_alignment` with its filter.
-                if data.kind.0 == 9 {
-                    self.s.symmetry_alignment_of(app, data.flags)
-                } else if self.s.patterned_d(d).is_some_and(|x| x.circular) {
-                    assert!(
-                        data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
-                        "the alignment of a patterned dimension from the object at manager globals +344 (slot 87, \
-                         0x55d590) comes with task B.4"
-                    );
-                    let a = self.s.app.circular_pattern_alignment(app).0;
-                    if (1..=3).contains(&a) { a } else { 0 }
-                } else {
-                    assert!(
-                        data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0,
-                        "the alignment of the object at manager globals +344 (slot 85, 0x55d590) comes with task B.4"
-                    );
-                    let a = self.s.app.dimension_alignment(app).0;
-                    match data.kind.0 {
-                        5 if matches!(a, 2 | 3) => 0,
-                        5 => a,
-                        _ if matches!(a, 4 | 5) => 0,
-                        _ => a,
-                    }
-                }
+                let v = crate::system::nodes::VNode::D(d);
+                self.s.frustum_pp_alignment(v, app, kind, data.flags)
             } else {
                 data.alignments[0]
             };

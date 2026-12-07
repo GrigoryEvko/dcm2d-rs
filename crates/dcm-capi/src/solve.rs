@@ -29,7 +29,7 @@ pub unsafe extern "C" fn DCM_evaluate(ds: *mut ffi::dimension_system) -> ffi::DC
     let work =
         |system: &mut System<CApp>| ffi::DCM_evaluation_type::from(system.evaluate(SolvingMode::StandardSolve)).0;
     let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
-    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::evaluate(s, 0, 0, mode, work));
+    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::evaluate(s, 0, None, mode, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, "DCM_evaluate", ABORTED, journalled) }
 }
@@ -46,7 +46,7 @@ pub unsafe extern "C" fn DCM_re_evaluate(ds: *mut ffi::dimension_system, n: c_in
         ffi::DCM_evaluation_type::from(system.re_evaluate(n != 0, SolvingMode::StandardSolve)).0
     };
     let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
-    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::re_evaluate(s, 0, 0, n, mode, work));
+    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::re_evaluate(s, 0, None, n, mode, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, "DCM_re_evaluate", ABORTED, journalled) }
 }

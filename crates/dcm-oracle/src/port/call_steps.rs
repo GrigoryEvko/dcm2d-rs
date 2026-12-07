@@ -115,12 +115,6 @@ fn bs_status(status: BsStatus) -> Value {
     Value::Int(ffi::DCM_bs_status::from(status).0.into())
 }
 
-/// The address of a C array of `count` entries for the journal lines: null for an empty array. The port has no C
-/// array, and the journal of a list has no port, thus only the null value is written.
-const fn array_address(count: usize) -> usize {
-    if count == 0 { 0 } else { 1 }
-}
-
 /// The output of a list of `count` doubles that the function did not write: the sentinel of the C runner.
 fn unwritten(count: usize) -> Value {
     Value::doubles(&vec![calls::DOUBLE_SENTINEL; count])
@@ -329,19 +323,184 @@ type SecondLine<'a> = dyn Fn(&mut JournalLine<'_>, &Output) + 'a;
 /// The entry name of the journal lines of the C function `name`: the name of the C function, but
 /// `DCM_change_chirality_ex` calls the method of `DCM_change_chirality`, whose entry is `DCM_change_chirality`
 /// (measured in the journals of the API profile).
+///
+/// The old drags and the old incremental evaluations share a method for each form: `DCM_old_transform_and_evaluate`
+/// and `_mode` write `DCM_old_transform_and_evaluate_mode` (0x3a6460), `DCM_old_transform_and_eval2_mode` writes
+/// `DCM_old_transform_and_evaluate2` (0x3a6910), `DCM_old_re_evaluate`, `_mode`, and `_sr` write
+/// `DCM_old_re_evaluate` (0x3a9a40), `DCM_next_re_evaluate_type_mode` writes `DCM_next_re_evaluate_type`
+/// (0x3b6350), and the forms `2` of `DCM_enquire_transform` and `DCM_enquire_transform_from_initial` write the entry of
+/// the form with three values (0x3a4b00, 0x3a4d80).
 fn journal_entry(name: &'static str) -> &'static str {
     match name {
         "DCM_change_chirality_ex" => "DCM_change_chirality",
-        // The forms with four values call the method of the form with three values (measured in the journals of the
-        // API profile).
-        "DCM_enquire_transform2" => "DCM_enquire_transform",
         "DCM_old_transform_and_evaluate" => "DCM_old_transform_and_evaluate_mode",
         "DCM_old_transform_and_eval2_mode" => "DCM_old_transform_and_evaluate2",
         "DCM_old_re_evaluate_mode" | "DCM_old_re_evaluate_sr" => "DCM_old_re_evaluate",
         "DCM_next_re_evaluate_type_mode" => "DCM_next_re_evaluate_type",
+        "DCM_enquire_transform2" => "DCM_enquire_transform",
         "DCM_enquire_transform_from_initial2" => "DCM_enquire_transform_from_initial",
         _ => name,
     }
+}
+
+/// The value behind [`output_address`].
+static OUTPUT_BUFFER: i32 = 0;
+
+/// The address of an output buffer in a first journal line (for example the `DCM_dragging_result` of a drag). The C
+/// runner gives a buffer, and the normal form of the journal writes each output pointer as `%OUT`, thus only a value
+/// that is not null counts.
+fn output_address() -> usize {
+    (&raw const OUTPUT_BUFFER).addr()
+}
+
+/// The values of the output `index` of a work, as `Value::Doubles` gives them, or no value.
+fn output_doubles(output: &Output, index: usize) -> Vec<f64> {
+    match output.0.get(index) {
+        Some(Value::Doubles(values)) => values.iter().map(|value| f64::from_bits(value.0)).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Write a counted array as the writers of `dimension_system` write an array argument with its count: `[`, the
+/// entries of `write`, and `]` if the array is not null (`present`). A null array writes `ERROR-> NULL` (`pointer_error`,
+/// 0xb6e4c0) if its count is not 0, else `NULL`.
+fn counted_array(l: &mut JournalLine<'_>, present: bool, count: usize, write: impl FnOnce(&mut JournalLine<'_>)) {
+    if present {
+        l.token("[");
+        write(l);
+        l.token("]");
+    } else if count != 0 {
+        l.token("ERROR->").token("NULL");
+    } else {
+        l.pointer(0);
+    }
+}
+
+/// Write the transforms of a drag list (`transform2`, 0xb6df50, for each entry) as a counted array of `count` entries.
+fn matrices_token(l: &mut JournalLine<'_>, matrices: &[[[f64; 3]; 3]], count: usize) {
+    counted_array(l, !matrices.is_empty(), count, |l| {
+        for matrix in matrices {
+            l.transform(matrix);
+        }
+    });
+}
+
+/// Write an array of doubles as `D3U_jarray_double` (0xb6ee20) writes it: `[`, the values, and `]`, or `NULL` for a
+/// null array. The callers give the count 0 for a null array, thus the form `ERROR-> NULL` does not occur.
+fn doubles_token(l: &mut JournalLine<'_>, values: &[f64]) {
+    if values.is_empty() {
+        l.pointer(0);
+        return;
+    }
+    l.token("[");
+    for &value in values {
+        l.double(value);
+    }
+    l.token("]");
+}
+
+/// Write the dragging transformations of a drag list as a counted array of `count` entries.
+fn transformations_token(l: &mut JournalLine<'_>, kinds: &[i32], count: usize) {
+    counted_array(l, !kinds.is_empty(), count, |l| {
+        for &kind in kinds {
+            enum_token(l, dcm_types::texts::DCM_dragging_transformation, kind);
+        }
+    });
+}
+
+/// The journal pointers of a list of g nodes. O(n).
+fn g_pointers(s: &System<PortApp>, nodes: &[Id<GNode>]) -> Vec<usize> {
+    nodes.iter().map(|&g| node_pointer(s, Walked::G(g))).collect()
+}
+
+/// A count as a C `int`.
+///
+/// # Errors
+///
+/// For a count that a C `int` cannot hold.
+fn c_count(count: usize) -> Result<i32, String> {
+    i32::try_from(count).map_err(|_| "the list is too long for a C int".to_owned())
+}
+
+/// The journal lines of the five old drags (`dimension_system::old_transform_and_evaluate`, 0x3a6460, 0x3a6910, and
+/// 0x3a6e80): `n`, the g nodes, the one transform (`transform2`) or the counted array of the transforms, the values,
+/// the counted array of the dragging transformations (the third form only), the dragging option, the pointer of the
+/// dragging result, and the solving mode. The second line writes `&` and the text of the dragging result in place of
+/// the pointer, then `) :` and the result as a Boolean (`DCU_boolean`). The forms with no mode write
+/// `DCM_MINIMUM_MOVE_SOLVE`, the mode that their C function gives.
+///
+/// # Errors
+///
+/// For an argument that the binding of the function does not accept.
+fn old_transform_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) -> Result<Lines<'a>, String> {
+    use dcm_types::texts;
+    let pointers = g_pointers(s, typed.nodes(0)?);
+    let count = pointers.len();
+    let n = c_count(count)?;
+    let one = matches!(
+        name,
+        "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate_mode"
+    );
+    let matrices = if one {
+        vec![typed.matrix(1)?]
+    } else {
+        typed.matrices(1)?.to_vec()
+    };
+    let values = typed.doubles(2)?.to_vec();
+    let minimum_move = ffi::DCM_solving_mode::from(SolvingMode::MinimumMoveSolve).0;
+    let (kinds, option, mode) = match name {
+        "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate2" => {
+            (None, typed.enumeration(3, "DCM_dragging_option")?, minimum_move)
+        }
+        "DCM_old_transform_and_evaluate3" => (
+            Some(typed.enumerations(3, "DCM_dragging_transformation")?),
+            typed.enumeration(4, "DCM_dragging_option")?,
+            typed.enumeration(5, "DCM_solving_mode")?,
+        ),
+        _ => (
+            None,
+            typed.enumeration(3, "DCM_dragging_option")?,
+            typed.enumeration(4, "DCM_solving_mode")?,
+        ),
+    };
+    let head = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+        l.int(n);
+        list_token(l, &pointers);
+        if one {
+            l.transform(&matrices[0]);
+        } else {
+            matrices_token(l, &matrices, count);
+        }
+        doubles_token(l, &values);
+        if let Some(kinds) = &kinds {
+            transformations_token(l, kinds, count);
+        }
+        enum_token(l, texts::DCM_dragging_option, option);
+    });
+    let again = std::rc::Rc::clone(&head);
+    Ok(Lines {
+        first: Box::new(move |l| {
+            head(l);
+            l.pointer(output_address());
+            enum_token(l, texts::DCM_solving_mode, mode);
+        }),
+        second: Box::new(move |l, output| {
+            again(l);
+            dragging_result_token(l, output);
+            enum_token(l, texts::DCM_solving_mode, mode);
+            l.returning().boolean(result_int(output));
+        }),
+    })
+}
+
+/// Write the output `DCM_dragging_result` of the second line of a drag: `&` and the text of the value (`operator<<`
+/// of `&`, `nospace`, and the enum). The work gives the value as the first output.
+fn dragging_result_token(l: &mut JournalLine<'_>, output: &Output) {
+    let outcome = match output.0.first() {
+        Some(Value::Int(value)) => i32::try_from(*value).unwrap_or(0),
+        _ => 0,
+    };
+    l.contents_enum(dcm_types::texts::DCM_dragging_result(outcome), outcome);
 }
 
 /// The journal pointer of a node of the port: `Control::journal_node_pointer` of its handle.
@@ -379,62 +538,6 @@ fn list_token(l: &mut d3u::journal::Line<'_>, pointers: &[usize]) {
         l.pointer(pointer);
     }
     l.token("]");
-}
-
-/// The journal pointers of a list of g nodes. O(n) in the nodes.
-fn pointers(s: &System<PortApp>, nodes: &[Id<GNode>]) -> Vec<usize> {
-    nodes.iter().map(|&g| node_pointer(s, Walked::G(g))).collect()
-}
-
-/// Write a counted list of g nodes: the count and [`list_token`] (`NULL` for an empty list).
-fn counted_list(l: &mut d3u::journal::Line<'_>, pointers: &[usize]) {
-    l.int(i32::try_from(pointers.len()).unwrap_or(i32::MAX));
-    list_token(l, pointers);
-}
-
-/// Write an array of transforms: `NULL` for an empty array, else `[`, each transform, and `]`.
-fn matrices_token(l: &mut d3u::journal::Line<'_>, matrices: &[[[f64; 3]; 3]]) {
-    if matrices.is_empty() {
-        l.pointer(0);
-        return;
-    }
-    l.token("[");
-    for matrix in matrices {
-        l.transform(matrix);
-    }
-    l.token("]");
-}
-
-/// Write an array of `double` values (`operator<<(D3U_jarray_double)`): `NULL` for an empty array, else `[`, each
-/// value, and `]`.
-fn doubles_token(l: &mut d3u::journal::Line<'_>, values: &[f64]) {
-    if values.is_empty() {
-        l.pointer(0);
-        return;
-    }
-    l.token("[");
-    for &value in values {
-        l.double(value);
-    }
-    l.token("]");
-}
-
-/// The lines of a call whose two lines have the same arguments: `write` in the first line, and `write`, `) :`, and
-/// `result` with the output of the work in the second line.
-fn two_lines<'a>(
-    write: impl Fn(&mut JournalLine<'_>) + 'a,
-    result: impl Fn(&mut JournalLine<'_>, &Output) + 'a,
-) -> Lines<'a> {
-    let write = std::rc::Rc::new(write);
-    let again = std::rc::Rc::clone(&write);
-    Lines {
-        first: Box::new(move |l| write(l)),
-        second: Box::new(move |l, output| {
-            again(l);
-            l.returning();
-            result(l, output);
-        }),
-    }
 }
 
 /// The result value of an output as an `i32`, or 0.
@@ -493,74 +596,6 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     }
                 }),
             }
-        }
-        "DCM_enquire_transform"
-        | "DCM_enquire_transform2"
-        | "DCM_enquire_transform_from_initial"
-        | "DCM_enquire_transform_from_initial2" => {
-            // `dimension_system::transform` (0x3a4b00): `( %g %matrix %v1 %v2 %v3 %v4 )`, with `NULL` for the fourth
-            // value of the form with three values, then `( %g [ [ ... ] ... ] &v1 &v2 &v3 &v4 ) : flags`.
-            // `transform_from_initial` (0x3a4d80) writes only the matrix and the first two values. The C runner gives a
-            // buffer for each output.
-            let g = node_pointer(s, Walked::G(typed.node(0)?));
-            let four = name.ends_with('2');
-            let written = if name.contains("initial") { 3 } else { 5 };
-            let locals = [0_u8; 5];
-            let outs: Vec<usize> = (0..written)
-                .map(|k| {
-                    if k < 4 || four {
-                        (&raw const locals[k]).addr()
-                    } else {
-                        0
-                    }
-                })
-                .collect();
-            Lines {
-                first: Box::new(move |l| {
-                    l.pointer(g);
-                    for &out in &outs {
-                        l.pointer(out);
-                    }
-                }),
-                second: Box::new(move |l, output| {
-                    l.pointer(g);
-                    let values: Vec<Vec<f64>> = output
-                        .0
-                        .iter()
-                        .map(|value| match value {
-                            Value::Doubles(v) => v.iter().map(|x| f64::from_bits(x.0)).collect(),
-                            _ => Vec::new(),
-                        })
-                        .collect();
-                    let mut rows = [[0.0; 3]; 3];
-                    for (k, x) in values.first().into_iter().flatten().take(9).enumerate() {
-                        rows[k / 3][k % 3] = *x;
-                    }
-                    l.transform(&rows);
-                    for k in 1..written {
-                        match values.get(k).and_then(|v| v.first()) {
-                            Some(&x) => {
-                                l.contents_double(x);
-                            }
-                            None => {
-                                l.pointer(0);
-                            }
-                        }
-                    }
-                    l.returning().int(result_int(output));
-                }),
-            }
-        }
-        "DCM_transform_spline" => {
-            // `dimension_system::transform_spline` (0x39e190): `( %g M )`, then `( %g M ) : DCM_bs_status`.
-            let g = g_pointer(s, typed.optional_node(0)?);
-            let matrix = typed.matrix(1)?;
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                l.pointer(g).transform(&matrix);
-            };
-            two_lines(write, |l, output| {
-                enum_token(l, texts::DCM_bs_status, result_int(output));
-            })
         }
         "DCM_spline_discontinuities" => {
             // `dimension_system::spline_discontinuities` (0x39e780): `( %g n %count %values )`, then `( %g n &count [
@@ -644,18 +679,6 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                 }),
             }
         }
-        "DCM_set_non_algebraic" => {
-            // `dimension_system::set_non_algebraic` (0x3b0a80): two equal lines `( BOOL )` (`DCU_boolean`).
-            let n = typed.int(0)?;
-            Lines {
-                first: Box::new(move |l| {
-                    l.boolean(n);
-                }),
-                second: Box::new(move |l, _| {
-                    l.boolean(n);
-                }),
-            }
-        }
         "DCM_spline_parameter_limits" => {
             // `dimension_system::spline_parameter_limits` (0x39e350): `( %g %low %high )`, then `( %g &low &high ) :
             // DCM_bs_status`.
@@ -717,31 +740,6 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                 }),
             }
         }
-        "DCM_help_point" => {
-            // `dimension_system::help_point` (0x3a5160): `( %g %d %out )`, then `( %g %d &( x y ) )` with no result.
-            let g = node_pointer(s, Walked::G(typed.node(0)?));
-            let d = match typed.dimension(1)? {
-                Dimension::D(d) => node_pointer(s, Walked::D(d)),
-                Dimension::R(r) => node_pointer(s, Walked::R(r)),
-            };
-            let local = [0.0_f64; 2];
-            let out = (&raw const local).addr();
-            Lines {
-                first: Box::new(move |l| {
-                    l.pointer(g).pointer(d).pointer(out);
-                }),
-                second: Box::new(move |l, output| {
-                    let Some(Value::Doubles(v)) = output.0.first() else {
-                        panic!(
-                            "the journal lines of DCM_help_point (0x3a5160) with an output that the call does not write \
-                             have no port (task B.7, part a)"
-                        );
-                    };
-                    let values: Vec<f64> = v.iter().map(|x| f64::from_bits(x.0)).collect();
-                    l.pointer(g).pointer(d).vector(&values);
-                }),
-            }
-        }
         "DCM_underdefined_dof" => {
             // `dimension_system::underdefined_dof` (0x3a46b0): `( %g %out ... )` with the eight outputs, then `( %g
             // rotations translations internal1 internal2 TYPE1 [ x y ] TYPE2 [ x y ] ) : DCM_dof_result_status`.
@@ -782,250 +780,6 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     doubles_token(l, &second);
                     l.returning();
                     enum_token(l, texts::DCM_dof_result_status, result_int(output));
-                }),
-            }
-        }
-        "DCM_move_and_evaluate" => {
-            // `dimension_system::move_and_evaluate` (0x3a8320): `( n [ %g ... ] [ M ... ] [ v1 ... ] [ v2 ... ] MODE )`, then `:
-            // DCM_m_and_e_outcome`. The scenario gives each array in full.
-            let nodes = pointers(s, typed.nodes(0)?);
-            let matrices = typed.matrices(1)?.to_vec();
-            let (values1, values2) = (typed.doubles(2)?.to_vec(), typed.doubles(3)?.to_vec());
-            let mode = typed.mode(4)? as i32;
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &nodes);
-                matrices_token(l, &matrices);
-                doubles_token(l, &values1);
-                doubles_token(l, &values2);
-                enum_token(l, texts::DCM_solving_mode, mode);
-            };
-            two_lines(write, |l, output| {
-                enum_token(l, texts::DCM_m_and_e_outcome, result_int(output));
-            })
-        }
-        "DCM_dynamic_evaluate_partitionsg" => {
-            // `dimension_system::dynamic_evaluate_partitions` (0x3a7bf0): `( n1 LIST1 n2 LIST2 [ M ... ] [ v ... ] [
-            // TYPE ... ] %result OPTION MODE )`, then `&RESULT` in place of the output, and `: DCM_evaluation_type`.
-            let partitions = pointers(s, typed.nodes(0)?);
-            let nodes = pointers(s, typed.nodes(1)?);
-            let matrices = typed.matrices(2)?.to_vec();
-            let values = typed.doubles(3)?.to_vec();
-            let types = typed.enumerations(4, "DCM_dragging_transformation")?;
-            let option = typed.enumeration(5, "DCM_dragging_option")?;
-            let mode = typed.mode(6)? as i32;
-            let local = 0_i32;
-            let out = (&raw const local).addr();
-            let head = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &partitions);
-                counted_list(l, &nodes);
-                matrices_token(l, &matrices);
-                doubles_token(l, &values);
-                l.token("[");
-                for &kind in &types {
-                    enum_token(l, texts::DCM_dragging_transformation, kind);
-                }
-                l.token("]");
-            };
-            let head = std::rc::Rc::new(head);
-            let again = std::rc::Rc::clone(&head);
-            Lines {
-                first: Box::new(move |l| {
-                    head(l);
-                    l.pointer(out);
-                    enum_token(l, texts::DCM_dragging_option, option);
-                    enum_token(l, texts::DCM_solving_mode, mode);
-                }),
-                second: Box::new(move |l, output| {
-                    again(l);
-                    let result = match output.0.first() {
-                        Some(Value::Int(value)) => i32::try_from(*value).unwrap_or(0),
-                        _ => 0,
-                    };
-                    l.contents_enum(texts::DCM_dragging_result(result), result);
-                    enum_token(l, texts::DCM_dragging_option, option);
-                    enum_token(l, texts::DCM_solving_mode, mode);
-                    l.returning();
-                    enum_token(l, texts::DCM_evaluation_type, result_int(output));
-                }),
-            }
-        }
-        "DCM_old_re_evaluate" | "DCM_old_re_evaluate_mode" | "DCM_old_re_evaluate_sr" => {
-            // `dimension_system::old_re_evaluate` (0x3a9a40): `( n LIST FLAG MODE )`, then `: TRUE` or `: FALSE`.
-            let (nodes, flag, mode) = match name {
-                "DCM_old_re_evaluate" => (Vec::new(), typed.int(0)?, SolvingMode::StandardSolve as i32),
-                "DCM_old_re_evaluate_mode" => (pointers(s, typed.nodes(0)?), typed.int(1)?, typed.mode(2)? as i32),
-                _ => (
-                    pointers(s, typed.nodes(0)?),
-                    typed.int(1)?,
-                    SolvingMode::StandardSolve as i32,
-                ),
-            };
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &nodes);
-                l.boolean(flag);
-                enum_token(l, texts::DCM_solving_mode, mode);
-            };
-            two_lines(write, |l, output| {
-                l.boolean(result_int(output));
-            })
-        }
-        "DCM_next_re_evaluate_type_mode" => {
-            // `dimension_system::next_re_evaluate_type` (0x3b6350): `( n LIST MODE )`, then `: DCM_evaluation_type`.
-            let nodes = pointers(s, typed.nodes(0)?);
-            let mode = typed.mode(1)? as i32;
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &nodes);
-                enum_token(l, texts::DCM_solving_mode, mode);
-            };
-            two_lines(write, |l, output| {
-                enum_token(l, texts::DCM_evaluation_type, result_int(output));
-            })
-        }
-        "DCM_evaluate_partitions" | "DCM_re_evaluate_partitions" => {
-            // `dimension_system::evaluate_partitions` (0x3a9690): `( n1 LIST1 n2 LIST2 MODE )`, and
-            // `re_evaluate_partitions` (0x3aa130) with the flag before the mode, then `: DCM_evaluation_type`.
-            let partitions = pointers(s, typed.nodes(0)?);
-            let nodes = pointers(s, typed.nodes(1)?);
-            let (flag, mode) = if name == "DCM_re_evaluate_partitions" {
-                (Some(typed.int(2)?), typed.mode(3)? as i32)
-            } else {
-                (None, typed.mode(2)? as i32)
-            };
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &partitions);
-                counted_list(l, &nodes);
-                if let Some(flag) = flag {
-                    l.boolean(flag);
-                }
-                enum_token(l, texts::DCM_solving_mode, mode);
-            };
-            two_lines(write, |l, output| {
-                enum_token(l, texts::DCM_evaluation_type, result_int(output));
-            })
-        }
-        "DCM_undo_evaluation_partitions" => {
-            // `dimension_system::undo_evaluation_partitions` (0x3aad90): `( n LIST DCM_undo_mode )` in the two lines.
-            let partitions = pointers(s, typed.nodes(0)?);
-            let undo = typed.enumeration(1, "DCM_undo_mode")?;
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                counted_list(l, &partitions);
-                enum_token(l, texts::DCM_undo_mode, undo);
-            };
-            let write = std::rc::Rc::new(write);
-            let again = std::rc::Rc::clone(&write);
-            Lines {
-                first: Box::new(move |l| write(l)),
-                second: Box::new(move |l, _| again(l)),
-            }
-        }
-        "DCM_old_transform_and_evaluate"
-        | "DCM_old_transform_and_evaluate_mode"
-        | "DCM_old_transform_and_evaluate2"
-        | "DCM_old_transform_and_eval2_mode"
-        | "DCM_old_transform_and_evaluate3" => {
-            // `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, and 0x3a6e80): `( n [ %g ... ] M [ v
-            // ... ] OPTION %result MODE )`, with one transform M, or `[ M ... ]`, and for the third form the types `[
-            // TYPE ... ]` before the option. The second line has `&RESULT` and `: TRUE` or `: FALSE`. The forms with no
-            // mode give `DCM_MINIMUM_MOVE_SOLVE`.
-            let nodes: Vec<usize> = typed.nodes(0)?.iter().map(|&g| node_pointer(s, Walked::G(g))).collect();
-            let one = matches!(
-                name,
-                "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate_mode"
-            );
-            let matrices = if one {
-                vec![typed.matrix(1)?]
-            } else {
-                typed.matrices(1)?.to_vec()
-            };
-            let values = typed.doubles(2)?.to_vec();
-            let (types, option, mode) = match name {
-                "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate2" => (
-                    None,
-                    typed.enumeration(3, "DCM_dragging_option")?,
-                    SolvingMode::MinimumMoveSolve as i32,
-                ),
-                "DCM_old_transform_and_evaluate3" => (
-                    Some(typed.enumerations(3, "DCM_dragging_transformation")?),
-                    typed.enumeration(4, "DCM_dragging_option")?,
-                    typed.mode(5)? as i32,
-                ),
-                _ => (
-                    None,
-                    typed.enumeration(3, "DCM_dragging_option")?,
-                    typed.mode(4)? as i32,
-                ),
-            };
-            let n = i32::try_from(nodes.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
-            let local = 0_i32;
-            let out = (&raw const local).addr();
-            let head = move |l: &mut d3u::journal::Line<'_>| {
-                l.int(n);
-                list_token(l, &nodes);
-                if one {
-                    l.transform(&matrices[0]);
-                } else {
-                    l.token("[");
-                    for matrix in &matrices {
-                        l.transform(matrix);
-                    }
-                    l.token("]");
-                }
-                l.token("[");
-                for &value in &values {
-                    l.double(value);
-                }
-                l.token("]");
-                if let Some(types) = &types {
-                    l.token("[");
-                    for &kind in types {
-                        enum_token(l, texts::DCM_dragging_transformation, kind);
-                    }
-                    l.token("]");
-                }
-                enum_token(l, texts::DCM_dragging_option, option);
-            };
-            let head = std::rc::Rc::new(head);
-            let again = std::rc::Rc::clone(&head);
-            Lines {
-                first: Box::new(move |l| {
-                    head(l);
-                    l.pointer(out);
-                    enum_token(l, texts::DCM_solving_mode, mode);
-                }),
-                second: Box::new(move |l, output| {
-                    again(l);
-                    let result = match output.0.first() {
-                        Some(Value::Int(value)) => i32::try_from(*value).unwrap_or(0),
-                        _ => 0,
-                    };
-                    l.contents_enum(texts::DCM_dragging_result(result), result);
-                    enum_token(l, texts::DCM_solving_mode, mode);
-                    l.returning().boolean(result_int(output));
-                }),
-            }
-        }
-        "DCM_check_directed" => {
-            // `dimension_system::check(g_node *, g_node *, double *)` (0x3a1db0): `( %g1 %g2 &( x y ) )`, with `NULL`
-            // for no direction, then `: DCM_check_result`.
-            let g1 = node_pointer(s, Walked::G(typed.node(0)?));
-            let g2 = node_pointer(s, Walked::G(typed.node(1)?));
-            let vector = typed.doubles(2)?.to_vec();
-            let write = move |l: &mut d3u::journal::Line<'_>| {
-                l.pointer(g1).pointer(g2);
-                if vector.is_empty() {
-                    l.pointer(0);
-                } else {
-                    l.vector(&vector);
-                }
-            };
-            let write = std::rc::Rc::new(write);
-            let again = std::rc::Rc::clone(&write);
-            Lines {
-                first: Box::new(move |l| write(l)),
-                second: Box::new(move |l, output| {
-                    again(l);
-                    l.returning();
-                    enum_token(l, texts::DCM_check_result, result_int(output));
                 }),
             }
         }
@@ -1208,6 +962,283 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                 }),
             }
         }
+        "DCM_old_transform_and_evaluate"
+        | "DCM_old_transform_and_evaluate_mode"
+        | "DCM_old_transform_and_evaluate2"
+        | "DCM_old_transform_and_eval2_mode"
+        | "DCM_old_transform_and_evaluate3" => old_transform_lines(name, typed, s)?,
+        "DCM_move_and_evaluate" => {
+            let pointers = g_pointers(s, typed.nodes(0)?);
+            let count = pointers.len();
+            let n = c_count(count)?;
+            let matrices = typed.matrices(1)?.to_vec();
+            let (values1, values2) = (typed.doubles(2)?.to_vec(), typed.doubles(3)?.to_vec());
+            let mode = typed.enumeration(4, "DCM_solving_mode")?;
+            // `dimension_system::move_and_evaluate` (0x3a8320).
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n);
+                list_token(l, &pointers);
+                matrices_token(l, &matrices, count);
+                doubles_token(l, &values1);
+                doubles_token(l, &values2);
+                enum_token(l, texts::DCM_solving_mode, mode);
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_m_and_e_outcome, result_int(output));
+                }),
+            }
+        }
+        "DCM_dynamic_evaluate_partitionsg" => {
+            let partitions = g_pointers(s, typed.nodes(0)?);
+            let pointers = g_pointers(s, typed.nodes(1)?);
+            let count = pointers.len();
+            let (n1, n2) = (c_count(partitions.len())?, c_count(count)?);
+            let matrices = typed.matrices(2)?.to_vec();
+            let values = typed.doubles(3)?.to_vec();
+            let kinds = typed.enumerations(4, "DCM_dragging_transformation")?;
+            let option = typed.enumeration(5, "DCM_dragging_option")?;
+            let mode = typed.enumeration(6, "DCM_solving_mode")?;
+            // `dimension_system::dynamic_evaluate_partitions` (0x3a7bf0).
+            let head = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n1);
+                list_token(l, &partitions);
+                l.int(n2);
+                list_token(l, &pointers);
+                matrices_token(l, &matrices, count);
+                doubles_token(l, &values);
+                transformations_token(l, &kinds, count);
+            });
+            let tail = move |l: &mut JournalLine<'_>| {
+                enum_token(l, texts::DCM_dragging_option, option);
+                enum_token(l, texts::DCM_solving_mode, mode);
+            };
+            let again = std::rc::Rc::clone(&head);
+            Lines {
+                first: Box::new(move |l| {
+                    head(l);
+                    l.pointer(output_address());
+                    tail(l);
+                }),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    dragging_result_token(l, output);
+                    tail(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_evaluation_type, result_int(output));
+                }),
+            }
+        }
+        "DCM_evaluate_partitions" | "DCM_re_evaluate_partitions" => {
+            let partitions = g_pointers(s, typed.nodes(0)?);
+            let pointers = g_pointers(s, typed.nodes(1)?);
+            let (n1, n2) = (c_count(partitions.len())?, c_count(pointers.len())?);
+            let flag = if name == "DCM_re_evaluate_partitions" {
+                Some(typed.int(2)?)
+            } else {
+                None
+            };
+            let mode = typed.enumeration(if flag.is_some() { 3 } else { 2 }, "DCM_solving_mode")?;
+            // `dimension_system::evaluate_partitions` (0x3a9690) and `re_evaluate_partitions` (0x3aa130).
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n1);
+                list_token(l, &partitions);
+                l.int(n2);
+                list_token(l, &pointers);
+                if let Some(flag) = flag {
+                    l.boolean(flag);
+                }
+                enum_token(l, texts::DCM_solving_mode, mode);
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_evaluation_type, result_int(output));
+                }),
+            }
+        }
+        "DCM_undo_evaluation_partitions" => {
+            let partitions = g_pointers(s, typed.nodes(0)?);
+            let n = c_count(partitions.len())?;
+            let mode = typed.enumeration(1, "DCM_undo_mode")?;
+            // `dimension_system::undo_evaluation_partitions` (0x3aad90): the same tokens in the two lines.
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n);
+                list_token(l, &partitions);
+                enum_token(l, texts::DCM_undo_mode, mode);
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, _| again(l)),
+            }
+        }
+        "DCM_old_re_evaluate" | "DCM_old_re_evaluate_mode" | "DCM_old_re_evaluate_sr" => {
+            let standard = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
+            // `DCM_old_re_evaluate(ds, n)` (0x39abd0) calls the method with no list and `DCM_STANDARD_SOLVE`.
+            let (pointers, flag, mode) = match name {
+                "DCM_old_re_evaluate" => (Vec::new(), typed.int(0)?, standard),
+                "DCM_old_re_evaluate_mode" => (
+                    g_pointers(s, typed.nodes(0)?),
+                    typed.int(1)?,
+                    typed.enumeration(2, "DCM_solving_mode")?,
+                ),
+                _ => (g_pointers(s, typed.nodes(0)?), typed.int(1)?, standard),
+            };
+            let n = c_count(pointers.len())?;
+            // `dimension_system::old_re_evaluate` (0x3a9a40).
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n);
+                list_token(l, &pointers);
+                l.boolean(flag);
+                enum_token(l, texts::DCM_solving_mode, mode);
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning().boolean(result_int(output));
+                }),
+            }
+        }
+        "DCM_enquire_transform"
+        | "DCM_enquire_transform2"
+        | "DCM_enquire_transform_from_initial"
+        | "DCM_enquire_transform_from_initial2" => {
+            let g = node_pointer(s, Walked::G(typed.node(0)?));
+            let four = name.ends_with('2');
+            let initial = name.contains("initial");
+            // `dimension_system::transform` (0x3a4b00): the g node and the five output pointers (the fifth is null
+            // for the C function with three values), then the transform (`transform2`), `contents` of each value
+            // (`&%.17g`, 0xb6e860), and the flags as an `unsigned int`. `transform_from_initial` (0x3a4d80) writes
+            // only the transform and the first two values.
+            let values = if initial { 2 } else { 4 };
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g);
+                    for index in 0..=values {
+                        let present = initial || index < values || four;
+                        l.pointer(if present { output_address() } else { 0 });
+                    }
+                }),
+                second: Box::new(move |l, output| {
+                    l.pointer(g);
+                    let m = output_doubles(output, 0);
+                    if let [a, b, c, d, e, f, g, h, i] = m[..] {
+                        l.transform(&[[a, b, c], [d, e, f], [g, h, i]]);
+                    }
+                    for index in 1..=values {
+                        match output_doubles(output, index).first() {
+                            Some(&value) => l.contents_double(value),
+                            None => l.pointer(0),
+                        };
+                    }
+                    let flags = match output.1 {
+                        Some(Value::Int(value)) => u32::try_from(value).unwrap_or(0),
+                        _ => 0,
+                    };
+                    l.returning().uint(flags);
+                }),
+            }
+        }
+        "DCM_help_point" => {
+            let g = node_pointer(s, Walked::G(typed.node(0)?));
+            let d = match typed.dimension(1)? {
+                Dimension::D(d) => node_pointer(s, Walked::D(d)),
+                Dimension::R(r) => node_pointer(s, Walked::R(r)),
+            };
+            // `dimension_system::help_point(g, d, point)` (0x3a5160): `( %g %d %out )`, then `( %g %d &( x y ) )` with
+            // the values of the buffer after the call (`vector2`).
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g).pointer(d).pointer(output_address());
+                }),
+                second: Box::new(move |l, output| {
+                    l.pointer(g).pointer(d).vector(&output_doubles(output, 0));
+                }),
+            }
+        }
+        "DCM_transform_spline" => {
+            let g = g_pointer(s, typed.optional_node(0)?);
+            let matrix = typed.matrix(1)?;
+            // `dimension_system::transform_spline(g, matrix)` (0x39e190): `( %g [ [ ... ] ] )` (`transform2`), then
+            // `: DCM_bs_status`.
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g).transform(&matrix);
+                }),
+                second: Box::new(move |l, output| {
+                    l.pointer(g).transform(&matrix).returning();
+                    enum_token(l, texts::DCM_bs_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_check_directed" => {
+            let (g1, g2) = (
+                node_pointer(s, Walked::G(typed.node(0)?)),
+                node_pointer(s, Walked::G(typed.node(1)?)),
+            );
+            let vector = typed.doubles(2)?.to_vec();
+            // `dimension_system::check(g1, g2, vector)` (0x3a1db0): `( %g1 %g2 &( x y ) )` (`vector2`, `NULL` for no
+            // vector), then `: DCM_check_result`.
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.pointer(g1).pointer(g2);
+                if vector.is_empty() {
+                    l.pointer(0);
+                } else {
+                    l.vector(&vector);
+                }
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_check_result, result_int(output));
+                }),
+            }
+        }
+        "DCM_set_non_algebraic" => {
+            let n = typed.int(0)?;
+            // `dimension_system::set_non_algebraic` (0x3b0a80): `( BOOL )` in the two lines.
+            Lines {
+                first: Box::new(move |l| {
+                    l.boolean(n);
+                }),
+                second: Box::new(move |l, _| {
+                    l.boolean(n);
+                }),
+            }
+        }
+        "DCM_next_re_evaluate_type_mode" => {
+            let pointers = g_pointers(s, typed.nodes(0)?);
+            let n = c_count(pointers.len())?;
+            let mode = typed.enumeration(1, "DCM_solving_mode")?;
+            // `dimension_system::next_re_evaluate_type` (0x3b6350).
+            let write = std::rc::Rc::new(move |l: &mut JournalLine<'_>| {
+                l.int(n);
+                list_token(l, &pointers);
+                enum_token(l, texts::DCM_solving_mode, mode);
+            });
+            let again = std::rc::Rc::clone(&write);
+            Lines {
+                first: Box::new(move |l| write(l)),
+                second: Box::new(move |l, output| {
+                    again(l);
+                    l.returning();
+                    enum_token(l, texts::DCM_evaluation_type, result_int(output));
+                }),
+            }
+        }
         _ => return Ok(None),
     }))
 }
@@ -1381,7 +1412,9 @@ impl PortPlay {
                 };
                 let n = i32::try_from(nodes.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
                 Box::new(move |s| {
-                    let code = journal::evaluate(s, n, array_address(nodes.len()), mode as i32, |s| {
+                    let pointers = g_pointers(s, nodes);
+                    let gns = (!pointers.is_empty()).then_some(&pointers[..]);
+                    let code = journal::evaluate(s, n, gns, mode as i32, |s| {
                         ffi::DCM_evaluation_type::from(s.evaluate_nodes(nodes, mode)).0
                     });
                     Ok((Vec::new(), Some(Value::Int(code.into()))))
@@ -1400,7 +1433,9 @@ impl PortPlay {
                 };
                 let n = i32::try_from(nodes.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
                 Box::new(move |s| {
-                    let code = journal::re_evaluate(s, n, array_address(nodes.len()), flag, mode as i32, |s| {
+                    let pointers = g_pointers(s, nodes);
+                    let gns = (!pointers.is_empty()).then_some(&pointers[..]);
+                    let code = journal::re_evaluate(s, n, gns, flag, mode as i32, |s| {
                         ffi::DCM_evaluation_type::from(s.re_evaluate_nodes(nodes, flag != 0, mode)).0
                     });
                     Ok((Vec::new(), Some(Value::Int(code.into()))))
