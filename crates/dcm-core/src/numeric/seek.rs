@@ -148,8 +148,8 @@ impl<F: Application> System<F> {
     /// - The state 1 makes a numeric node if option 10030 (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true,
     ///   or the mode is 2. The node goes into the plan ([`Self::new_numerical_g_node`] and
     ///   [`Self::subdiagram_resolve`]), and the loop stops with the result `true`. Else, without `a3`, the subdiagram
-    ///   gives its nodes back to `unresolved_list`, and a node in `unknown_list` stops the loop with the result
-    ///   `true` (LABEL_43).
+    ///   gives its nodes back to `unresolved_list`, and with `a3` it gets [`Self::subdiagram_set_non_algebraic`].
+    ///   Then a node in `unknown_list` stops the loop with the result `true` (LABEL_43).
     /// - The state 2 makes a partly over-defined node ([`Self::new_part_od_g_node`]), and the loop continues.
     /// - The state 3 (singular) is a state 1 if `inserted` (a numeric solve of a singular subdiagram) is true. Else
     ///   the nodes go back to `unresolved_list`, and the loop continues.
@@ -164,8 +164,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For a state 1 with no numeric solve and `a3` (`set_non_algebraic`, task N.7), and for the panics of the
-    ///   steps.
+    /// - For the panics of the steps, for example of [`Self::subdiagram_set_non_algebraic`].
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -272,12 +271,18 @@ impl<F: Application> System<F> {
             let solve = self.globals.options.flag(SOLVE_NON_ALGEBRAIC) || self.always_solve(&subdiagram) || mode == 2;
             if !solve {
                 // The decompiled lines 343 to 352. With `a3`, `set_non_algebraic` (0xaaa5f0) gives the members the
-                // status 0 and slot 99 (`numerical_resolve`) of each v record the status 0.
-                assert!(
-                    !a3,
-                    "DCM2_subdiagram::set_non_algebraic (0xaaa5f0) in seek_numerical comes with task N.7"
-                );
-                self.subdiagram_move_to_list(&subdiagram, unresolved);
+                // status 0 and moves them to the unresolvable list (+88), and gives each v record the status 0. Else
+                // the members go back to `unresolved_list`.
+                if a3 {
+                    let unresolvable = self.partitions[p]
+                        .plan
+                        .unresolvable
+                        .expect("the resolve stage of seek_numerical (0x648f90) has the unresolvable list (+88)");
+                    let unknown = self.partitions[p].unknown;
+                    self.subdiagram_set_non_algebraic(p, &subdiagram, unresolvable, unknown);
+                } else {
+                    self.subdiagram_move_to_list(&subdiagram, unresolved);
+                }
                 // LABEL_43: a node in `unknown_list` stops the loop with the result 1.
                 if self.g_lists[self.partitions[p].unknown].head().is_some() {
                     result = true;

@@ -70,6 +70,78 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_subdiagram::set_non_algebraic(unresolvable, unknown)` (0xaaa5f0) of `seek_numerical` (0x648f90) for a
+    /// subdiagram of the state 1 with no numeric solve. O(n + m) and the radius bonds of the members.
+    ///
+    /// 1. Each member (the g records, +56 and the count +48) gets `set_g_node_status(0)` (0xaa3540: slot 29, the
+    ///    statuses of the members of a set, and slot 29 of the r node of each active radius bond), then slot 20
+    ///    (`move_to_list(unresolvable, null)`).
+    /// 2. Each v record (+72 and the count +64) gets slot 99 (`numerical_resolve(0, s)`): a d node with no equal
+    ///    handler (+288) gets the status 0 and the bit 0x8000 of +296, and slot 61 (`free_subgraph`, 0x400cc0) acts
+    ///    only for the status 11. An r node (0x942b30) and an e node (0x458150) get the status 0.
+    /// 3. Each v record gets slot 101 with `unknown`: `DCM2_d_node::numerical_move_dependent` (0x3fe820) does nothing
+    ///    with no equal handler, `DCM2_r_node::numerical_move_dependent` (0x93e8a0) calls slot 63 (`move_dependent`,
+    ///    [`Self::r_move_dependent`]) for an r node with no variable (+128), and slot 101 of an e node is empty.
+    ///
+    /// # Panics
+    ///
+    /// For a v record of a star d node, a renormalised d node, a d node with an equal handler, or a renormalise r
+    /// node: their slots 99 and 101 have their own steps (task N.7).
+    pub fn subdiagram_set_non_algebraic(
+        &mut self,
+        p: Id<crate::system::Partition>,
+        s: &Subdiagram,
+        unresolvable: Id<crate::model::list::NodeList<GNode>>,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) {
+        use super::subdiagram::VRecord;
+        for r in &s.g {
+            let g = r.node;
+            self.set_node_status(g, 0);
+            if SET_TYPES.contains(&self.geometry(g).kind.0) {
+                for m in self.set_members(g) {
+                    self.set_node_status(m, 0);
+                }
+            }
+            for n in self.active_radius_nodes(g) {
+                self.set_v_node_status(VNode::R(n), 0);
+            }
+            crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unresolvable), None);
+        }
+        let records = s.v_array();
+        for &record in &records {
+            match record {
+                VRecord::V(VNode::D(d)) => {
+                    assert!(
+                        self.star_of_d(d).is_none()
+                            && !self.renormalised_v_record(d)
+                            && self.d_nodes[d].equal.is_none(),
+                        "numerical_resolve (slot 99) of a star d node, a renormalised d node, or a d node with an \
+                         equal handler in DCM2_subdiagram::set_non_algebraic (0xaaa5f0) comes with task N.7"
+                    );
+                    self.set_v_node_status(VNode::D(d), 0);
+                    self.d_nodes[d].flags |= super::node::D_NUMERICALLY_RESOLVED;
+                }
+                VRecord::V(VNode::R(n)) => {
+                    assert!(
+                        !self.r_renormalised(n),
+                        "numerical_resolve (slot 99) of a renormalise r node in DCM2_subdiagram::set_non_algebraic \
+                         (0xaaa5f0) comes with task N.7"
+                    );
+                    self.set_v_node_status(VNode::R(n), 0);
+                }
+                VRecord::E(e) => self.set_e_status(e, 0),
+            }
+        }
+        for &record in &records {
+            if let VRecord::V(VNode::R(n)) = record
+                && self.r_nodes[n].variable.is_none()
+            {
+                self.r_move_dependent(p, n, unknown);
+            }
+        }
+    }
+
     /// `DCM2_subdiagram::set_status(status, null)` (0xaaa2d0). O(n + m) and the radius bonds of the members.
     ///
     /// 1. Each member gets `set_g_node_status` (0xaa3540): slot 29 (`DCM2_g_node::set_status`, 0x930f20), which
