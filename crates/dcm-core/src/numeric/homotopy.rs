@@ -23,8 +23,7 @@ use super::newton::{NewtonParameters, SOLVED_LOOSE, SOLVED_TIGHT};
 use super::subdiagram::Subdiagram;
 use crate::branch::jbe;
 use crate::construct::circle_centre::then_offset_1;
-use crate::measure::correct_points::{PointTolerances, dm_distance};
-use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
+use crate::measure::correct_points::{PointTolerances, dm_distance_with_globals};
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -348,7 +347,8 @@ impl<F: Application> System<F> {
     ///    slot 95 gives the target (xmm0 of the call at 0x40a33c), then `DCM2_dm_distance(&m, g1, g2, data, root,
     ///    true, target, null, null, null, false)` (0x395570) with the root +244. The path of `DCM2_m_1d` reads the
     ///    argument `correct` only with two help points, thus it is the path of
-    ///    [`Self::d_measured_value_in_present_state`]. Else [`dm_distance`] with the correction of the points. With
+    ///    [`Self::d_measured_value_in_present_state`]. Else [`dm_distance_with_globals`] with the correction of the
+    ///    points (an ellipse end and a curve end read the globals of the bonds). With
     ///    a3 = `false`, the signs of the roots do not change m. Last, m changes its sign if
     ///    `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) is false (two points) and the data has the bit 0 of
     ///    the byte +122.
@@ -365,8 +365,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an offset and for a directed DISTANCE (task N.7, part h), and for the panics of [`dm_distance`] and
-    /// [`dm_distance_m_1d`].
+    /// For an offset and for a directed DISTANCE (task N.7, part h), and for the panics of
+    /// [`dm_distance_with_globals`].
     fn homotopy_measure_d(&self, d: Id<DNode>, m: f64) -> (bool, f64) {
         let node = &self.d_nodes[d];
         assert!(
@@ -388,17 +388,15 @@ impl<F: Application> System<F> {
                 let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
                 let root = node.circle_roots[1];
                 let data = &node.data;
-                let (measured, m) = if takes_m_1d(&a, &b, data, root) {
-                    dm_distance_m_1d(&a, &b, data, root, globals)
-                } else {
-                    let tol = PointTolerances {
-                        linear: globals.linear,
-                        accuracy: globals.accuracy,
-                        prepare_undone: self.globals.prepare_undone,
-                        circle_help_points: globals.circle_help_points,
-                    };
-                    dm_distance(&a, &b, data, root, true, target, &globals.view, tol)
+                // `dm_distance_with_globals` takes the path of `DCM2_m_1d` first, then the paths of an ellipse end and
+                // of a curve end, which read the globals of the bonds.
+                let tol = PointTolerances {
+                    linear: globals.linear,
+                    accuracy: globals.accuracy,
+                    prepare_undone: self.globals.prepare_undone,
+                    circle_help_points: globals.circle_help_points,
                 };
+                let (measured, m) = dm_distance_with_globals(&a, &b, data, root, true, target, &globals, tol);
                 let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
                 let negate = points && data.flags & NEGATE_POINT_DISTANCE != 0;
                 (measured, if negate { -m } else { m })

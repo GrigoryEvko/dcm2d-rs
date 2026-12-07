@@ -326,9 +326,15 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an explicitly rigid linear equation (the type 3): `add_e` of the port does not make one (task B.2).
+    ///
+    /// Slot 108 of a `DCM2_inequality_e_node` is 0x65af10, which gives 0: such a node is never scale invariant. A
+    /// `DCM2_linear_inequality_e_node` has the base slot.
     #[must_use]
     pub fn e_scale_invariant(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
+        if node.class == crate::system::e_node::EClass::Inequality {
+            return false;
+        }
         let equation = node.equation;
         if equation.kind == EType::NON_LINEAR {
             return false;

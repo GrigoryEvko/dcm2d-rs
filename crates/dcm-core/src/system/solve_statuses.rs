@@ -782,6 +782,9 @@ impl<F: Application> System<F> {
     ///
     /// Where [`Self::stop_at_maths_frustum_lines`] panics.
     pub fn solve_general_linear_line(&self, rows: usize, cols: usize) {
+        // The deferred reads of the geometries with no cache occurred before this call in the original: they take
+        // their line numbers first.
+        self.app.send_frustum_reads();
         let _ = self.app.journaller().next_line();
         self.stop_at_maths_frustum_lines(rows, cols);
     }
