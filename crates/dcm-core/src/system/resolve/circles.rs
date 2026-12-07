@@ -549,7 +549,13 @@ impl<F: Application> System<F> {
     /// 0x5f6323), thus the port gives no flag.
     pub fn update_ambiguous_roots(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].root_combinations.is_some() {
-            self.calculate_roots(g, 0);
+            // `DCM2_roots::calculate` reads the slots 38 and 39 of the node: a resolved set has its own supports and
+            // its own root function.
+            if self.g_nodes[g].set.is_some() {
+                self.set_calculate_roots_in_state(g, None);
+            } else {
+                self.calculate_roots(g, 0);
+            }
             return;
         }
         let node = &self.g_nodes[g];
@@ -597,11 +603,9 @@ impl<F: Application> System<F> {
     /// 1. With option 10050 off: 0 if [`Self::implied_zero_radius`] (0x9171f0) is true.
     /// 2. With an active count of 0 or less: 1.
     /// 3. With the manager globals byte +19 clear: the first active bond with the type `COINCIDENT`, or 1 if none.
+    ///    With the byte +19 set: the first active bond that is not `to_circle_centre` ([`Self::to_circle_centre`]), or
+    ///    1 if none.
     /// 4. 3 if `resolvable` (slot 165) of the node at the other end of that bond gives a code that is not 0, else 1.
-    ///
-    /// # Panics
-    ///
-    /// For the byte +19 set (the `to_circle_centre` loop): an open item of task G.7.
     pub(super) fn circle_resolve_level(&mut self, g: Id<GNode>) -> i32 {
         if !self.globals.options.flag(ALLOW_ZERO_RADIUS) && self.implied_zero_radius(g) {
             return 0;
@@ -610,14 +614,17 @@ impl<F: Application> System<F> {
         if bonds.is_empty() {
             return 1;
         }
-        assert!(
-            !self.globals.use_best_code,
-            "the to_circle_centre loop of the circle rule (0x908a00) comes with task G.7"
-        );
-        let Some(&h) = bonds
-            .iter()
-            .find(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == COINCIDENT)
-        else {
+        // The decompiled lines 188 thru 196: with the manager globals byte +19 ("use best code"), the first active
+        // bond that is not `to_circle_centre` (0x61dce0) goes to LABEL_2, whatever its type. A node whose active
+        // bonds are all to the centre gives 1.
+        let first = if self.globals.use_best_code {
+            bonds.iter().find(|&&h| !self.to_circle_centre(h))
+        } else {
+            bonds
+                .iter()
+                .find(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == COINCIDENT)
+        };
+        let Some(&h) = first else {
             return 1;
         };
         let partner = self.other_node(h);

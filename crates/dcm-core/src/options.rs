@@ -870,6 +870,8 @@ pub mod keys {
     pub const STATUSES_MODE: i32 = 17703;
     /// `FNUMERICAL_RESOLVE_METHOD`
     pub const NUMERICAL_RESOLVE_METHOD: i32 = 1_000_510;
+    /// `FM_AND_E_RESHAPE_UNDO`: the undo of the shape changes of a move and evaluate
+    pub const M_AND_E_RESHAPE_UNDO: i32 = 1_000_520;
     /// `FCHECK_DERIVATIVES`
     pub const CHECK_DERIVATIVES: i32 = 1_000_530;
     /// `FHALF_SPACES_FOR_OFFSET_CIRCLES`

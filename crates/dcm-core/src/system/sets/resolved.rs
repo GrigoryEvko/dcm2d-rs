@@ -304,6 +304,22 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::set_find_root_number`].
     pub fn set_find_root_number_keep(&mut self, set: Id<GNode>, supports: &[Id<Bond>], ok: Option<&mut bool>) -> i32 {
+        // `DCM2_temp_view_model_mode(g2, mg, mode, true)` with the mode 0 of each caller of the slot: the root
+        // functions read the geometries in the state of that mode, and the destructor puts the old state back.
+        // Measured with `gdb` in the ineq session 2075 (the `DCM_dynamic_evaluateg` of the step 663): in the
+        // apply-transforms state 2 of the drag, `update_ambiguous_roots` gives the roots 0 and 4 to the two
+        // combinations of the set, the roots of its resolve.
+        let saved = self.globals.apply_state;
+        self.globals.apply_state =
+            crate::model::view::view_state(crate::model::view::ViewModelMode(0), saved, false, 0);
+        let root = self.set_find_root_number_in_view(set, supports, ok);
+        self.globals.apply_state = saved;
+        root
+    }
+
+    /// The body of [`Self::set_find_root_number_keep`] in the state of the view model mode. O(1) plus the root
+    /// function.
+    fn set_find_root_number_in_view(&mut self, set: Id<GNode>, supports: &[Id<Bond>], ok: Option<&mut bool>) -> i32 {
         let set_type = self.set_data(set).set_type;
         match *supports {
             [] => 2 * i32::from(set_type == 3) - 1,
@@ -324,20 +340,31 @@ impl<F: Application> System<F> {
     pub fn set_calculate_roots(&mut self, set: Id<GNode>, keep: &mut bool) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
+        let ok = self.set_calculate_roots_in_state(set, Some(keep));
+        self.globals.apply_state = saved;
+        ok
+    }
+
+    /// `DCM2_roots::calculate(keep, 0, 0)` (0x948440) with the slots 38 and 39 of the resolved set `set`, in the
+    /// present apply-transforms state, with the allowed roots 0. A negative root gives `false`, and the set keeps
+    /// its root. O(2^k · s) for k inequality supports.
+    ///
+    /// `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) calls `calculate_roots(null, 0, 0, false)`
+    /// (0x902f60): the flag `false` of `DCM2_apply_transforms` keeps the state. Measured with `gdb` in the ineq
+    /// session 2075 (the `DCM_dynamic_evaluateg` of the step 663): `update_ambiguous_roots` of the drag calls
+    /// `calculate_for_all_combinations` (0x948290) of the set, whose computer loop activated an inequality support.
+    pub fn set_calculate_roots_in_state(&mut self, set: Id<GNode>, keep: Option<&mut bool>) -> bool {
         let supports = self.set_support_h_nodes(set);
         if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
             // The path of the combinations of `DCM2_roots::calculate` (0x948440) with the slot 39 of the set: measured
             // with `gdb` in the ineq session 4879, the set of a point with the only support a distance of an inequality
             // variable gets the root −1 for the combination with no support, and the set does not resolve.
-            let ok = self.calculate_roots_for_all_combinations_with(set, &supports, 0, Some(keep), |s, g, c, k| {
+            return self.calculate_roots_for_all_combinations_with(set, &supports, 0, keep, |s, g, c, k| {
                 s.set_find_root_number_keep(g, c, k)
             });
-            self.globals.apply_state = saved;
-            return ok;
         }
         self.g_nodes[set].root_combinations = None;
-        let root = self.set_find_root_number_keep(set, &supports, Some(keep));
-        self.globals.apply_state = saved;
+        let root = self.set_find_root_number_keep(set, &supports, keep);
         if root < 0 {
             return false;
         }

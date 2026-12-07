@@ -572,22 +572,111 @@ impl<F: Application> System<F> {
         self.prune_star_whole(star, status)
     }
 
-    /// `patt2d_preproc_eq_dis2(sys_dims)` (0x8657a0): it returns if the list is empty or the global data has no
-    /// EQUAL_DISTANCE (+60). The port keeps no counter for the type 13. O(d).
+    /// `patt2d_preproc_eq_dis2(sys_dims)` (0x8657a0): the internal distances of an equal distance between the fixed
+    /// masters of the copies of a 2D pattern. O(d·b·h) in the d nodes, the bonds, and the hes nodes.
+    ///
+    /// It returns if the system dimension list is empty or the global data has no EQUAL_DISTANCE (+60). Each d node S
+    /// of the list from the head, read when the walk gets to it, that is a star d node of a 2D pattern star (slot
+    /// 215), with a status that is not 14, and that is the second star d node of its star (+536): the goth node G of
+    /// the star must be a point, and the gact node A must be fixed (+140 is 0). Then the stack of the active DISTANCE
+    /// bonds of G (`store_all_active(DISTANCE)`), from its top: a bond whose d node D is not passive (slot 106) and has
+    /// a class number (`class_number`), and whose partner has a fixed master M (`get_fixed_master(partner, S)`,
+    /// [`Self::patt2d_fixed_master`]), gives the walk of all the hes nodes of the equal size of D (slot 77,
+    /// `get_next_hes_all`). Each other d node D2 of the walk that is not passive, with fixed masters M1 and M2 of its two
+    /// ends, gets slot 58 (`prune(14)`) if `| |M1 − M2| − |A − M| | ≤ L` (a NaN does not prune), with L the linear
+    /// resolution (manager globals +88). The values are slot 50 (`point_value(true)`) in the present view.
     ///
     /// # Panics
     ///
-    /// For an EQUAL_DISTANCE d node in the dimension list or the system dimension list: task B.4.
-    fn patt2d_preproc_eq_dis2(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        for list in [partition.dimensions, partition.system_dimensions] {
-            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                assert!(
-                    self.d_nodes[d].kind != ConstraintKind::EQUAL_DISTANCE,
-                    "patt2d_preproc_eq_dis2 (0x8657a0) with an EQUAL_DISTANCE comes with task B.4"
-                );
+    /// For a fixed master that is not a point, and for the panics of `prune_d_node`.
+    fn patt2d_preproc_eq_dis2(&mut self, p: Id<Partition>) {
+        let system_dimensions = self.partitions[p].system_dimensions;
+        if self.d_lists[system_dimensions].is_empty() || self.partitions[p].global_data.equal_distances == 0 {
+            return;
+        }
+        let linear = self.globals.resolutions.linear;
+        for s in nodes_of(&self.d_nodes, &self.d_lists, system_dimensions) {
+            let Some(star) = self.pattern_2d_star_of_d(s) else {
+                continue;
+            };
+            if self.d_status(s) == PRUNED || self.star_d_nodes(star)[1] != s {
+                continue;
+            }
+            let goth = self.star_goth(star);
+            let gact = self.star_gact(star);
+            if self.geometry(goth).kind != GeometryKind::POINT || self.g_nodes[gact].fixed != FixedState::FIXED {
+                continue;
+            }
+            let a = self.patt2d_point_value(gact);
+            let stack = self.active_bonds_of_kind(goth, ConstraintKind::DISTANCE, None);
+            for &h in stack.iter().rev() {
+                let d = self.bonds[h].d_node;
+                if self.d_both_passive(d) || self.class_number(d) == 0 {
+                    continue;
+                }
+                let Some(m) = self.patt2d_fixed_master(self.other_node(h), Some(s)) else {
+                    continue;
+                };
+                let m = self.patt2d_point_value(m);
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("a d node with a class number has an equal size (slot 77)");
+                let hes = self.equal_size(size).hes.clone();
+                for d2 in hes {
+                    if d2 == d || self.d_both_passive(d2) {
+                        continue;
+                    }
+                    let [h1, h2] = self.d_nodes[d2].bonds;
+                    let Some(m1) = self.patt2d_fixed_master(self.bonds[h1].g_node, Some(s)) else {
+                        continue;
+                    };
+                    let Some(m2) = self.patt2d_fixed_master(self.bonds[h2].g_node, Some(s)) else {
+                        continue;
+                    };
+                    let l1 = (self.patt2d_point_value(m1) - self.patt2d_point_value(m2)).length();
+                    let l2 = (a - m).length();
+                    if (l1 - l2).abs() <= linear {
+                        self.prune_d_node(d2, NodeStatus::Pruned);
+                    }
+                }
             }
         }
+    }
+
+    /// `get_fixed_master(g, S, null)` (0x865080): the gact node of the first 2D pattern star, from the top of the stack
+    /// of the active PATT2D_INT bonds of `g` (`store_all_active`), whose goth node has the identity class of `g` (more
+    /// than 0), whose star d node is equivalent to `s` (`equivalent_to`, if `s` is given), and whose gact node is fixed
+    /// (+140 is 0). `None` if no star agrees. O(b) in the bonds of `g`.
+    fn patt2d_fixed_master(&self, g: Id<GNode>, s: Option<Id<DNode>>) -> Option<Id<GNode>> {
+        let class = self.g_nodes[g].identity_class;
+        let stack = self.active_bonds_of_kind(g, ConstraintKind::PATT2D_INT, None);
+        stack.iter().rev().find_map(|&h| {
+            let s2 = self.bonds[h].d_node;
+            let star = self
+                .pattern_2d_star_of_d(s2)
+                .expect("a PATT2D_INT d node is a star d node of a 2D pattern star");
+            let goth_class = self.g_nodes[self.star_goth(star)].identity_class;
+            if goth_class <= 0 || goth_class != class || s.is_some_and(|s| !self.patt2d_star_equivalent_to(s2, s)) {
+                return None;
+            }
+            let master = self.star_gact(star);
+            (self.g_nodes[master].fixed == FixedState::FIXED).then_some(master)
+        })
+    }
+
+    /// Slot 50 (`point_value(true)`) of the point `g` in the present view. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point.
+    fn patt2d_point_value(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
+        assert!(
+            self.geometry(g).kind == GeometryKind::POINT,
+            "point_value (slot 50) of a fixed master that is not a point in patt2d_preproc_eq_dis2 (0x8657a0) comes \
+             with task B.4"
+        );
+        let view = self.bond_globals().view;
+        self.bond_geometry(g).value(&view)
     }
 
     /// `patt2d_preproc_spider_symmetries(sys_dims)` (0x867930). O(d·b).

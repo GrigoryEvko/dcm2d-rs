@@ -211,6 +211,45 @@ impl<F: Application> System<F> {
         r.linear > (expected - p2).cross(d2).abs()
     }
 
+    /// The case 62 (PATT2D_INT, a star d node of a 2D pattern star) of `DCM2_d_node::satisfied(1, 0, 0)` (slot 107,
+    /// 0x40f150, decompiled lines 1651 thru 1720). O(1).
+    ///
+    /// E is the PATTERNED_2D d node of the star (slot 215 of the d node, then slot 144 of the star g node, +560). The
+    /// geometries are the ends g1 and g2 of E, and P is the 2D pattern of E (slot 217, `patt2d_g_node`, +312). With the
+    /// multipliers of slot 26 of the data of E (`patt2d_multipliers(g1, g2)`) and slot 95 of the star d node (no
+    /// effect), the function goes to the measure of the case 26 (LABEL_109). Thus the result is
+    /// [`Self::patterned_2d_satisfied`] of E. All the star d nodes of one star give the same result.
+    ///
+    /// Before that, a slot 122 (`is_a_minimum`) that gives `true` gives `true`, as for each star d node.
+    ///
+    /// # Panics
+    ///
+    /// For a first end of the star d node of the types 4 to 6 or an offset node: the original then calls
+    /// `DCM2_patt2d_ext_d_node::parametric_patt2d_satisfied` (0x7a9580) of E, which comes with task B.4. Also as
+    /// [`Self::patterned_2d_satisfied`].
+    #[must_use]
+    pub fn patt2d_star_satisfied(&self, d: crate::model::arena::Id<crate::system::nodes::DNode>) -> bool {
+        if self.is_a_minimum(d) {
+            return true;
+        }
+        let star = self
+            .pattern_2d_star_of_d(d)
+            .unwrap_or_else(|| panic!("satisfied (0x40f150) of the type 62 needs a star d node of a 2D pattern star"));
+        let e = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("a 2D pattern star has its data")
+            .origin;
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let kind = self.geometry(first).kind.0;
+        assert!(
+            !matches!(kind, 4..=6 | 18..=21),
+            "DCM2_patt2d_ext_d_node::parametric_patt2d_satisfied (0x7a9580) in satisfied (0x40f150) of a star d node \
+             of the type 62 comes with task B.4"
+        );
+        self.patterned_2d_satisfied(e)
+    }
+
     /// The measure m of a step r node of the type 28 or 29 in `DCM2_r_node::satisfied` (slot 107, 0x93fc50, decompiled
     /// lines 94 to 102): slot 87 (`patt2d_values(&v1, &v2, true)`) of the geometry of its g node gives v1 for the type
     /// 28 and v2 for the type 29. O(1).
