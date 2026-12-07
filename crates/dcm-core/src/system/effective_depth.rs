@@ -60,11 +60,11 @@ impl<F: Application> System<F> {
         let components = self.resolving_components(g);
         let mut flagged = HashSet::new();
         let mut nodes = Vec::new();
-        for &(x, comp) in &components {
+        for &(x, comp, bond_type) in &components {
             // Each component has its own flagged nodes, thus a node can come from two components.
             flagged.clear();
             let mut own = Vec::new();
-            self.stack_equivalent_fully_defined(x, comp, &mut flagged, &mut own);
+            self.stack_equivalent_fully_defined(x, comp, bond_type, &mut flagged, &mut own);
             nodes.extend(own);
         }
         let localised = matches!(self.partitions[self.partition_of(g)].mode, 4 | 5);
@@ -91,11 +91,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::stack_resolving_components(stack)` (slot 190, 0x90c520): the components of the resolve of the
-    /// node, each a `DCM2_resolving_component` {node, component, set bond type 5}. O(1) for the cases of the port.
+    /// node, each a `DCM2_resolving_component` {node, component, set bond type}. The constructors with no set bond
+    /// type give the type 5. O(1) for the cases of the port, and O(n·b) for the walk of a set.
     ///
     /// - The resolvable types 1 and 22: the node with its component (`g_comp`) without the bit 0.
     /// - The type 2: the node with the component 2.
     /// - The types 3, 4, 7, 12 thru 21, 23, 24, 28, 29, and 31: the node with its component.
+    /// - The type 6: each member of the possibly resolvable set (`possibly_resolvable_set_components`).
     /// - Each other type that the switch does not name: no component.
     ///
     /// A node with bit 24 of +488 (the dangling flag) first gives the nodes of its dangling trees
@@ -103,12 +105,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 6 (the possibly resolvable sets), 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25,
-    /// 26, 27, and 30 (task K.5).
+    /// For the types 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30 (task K.5), and
+    /// for the panics of the walk of a set.
     #[must_use]
-    pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
+    pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
         let mut components = if self.g_nodes[g].flags & G_DANGLING != 0 {
             self.dangling_components(g)
+                .into_iter()
+                .map(|(x, comp)| (x, comp, SET_BOND_TYPE))
+                .collect()
         } else {
             Vec::new()
         };
@@ -116,27 +121,53 @@ impl<F: Application> System<F> {
         components
     }
 
+    /// The case 6 of `stack_resolving_components` (0x90c520, decompiled lines 453 thru 623): the members of the walk
+    /// of `get_possibly_resolvable_set(stack, flag, +292, false, &c, 0, null, null)` (0x8ff560), in the order of the
+    /// walk. The component of a member depends on the set bond type +292 of `g`:
+    ///
+    /// - 0 and 2: `g_comp_centre` (0x27b2d0) of the member, with the set bond type 5.
+    /// - 1 and 3: the component with the value of the set bond type, with the set bond type 5.
+    /// - 4: `g_comp` of the root of the offset tree of the member (slot 13 of the node data +120, `offset_base`),
+    ///   with the set bond type 4.
+    /// - Each other type: no component.
+    ///
+    /// O(n·b) in the members and their bonds.
+    fn possibly_resolvable_set_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
+        let kind = self.g_nodes[g].set_bond_type;
+        self.possibly_resolvable_set_members(g, kind)
+            .into_iter()
+            .filter_map(|x| {
+                let of = |y: Id<GNode>| GComp::of_kind(self.geometry(y).kind);
+                match kind {
+                    0 | 2 => Some((x, super::type_classes::make::centre(of(x)), SET_BOND_TYPE)),
+                    1 | 3 => Some((x, GComp(kind.unsigned_abs()), SET_BOND_TYPE)),
+                    4 => Some((x, of(self.offset_root(x)), 4)),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// The switch on the resolvable type of [`Self::resolving_components`]. O(1) for the cases of the port.
-    fn resolving_components_of_type(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp)> {
+    fn resolving_components_of_type(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
         let node = &self.g_nodes[g];
         let comp = GComp::of_kind(self.geometry(g).kind);
+        let t = SET_BOND_TYPE;
         match node.resolvable_type {
-            1 | 22 => vec![(g, GComp(comp.0 & !1))],
-            2 => vec![(g, GComp(2))],
-            3 | 4 | 7 | 12..=21 | 23 | 24 | 28 | 29 | 31 => vec![(g, comp)],
+            1 | 22 => vec![(g, GComp(comp.0 & !1), t)],
+            2 => vec![(g, GComp(2), t)],
+            3 | 4 | 7 | 12..=21 | 23 | 24 | 28 | 29 | 31 => vec![(g, comp, t)],
             // The case 5 (decompiled lines 370 thru 416): the node, then its connected equally local node
             // (`connected_equally_local_node(true)`, 0x47a060), each with its component.
             5 => {
-                let mut components = vec![(g, comp)];
+                let mut components = vec![(g, comp, t)];
                 if let Some(q) = self.connected_equally_local_node(g) {
-                    components.push((q, GComp::of_kind(self.geometry(q).kind)));
+                    components.push((q, GComp::of_kind(self.geometry(q).kind), t));
                 }
                 components
             }
-            // The case 6 (decompiled lines 453 thru 623) gives the members of the possibly resolvable set, each with the
-            // centre component (the set bond types 0 and 2) or the component of the type (1 and 3). A port of it moved 1
-            // api model to a difference and none to "agree" (task C.1ll), thus it stays a stop.
-            kind @ (6 | 8..=11 | 25..=27 | 30) => not_ported(
+            6 => self.possibly_resolvable_set_components(g),
+            kind @ (8..=11 | 25..=27 | 30) => not_ported(
                 &format!("the resolvable type {kind} of stack_resolving_components"),
                 0x90_c520,
                 "K.5",
@@ -145,13 +176,13 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::stack_equivalent_fully_defined(comp, 5, flagged)` (slot 347, 0x5f8580) of a plain g node. O(n +
-    /// b) in the nodes and the bonds of the walk.
+    /// `DCM2_g_node::stack_equivalent_fully_defined(comp, kind, flagged)` (slot 347, 0x5f8580) of a plain g node, with
+    /// the set bond type `kind` of the resolving component. O(n + b) in the nodes and the bonds of the walk.
     ///
     /// A node with the flag does nothing. Else the node gets the flag (it goes into `out`). A node whose type bits
     /// have a bit of 0xF047F walks its active bonds from the head: a d node that includes the equivalence of `comp`
-    /// (`includes_equivalence(comp, false)`) or that is a set bond of the type 5 (`resolvable_set_bond(5, false)`)
-    /// continues the walk at the other end, unless the resolvable type (+288) of the set of the other end (slots 10
+    /// (`includes_equivalence(comp, false)`) or that is a set bond of the type `kind` (`resolvable_set_bond(kind,
+    /// false)`) continues the walk at the other end, unless the resolvable type (+288) of the set of the other end (slots 10
     /// and 7 of its list), or else of the other end, is 4 or 23. Else a rigid star d node (slot 325) that is not a
     /// midstar d node (47 and 48) gives `rigid_star_equivalent_fully_defined`.
     ///
@@ -162,6 +193,7 @@ impl<F: Application> System<F> {
         &self,
         g: Id<GNode>,
         comp: GComp,
+        kind: i32,
         flagged: &mut HashSet<Id<GNode>>,
         out: &mut Vec<Id<GNode>>,
     ) {
@@ -175,15 +207,15 @@ impl<F: Application> System<F> {
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let other = self.other_node(h);
-            if self.includes_equivalence(d, comp, false) || self.resolvable_set_bond(d, SET_BOND_TYPE, false) {
+            if self.includes_equivalence(d, comp, false) || self.resolvable_set_bond(d, kind, false) {
                 let owner = self.my_set(other).unwrap_or(other);
                 if !matches!(self.g_nodes[owner].resolvable_type, 4 | 23) {
-                    self.stack_equivalent_fully_defined(other, comp, flagged, out);
+                    self.stack_equivalent_fully_defined(other, comp, kind, flagged, out);
                 }
             } else if !matches!(self.d_nodes[d].kind.0, 47 | 48)
                 && let Some(star) = self.star_of_d(d).filter(|&s| self.g_nodes[s].rigid_star.is_some())
             {
-                self.rigid_star_equivalent_fully_defined(g, star, comp, flagged, out);
+                self.rigid_star_equivalent_fully_defined(g, star, comp, kind, flagged, out);
             }
         }
     }
@@ -204,6 +236,7 @@ impl<F: Application> System<F> {
         g: Id<GNode>,
         star: Id<GNode>,
         comp: GComp,
+        kind: i32,
         flagged: &mut HashSet<Id<GNode>>,
         out: &mut Vec<Id<GNode>>,
     ) {
@@ -224,7 +257,7 @@ impl<F: Application> System<F> {
             .type_class(third, GComp::of_kind(self.geometry(third).kind), tt)
             .is_some_and(|c| self.type_classes.classes[c].state == super::type_classes::FcState::Fixed);
         if fixed && !matches!(self.g_nodes[self.graph_node(partner)].resolvable_type, 4 | 23) {
-            self.stack_equivalent_fully_defined(partner, comp, flagged, out);
+            self.stack_equivalent_fully_defined(partner, comp, kind, flagged, out);
         }
     }
 }

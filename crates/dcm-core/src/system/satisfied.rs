@@ -702,11 +702,13 @@ impl<F: Application> System<F> {
         // `measure_dimension` two new help points of g1 and g2 (0x411f2d), and the readout branch writes the dimension
         // points into them. Only `specified_half_spaces_satisfied` (0x4122d7) reads them, and the half spaces are not
         // specified (refer to the test at the end). Measured with `gdb` in `x2_comsol_params` (step 130, the abort count
-        // 467): the DISTANCE 47 of the point 9 and the circle 12. The measures of a line end and of an ellipse end do
-        // not read the bit, thus they stop.
+        // 467): the DISTANCE 47 of the point 9 and the circle 12. Points and lines with no circle end take the same
+        // function: the root 0 with no help point, and two lines, go to `DCM2_m_1d`, which does not read the bit, and
+        // the other roots take the readout branch of [`dm_distance`]. An ellipse end also takes the readout branch in
+        // the original, which the ellipse measure of the port does not have.
         assert!(
-            offset_tree || two_points || node.data.flags & DATA_HELP_POINTS == 0 || (circle && !ellipse),
-            "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end comes with task S.3"
+            offset_tree || two_points || node.data.flags & DATA_HELP_POINTS == 0 || !ellipse,
+            "satisfied (0x40f150) of a readout d node with an ellipse end comes with task S.3"
         );
         let tol = self.point_tolerances();
         // A COINCIDENT and a TANGENT measure with the target 0.0 (`pxor xmm0` at 0x415f29).

@@ -416,6 +416,19 @@ impl<F: Application> System<F> {
         Some(rows)
     }
 
+    /// The members of the walk of `get_possibly_resolvable_set(stack, flag, kind, false, &required, 0, null, null)`
+    /// (0x8ff560) from `g`, in the push order: the call of the code 6 in `get_what_will_be_resolved` and in
+    /// `stack_resolving_components`. The result of the walk has no effect. O(n·b) in the members and their bonds.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::get_possibly_resolvable_set`].
+    pub(crate) fn possibly_resolvable_set_members(&self, g: Id<GNode>, kind: i32) -> Vec<Id<GNode>> {
+        let mut walk = SetWalk::default();
+        let _ = self.get_possibly_resolvable_set(g, &mut walk, kind, false, 0, None);
+        walk.members
+    }
+
     /// `DCM2_g_node::get_what_will_be_resolved(stack)` (slot 172, 0x8ffe10): the nodes that the resolve of `g` resolves,
     /// in the push order. The result depends on the resolvable code (+288). O(n·b) in the members of a set and their
     /// bonds, else O(b) in the bonds of `g`.
@@ -444,11 +457,7 @@ impl<F: Application> System<F> {
         }
         match code {
             0 => Vec::new(),
-            6 => {
-                let mut walk = SetWalk::default();
-                let _ = self.get_possibly_resolvable_set(g, &mut walk, node.set_bond_type, false, 0, None);
-                walk.members
-            }
+            6 => self.possibly_resolvable_set_members(g, node.set_bond_type),
             8 => {
                 let star_bond = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, node.bonds)
                     .into_iter()

@@ -583,11 +583,10 @@ mod tests {
         assert!(!s.distance_satisfied(d, m + 1.0));
     }
 
-    /// The measure of a point and a line does not read the readout bit, thus the satisfied test of a readout DISTANCE
-    /// with no circle end stops.
+    /// The measure of a point and a line with the root 0 goes to `DCM2_m_1d`, which does not read the readout bit:
+    /// the satisfied test of a readout DISTANCE with no circle end is the test of a plain DISTANCE.
     #[test]
-    #[should_panic(expected = "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end")]
-    fn the_satisfied_test_of_a_readout_with_no_circle_end_stops() {
+    fn the_satisfied_test_of_a_readout_with_no_circle_end_measures_with_m_1d() {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Point([2.4, 0.5]));
         app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
@@ -596,8 +595,10 @@ mod tests {
         let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
         let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
         let d = s.add_d(AppPtr::from_addr(10), p, l).expect("a distance");
+        let plain = [0.5, 0.6].map(|t| s.distance_satisfied(d, t));
         s.d_nodes[d].data.flags |= READOUT;
-        let _ = s.distance_satisfied(d, 0.5);
+        assert_eq!([0.5, 0.6].map(|t| s.distance_satisfied(d, t)), plain);
+        assert_eq!(plain, [true, false]);
     }
 
     /// A help vector with +28 = 1 gets only the unlock of +32.
