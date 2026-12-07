@@ -2393,13 +2393,18 @@ impl PortPlay {
                     "DCM_option_state"
                 };
                 self.call(name, vec![Value::Int((*key).into())]);
-                let query = if *default {
-                    self.system.option_default(*key)
-                } else {
-                    self.system.option_state(*key)
+                // The output of the C runner: a local `int`, whose address the first journal line writes.
+                let out = 0_i32;
+                let ask = |s: &mut System<PortApp>| {
+                    let query = if *default {
+                        s.option_default(*key)
+                    } else {
+                        s.option_state(*key)
+                    };
+                    (query.value, query.code as i32)
                 };
-                let result = Some(Value::Int((query.code as i32).into()));
-                self.finish_with(name, ints(&[query.value]), result);
+                let (value, code) = journal::option_query(&mut self.system, name, *key, (&raw const out).addr(), ask);
+                self.finish_with(name, ints(&[value]), Some(Value::Int(code.into())));
                 Ok(())
             }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),

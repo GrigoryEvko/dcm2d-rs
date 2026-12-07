@@ -52,6 +52,8 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_dynamic_evaluateg", &[5]),
     ("DCM_parametric_direction", &[0]),
     ("DCM_measured_value", &[1]),
+    ("DCM_option_state", &[1]),
+    ("DCM_option_default", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
     ("DCM_variable_angle_value", &[1]),
     ("DCM_inequality_minimum", &[0]),
