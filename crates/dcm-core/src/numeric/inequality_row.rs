@@ -59,6 +59,20 @@ pub struct InequalityRow {
     /// The dword +100 of an inequality row: `update_included_in_matrix` (0x6d4d90) adds 1 for each change of +88, and
     /// writes 0 for no change. `looping` gives `true` for a count more than 10
     pub changes: i32,
+    /// The list that holds the row (+8): the inequality list +328 after the constructor. A tracker can move the row
+    /// into the row list +304 as the variable row of a different inequality row, and then into the list +320
+    pub list: InequalityList,
+}
+
+/// The list of an inequality row (+8 of the row).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InequalityList {
+    /// The inequality list +328
+    Inequality,
+    /// The row list +304: `DCM2_ie_row_tracker::add_variable_g_row` (0x651620) moved the row there
+    Main,
+    /// The list +320: `DCM2_ie_row_tracker::remove_variable_g_row` (0x6515c0) moved the row there from the list +304
+    Variable,
 }
 
 impl InequalityRow {
@@ -78,7 +92,21 @@ impl InequalityRow {
             dword_92: -1,
             byte_96: false,
             changes: 0,
+            list: InequalityList::Inequality,
         }
+    }
+
+    /// `true` if the row is in the inequality list +328. O(1).
+    #[must_use]
+    pub fn in_inequality_list(&self) -> bool {
+        self.list == InequalityList::Inequality
+    }
+
+    /// `true` if a tracker moved the row into the list +304 and the row has an active row number: the walks of the
+    /// list +304 (the residuals, the derivatives, and the convergence test) read it. O(1).
+    #[must_use]
+    pub fn moved_into_main(&self) -> bool {
+        self.list == InequalityList::Main && self.num_rows > 0 && self.number >= 0
     }
 
     /// Slot 416 (`type`): 59 for a linear inequality row (0x6cee20), 6 for an inequality row (0x6cee10). O(1).
@@ -131,11 +159,21 @@ pub enum NrClass {
 }
 
 impl Subdiagram {
-    /// The head of the inequality list +328: the last row of the construction, because each new row goes to the
-    /// head of the list. O(1).
+    /// The head of the inequality list +328: the last row of the construction that is in the list, because each new
+    /// row goes to the head of the list. O(i).
     #[must_use]
     pub fn inequality_head(&self) -> Option<&InequalityRow> {
-        self.inequality_rows.last()
+        self.inequality_rows.iter().rev().find(|row| row.in_inequality_list())
+    }
+
+    /// The rows of the inequality list +328 from its head: the indices of [`Subdiagram::inequality_rows`] in the
+    /// reverse order of the construction, without the rows that a tracker moved into a different list. O(i).
+    #[must_use]
+    pub fn inequality_list(&self) -> Vec<usize> {
+        (0..self.inequality_rows.len())
+            .rev()
+            .filter(|&k| self.inequality_rows[k].in_inequality_list())
+            .collect()
     }
 
     /// `DCM2_subdiagram::has_linear_inequality_rows()` (0xab0220): the head row of the list +328 has the type 59.
@@ -427,6 +465,16 @@ impl<F: Application> System<F> {
         if owner == Cf::Equation(row.e) {
             owner = cfs.get(1).map(|&(cf, _)| cf)?;
         }
+        // The owner is an inequality e record: its numeric v (slot 103) holds its inequality row (the type 59 or 6,
+        // not 11). Measured with `gdb` in the ineq session 3892 (the second move): `variable_g_row` (0x6d2830) of the
+        // row at the head of the list +328 gives the row of the other rigid inequality of the variable.
+        if let Cf::Equation(e) = owner
+            && self.e_nodes[e].class.inequality()
+        {
+            let index = s.equations.iter().position(|&x| x == e)?;
+            let k = s.inequality_rows.iter().position(|r| r.record == index)?;
+            return Some((RowPlace::Inequality(k), v));
+        }
         let record = match owner {
             Cf::Equation(e) => RecordRow::Equation(s.equations.iter().position(|&x| x == e)?),
             Cf::Dimension(d) => RecordRow::Matrix(s.v.iter().position(|r| r.node == VNode::D(d))?),
@@ -445,7 +493,7 @@ impl<F: Application> System<F> {
             RowPlace::Variable(i) => {
                 matches!(&s.variable_rows[i], VariableRow::Matrix(row) if row.parametric.is_some())
             }
-            RowPlace::Main(RowAt::Equation(_)) => false,
+            RowPlace::Main(RowAt::Equation(_)) | RowPlace::Inequality(_) => false,
         };
         (!parametric).then_some((place, v))
     }
@@ -474,7 +522,7 @@ impl<F: Application> System<F> {
                 VariableRow::Matrix(row) => Some(&**row),
                 VariableRow::Equation { .. } => None,
             },
-            RowPlace::Main(RowAt::Equation(_)) => None,
+            RowPlace::Main(RowAt::Equation(_)) | RowPlace::Inequality(_) => None,
         };
         if let Some(row) = owner {
             assert!(
@@ -510,6 +558,8 @@ impl<F: Application> System<F> {
                 VariableRow::Matrix(_) => unreachable!("a matrix row has its owner"),
             },
             RowPlace::Main(RowAt::Matrix(_)) => unreachable!("a matrix row has its owner"),
+            // Slot 424 of a linear inequality row (the vtable 0xdf2dd8) is `DCM2_equation_row::measure_variable_g`.
+            RowPlace::Inequality(k) => s.inequality_rows[k].record,
         };
         let e = s.equations[record];
         let term = self.active_cfs(v).contains(&Cf::Equation(e));

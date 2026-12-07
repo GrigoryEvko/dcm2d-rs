@@ -117,8 +117,14 @@ impl<F: Application> System<F> {
         tracker: &mut IeRowTracker,
     ) {
         for k in (0..s.inequality_rows.len()).rev() {
+            // A row that an earlier row of the walk moved out of the list +328 is not in the walk.
+            if !s.inequality_rows[k].in_inequality_list() {
+                continue;
+            }
             let variable = self.inequality_variable_g_row(s, k);
-            if let Some((place @ RowPlace::Variable(_), v)) = variable {
+            if let Some((place, v)) = variable
+                && s.place_in_variable_list(place)
+            {
                 self.row_measure_variable_g(s, place, v);
             }
             if self.inequality_row_active(&s.inequality_rows[k]) {
@@ -129,9 +135,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             Self::tracker_remove_inequality_row(s, k, tracker);
-            let Some((place @ RowPlace::Main(_), _)) = variable else {
+            let Some((place, _)) = variable else {
                 continue;
             };
+            if !s.place_in_main_list(place) {
+                continue;
+            }
             let unsolved = !keep && !self.place_solved(s, place, r, s.a_lin, s.a_ang);
             let place = Self::tracker_remove_variable_g_row(s, place, tracker);
             if unsolved {
@@ -158,8 +167,14 @@ impl<F: Application> System<F> {
     /// For the panics of the steps.
     pub fn update_inequality_rows_simplex(&mut self, s: &mut Subdiagram, tracker: &mut IeRowTracker) {
         for k in (0..s.inequality_rows.len()).rev() {
+            // A row that an earlier row of the walk moved out of the list +328 is not in the walk.
+            if !s.inequality_rows[k].in_inequality_list() {
+                continue;
+            }
             let variable = self.inequality_variable_g_row(s, k);
-            if let Some((place @ RowPlace::Variable(_), v)) = variable {
+            if let Some((place, v)) = variable
+                && s.place_in_variable_list(place)
+            {
                 self.row_measure_variable_g(s, place, v);
             }
             if !self.inequality_row_active(&s.inequality_rows[k]) || s.inequality_rows[k].included {
@@ -168,7 +183,9 @@ impl<F: Application> System<F> {
             Self::tracker_add_inequality_row(s, k, tracker);
             s.inequality_rows[k].dword_92 = tracker.slack + s.n;
             tracker.slack += 1;
-            if let Some((place @ RowPlace::Variable(_), _)) = variable {
+            if let Some((place, _)) = variable
+                && !s.place_in_main_list(place)
+            {
                 Self::tracker_add_variable_g_row(s, place, tracker);
             }
         }
@@ -188,6 +205,7 @@ impl<F: Application> System<F> {
                 self.equation_record_solved(s, index, number, r, tol1, tol2)
             }
             RowPlace::Variable(_) => panic!("slot 384 of a row of the list +320 has no caller"),
+            RowPlace::Inequality(k) => self.inequality_row_solved(&s.inequality_rows[k], r, tol1),
         }
     }
 
@@ -229,12 +247,18 @@ impl<F: Application> System<F> {
     /// `DCM2_ie_row_tracker::add_variable_g_row(row)` (slot 0, 0x651620) of the row at `place`. The result is the new
     /// place. O(m).
     ///
-    /// A first row number that is negative sets the dword +24. The test of the type 6 with the count −1 does not
-    /// apply to a matrix row. The first row number becomes +156 plus the count, the count adds the count of the rows
+    /// A first row number that is negative sets the dword +24. An inequality row of the type 6 with the count −1 gets
+    /// the count 1 (a matrix row does not have the type 6). The first row number becomes +156 plus the count, the count adds the count of the rows
     /// (+64), and the row goes to the tail of the list +304 (`move_to_list(+304, 0)`, then `move_to_tail`).
     pub fn tracker_add_variable_g_row(s: &mut Subdiagram, place: RowPlace, tracker: &mut IeRowTracker) -> RowPlace {
         if s.place_first_number(place) < 0 {
             tracker.changed = true;
+        }
+        if let RowPlace::Inequality(k) = place {
+            let row = &mut s.inequality_rows[k];
+            if row.row_type() == super::inequality_row::INEQUALITY_ROW_TYPE && row.num_rows == -1 {
+                row.num_rows = 1;
+            }
         }
         s.set_place_first_number(place, s.m_156 + tracker.count);
         tracker.count += s.place_n_rows(place);
@@ -246,7 +270,7 @@ impl<F: Application> System<F> {
     ///
     /// A row that is not in the list +320 goes to its head, sets the dword +24, and gets the first row number −1.
     pub fn tracker_remove_variable_g_row(s: &mut Subdiagram, place: RowPlace, tracker: &mut IeRowTracker) -> RowPlace {
-        if matches!(place, RowPlace::Variable(_)) {
+        if s.place_in_variable_list(place) {
             return place;
         }
         let place = s.move_to_variable_list(place);

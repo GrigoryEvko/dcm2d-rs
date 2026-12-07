@@ -340,9 +340,11 @@ impl<F: Application> System<F> {
         // (decompiled lines 101 thru 117). The function does not read +372. With a head of the type 59, a row must
         // also have the byte +88. Slot 280 of a linear inequality row (0x70aba0) is
         // `DCM2_equation_row::write_derivative` (0x70a540).
+        // An inequality row that a tracker moved into the list +304 writes its derivatives in the walk of that list.
         let head_linear = s.has_linear_inequality_rows();
         for row in s.inequality_rows.iter().rev() {
-            if row.num_rows < 0 || (head_linear && !row.included) {
+            let main = row.moved_into_main();
+            if !main && (!row.in_inequality_list() || row.num_rows < 0 || (head_linear && !row.included)) {
                 continue;
             }
             if row.linear {

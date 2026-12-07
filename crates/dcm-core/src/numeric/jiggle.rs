@@ -9,7 +9,6 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::process::MatrixRow;
-use super::row_lists::RowPlace;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::model::arena::Id;
@@ -378,6 +377,9 @@ impl<F: Application> System<F> {
     /// (0xad2280), m goes from 2 back to 1, and the next `update_inequalities` puts the row in again (the result 1).
     pub fn jiggle_remove_inequality_rows(&self, s: &mut Subdiagram) {
         for k in (0..s.inequality_rows.len()).rev() {
+            if !s.inequality_rows[k].in_inequality_list() {
+                continue;
+            }
             let variable = self.inequality_variable_g_row(s, k);
             let row = &mut s.inequality_rows[k];
             if !row.update_included_in_matrix(false) {
@@ -386,7 +388,9 @@ impl<F: Application> System<F> {
             s.m -= row.num_rows;
             row.number = 0;
             row.num_rows = -1;
-            if let Some((place @ RowPlace::Main(_), _)) = variable {
+            if let Some((place, _)) = variable
+                && s.place_in_main_list(place)
+            {
                 let place = s.move_to_variable_list(place);
                 s.m -= s.place_n_rows(place);
             }

@@ -96,7 +96,7 @@ impl<F: Application> SimplexCallbacks for Callbacks<'_, F> {
         s.inequality_rows
             .iter()
             .rev()
-            .filter(|row| row.included)
+            .filter(|row| row.included && row.in_inequality_list())
             .all(|row| self.system.inequality_row_solved(row, values, s.a_lin))
     }
 
@@ -226,7 +226,7 @@ impl<F: Application> System<F> {
             }
         }
         let head_linear = s.has_linear_inequality_rows();
-        for row in s.inequality_rows.iter().rev() {
+        for row in s.inequality_rows.iter().rev().filter(|row| row.in_inequality_list()) {
             let (include, value) = if head_linear {
                 (row.included, -1.0)
             } else {

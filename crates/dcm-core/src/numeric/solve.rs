@@ -1112,8 +1112,16 @@ impl<F: Application> System<F> {
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
         self.write_main_residuals(s, r);
+        // An inequality row that a tracker moved into the list +304 writes its residual in the walk of that list.
+        for row in s.inequality_rows.iter().rev().filter(|row| row.moved_into_main()) {
+            if row.linear {
+                self.write_linear_inequality_residual(s, row, r);
+            } else {
+                self.write_inequality_residual(s, row, r);
+            }
+        }
         let head_linear = s.has_linear_inequality_rows();
-        for row in s.inequality_rows.iter().rev() {
+        for row in s.inequality_rows.iter().rev().filter(|row| row.in_inequality_list()) {
             if row.num_rows < 0 || (head_linear && !row.included) {
                 continue;
             }
@@ -1716,7 +1724,7 @@ impl<F: Application> System<F> {
         // Decompiled lines 45 thru 80 of 0x759e10: each inequality row of the list +328 from its head, with slot 10 of
         // the interface (`solved`) and the tolerances (a_lin, a_ang) for each test. The third argument of the
         // function is 0 for each caller, thus a row that is not in the matrix also gets the test.
-        for row in s.inequality_rows.iter().rev() {
+        for row in s.inequality_rows.iter().rev().filter(|row| row.in_inequality_list()) {
             if !self.inequality_row_solved(row, r, s.a_lin) {
                 return false;
             }
@@ -1760,7 +1768,12 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        true
+        // An inequality row that a tracker moved into the list +304: slot 384 with `tol1`.
+        s.inequality_rows
+            .iter()
+            .rev()
+            .filter(|row| row.moved_into_main())
+            .all(|row| self.inequality_row_solved(row, r, tol1))
     }
 
     /// The strict end of `check_convergence` (0x759e10): the rows with a pegged circle end must also be solved with

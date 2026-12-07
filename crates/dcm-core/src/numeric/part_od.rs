@@ -135,12 +135,14 @@ impl<F: Application> System<F> {
         // The inequality rows of the list +328 from its head: slot 31 (`included_in_matrix`, the byte +88), a count of
         // rows (+64) more than 0, and a dependent row number give slot 408 (`DCM2_inequality_row::set_overdefined`,
         // 0x6cf880).
+        // A row that a tracker moved into the list +304 gets the test of the rows of that list.
         for row in s.inequality_rows.iter().rev() {
             assert!(
                 !row.linear,
                 "set_overdefined of a DCM2_linear_inequality_row comes with the simplex (task C.1le, step 4)"
             );
-            if row.included && row.num_rows > 0 && dependent(&row.number) {
+            let walked = (row.included && row.in_inequality_list()) || row.moved_into_main();
+            if walked && row.num_rows > 0 && dependent(&row.number) {
                 self.inequality_row_set_overdefined(row.e);
             }
         }
