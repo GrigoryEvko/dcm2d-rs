@@ -22,7 +22,7 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 37] = [
+pub const PORTED_API: [&str; 38] = [
     "DCM_add_offset_g",
     "DCM_evaluate",
     "DCM_evaluate_mode",
@@ -37,6 +37,7 @@ pub const PORTED_API: [&str; 37] = [
     "DCM_add_g",
     "DCM_add_r",
     "DCM_add_vd",
+    "DCM_autoconstrain2",
     "DCM_constraint_balance",
     "DCM_delete_dimension_system",
     "DCM_enquire_frustum_functions",
@@ -1108,6 +1109,69 @@ pub fn evaluate<F>(s: &mut System<F>, n: i32, gns: usize, mode: i32, work: impl 
     })
 }
 
+/// The arguments of `DCM_autoconstrain2` (`DCM_autocon_options`) for its journal lines.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoconArguments<'a> {
+    /// The `DCM_autocon_version` (+0)
+    pub version: i32,
+    /// The linear and the angular tolerance (+8, +16)
+    pub tolerances: [f64; 2],
+    /// The mask (+24)
+    pub mask: i32,
+    /// The second mask (+28): the lines of `DCM_AUTOCON_VERSION_2` give `min(mask2, 63)` (an unsigned minimum)
+    pub mask2: i32,
+    /// The C pointers of the g nodes of the six lists (+32 thru +120). An empty list has a null array.
+    pub lists: [&'a [usize]; 6],
+    /// The `DCM_solving_mode` (+124)
+    pub mode: i32,
+    /// The `DCM_autocon_check_movement` (+128)
+    pub check: i32,
+    /// The two tolerances of the movement check (+136, +144)
+    pub movement: [f64; 2],
+}
+
+/// `dimension_system::autoconstrain(DCM_autocon_options *)` (0x3b4de0): the entry `DCM_autoconstrain2`. The work
+/// gives the `DCM_autocon_result`. O(n) in the listed nodes.
+///
+/// The two lines: the version, the two tolerances, the mask, for `DCM_AUTOCON_VERSION_2` (1) the second mask with
+/// the maximum 63, then each list as `[ %g ... ]` (or `NULL` for a null array) with its count, the solving mode, the
+/// movement check, and the two movement tolerances. The second line adds `: RESULT`. The object at the manager globals
+/// +344 (slot 5 before the work) has no port, as in [`journal_by_name`].
+pub fn autoconstrain2<F>(
+    s: &mut System<F>,
+    args: &AutoconArguments<'_>,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    let write = |l: &mut Line<'_>| {
+        enumeration(l, texts::DCM_autocon_version, args.version);
+        l.double(args.tolerances[0]).double(args.tolerances[1]).int(args.mask);
+        if args.version == 1 {
+            let mask2 = u32::from_ne_bytes(args.mask2.to_ne_bytes()).min(63);
+            l.int(i32::try_from(mask2).unwrap_or(63));
+        }
+        for list in args.lists {
+            if list.is_empty() {
+                l.pointer(0);
+            } else {
+                l.token("[");
+                for &pointer in list {
+                    l.pointer(pointer);
+                }
+                l.token("]");
+            }
+            l.int(i32::try_from(list.len()).unwrap_or(i32::MAX));
+        }
+        enumeration(l, texts::DCM_solving_mode, args.mode);
+        enumeration(l, texts::DCM_autocon_check_movement, args.check);
+        l.double(args.movement[0]).double(args.movement[1]);
+    };
+    api(s, "DCM_autoconstrain2", write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_autocon_result, result);
+    })
+}
+
 /// The arguments of `dimension_system::dynamic_evaluate` for its journal lines.
 #[derive(Clone, Copy, Debug)]
 pub struct DragArguments<'a> {
@@ -1273,7 +1337,7 @@ mod tests {
         // An API call with no port of its lines takes one number with no guess. A frustum default with no port of its
         // lines (refer to `AppFrustum::unported`) makes a guess, and the open stops.
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        api_guard(&s, "DCM_autoconstrain2");
+        api_guard(&s, "DCM_enquire_transform_from_initial2");
         assert_eq!(s.app.journaller().last_line(), 0, "the call takes one number");
         assert_eq!(s.app.journaller().guessed(), None);
         s.app.journaller().guess("DCM_spline_status");
@@ -1599,7 +1663,9 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
         });
         assert_eq!(g.addr(), 0x20);
         api_guard(&s, "DCM_status_g");
-        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_autoconstrain2")));
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            api_guard(&s, "DCM_enquire_transform_from_initial2");
+        }));
         assert!(text.is_err(), "an API call with no port of its lines stops");
         delete(s, |s| drop(s.delete()));
         let text = std::fs::read_to_string(&path).expect("read the journal");

@@ -40,8 +40,9 @@ impl PortPlay {
     }
 
     /// The step `autoconstrain2`: the entries of the C runner, and `System::autoconstrain` of the core with the request
-    /// of `DCM_autoconstrain2` (task C.1fe). The second mask is `min(mask2, 63)` for `DCM_AUTOCON_VERSION_2` (an
-    /// unsigned minimum), else 63. O(n) in the listed nodes, plus the auto-constrain.
+    /// of `DCM_autoconstrain2` (task C.1fe) in the journal lines of `journal::autoconstrain2`. The second mask is
+    /// `min(mask2, 63)` for `DCM_AUTOCON_VERSION_2` (an unsigned minimum), else 63. O(n) in the listed nodes, plus the
+    /// auto-constrain.
     #[expect(clippy::too_many_arguments, reason = "the fields of one step of the scenario")]
     pub(super) fn autoconstrain2(
         &mut self,
@@ -98,8 +99,28 @@ impl PortPlay {
             check_movement: check == 1,
             movement,
         };
-        let result = self.guarded(|system| system.autoconstrain(&request))?;
-        let result = ffi::DCM_autocon_result::from(result).0;
+        let result = self.guarded(|system| {
+            let pointers: Vec<Vec<usize>> = (request.lists.iter())
+                .map(|list| {
+                    (list.iter())
+                        .map(|&g| super::journal_pointer(system, dcm_core::system::delete::g_handle(g)).addr())
+                        .collect()
+                })
+                .collect();
+            let args = journal::AutoconArguments {
+                version,
+                tolerances,
+                mask: masks[0],
+                mask2: masks[1],
+                lists: core::array::from_fn(|k| pointers[k].as_slice()),
+                mode,
+                check,
+                movement,
+            };
+            journal::autoconstrain2(system, &args, |system| {
+                ffi::DCM_autocon_result::from(system.autoconstrain(&request)).0
+            })
+        })?;
         self.system.app.push(Entry::Return {
             name: NAME.to_owned(),
             out: Vec::new(),
