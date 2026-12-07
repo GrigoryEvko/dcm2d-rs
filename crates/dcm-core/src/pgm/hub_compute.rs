@@ -151,22 +151,25 @@ impl<F: Application> System<F> {
     /// the profile manager (`calculate_current_value(frustum, k)`), after `compute_dependees` of the dependee solver
     /// of the hub. Else the centroid comes from the line integrals of the internal edges (0x838c00).
     ///
+    /// The conditions of the compute of the dependee solver (the field +2864 of the partition and the byte +373 of the
+    /// manager globals) are clear in a compute, as for the value of a loop (0x8381c0).
+    ///
     /// # Panics
     ///
-    /// With the byte +394: the slot 96 of the mock has no result, and the original reads the xmm0 that the mock
-    /// leaves (`gdb` measured 0x6 in the pgm session of the seed 1948). Thus the port can agree only after a change of
-    /// the mock and a new pgm recording. Without the byte: the integrals of the centroid (0x838c00) have no port.
-    fn centroid_current_value(&mut self, hub: Id<GNode>, k: usize) -> Option<f64> {
+    /// Without the byte +394: the integrals of the centroid (0x838c00) have no port. Also for the stops of the
+    /// dependee solver.
+    fn centroid_current_value(&mut self, hub: Id<GNode>, k: i32) -> Option<f64> {
         let node = self.hub_data(hub).loop_node;
         if self.pgm.nodes[node].flag_394 {
-            not_ported(
-                &format!(
-                    "DCM2_pgm_centroid_hub_g_node::calculate_current_value (coordinate {k}): the value is the result of \
-                     slot 96 of the profile manager, which the mock does not give (the original reads the xmm0 of the \
-                     mock, 0x6 in the seed 1948)"
-                ),
-                0x83_93d0,
-            );
+            let solver = self.g_nodes[hub].dependee_solver;
+            if let Some(id) = solver {
+                let _ = self.compute_dependees(id);
+            }
+            let value = self.trimmed_loop_value(hub, k);
+            if let Some(id) = solver {
+                self.ds_reset(id);
+            }
+            return Some(value);
         }
         not_ported(
             "DCM2_pgm_centroid_hub_g_node::calculate_current_value with the line integrals of the edges",

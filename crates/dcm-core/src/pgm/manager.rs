@@ -37,6 +37,13 @@ pub trait ProfileManager {
     /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr;
 
+    /// Slot 96: `calculate_trimmed_current_value_from_pgm(frustum, k)` (0x8383a0), the double value of a loop with
+    /// the flag "constrains offset" (+394 of the loop node). `app` is the frustum pointer of the loop d node (+312),
+    /// and `k` is the component: 0 for a length or an area, and the coordinate of a centroid.
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve_and_trim` (0x8382a0) and
+    /// `DCM2_pgm_centroid_hub_g_node::calculate_current_value` (0x8393d0) use the answer.
+    fn trimmed_loop_value(&self, app: AppPtr, k: i32) -> f64;
+
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
     fn iteration_query(&self) -> i32;

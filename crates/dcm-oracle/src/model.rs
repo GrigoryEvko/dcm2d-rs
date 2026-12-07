@@ -65,6 +65,8 @@ pub struct Dimension {
     pub help_points: BTreeMap<u32, [f64; 2]>,
     /// The direction that `directed_distance` gives with `DCM_FIXED_DIRECTION`, or `None` for `DCM_NOT_DIRECTED`
     pub direction: Option<[f64; 2]>,
+    /// The point of a centroid loop dimension of the PGM interface, or `None`
+    pub centroid: Option<u32>,
 }
 
 /// One pattern node, relative transform node, or copy node of the model.
@@ -224,6 +226,7 @@ impl Model {
                 parameters: spec.parameters,
                 help_points: spec.help_points.clone(),
                 direction: spec.direction,
+                centroid: None,
             };
             if let Some(g) = spec.help_parameters.keys().find(|g| !spec.geometry.contains(g)) {
                 return Err(Error::new(format!(
@@ -311,6 +314,7 @@ impl Model {
                 parameters: None,
                 help_points: BTreeMap::new(),
                 direction: None,
+                centroid: spec.centroid,
             };
             self.insert(spec.id, Node::Dimension(dimension))?;
         }
@@ -620,6 +624,40 @@ impl Model {
         match self.nodes.get(&id) {
             Some(Node::Dimension(dimension)) => Ok(dimension),
             _ => Err(format!("app#{id} is not a dimension of the model")),
+        }
+    }
+
+    /// Return the value of the loop dimension `id` that the profile manager gives in slot 96
+    /// (`calculate_trimmed_current_value_from_pgm`, 0x8383a0), for the component `index`. O(log n).
+    ///
+    /// The library asks the profile manager for the value of a loop with the flag "constrains offset" (+394 of the
+    /// loop node, from slot 18): the trimmed length or area of the loop (the residual of a loop dimension row,
+    /// 0x71e600), or the coordinate `index` of the centroid (0x8393d0). For a centroid, the library computes the same
+    /// value itself without the flag (0x838c00): the coordinate of the centroid of the edges minus the coordinate of
+    /// the centroid point, thus the offset of the centroid from its point.
+    ///
+    /// The application of the oracle has no geometry engine to trim the offsets. Thus it gives the value of a loop
+    /// that satisfies its dimension: the value of the length or the area (after the `set_value` steps), and 0 for each
+    /// coordinate of a centroid. The value is a function of the model only, thus the mock of the original and the
+    /// profile manager of the port give the same bits.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not a loop dimension, or if `index` is not 0 or 1 for a centroid.
+    pub fn pgm_loop_value(&self, id: u32, index: i32) -> Result<f64, String> {
+        let dimension = self.dimension(id)?;
+        if dimension.d_type != LOOP_D_TYPE {
+            return Err(format!("app#{id} is not a loop dimension of the PGM interface"));
+        }
+        if dimension.centroid.is_none() {
+            return Ok(dimension.value);
+        }
+        if matches!(index, 0 | 1) {
+            Ok(0.0)
+        } else {
+            Err(format!(
+                "the centroid loop app#{id} has no component {index}. Give 0 or 1"
+            ))
         }
     }
 
