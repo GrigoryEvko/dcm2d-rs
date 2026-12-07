@@ -564,7 +564,7 @@ impl<F: Application> System<F> {
                 *jmn.get_mut(row, column).expect("in J_mn") = nr.j.get(row, column).expect("in J");
             }
         }
-        self.solve_general_linear_line();
+        self.solve_general_linear_line(jmn.rows(), jmn.cols());
         let outcome = maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None);
         self.note_maths_frustum(s, outcome.used_lapack);
         outcome.solved

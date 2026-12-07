@@ -782,13 +782,14 @@ pub fn plain_end_help_point(data: &DimensionData, first: bool, g: &BondGeometry,
 /// iterations of the projection.
 ///
 /// The two ends write the help points (`dm_help_point`). Then `DCM2_gm_turning_point` of the ellipse (type bits not
-/// in 0xD0070) and the point gives t in a new help parameter. A failure gives `parameter(true)` of the help point of
-/// the curve (`snapped_parameter` has no effect).
+/// in 0xD0070) and the other end gives t in a new help parameter: `ellipse_point_turning_point`,
+/// `ellipse_line_turning_point`, or `ellipse_circle_turning_point` with the help vector of the circle end. A
+/// failure gives `parameter(true)` of the help point of the curve (`snapped_parameter` has no effect).
 ///
 /// # Panics
 ///
 /// For a curve that is not an ellipse, for the type 18 (`DCM2_gm_normal_tp`, task B.3), for an other end that is not a
-/// point or that has a help point (task G.7), and for an end of the curve with no help parameter.
+/// point, a line, or a circle, and for an end of the curve with no help parameter.
 #[must_use]
 pub fn dm_relax_parameter(
     data: &DimensionData,
@@ -847,13 +848,14 @@ pub fn dm_relax_parameter(
         curve.kind.0
     );
     parameter_end_help_point(data, first, &mut he, globals);
-    // The help point of the other end is not read in the case of a point. Its asserts give the stops.
-    let _other_help = dim_end_help_point(data, !first, other, globals);
+    // The help point of the other end is only read in the case of a circle. In the other cases, its asserts give the
+    // stops.
+    let other_help = dim_end_help_point(data, !first, other, globals);
     if data.kind.0 == 18 {
         not_ported("DCM2_gm_normal_tp of an ellipse", 0x39_1ac0, "B.3");
     }
     assert!(
-        matches!(other.kind, GeometryKind::POINT | GeometryKind::LINE),
+        matches!(other.kind.0, 0 | 1 | 2 | 12),
         "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
         other.kind.0
     );
@@ -863,10 +865,10 @@ pub fn dm_relax_parameter(
     // extension on the offset or on its base, the turning point of the base ellipse (slot 114).
     let base = (curve.kind == GeometryKind::OFFSET_ELLIPSE).then(|| curve.offset_base());
     let ellipse = base.as_ref().unwrap_or(curve);
-    let ok = if other.kind == GeometryKind::LINE {
-        ellipse_line_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals)
-    } else {
-        ellipse_point_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals)
+    let ok = match other.kind {
+        GeometryKind::LINE => ellipse_line_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals),
+        GeometryKind::POINT => ellipse_point_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals),
+        _ => ellipse_circle_turning_point(ellipse, &he, other, &other_help, &mut he_out, &mut hp_out, globals),
     };
     let t = if ok {
         he_out.parameter(state, true)

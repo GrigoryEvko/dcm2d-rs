@@ -871,24 +871,19 @@ impl<F: Application> System<F> {
     /// two). The factor of an angle equation (slot 153) is also multiplied by the angle scale +400, and of a rho
     /// equation by +424. The g node is not a t node (slot 279), thus the factor is not divided by +48. c is
     /// `DCM2_cf_node::coefficient_value` (the cached coefficient +16, because the manager globals byte +146 is 0).
-    /// `J[row][column]` becomes `factor·c + J`. The step limit of an angle freedom (cf slot 41) is not written.
-    ///
-    /// # Panics
-    ///
-    /// For an angle variable term (an angle equation, and the step limit of slot 41): task B.2 (angle variables).
+    /// `J[row][column]` becomes `factor·c + J`. A term of an angle freedom (cf slot 41, a public variable of the
+    /// kind 1) also writes the step limit of its column: `limits[column] = (π·L)·0.125`. No g node of the port is a
+    /// rho variable, thus R is 1.0 and the rho equation (`rho_equation`, 0x45a030) is `false`.
     pub(crate) fn linear_row_derivatives(
         &self,
         s: &Subdiagram,
         e: Id<super::e_node::ENode>,
         row: usize,
         entries: &mut Vec<(usize, usize, f64, f64)>,
+        limits: &mut [f64],
     ) {
+        let angle = self.angle_equation(e);
         for term in &self.e_nodes[e].terms {
-            assert!(
-                !(self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1),
-                "the angle equation of DCM2_equation_row::write_derivative (0x70a540) comes with task B.2 (angle \
-                 variables)"
-            );
             let Some(r) = s.g.iter().chain(&s.fixed).find(|r| r.node == term.variable) else {
                 continue;
             };
@@ -896,8 +891,16 @@ impl<F: Application> System<F> {
                 continue;
             }
             let column = usize::try_from(r.columns[0]).expect("a free component has a column");
-            let factor = (1.0 / r.angle_scale) / 1.0;
+            let mut factor = 1.0 / r.angle_scale;
+            if angle {
+                factor *= s.scales.angle_scale();
+            }
+            let factor = factor / 1.0;
             entries.push((row, column, factor, term.value));
+            let angle_freedom = self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1;
+            if angle_freedom && let Some(limit) = limits.get_mut(column) {
+                *limit = std::f64::consts::PI * r.angle_scale * 0.125;
+            }
         }
     }
 
@@ -912,14 +915,20 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::linear_row_derivatives`] and [`Self::nl_row_derivatives`].
-    pub(crate) fn write_equation_derivative(&mut self, s: &Subdiagram, index: usize, j: &mut Matrix) {
+    pub(crate) fn write_equation_derivative(
+        &mut self,
+        s: &Subdiagram,
+        index: usize,
+        j: &mut Matrix,
+        limits: &mut [f64],
+    ) {
         let Ok(row) = usize::try_from(s.nl_rows[index]) else {
             return;
         };
         let e = s.equations[index];
         let mut entries = Vec::new();
         if self.e_nodes[e].equation.kind == EType::LINEAR {
-            self.linear_row_derivatives(s, e, row, &mut entries);
+            self.linear_row_derivatives(s, e, row, &mut entries, limits);
         } else if let Some(prepared) = &s.nl_derivatives {
             entries.extend(prepared.iter().filter(|entry| entry.0 == row));
         } else {
@@ -1469,7 +1478,7 @@ mod tests {
                 .all(|&(row, _, factor, d)| row == 0 && factor == 1.0 && d == 0.0)
         );
         let mut j = Matrix::zeros(3, 3);
-        s.write_equation_derivative(&sub, 0, &mut j);
+        s.write_equation_derivative(&sub, 0, &mut j, &mut [0.0; 3]);
         assert_eq!(j.get(0, 2), Some(0.0));
         assert_eq!(s.local_subdiagram_level(c, 23), 0);
         // The level 0 does not write the s index, with or without `want`.

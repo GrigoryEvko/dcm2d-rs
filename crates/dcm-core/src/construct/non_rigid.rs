@@ -223,9 +223,10 @@ fn s_c_pl(a1: &BondData, a2: &BondData) -> f64 {
     let linear = a1.globals.linear;
     let correct = a1.globals.correct_s_indices;
     let d1 = current_signed_distance(a1).abs();
-    let signed2 = current_signed_distance(a2);
-    let d2 = signed2.abs();
-    let side: i32 = if signed2 > linear { 1 } else { -1 };
+    // The original calls `current_signed_distance(a2)` two times (0x2e2920, the decompiled lines 35 and 37). A line
+    // with no cache reads its base point and its direction at each call.
+    let d2 = current_signed_distance(a2).abs();
+    let side: i32 = if current_signed_distance(a2) > linear { 1 } else { -1 };
     let base = a2.gm_value_f();
     let direction = a2.gm_direction_f();
     let point = a1.gm_value_f();

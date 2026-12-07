@@ -2148,6 +2148,24 @@ fn journal_pointer(system: &System<PortApp>, node: AnyNode) -> *mut u8 {
     std::ptr::without_provenance_mut(system.app.journal_node_pointer(node))
 }
 
+/// The journal pointer of the node of an object of a step, as an address.
+///
+/// # Panics
+///
+/// For an object that is not a node.
+fn object_pointer(system: &System<PortApp>, object: PortPointer) -> usize {
+    let handle = match object {
+        PortPointer::G(g) => g_handle(g),
+        PortPointer::D(d) => d_handle(d),
+        PortPointer::R(r) => r_handle(r),
+        PortPointer::V(v) => v_handle(v),
+        PortPointer::E(e) => e_handle(e),
+        PortPointer::P(p) => p_handle(p),
+        other => unreachable!("a journal line of a node gives a node, not {other:?}"),
+    };
+    journal_pointer(system, handle).addr()
+}
+
 impl PortPlay {
     /// Run a function of the port, and give a panic as the cause of a stop.
     fn guarded<R>(&mut self, run: impl FnOnce(&mut System<PortApp>) -> R) -> Result<R, String> {
@@ -2481,14 +2499,7 @@ impl PortPlay {
                 PortPointer::P(p) => system.status_p(p),
                 other => unreachable!("the status step gives a node, not {other:?}"),
             };
-            let handle = match object {
-                PortPointer::G(g) => g_handle(g),
-                PortPointer::D(d) => d_handle(d),
-                PortPointer::R(r) => r_handle(r),
-                PortPointer::V(v) => v_handle(v),
-                _ => return run(system),
-            };
-            let pointer = journal_pointer(system, handle).addr();
+            let pointer = object_pointer(system, object);
             journal::status(system, name, pointer, run)
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
@@ -2539,22 +2550,19 @@ impl PortPlay {
         self.call(name, vec![argument]);
         let start = self.system.app.state.borrow().entries.len();
         if let Some(object) = object {
-            self.guarded(|system| match object {
-                PortPointer::G(g) => {
-                    let pointer = journal_pointer(system, g_handle(g)).addr();
-                    journal::erase(system, name, pointer, |s| s.erase_g(g));
-                }
-                PortPointer::D(d) => {
-                    let pointer = journal_pointer(system, d_handle(d)).addr();
-                    journal::erase(system, name, pointer, |s| s.erase_d(d));
-                }
-                PortPointer::R(r) => system.erase_r(r),
-                PortPointer::E(e) => system.erase_e(e),
-                PortPointer::V(v) => system.erase_v(v),
-                PortPointer::P(p) => system.erase_p(p),
-                other => unreachable!("the erase step gives a node, not {other:?}"),
+            self.guarded(|system| {
+                let pointer = object_pointer(system, object);
+                journal::erase(system, name, pointer, |s| match object {
+                    PortPointer::G(g) => s.erase_g(g),
+                    PortPointer::D(d) => s.erase_d(d),
+                    PortPointer::R(r) => s.erase_r(r),
+                    PortPointer::E(e) => s.erase_e(e),
+                    PortPointer::V(v) => s.erase_v(v),
+                    PortPointer::P(p) => s.erase_p(p),
+                    other => unreachable!("the erase step gives a node, not {other:?}"),
+                });
             })?;
-        } else if matches!(name, "DCM_erase_g" | "DCM_erase_d") {
+        } else {
             // The C function writes the journal lines of a null node too: `DCM_erase_g ( NULL )`.
             self.guarded(|system| journal::erase(system, name, 0, |_| ()))?;
         }
@@ -2654,7 +2662,14 @@ impl PortPlay {
             Some(Node::Parameter(parameter)) => return self.add_p(id, &parameter),
             Some(Node::Equation(_)) => {
                 self.call("DCM_add_e", vec![Value::App(id)]);
-                let added = self.guarded(|system| system.add_e(app_ptr(id)))?;
+                let added = self.guarded(|system| {
+                    let mut added = None;
+                    journal::add_e(system, app_ptr(id).addr(), |system| {
+                        added = system.add_e(app_ptr(id));
+                        added.map_or(std::ptr::null_mut(), |e| journal_pointer(system, e_handle(e)))
+                    });
+                    added
+                })?;
                 let result = added.map_or(Value::Null, |e| self.system.app.number(PortPointer::E(e)));
                 self.finish_return("DCM_add_e", Some(result));
                 self.nodes.insert(id, PortNode::E(added));
@@ -2693,11 +2708,21 @@ impl PortPlay {
         ];
         self.call(name, args);
         let ac = app_ptr(id);
-        let result = self.guarded(|system| match object {
-            PortPointer::V(v) => system.add_v_to_e(ac, e, v),
-            PortPointer::G(g) => system.add_g_to_e(ac, e, g),
-            PortPointer::P(p) => system.add_p_to_e(ac, e, p),
-            other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
+        let result = self.guarded(|system| {
+            let run = |system: &mut System<PortApp>| match object {
+                PortPointer::V(v) => system.add_v_to_e(ac, e, v),
+                PortPointer::G(g) => system.add_g_to_e(ac, e, g),
+                PortPointer::P(p) => system.add_p_to_e(ac, e, p),
+                other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
+            };
+            if matches!(object, PortPointer::P(_)) {
+                return run(system);
+            }
+            let nodes = [
+                object_pointer(system, PortPointer::E(e)),
+                object_pointer(system, object),
+            ];
+            journal::add_term(system, name, journal::TermCoefficient::App(ac.addr()), nodes, run)
         })?;
         self.finish_return(name, Some(Value::Int(result.into())));
         Ok(())
@@ -3535,6 +3560,55 @@ impl PortPlay {
     }
 }
 
+/// Return the journal entry of `DCM_application_<letter>_pointer`: the method `dimension_system::application_pointer`
+/// writes `DCM_application_pointer_<letter>` (0x3ace10 thru 0x3ad630).
+fn application_entry(letter: char) -> &'static str {
+    match letter {
+        'g' => "DCM_application_pointer_g",
+        'd' => "DCM_application_pointer_d",
+        'r' => "DCM_application_pointer_r",
+        'v' => "DCM_application_pointer_v",
+        'e' => "DCM_application_pointer_e",
+        _ => "DCM_application_pointer_p",
+    }
+}
+
+/// Return the journal entry of `DCM_change_<letter>_pointer` (the name of the C function).
+fn change_entry(letter: char) -> &'static str {
+    match letter {
+        'g' => "DCM_change_g_pointer",
+        'd' => "DCM_change_d_pointer",
+        'r' => "DCM_change_r_pointer",
+        'v' => "DCM_change_v_pointer",
+        'e' => "DCM_change_e_pointer",
+        _ => "DCM_change_p_pointer",
+    }
+}
+
+/// Return the journal entry of `DCM_last_evaluation_type_<letter>` (the name of the C function).
+fn evaluation_type_entry(letter: char) -> &'static str {
+    match letter {
+        'g' => "DCM_last_evaluation_type_g",
+        'd' => "DCM_last_evaluation_type_d",
+        'r' => "DCM_last_evaluation_type_r",
+        'v' => "DCM_last_evaluation_type_v",
+        'e' => "DCM_last_evaluation_type_e",
+        _ => "DCM_last_evaluation_type_p",
+    }
+}
+
+/// Return the journal entry of `DCM_reset_<letter>` (the name of the C function).
+fn reset_entry(letter: char) -> &'static str {
+    match letter {
+        'g' => "DCM_reset_g",
+        'd' => "DCM_reset_d",
+        'r' => "DCM_reset_r",
+        'v' => "DCM_reset_v",
+        'e' => "DCM_reset_e",
+        _ => "DCM_reset_p",
+    }
+}
+
 /// Return the letter of the kind of a node in the names of the C functions, for example `g` in
 /// `DCM_application_g_pointer`.
 fn kind_letter(object: PortPointer) -> char {
@@ -3630,15 +3704,24 @@ impl PortPlay {
         let Some(object) = self.live_object(id, "application_pointer") else {
             return Ok(());
         };
-        let name = format!("DCM_application_{}_pointer", kind_letter(object));
+        let letter = kind_letter(object);
+        let name = format!("DCM_application_{letter}_pointer");
         self.call(&name, vec![self.system.app.number(object)]);
-        let app = self.guarded(|system| match object {
-            PortPointer::G(g) | PortPointer::V(g) => system.application_pointer_g(g),
-            PortPointer::D(d) => system.application_pointer_d(d),
-            PortPointer::R(r) => system.application_pointer_r(r),
-            PortPointer::E(e) => system.application_pointer_e(e),
-            PortPointer::P(p) => system.application_pointer_p(p),
-            other => unreachable!("the step gives a node, not {other:?}"),
+        let app = self.guarded(|system| {
+            let pointer = object_pointer(system, object);
+            let mut app = dcm_types::AppPtr::NULL;
+            journal::application_pointer(system, application_entry(letter), pointer, |system| {
+                app = match object {
+                    PortPointer::G(g) | PortPointer::V(g) => system.application_pointer_g(g),
+                    PortPointer::D(d) => system.application_pointer_d(d),
+                    PortPointer::R(r) => system.application_pointer_r(r),
+                    PortPointer::E(e) => system.application_pointer_e(e),
+                    PortPointer::P(p) => system.application_pointer_p(p),
+                    other => unreachable!("the step gives a node, not {other:?}"),
+                };
+                app.as_raw()
+            });
+            app
         })?;
         let value = self.system.app.app_value(app);
         self.finish_return(&name, Some(value));
@@ -3654,13 +3737,17 @@ impl PortPlay {
         let name = format!("DCM_change_{}_pointer", kind_letter(object));
         self.call(&name, vec![self.system.app.number(object), Value::App(app)]);
         let to = app_ptr(app);
-        self.guarded(|system| match object {
-            PortPointer::G(g) | PortPointer::V(g) => system.change_pointer_g(g, to),
-            PortPointer::D(d) => system.change_pointer_d(d, to),
-            PortPointer::R(r) => system.change_pointer_r(r, to),
-            PortPointer::E(e) => system.change_pointer_e(e, to),
-            PortPointer::P(p) => system.change_pointer_p(p, to),
-            other => unreachable!("the step gives a node, not {other:?}"),
+        let entry = change_entry(kind_letter(object));
+        self.guarded(|system| {
+            let pointer = object_pointer(system, object);
+            journal::change_pointer(system, entry, pointer, to.addr(), |system| match object {
+                PortPointer::G(g) | PortPointer::V(g) => system.change_pointer_g(g, to),
+                PortPointer::D(d) => system.change_pointer_d(d, to),
+                PortPointer::R(r) => system.change_pointer_r(r, to),
+                PortPointer::E(e) => system.change_pointer_e(e, to),
+                PortPointer::P(p) => system.change_pointer_p(p, to),
+                other => unreachable!("the step gives a node, not {other:?}"),
+            });
         })?;
         self.finish_return(&name, None);
         Ok(())
@@ -3670,9 +3757,12 @@ impl PortPlay {
     /// node.
     fn last_evaluation_type(&mut self, id: Option<u32>) -> StepOutcome {
         let Some(id) = id else {
-            self.call("DCM_last_evaluation_type", Vec::new());
-            let result = self.system.last_evaluation_type() as i32;
-            self.finish_return("DCM_last_evaluation_type", Some(Value::Int(result.into())));
+            const NAME: &str = "DCM_last_evaluation_type";
+            self.call(NAME, Vec::new());
+            let result = self.guarded(|system| {
+                journal::last_evaluation_type(system, NAME, None, |s| s.last_evaluation_type() as i32)
+            })?;
+            self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
         let Some(object) = self.live_object(id, "last_evaluation_type") else {
@@ -3680,13 +3770,17 @@ impl PortPlay {
         };
         let name = format!("DCM_last_evaluation_type_{}", kind_letter(object));
         self.call(&name, vec![self.system.app.number(object)]);
-        let result = self.guarded(|system| match object {
-            PortPointer::G(g) | PortPointer::V(g) => system.last_evaluation_type_g(g),
-            PortPointer::D(d) => system.last_evaluation_type_d(d),
-            PortPointer::R(r) => system.last_evaluation_type_r(r),
-            PortPointer::E(e) => system.last_evaluation_type_e(e),
-            PortPointer::P(p) => system.last_evaluation_type_p_api(p),
-            other => unreachable!("the step gives a node, not {other:?}"),
+        let entry = evaluation_type_entry(kind_letter(object));
+        let result = self.guarded(|system| {
+            let pointer = object_pointer(system, object);
+            journal::last_evaluation_type(system, entry, Some(pointer), |system| match object {
+                PortPointer::G(g) | PortPointer::V(g) => system.last_evaluation_type_g(g),
+                PortPointer::D(d) => system.last_evaluation_type_d(d),
+                PortPointer::R(r) => system.last_evaluation_type_r(r),
+                PortPointer::E(e) => system.last_evaluation_type_e(e),
+                PortPointer::P(p) => system.last_evaluation_type_p_api(p),
+                other => unreachable!("the step gives a node, not {other:?}"),
+            })
         })?;
         self.finish_return(&name, Some(Value::Int(result.into())));
         Ok(())
@@ -3758,10 +3852,14 @@ impl PortPlay {
         };
         let name = format!("DCM_reset_{}", kind_letter(object));
         self.call(&name, vec![self.system.app.number(object)]);
-        self.guarded(|system| match (port_walked(object), object) {
-            (Some(node), _) => system.reset_node(node),
-            (None, PortPointer::P(p)) => system.reset_p(p),
-            (None, _) => panic!("DCM_reset_{} of this kind of node has no port", kind_letter(object)),
+        let entry = reset_entry(kind_letter(object));
+        self.guarded(|system| {
+            let pointer = object_pointer(system, object);
+            journal::reset_node(system, entry, pointer, |system| match (port_walked(object), object) {
+                (Some(node), _) => system.reset_node(node),
+                (None, PortPointer::P(p)) => system.reset_p(p),
+                (None, _) => panic!("DCM_reset_{} of this kind of node has no port", kind_letter(object)),
+            });
         })?;
         self.finish_return(&name, None);
         Ok(())

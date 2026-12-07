@@ -569,14 +569,29 @@ impl<F: Application> System<F> {
                     next_fixed -= 1;
                     continue;
                 }
-                // Decompiled lines 286 to 320: an owner that is a fixed neighbour (+64 < 0) gives `find_dof`, and a
-                // different member owner gives `find_dof` and the angle scale.
-                if !r.owned[c] {
-                    if r.owners[c] < 0 {
-                        self.find_dof(s, i, c);
-                    } else {
-                        self.find_dof_with_angle_scale(s, i, c, &mut angle_scales);
+                // Decompiled lines 286 to 320: an owner that is a fixed neighbour (+64 < 0) gives `find_dof`. Then a
+                // component of the stack "removed" of a last chance (`is_removed`, 0x676560) gets a fixed column and
+                // the fixed type 4. Then a different member owner gives `find_dof` and the angle scale.
+                if !r.owned[c] && r.owners[c] < 0 {
+                    self.find_dof(s, i, c);
+                    continue;
+                }
+                if s.removed_components
+                    .as_ref()
+                    .is_some_and(|removed| removed.is_removed(g, c))
+                {
+                    let r = &mut s.g[i];
+                    r.columns[c] = next_fixed;
+                    next_fixed -= 1;
+                    // `DCM2_numeric_g::set_fixed` (0x74d4b0) writes nothing for a component outside the record.
+                    if let Some(fixed) = r.fixed.get_mut(c) {
+                        *fixed = 4;
                     }
+                    continue;
+                }
+                let r = &mut s.g[i];
+                if !r.owned[c] {
+                    self.find_dof_with_angle_scale(s, i, c, &mut angle_scales);
                     continue;
                 }
                 let component = i32::try_from(c).unwrap_or(i32::MAX);
@@ -1629,16 +1644,22 @@ impl<F: Application> System<F> {
     ///
     /// A subdiagram with no geometry member (+192) gives `true`. +384 is −1. Slot 24 of the subdiagram
     /// (`removed_components`) is null for the base, and for a last chance it is the object of its `compute`
-    /// (0x678490). Only `post_iteration_check` (0x75d8a0) adds to that object, in its bound branch, which the port
-    /// stops by name. Thus `n_to_be_removed` is 0, and `is_removed` of `process_for_compute` is `false`. Without "use
-    /// best code" (manager globals byte +19) and t nodes (+376), the result is `old_fix_scaling_freedom` (0xaaea60).
-    /// With "use best code", it is `correct_fix_scaling_freedom` (0xab0e50, [`Self::correct_fix_scaling_freedom`]).
+    /// (0x678490): a stack "removed" with an item gives `true` (`n_to_be_removed`, 0x676800, reads the count of that
+    /// stack, +2096, in spite of its name). Without "use best code" (manager globals byte +19) and t nodes (+376), the
+    /// result is `old_fix_scaling_freedom` (0xaaea60). With "use best code", it is `correct_fix_scaling_freedom`
+    /// (0xab0e50, [`Self::correct_fix_scaling_freedom`]).
     ///
     /// # Panics
     ///
     /// For the panics of the two functions.
     pub fn fix_scaling_freedom(&mut self, s: &mut Subdiagram) -> bool {
         if !s.flag_192 {
+            return true;
+        }
+        if s.removed_components
+            .as_ref()
+            .is_some_and(|stacks| !stacks.removed.is_empty())
+        {
             return true;
         }
         if self.globals.use_best_code {

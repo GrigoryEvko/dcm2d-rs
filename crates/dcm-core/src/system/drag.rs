@@ -145,23 +145,23 @@ impl<F: Application> System<F> {
     ///    `DCM_DRAG_FAILED`, and the last result (+1124) 3 (`DCM_EVAL_ABORTED`).
     /// 2. The abort test with a reset, `partition()`, and the abort test without a reset. An abort gives the last
     ///    result.
-    /// 3. If the qword at manager +2240 is not 0, the manager calculates the changed status of each partition and
-    ///    writes the worst one into the dword +2240. Interpretation, not measured: +2240 holds the change marks of
-    ///    `changed()` (task K.4), thus it is 0 in the port. No search for the stores to +2240 was done.
+    /// 3. If the qword at manager +2240 ([`System::manager_changed`], the changes of `DCM_changed_d`) is not 0, the
+    ///    manager calculates the changed status of each partition and writes the worst one into the dword +2240.
     /// 4. The checker: [`DynamicEvaluateChecker`] with the same configuration counts the call again. A different
-    ///    configuration makes a new checker. If the object at manager +2200 is not null, its counter increases, and
-    ///    the counter goes to `reset_changed_status` at the end. That object is not read, and the port does not
-    ///    keep it.
+    ///    configuration makes a new checker. If the counter object at manager +2200 is not null, its count
+    ///    increases, and the count goes to `reset_changed_status` at the end.
     /// 5. `DCM2_partition_dragged` divides the drags by partition. The stack is all partitions (the walk is the
     ///    opposite of the list order) for the first two calls with one configuration. From the third call, the stack
-    ///    is [`Self::dragged_partitions`] (decompiled lines 142 thru 195).
+    ///    is [`Self::dragged_partitions`] (decompiled lines 142 thru 195), then, with the manager qword +2240, the
+    ///    changed partitions of `partition_changed` (0x6a9730).
     /// 6. For each partition of the stack: if `next_dynamic_evaluate_is_full`, the last command becomes 0.
     /// 7. The refresh with the call 4 and the mask 15. The slot `configured` of the manager is the base function.
     /// 8. For each partition: [`Self::dynamic_evaluate_partition`], then the abort test without a reset. An abort
     ///    gives the last result 3 with no output. The journal markers 6 and 7 need an open `XMIT` journal.
     /// 9. The output of the stack. The dragging result is `DCM_DRAG_FAILED` if a partition gives it, else
     ///    `DCM_DRAG_SUCCEEDED`. The last result is 0 if no partition gives a result that is not 0, 2 if all do, and 1
-    ///    if some do. The change marks of step 3 are not reset.
+    ///    if some do. Then, if the manager qword +2240 is not 0, [`Self::reset_manager_changed_status`] with
+    ///    `count != 1` (the count of step 4, 0 with no counter object).
     ///
     /// # Panics
     ///
@@ -184,14 +184,6 @@ impl<F: Application> System<F> {
         option: i32,
         mode: i32,
     ) -> (EvaluationType, DraggingResult) {
-        // The manager words +2240 and +2244 (`DCM_changed_d`) give `calculate_changed_status` of the manager, the
-        // changed partitions of `DCM2_partition::partition`, `set_incrementals` in `drag`, and `reset_changed_status`
-        // of the manager at the end.
-        assert!(
-            self.manager_changed == [0, 0],
-            "the changed status of the manager (+2240, DCM_changed_d) in dynamic_evaluate_internal (0x69d330) comes \
-             with task K.4"
-        );
         self.open_master_statuses();
         let result = self.dynamic_evaluate_window(partitions, drags, option, mode);
         self.close_master_statuses();
@@ -217,6 +209,10 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return (self.last_result, DraggingResult::Failed);
         }
+        let changed = self.manager_changed != [0, 0];
+        if changed {
+            self.manager_changed[0] = self.worst_partition_changed_status();
+        }
         let configuration = self.drag_configuration(drags, option, mode);
         let checker = match self.dynamic_checker.take() {
             Some(c) if c.verify_state(&configuration) => c,
@@ -224,10 +220,25 @@ impl<F: Application> System<F> {
         };
         let count = checker.count + 1;
         self.dynamic_checker = Some(DynamicEvaluateChecker { count, ..checker });
+        let changes = self.changed_counter.as_mut().map_or(0, |c| {
+            *c += 1;
+            *c
+        });
+        // The constructor of `DCM2_partition_dragged` (0x6ab000) calls `DCM2_partition::partition` (0x6a9920) only
+        // for at least one drag, and that function calls `partition_changed` with the manager qword +2240.
+        let changed_partitions = if changed && !drags.is_empty() {
+            self.partition_changed(drags)
+        } else {
+            Vec::new()
+        };
         let stack = match partitions {
             Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
             _ if count <= 2 => self.stack_partitions(),
-            _ => self.dragged_partitions(drags),
+            _ => {
+                let mut stack = self.dragged_partitions(drags);
+                stack.extend(changed_partitions);
+                stack
+            }
         };
         let split: Vec<Vec<Drag>> = stack
             .iter()
@@ -240,19 +251,74 @@ impl<F: Application> System<F> {
             })
             .collect();
         self.unlock_partition_statuses(&stack);
-        let result = self.dynamic_evaluate_stack(&stack, &split, option, mode);
+        let result = self.dynamic_evaluate_stack(&stack, &split, option, mode, changes);
         self.lock_partition_statuses(&stack);
         result
     }
 
-    /// The steps of [`Self::dynamic_evaluate_listed`] on the stack: the last commands, the refresh, the solves, and
-    /// the output. `split` holds the drags of each partition of the stack.
+    /// The worst changed status of the partitions in the list order (0x69d330, after the second abort test):
+    /// [`Self::calculate_changed_status`] of each partition. The status 4 of one partition gives 4. Else the first
+    /// status that is not 0 is the result, and a different status that is not 0 makes it 3. O(n) in the nodes.
+    fn worst_partition_changed_status(&mut self) -> i32 {
+        let mut worst = 0;
+        for p in self.partition_list.clone() {
+            let status = self.calculate_changed_status(p);
+            worst = fold_changed_status(worst, status);
+        }
+        worst
+    }
+
+    /// `DCM2_partition::partition_changed(list)` (0x6a9730) after the dragged partitions of
+    /// `DCM2_partition::partition` (0x6a9920): the partitions in the list order that have no flag and that have a
+    /// changed status (+2776) that is not 0 or the byte +2784. Each of them gets the byte +2784 = (changed status is
+    /// not 0). The flagged partitions are the partitions of the dragged nodes and of their part children. O(n·k) in
+    /// the partitions and the drags.
+    fn partition_changed(&mut self, drags: &[Drag]) -> Vec<Id<Partition>> {
+        let mut flagged = Vec::new();
+        for drag in drags {
+            flagged.push(self.partition_of(drag.node));
+            for &child in &self.g_nodes[drag.node].part_children {
+                flagged.push(self.partition_of(child));
+            }
+        }
+        let mut changed = Vec::new();
+        for p in self.partition_list.clone() {
+            let q = &mut self.partitions[p];
+            if flagged.contains(&p) || (q.changed_status == 0 && !q.changed_in_drag) {
+                continue;
+            }
+            q.changed_in_drag = q.changed_status != 0;
+            changed.push(p);
+        }
+        changed
+    }
+
+    /// `DCM2_idim_sys_manager::reset_changed_status(a1)` (0x698960): [`Self::reset_changed_status`] with `(a1, true)`
+    /// of each partition in the list order, then the manager words: +2240 gets the worst changed status of the
+    /// partitions (the fold of the drag), and +2244 gets the last value of +2240. If
+    /// the two words are 0, the counter object (+2200) goes. O(n) in the nodes.
+    pub fn reset_manager_changed_status(&mut self, a1: bool) {
+        let mut worst = 0;
+        for p in self.partition_list.clone() {
+            self.reset_changed_status(p, a1, true);
+            worst = fold_changed_status(worst, self.partitions[p].changed_status);
+        }
+        self.manager_changed = [worst, self.manager_changed[0]];
+        if self.manager_changed == [0, 0] {
+            self.changed_counter = None;
+        }
+    }
+
+    /// The steps of [`Self::dynamic_evaluate_listed`] on the stack: the last commands, the refresh, the solves, the
+    /// output, and the reset of the changed status of the manager. `split` holds the drags of each partition of the
+    /// stack, and `changes` is the count of the counter object (+2200) after this drag, or 0 with no counter.
     fn dynamic_evaluate_stack(
         &mut self,
         stack: &[Id<Partition>],
         split: &[Vec<Drag>],
         option: i32,
         mode: i32,
+        changes: i32,
     ) -> (EvaluationType, DraggingResult) {
         for (&p, drags) in stack.iter().zip(split) {
             if self.next_dynamic_evaluate_is_full(p, drags, option, mode) {
@@ -297,6 +363,10 @@ impl<F: Application> System<F> {
             r if counted <= r => EvaluationType::FullyIncrementalEval,
             _ => EvaluationType::PartiallyIncrementalEval,
         };
+        // After `output_data`, the original reads the manager qword +2240 again.
+        if self.manager_changed != [0, 0] {
+            self.reset_manager_changed_status(changes != 1);
+        }
         (self.last_result, outcome)
     }
 
@@ -308,7 +378,7 @@ impl<F: Application> System<F> {
     /// flag. `dynamic_evaluate_internal` (0x69d330) then pushes the entries from the top of that stack onto its own
     /// stack, and the solve reads that stack from the top. Thus the order is the order of the first dragged node of
     /// each partition, and a partition with no dragged node (for example the empty main partition) is not in the
-    /// stack. With the manager qword +2240 (0 in the port), `partition_changed` also runs.
+    /// stack. With the manager qword +2240, the changed partitions of `partition_changed` come after these.
     ///
     /// # Panics
     ///
@@ -436,7 +506,7 @@ impl<F: Application> System<F> {
             self.partitions[p].last_command = 0;
         }
         self.set_solving_mode(p, mode);
-        Some(self.drag(p, drags, option, false, undo_previous))
+        Some(self.drag(p, drags, option, false, undo_previous, true))
     }
 
     /// `DCM2_idimension_system::drag(n, nodes, matrices, values, transformations, option, &result, a8,
@@ -444,7 +514,7 @@ impl<F: Application> System<F> {
     /// and the dragging result. O(n²) in the nodes, as the plan, plus the computes.
     ///
     /// `dynamic_evaluate` gives `(false, e_status != 2, true)`, and `old_transform_and_evaluate` (0x438fa0) gives
-    /// `(a8, false, false)`. The argument a10 acts only with the manager qword +2240 (step 6), which is 0 in the port.
+    /// `(a8, false, false)`. The argument a10 acts only with the manager qword +2240 (step 6).
     ///
     /// 1. The byte +2436 (compute the statuses) becomes 0, and the byte +2592 becomes the argument a8. Then
     ///    the validation: slot 270 (`equal_dist`) of a g node of the slice is the base function, which the original
@@ -464,7 +534,7 @@ impl<F: Application> System<F> {
     ///    true, false)`, `check_constraints_satisfied(1)`, and the incremental status: 1 with `set_incrementals(true)`
     ///    for the status 4, 1 if the compute is complete (+2813), else 3 with `set_incrementals(true)`. Then the
     ///    abort test.
-    /// 6. With `undo_previous` and the incremental status 0: `set_incrementals(true)`. With the status 2 and the
+    /// 6. With `undo_previous` and the incremental status 0: `set_incrementals(true)`. With a10, the status 2, and the
     ///    manager +2240: the same. Then [`Self::update_ambiguous_roots_of_partition`].
     /// 7. The incremental compute: the apply-transforms state 4 with `undo_previous`, else 1 (refer to
     ///    `drag_incremental_compute`),
@@ -490,6 +560,7 @@ impl<F: Application> System<F> {
         option: i32,
         a8: bool,
         undo_previous: bool,
+        a10: bool,
     ) -> (bool, DraggingResult) {
         const FAILED: (bool, DraggingResult) = (false, DraggingResult::Failed);
         self.partitions[p].compute_statuses = false;
@@ -538,8 +609,11 @@ impl<F: Application> System<F> {
             self.clean_up_abort(p);
             return FAILED;
         }
-        // The full compute leaves the status 1 or 3. Thus `set_incrementals(true)` for the status 0 (line 251) and for
-        // the status 2 with the manager +2240 (line 293) does not run: the port keeps +2240 at 0.
+        // The full compute leaves the status 1 or 3. Thus `set_incrementals(true)` for the status 0 (line 251) does
+        // not run. A change mark gives the status 2 (`note_partition_change`) with no full compute.
+        if a10 && self.partitions[p].incremental_status == 2 && self.manager_changed != [0, 0] {
+            self.set_incrementals(p, true);
+        }
         self.update_ambiguous_roots_of_partition(p);
         self.drag_incremental_compute(p, option, last, undo_previous, reused)
     }
@@ -615,6 +689,21 @@ impl<F: Application> System<F> {
             self.set_fully_incremental(p);
         }
         (reused, result)
+    }
+}
+
+/// One step of the fold of the partition changed statuses in `dynamic_evaluate_internal` (0x69d330) and in
+/// `DCM2_idim_sys_manager::reset_changed_status` (0x698960): 4 stays 4, the status 4 gives 4, the worst status 0 takes
+/// the status, and a different status that is not 0 gives 3. O(1).
+const fn fold_changed_status(worst: i32, status: i32) -> i32 {
+    if worst == 4 || status == 4 {
+        4
+    } else if worst == 0 {
+        status
+    } else if status != 0 && status != worst {
+        3
+    } else {
+        worst
     }
 }
 
@@ -741,7 +830,7 @@ mod tests {
     fn the_drag_of_a_partition_with_no_drag_succeeds() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        assert_eq!(s.drag(p, &[], 0, false, true), (false, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true, true), (false, DraggingResult::Succeeded));
         assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
     }
 
@@ -749,10 +838,10 @@ mod tests {
     fn the_second_drag_with_no_reset_uses_the_plan_again() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
-        assert_eq!(s.drag(p, &[], 0, false, true), (false, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true, true), (false, DraggingResult::Succeeded));
         assert_eq!(s.partitions[p].e_status, 1);
         // The partition is not reset: `prepare_drag` keeps the plan, and the result is `true`.
-        assert_eq!(s.drag(p, &[], 0, false, true), (true, DraggingResult::Succeeded));
+        assert_eq!(s.drag(p, &[], 0, false, true, true), (true, DraggingResult::Succeeded));
         assert_eq!((s.partitions[p].last_command, s.partitions[p].e_status), (5, 1));
         // `set_fully_incremental` gives each node of the three lists the bit 3 of +488.
         let q = &s.partitions[p];

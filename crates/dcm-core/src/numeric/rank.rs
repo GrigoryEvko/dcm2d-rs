@@ -280,7 +280,7 @@ impl<F: Application> System<F> {
             let row = match at {
                 super::solve::RowAt::Matrix(i) => &s.rows[i],
                 super::solve::RowAt::Equation(index) => {
-                    self.write_equation_derivative(s, index, j);
+                    self.write_equation_derivative(s, index, j, limits);
                     continue;
                 }
             };
@@ -354,7 +354,7 @@ impl<F: Application> System<F> {
             if row.linear {
                 let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
                 let mut entries = Vec::new();
-                self.linear_row_derivatives(s, row.e, number, &mut entries);
+                self.linear_row_derivatives(s, row.e, number, &mut entries, limits);
                 for (r, column, factor, d) in entries {
                     *j.get_mut(r, column).expect("the row and the column are in J") += factor * d;
                 }
@@ -1048,14 +1048,15 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_matrix_rank` calls the frustum function only if 10ε (manager globals +104) is not more than
     /// `max |J_ij|` (`comisd` with `jbe`). The frustum function takes a line number with `D3U_journaller::next_line`
-    /// (0xb6aff0) each time. It writes its two lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external solution,
-    /// and the open of the port stops for that option (task B.7, part a). Thus the port only takes the number.
+    /// (0xb6aff0) each time. It writes its two lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external solution
+    /// ([`Self::stop_at_maths_frustum_lines`]).
     ///
     /// Measured by the coordinator in `j7_comsol_variable_journal`: the two calls of `mark_resolved` (0x683c90)
     /// take the line numbers 58 and 59 and write no line.
     pub(super) fn maths_frustum_svd_line(&self, j: &Matrix) {
         if crate::branch::jbe(self.globals.resolutions.relative, j.max_absolute_value()) {
             let _ = self.app.journaller().next_line();
+            self.stop_at_maths_frustum_lines(j.rows(), j.cols());
         }
     }
 

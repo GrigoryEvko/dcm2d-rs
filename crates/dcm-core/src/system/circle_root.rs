@@ -168,12 +168,14 @@ impl<F: Application> System<F> {
     /// are the geometries of the two ends, and `second` exchanges them. O(1).
     ///
     /// Two geometries with no radius give the root 0 before the help points (`measured_circle_root` tests the type bits
-    /// 0x404 first), also for an end with a help point, for example a point and an ellipse. A d node with a help point
-    /// gets [`crate::measure::help_root::measured_circle_root_with_help`].
+    /// 0x404 first), also for an end with a help point, for example a point and an ellipse. An ellipse, a spline, or a
+    /// parametric curve and a circle get [`crate::measure::help_root::measured_curve_circle_root`], with or without a
+    /// help point. Other d nodes with a
+    /// help point get [`crate::measure::help_root::measured_circle_root_with_help`].
     ///
     /// # Panics
     ///
-    /// For the panics of [`crate::measure::help_root::measured_circle_root_with_help`].
+    /// For the panics of the two functions.
     #[must_use]
     pub fn dm_circle_root(&self, d: Id<DNode>, second: bool) -> CircleRoot {
         let node = &self.d_nodes[d];
@@ -187,6 +189,21 @@ impl<F: Application> System<F> {
             (g1, g2) = (g2, g1);
         }
         let globals = self.bond_globals();
+        let curve = |g| {
+            matches!(
+                self.geometry(g).kind,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+            )
+        };
+        if curve(g1) || curve(g2) {
+            return crate::measure::help_root::measured_curve_circle_root(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                &node.data,
+                second,
+                &globals,
+            );
+        }
         if node.data.help_points != [false, false] {
             return crate::measure::help_root::measured_circle_root_with_help(
                 &self.bond_geometry(g1),

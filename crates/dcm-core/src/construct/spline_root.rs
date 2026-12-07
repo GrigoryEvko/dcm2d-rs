@@ -1347,7 +1347,7 @@ const fn end_index(first: bool) -> usize {
 /// # Panics
 ///
 /// If the end has no help parameter.
-fn spline_end_help_point(
+pub(crate) fn spline_end_help_point(
     data: &DimensionData,
     first: bool,
     hp: &mut HelpParameter,
@@ -1362,14 +1362,15 @@ fn spline_end_help_point(
 }
 
 /// `DCM2_dm_relax_parameter(&t, first, curve, data, other, nr)` (0x391ac0) for a spline curve with a help parameter
-/// at the end `first` and a point or a line at the other end with no help object. The result is the success and t.
+/// at the end `first` and a point, a line, or a circle at the other end. The result is the success and t.
 /// O(k) in the iterations of the projection.
 ///
 /// 1. The two ends write the help points (`dm_help_point`).
 /// 2. The type bit 0x20 of a spline is in the mask 0xD0070, thus `DCM2_parametric_turning_point` (0x781de0) runs with
 ///    a new `nr_info`. Its case of a point: the help vector of the point gets the point (slot 50 with `true`), then
 ///    [`parametric_projected_point`] from `parameter(true)` of the help point of the curve writes the new help
-///    parameter with `new_parameter`. Its case of a line: [`parametric_line_turning_point`].
+///    parameter with `new_parameter`. Its case of a line: [`parametric_line_turning_point`]. Its case of a circle:
+///    `parametric_circle_turning_point` with the help vector of the circle end.
 /// 3. A success gives `parameter(true)` of the new help parameter. The `nr_info` of the solve has +4 = 1 and +8 = 2
 ///    (measured in the state 11 for a point, and in the 9 calls of `DCM2_r_l_pa` of `x2_comsol_spline` for a line),
 ///    and the decompiled exit `LABEL_44` follows for each state, because the solve has no status 5 (the bounds of a
@@ -1380,7 +1381,8 @@ fn spline_end_help_point(
 /// # Panics
 ///
 /// For an end of the curve with no help point (the near point paths, task G.7), for the type 18
-/// (`DCM2_parametric_normal_tp`, task B.3), for an other end that is not a point or a line, and for the panics of the
+/// (`DCM2_parametric_normal_tp`, task B.3), for an other end that is not a point, a line, or a circle, and for the
+/// panics of the
 /// solves.
 #[must_use]
 pub fn dm_relax_parameter(
@@ -1447,7 +1449,7 @@ pub fn dm_relax_parameter_with_info(
     // The help point of the other end (`dm_help_point`, 0x38c340) is not read in the case of a point. Its asserts give
     // the stops. The COINCIDENT of a spline end and a member point of a set (`make_para_point_coi`, 0x25f690) has a
     // help vector at the point end.
-    let _other_help = super::ellipse::dim_end_help_point(data, !first, other, globals);
+    let other_help = super::ellipse::dim_end_help_point(data, !first, other, globals);
     assert!(
         data.kind.0 != 18,
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
@@ -1459,6 +1461,17 @@ pub fn dm_relax_parameter_with_info(
     if other.kind == GeometryKind::LINE {
         return match line_turning_point_with_info(curve, &he, other, globals, mode) {
             (Some((he_out, _)), info) => (true, he_out.parameter(state, true), info),
+            (None, info) => failed(info),
+        };
+    }
+    if matches!(other.kind.0, 2 | 12) {
+        let t0 = he.parameter(state, true);
+        return match parametric_circle_turning_point(curve, t0, other, &other_help, globals, mode) {
+            (Some((t, _)), info) => {
+                let mut he_out = HelpParameter::new(he.unmapped);
+                he_out.new_parameter(t, limits, globals.epsilon);
+                (true, he_out.parameter(state, true), info)
+            }
             (None, info) => failed(info),
         };
     }
@@ -1603,26 +1616,14 @@ pub fn spline_relaxed_hps(
             }
             None => false,
         },
-        _ => {
-            let c = other.value(ctx);
-            let (ok, p, t) = parametric_projected_point(c, t0, spline, globals);
-            if ok {
+        _ => match parametric_circle_turning_point(spline, t0, other, &ho, globals, 0).0 {
+            Some((t, q)) => {
                 hs_out.new_parameter(t, limits, globals.epsilon);
-                let mut v = c - p;
-                if globals.linear > v.length() {
-                    let d = curve_tangent(spline, ctx, t);
-                    v = Vec2::new(d.y, -d.x);
-                }
-                let u = v.normalised();
-                let r = other.radius(ctx);
-                let q1 = c + u * r;
-                let q2 = c * 2.0 - q1;
-                let w = ho.vector(state, true);
-                let near = (q2 - w).length();
-                ho_out.new_vector(if (q1 - w).length() > near { q2 } else { q1 });
+                ho_out.new_vector(q);
+                true
             }
-            ok
-        }
+            None => false,
+        },
     };
     SplineRelaxedHps {
         spline: hs,
@@ -1631,6 +1632,44 @@ pub fn spline_relaxed_hps(
         other_out: ho_out,
         ok,
     }
+}
+
+/// The case of a circle (the types 2 and 12) of `DCM2_parametric_turning_point(curve, hs, circle, hc, hs′, hc′, nr)`
+/// (0x781de0), with t₀ = `hs.parameter(true)` and the solving mode `mode` of the `nr_info`. The result is the
+/// parameter t for `new_parameter` of hs′ and the point for `new_vector` of hc′, or `None` for a failed projection
+/// (the original then writes no help point), and the `nr_info` of the solve. O(k) in the iterations of the solve.
+///
+/// 1. [`parametric_projected_point`] of the centre c of the circle (slot 53 with `true`) from t₀ gives P and t.
+/// 2. With v = c − P: if L (manager globals +88) is more than |v|, v becomes (P′.y, −P′.x), with P′ the first
+///    derivative at t (slot 61 with `true` and the side 2, [`curve_tangent`]).
+/// 3. With u = `D3U_normalise(v)` and r the radius (slot 54): q1 = c + r·u and q2 = 2·c − q1. The point is q2 if
+///    |q1 − w| > |q2 − w| (`comisd` with `ja`, thus q1 for a NaN), else q1, with w = `hc.vector(true)`.
+#[must_use]
+pub(crate) fn parametric_circle_turning_point(
+    curve: &BondGeometry,
+    t0: f64,
+    circle: &BondGeometry,
+    hc: &HelpVector,
+    globals: &BondGlobals,
+    mode: i32,
+) -> (Option<(f64, Vec2)>, NrSolveInfo) {
+    let ctx = &globals.view;
+    let c = circle.value(ctx);
+    let (ok, p, t, info) = projected_point_in_mode(c, t0, curve, globals, mode);
+    if !ok {
+        return (None, info);
+    }
+    let mut v = c - p;
+    if globals.linear > v.length() {
+        let d = curve_tangent(curve, ctx, t);
+        v = Vec2::new(d.y, -d.x);
+    }
+    let u = v.normalised();
+    let q1 = c + u * circle.radius(ctx);
+    let q2 = c * 2.0 - q1;
+    let w = hc.vector(ctx.state, true);
+    let near = (q2 - w).length();
+    (Some((t, if (q1 - w).length() > near { q2 } else { q1 })), info)
 }
 
 /// `DCM2_parametric_normal_tp(spline, hs, other, ho, hs′, ho′, nr)` (0x783620) of `relaxed_hps` (0x6fbcb0) for a
@@ -2612,6 +2651,51 @@ mod tests {
         let (result, h1, h2) = spline_line_dimension_points(&cubic(), &line, &tangent(0.5, true), &g);
         assert_eq!((result, h1.parameter(g.view.state, true)), (3, 0.5));
         assert_eq!(h2.vector(g.view.state, true), Vec2::new(2.0, 1.0));
+    }
+
+    #[test]
+    fn the_turning_point_of_a_spline_and_a_circle_gives_the_bits_of_the_original() {
+        // The TANGENT of the circle 17 and the cubic spline 16 of `feat_2687_12` (step 19, `add_d`), with the help
+        // parameter 0.5 at the spline end. Measured with gdb in `measured_circle_root` (0x2b7070): the projection
+        // (0x77dc90) of the centre from 0.5, the two vectors of the help points after `DCM2_parametric_turning_point`
+        // (0x781de0), and the root 1.
+        let g = globals();
+        let points = [
+            [105.015, -5.966, 1.0],
+            [105.953, -4.996, 1.0],
+            [107.032, -4.977, 1.0],
+            [107.957_000_000_000_01, -5.966, 1.0],
+        ];
+        let curve = BsCurve::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], points.to_vec());
+        let s = spline(&curve);
+        let c = crate::construct::bond::tests::circle(107.5, -4.0, 0.6);
+        let kinds = (GeometryKind::CIRCLE, GeometryKind::SPLINE);
+        let mut data = DimensionData::new(ConstraintKind::TANGENT, false, 0.0, 0, None, Some(kinds));
+        let mut end = ParameterEnd::new(false);
+        end.help.new_parameter(0.5, UNIT, g.epsilon);
+        data.parameters[1] = Some(end);
+        data.help_points[1] = true;
+        let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
+        let mut ho = HelpVector::default();
+        let spline_point = help_parameter_point(&s, &end.help, &g.view);
+        ho.new_vector(crate::measure::dimension_points::gm_projected_point(spline_point, &c, &g).0);
+        let (out, _) = parametric_circle_turning_point(&s, 0.5, &c, &ho, &g, 0);
+        let (t, q) = out.expect("the projection of the centre converges");
+        assert_eq!(t.to_bits(), 0x3FE5_C5CE_3479_3572, "the parameter of the turning point");
+        assert_eq!(
+            bits(q),
+            (0x405A_D338_E287_4E99, 0xC012_4363_2ACC_86F1),
+            "the point of the circle"
+        );
+        let mut hs = HelpParameter::new(false);
+        hs.new_parameter(t, UNIT, g.epsilon);
+        assert_eq!(
+            bits(help_parameter_point(&s, &hs, &g.view)),
+            (0x405A_C215_1BCA_1DBE, 0xC015_4C8F_714E_67EF),
+            "the point of the spline"
+        );
+        let root = crate::measure::help_root::measured_curve_circle_root(&c, &s, &data, false, &g);
+        assert_eq!(root.0, 1);
     }
 
     #[test]

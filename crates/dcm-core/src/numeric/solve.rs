@@ -1007,7 +1007,7 @@ impl<F: Application> System<F> {
             // small scale also gives `None`, with `jiggled`.
             let mut jiggled = false;
             let step: Option<f64> = 'step: {
-                self.solve_general_linear_line();
+                self.solve_general_linear_line(jmn.rows(), jmn.cols());
                 let outcome = maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None);
                 self.note_maths_frustum(s, outcome.used_lapack);
                 if !outcome.solved {
@@ -1164,27 +1164,72 @@ impl<F: Application> System<F> {
     /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of the equation row of the e record `index`, if
     /// the row has an active row number. O(t) in the terms.
     ///
-    /// The `DCM2_nl_equation_row` has the same slot. An equation that is not an angle equation gets `r[row] =
-    /// scale · residual`. The residual is `DCM2_e_node::residual(subdiagram)` (slot 83, 0x458120), which gives the
-    /// second value of slot 84 ([`Self::e_residual`]): for a non-linear equation, the callback `equation_residual`,
-    /// and 1.0 after a failure. The scale is [`Self::equation_residual_scaling`].
+    /// The `DCM2_nl_equation_row` has the same slot. The row gets `r[row] = scale · residual`. The residual of an
+    /// angle equation (slot 153) that is a linear equation (slot 154) is
+    /// [`Self::minimum_residual_in_angle_equation`]. Else it is `DCM2_e_node::residual(subdiagram)` (slot 83,
+    /// 0x458120), which gives the second value of slot 84 ([`Self::e_residual`]): for a non-linear equation, the
+    /// callback `equation_residual`, and 1.0 after a failure. The scale is [`Self::equation_residual_scaling`].
     ///
     /// # Panics
     ///
-    /// For an angle equation (a linear equation with an angle variable: `minimum_residual_in_angle_equation`,
-    /// 0x45ad60, and the angle scale +400): task B.2 (angle variables).
+    /// Where [`Self::minimum_residual_in_angle_equation`] panics.
     fn write_equation_residual(&self, s: &Subdiagram, index: usize, r: &mut [f64]) {
         let Ok(row) = usize::try_from(s.nl_rows[index]) else {
             return;
         };
         let e = s.equations[index];
-        assert!(
-            !self.angle_equation(e),
-            "the angle equation of DCM2_equation_row::write_residual (0x71a6e0) comes with task B.2 (angle \
-             variables)"
-        );
-        let residual = self.e_residual(e).1;
+        let residual = if self.angle_equation(e) && self.e_nodes[e].equation.linear_equation() {
+            self.minimum_residual_in_angle_equation(e)
+        } else {
+            self.e_residual(e).1
+        };
         r[row] = self.equation_residual_scaling(s, e) * residual;
+    }
+
+    /// `DCM2_e_node::minimum_residual_in_angle_equation()` (0x45ad60): the residual r of slot 83 (refer to
+    /// [`Self::e_residual`]), moved by whole turns of the angle terms. O(t²) in the terms.
+    ///
+    /// The terms of the stack (+240) are sorted by the absolute value of the cached coefficient c, the smallest
+    /// first. An insertion sort keeps the stack order of equal values. Then each term of an angle freedom (cf slot
+    /// 41: a public variable of the kind 1) with the period p = 2π·c and |r| > |0.5·p| changes r. With q = ⌊−r/p⌋,
+    /// a = −r − p·q, and b = −r − (q + 1)·p, r becomes −b if |b| < |a|, else −a.
+    ///
+    /// # Panics
+    ///
+    /// For more than 35 terms: the original sorts them with its quicksort and a random pivot, which has no port (task
+    /// B.2, angle variables).
+    #[must_use]
+    pub fn minimum_residual_in_angle_equation(&self, e: Id<crate::system::e_node::ENode>) -> f64 {
+        let mut r = self.e_residual(e).1;
+        let mut terms = self.e_nodes[e].terms.clone();
+        assert!(
+            terms.len() <= 35,
+            "the quicksort of more than 35 terms in minimum_residual_in_angle_equation (0x45ad60) comes with task B.2 \
+             (angle variables)"
+        );
+        for i in 1..terms.len() {
+            let term = terms[i];
+            let mut j = i;
+            while j > 0 && terms[j - 1].value.abs() > term.value.abs() {
+                terms[j] = terms[j - 1];
+                j -= 1;
+            }
+            terms[j] = term;
+        }
+        for term in &terms {
+            if !(self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1) {
+                continue;
+            }
+            let period = term.value * std::f64::consts::TAU;
+            if r.abs() > (0.5 * period).abs() {
+                let negated = -r;
+                let q = (negated / period).floor();
+                let a = negated - period * q;
+                let b = negated - (q + 1.0) * period;
+                r = if b.abs() < a.abs() { -b } else { -a };
+            }
+        }
+        r
     }
 
     /// `DCM2_e_node::angle_equation()` (slot 153, 0x458c70): a linear expression (slot 155) with a term of an angle
@@ -1203,19 +1248,24 @@ impl<F: Application> System<F> {
     /// `DCM2_equation_row::residual_scaling()` (slot 86, 0x71a790) of the row of `e`. O(t·n) in the terms and the
     /// records.
     ///
-    /// The start value is 1.0 (0xb883e8), because the equation is not an angle equation (slot 153 would give the
-    /// scale +400) and not a rho equation (`rho_equation`, 0x45a030: no g node of the port is a rho variable, which
-    /// would give +424). Then the first term of the stack (+240) whose g node is a variable (slot 310,
+    /// The start value is the angle scale +400 of the subdiagram for an angle equation (slot 153), else 1.0
+    /// (0xb883e8): the equation is not a rho equation (`rho_equation`, 0x45a030: no g node of the port is a rho
+    /// variable, which would give +424). Then the first term of the stack (+240) whose g node is a variable (slot 310,
     /// `variable_g`) with a record (+296) multiplies the value by the scale +48 of its numeric geometry
     /// ([`super::subdiagram::NumericG::parameter_scale`]), the `mulsd` at 0x71a835.
     #[must_use]
     pub fn equation_residual_scaling(&self, s: &Subdiagram, e: Id<crate::system::e_node::ENode>) -> f64 {
+        let start = if self.angle_equation(e) {
+            s.scales.angle_scale()
+        } else {
+            1.0
+        };
         let first = self.e_nodes[e].terms.iter().find_map(|t| {
             self.is_variable_g(t.variable)
                 .then(|| s.g.iter().chain(&s.fixed).find(|r| r.node == t.variable))
                 .flatten()
         });
-        first.map_or(1.0, |r| 1.0 * r.parameter_scale)
+        first.map_or(start, |r| start * r.parameter_scale)
     }
 
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
@@ -2152,10 +2202,8 @@ impl<F: Application> System<F> {
                         0 => node,
                         index => s.record(super::children::index_record(index)).node,
                     };
-                    if let Some(stack) = s.removed_components.as_mut()
-                        && !stack.contains(&(owner, c))
-                    {
-                        stack.insert(0, (owner, c));
+                    if let Some(removed) = s.removed_components.as_mut() {
+                        removed.add(owner, c);
                     }
                 } else if let Some((value, max)) = maximum {
                     // `v34 >= v36` as `comisd` with `jb`: a NaN does not fix the component.
@@ -2528,7 +2576,10 @@ mod tests {
         sub.g = vec![record(large)];
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, true));
         sub.g.push(record(small));
-        sub.removed_components = Some(vec![(large, 0)]);
+        sub.removed_components = Some(crate::numeric::subdiagram::RemovedComponents {
+            to_be_removed: vec![(large, 0)],
+            removed: Vec::new(),
+        });
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
         assert_eq!(
             (sub.g[0].fixed.clone(), sub.g[1].fixed.clone()),
@@ -2537,7 +2588,10 @@ mod tests {
         assert!(!sub.g[1].inverted);
         sub.g[1].fixed[2] = 0;
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 6], false, true));
-        assert_eq!(sub.removed_components, Some(vec![(small, 2), (large, 0)]));
+        assert_eq!(
+            sub.removed_components.map(|r| r.to_be_removed),
+            Some(vec![(small, 2), (large, 0)])
+        );
     }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the

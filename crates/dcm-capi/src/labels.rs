@@ -7,6 +7,7 @@
 
 use core::ffi::{CStr, c_char, c_void};
 
+use dcm_core::journal;
 use dcm_core::system::System;
 use dcm_core::system::queries::Walked;
 use dcm_types::ffi;
@@ -161,6 +162,27 @@ unsafe fn node_call(
     unsafe { with_system(ds, name, (), work) }
 }
 
+/// The work of `DCM_reset_*` for the kinds other than p, with the journal lines of `dimension_system::reset`
+/// ([`journal::reset_node`]). The manager reads the node with no check, thus a null node stops the process.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `node` a live node of it.
+unsafe fn reset_call(
+    ds: *mut ffi::dimension_system,
+    name: &'static str,
+    node: *mut c_void,
+    kinds: &[fn(NodeId) -> bool],
+) {
+    let work = |system: &mut System<CApp>| {
+        let id = node_of(system, name, node, kinds);
+        system.reset_node(walked(id));
+    };
+    let journalled = |s: &mut System<CApp>| journal::reset_node(s, name, node.addr(), work);
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, name, (), journalled) }
+}
+
 /// `DCM_reset_g(ds, gn)` (0x39acb0): `dimension_system::reset(g_node *)` (0x3a8a30) calls the manager (0x693650).
 /// Refer to `System::reset_node`.
 ///
@@ -170,7 +192,7 @@ unsafe fn node_call(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset_g(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { node_call(ds, "DCM_reset_g", gn.cast(), &[is_g, is_v], false, System::reset_node) }
+    unsafe { reset_call(ds, "DCM_reset_g", gn.cast(), &[is_g, is_v]) }
 }
 
 /// `DCM_reset_d(ds, dn)` (0x39acc0): the manager (0x693680). Refer to `System::reset_node`.
@@ -181,7 +203,7 @@ pub unsafe extern "C" fn DCM_reset_g(ds: *mut ffi::dimension_system, gn: *mut ff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset_d(ds: *mut ffi::dimension_system, dn: *mut ffi::d_node) {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { node_call(ds, "DCM_reset_d", dn.cast(), &[is_d, is_r], false, System::reset_node) }
+    unsafe { reset_call(ds, "DCM_reset_d", dn.cast(), &[is_d, is_r]) }
 }
 
 /// `DCM_reset_r(ds, rn)` (0x39acd0): the manager (0x6936b0). Refer to `System::reset_node`.
@@ -192,7 +214,7 @@ pub unsafe extern "C" fn DCM_reset_d(ds: *mut ffi::dimension_system, dn: *mut ff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset_r(ds: *mut ffi::dimension_system, rn: *mut ffi::r_node) {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { node_call(ds, "DCM_reset_r", rn.cast(), &[is_r], false, System::reset_node) }
+    unsafe { reset_call(ds, "DCM_reset_r", rn.cast(), &[is_r]) }
 }
 
 /// `DCM_reset_v(ds, vn)` (0x39ace0): `dimension_system::reset(v_node *)` (0x3a9030) calls the manager (0x693710).
@@ -204,7 +226,7 @@ pub unsafe extern "C" fn DCM_reset_r(ds: *mut ffi::dimension_system, rn: *mut ff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset_v(ds: *mut ffi::dimension_system, vn: *mut ffi::v_node) {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { node_call(ds, "DCM_reset_v", vn.cast(), &[is_v, is_g], false, System::reset_node) }
+    unsafe { reset_call(ds, "DCM_reset_v", vn.cast(), &[is_v, is_g]) }
 }
 
 /// `DCM_reset_e(ds, en)` (0x39acf0): the manager (0x6936e0). Refer to `System::reset_node`.
@@ -215,7 +237,7 @@ pub unsafe extern "C" fn DCM_reset_v(ds: *mut ffi::dimension_system, vn: *mut ff
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset_e(ds: *mut ffi::dimension_system, en: *mut ffi::e_node) {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { node_call(ds, "DCM_reset_e", en.cast(), &[is_e], false, System::reset_node) }
+    unsafe { reset_call(ds, "DCM_reset_e", en.cast(), &[is_e]) }
 }
 
 /// `DCM_reset_p(ds, pn)` (0x39ad00): the manager (0x693740) reads the node with no check. A pointer that is not a live
@@ -231,8 +253,9 @@ pub unsafe extern "C" fn DCM_reset_p(ds: *mut ffi::dimension_system, pn: *mut ff
         let p = p_node(system, NAME, pn);
         system.reset_p(p);
     };
+    let journalled = |s: &mut System<CApp>| journal::reset_node(s, NAME, pn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_changed_g(ds, gn, longevity)` (0x39ac60): the manager (0x6937c0) does nothing for a null node. Refer to
