@@ -119,8 +119,9 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
     assert_eq!((stop.index, stop.op), (8, "evaluate"));
     // The hub of each loop has a rim of lines with coincident end points: the dependee solver of the hub resolves its
     // copies, and the resolve of the hub follows. The hub has no isotropic and no anisotropic resolve, thus it goes
-    // into a subdiagram.
-    assert!(stop.cause.contains("process_members"), "{}", stop.cause);
+    // into a subdiagram with a loop row (`DCM2_pgm_loop_dimension_row`). The compute stops later at the spoke of the
+    // type 81 (the centroid point) in `DCM2_rigid_set_g_compute`.
+    assert!(stop.cause.contains("type 81"), "{}", stop.cause);
     // The setup, the adds of the loops, and their edges give the entries of the original.
     let before = |entries: &[Entry]| -> Vec<Entry> {
         entries

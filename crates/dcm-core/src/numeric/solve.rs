@@ -512,7 +512,9 @@ impl<F: Application> System<F> {
     ///    becomes max(m, n).
     pub fn omit_rigid_dimensions(&self, s: &mut Subdiagram) -> bool {
         let rigid = |row: RowRef<'_>| match row {
-            RowRef::Matrix(row) if row.singular.is_none() && row.pattern.is_none() && row.scale.is_none() => {
+            RowRef::Matrix(row)
+                if row.singular.is_none() && row.pattern.is_none() && row.scale.is_none() && row.loop_row.is_none() =>
+            {
                 match row.d {
                     VNode::D(d) => self.numerical_occ_rigid_renormalised_distance(d) || self.d_nodes[d].rigid,
                     VNode::R(_) => false,
@@ -1109,7 +1111,7 @@ impl<F: Application> System<F> {
     /// residual ([`Self::write_inequality_residual`]). With a head of the type 59, each linear inequality row with the
     /// count 0 or more and the byte +88. Slot 304 of a linear inequality row is `DCM2_equation_row::write_residual`
     /// ([`Self::write_linear_inequality_residual`]).
-    pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
+    pub fn residuals(&mut self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
         self.write_main_residuals(s, r);
         let head_linear = s.has_linear_inequality_rows();
@@ -1127,7 +1129,7 @@ impl<F: Application> System<F> {
     }
 
     /// The residuals of the rows of the list +304 from its head in [`Self::residuals`]. O(m·k).
-    fn write_main_residuals(&self, s: &Subdiagram, r: &mut [f64]) {
+    fn write_main_residuals(&mut self, s: &Subdiagram, r: &mut [f64]) {
         for at in s.rows_from_head() {
             let row = match at {
                 RowAt::Matrix(i) => &s.rows[i],
@@ -1137,6 +1139,11 @@ impl<F: Application> System<F> {
                 }
             };
             if row.n_active_rows() == 0 {
+                continue;
+            }
+            // The residual of a loop row can compute the dependee solver of its hub, which changes the copies.
+            if row.loop_row.is_some() {
+                self.loop_write_residual_with_solver(s, row, r);
                 continue;
             }
             match &row.pp_on_l {
@@ -1249,6 +1256,10 @@ impl<F: Application> System<F> {
     ///
     /// For an internal equal distance as the minimum row, and for the panics of [`Self::write_residual`].
     pub fn write_residual_of(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64], minimum: bool) {
+        if row.loop_row.is_some() {
+            self.loop_write_residual(s, row, r);
+            return;
+        }
         if let Some(scale) = &row.scale {
             // `DCM2_scale_row::write_residual` (0x71c900): the residual of its row number is 0. The original writes
             // with no test of the number. A row that is not active writes before the vector, which the port skips.
@@ -1772,7 +1783,7 @@ impl<F: Application> System<F> {
             let VNode::D(d) = row.d else {
                 continue;
             };
-            if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
+            if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() || row.loop_row.is_some() {
                 continue;
             }
             if self.d_nodes[d].kind.0 != 7 {
@@ -1796,6 +1807,8 @@ impl<F: Application> System<F> {
     pub fn matrix_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
         if let Some(p) = &row.parametric {
             self.parametric_row_solved(row, p, r, tol1, tol2)
+        } else if row.loop_row.is_some() {
+            self.loop_row_solved(s, row, r, tol1)
         } else if row.scale.is_some() {
             // The base `DCM2_matrix_row::solved` (0x6cf380): each active residual with |r| more than tol1 (`ja`, thus
             // a NaN is solved) gives `false`.
@@ -2238,6 +2251,7 @@ impl<F: Application> System<F> {
                 && row.singular.is_none()
                 && row.pattern.is_none()
                 && row.scale.is_none()
+                && row.loop_row.is_none()
                 && row.d == VNode::D(tangent);
             !of_tangent
                 || row

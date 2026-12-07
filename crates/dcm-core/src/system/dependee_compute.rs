@@ -130,6 +130,29 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_dependee_solver::reset(true)` (0x3531c0) of the solver `id`: the field +2864 of the partition of the
+    /// owner becomes null (the port has no such field: refer to [`Self::compute_dependees`]). Then each copy of the
+    /// list from the head that is not a spline or a conic (the types 5 and 6) and that is a regenerated parametric
+    /// takes the regenerated parametric of its original back to its transform. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric copy that is not a spline or a conic.
+    pub(crate) fn ds_reset(&mut self, id: Id<DependeeSolver>) {
+        let copies = nodes_of(&self.g_nodes, &self.g_lists, self.dependee_solvers[id].nodes);
+        for c in copies {
+            if matches!(self.geometry(c).kind.0, 5 | 6) {
+                continue;
+            }
+            if self.a_regenerated_parametric(c, false) {
+                not_ported(
+                    "DCM2_dependee_solver::reset(true) of a regenerated parametric copy",
+                    0x35_31c0,
+                );
+            }
+        }
+    }
+
     /// `DCM2_g_node::ds_compute(hub)` (slot 193, 0x357310) of the copy `g`. The result is `true` if the copy moves
     /// onto its partners. O(b) in the bonds.
     ///

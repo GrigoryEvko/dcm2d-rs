@@ -60,8 +60,9 @@ impl<F: Application> System<F> {
     ///
     /// The mode is 2 if one of these conditions is true, else 0:
     ///
-    /// - The subdiagram has a PGM loop dimension row (`contains_a_pgm_loop_dimension_row`). The rows of the slice
-    ///   are `DCM2_dimension_row` objects.
+    /// - The subdiagram has a PGM loop dimension row (`contains_a_pgm_loop_dimension_row`, 0xab0130: a row of the list
+    ///   +304 with the type 50). Measured in the PGM session of the seed 3012: with the loop row, `resolvable` makes
+    ///   no trial solve.
     /// - The object at partition +3280 asks for it (slots 80 and 208). The port has no such object.
     /// - Option 1038100 is on (with no object at +3280).
     /// - A member is a regenerated parametric (the types 4 to 6), or slot 104 of the subdiagram is true. Slot 104 is
@@ -76,7 +77,8 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn pre_solve(&self, s: &Subdiagram, with_cache: bool) -> PreSolve {
         let regenerated = s.g.iter().any(|r| (4..=6).contains(&self.geometry(r.node).kind.0));
-        let blocked = self.globals.options.get(X2D_BEHAVIOUR) != 0 || regenerated || s.local;
+        let loop_row = s.rows.iter().any(|row| row.loop_row.is_some());
+        let blocked = loop_row || self.globals.options.get(X2D_BEHAVIOUR) != 0 || regenerated || s.local;
         if blocked || !with_cache {
             return PreSolve {
                 mode: MODE_NONE,
@@ -259,7 +261,9 @@ impl<F: Application> System<F> {
         let _ = s.renumber_rows(|row| match row {
             RowRef::Matrix(row) => {
                 // A scale row has no node (slots 83 and 82 give null), thus it stays.
+                // A loop row has no d node (slot 82, `my_dnode`, gives null), thus it stays too.
                 let keep = row.scale.is_some()
+                    || row.loop_row.is_some()
                     || self.v_renormalised(row.d)
                     || self.v_has_variable(row.d)
                     || self.solve_constraints_row(row);
@@ -431,6 +435,10 @@ impl<F: Application> System<F> {
         // Slot 632 of a singular tangent row, of a pattern row, and of a scale row (0x6cf2e0) gives 1.
         if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
             return true;
+        }
+        // Slot 632 of a loop row (0x6e32e0) is slot 370 of its hub (`is_centroid`).
+        if let Some(lr) = &row.loop_row {
+            return self.hub_is_centroid(lr.hub);
         }
         // Slot 632 of a `DCM2_var_parameter_row` is 0x6cf240, which gives 0.
         if row

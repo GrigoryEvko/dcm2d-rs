@@ -132,6 +132,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_scale_row` (vtable 0xdeca00), or `None` for the other rows. The row has no v record:
     /// `v` is `usize::MAX`, and no slot of the row reads `d`. Refer to `numeric/scale_row.rs`.
     pub scale: Option<super::scale_row::ScaleRow>,
+    /// The fields of a `DCM2_pgm_loop_dimension_row` (vtable 0xdf2220), or `None` for the other rows. The row has no
+    /// v record: `v` is `usize::MAX`, and no slot of the row reads `d`. Refer to `pgm/loop_row.rs`.
+    pub loop_row: Option<Box<crate::pgm::loop_row::LoopRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -171,6 +174,7 @@ impl MatrixRow {
             equal_derivative: None,
             parameter: None,
             scale: None,
+            loop_row: None,
             occ: false,
         }
     }
@@ -207,6 +211,7 @@ impl MatrixRow {
             equal_derivative: None,
             parameter: None,
             scale: None,
+            loop_row: None,
             occ: false,
         }
     }
@@ -222,6 +227,10 @@ impl MatrixRow {
         assert!(
             self.scale.is_none(),
             "{reader} of a scale row (vtable 0xdeca00) is not in the slice"
+        );
+        assert!(
+            self.loop_row.is_none(),
+            "{reader} of a PGM loop dimension row (vtable 0xdf2220) has no port (task C.1mg)"
         );
         assert!(
             self.parametric.is_none(),
@@ -1184,7 +1193,7 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 7..=16),
+            matches!(kind, 0..=3 | 5 | 7..=16 | 24),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
         if matches!(kind, 7 | 10) {
@@ -1193,9 +1202,10 @@ impl<F: Application> System<F> {
             r.angle_scale = angle_scale;
             return;
         }
-        if kind == 14 {
-            // The type 14 (`VECTOR`, the `DCM2_equal_der` of an equal derivative) has no case: the default of the
-            // switch (LABEL_9) keeps the reference point (0, 0) and the angle scale 1.0 of the constructor.
+        if matches!(kind, 14 | 24) {
+            // The type 14 (`VECTOR`, the `DCM2_equal_der` of an equal derivative) and the type 24 (the hub of a PGM
+            // loop dimension) have no case: the default of the switch (LABEL_9) keeps the reference point (0, 0) and
+            // the angle scale 1.0 of the constructor.
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.angle_scale = 1.0;
             return;
@@ -2233,6 +2243,7 @@ impl<F: Application> System<F> {
         for index in (0..s.rows.len()).rev() {
             let _ = self.equal_curvature_rows_recalculate_scales(s, index);
         }
+        self.make_loop_rows(s, compute);
         // The constructor of a `DCM2_sing_tang_para_row` (0x6db000) can set the byte +178.
         if state.modified {
             s.modified = true;
