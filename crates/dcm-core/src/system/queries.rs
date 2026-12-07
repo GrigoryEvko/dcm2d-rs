@@ -558,6 +558,14 @@ impl<F: Application> System<F> {
         if node.set.is_some() || node.pattern.is_some() || node.pattern_2d.is_some() {
             not_ported("an override of DCM2_g_node::get_g (slot 156)", 0x28_3470, WALKS);
         }
+        // Measured in the api session 1104: `DCM_get_g_of_g` of an offset curve gives its base curve.
+        if self.geometry(g).offset.is_some() {
+            not_ported(
+                "the base curve and the list +192 of DCM2_offset_g_node_data::get_g (slot 156)",
+                0x28_8640,
+                WALKS,
+            );
+        }
         self.origins_g(g, flagged)
     }
 

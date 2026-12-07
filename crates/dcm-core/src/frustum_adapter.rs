@@ -859,9 +859,15 @@ impl<F: Application> AppFrustum<F> {
         t
     }
 
+    /// `DCM2_application_frustum::dimension_point_update(point, d, g)` (0x54d7a0): two equal lines
+    /// `( &( x y ) %d %g )` (`vector2`). The field has no default.
     pub(crate) fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
-        self.unported("DCM_dimension_point_update");
-        self.app.dimension_point_update(d, g, point);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.vector(&point).pointer(d.addr()).pointer(g.addr());
+        };
+        self.same_lines("DCM_dimension_point_update", write, || {
+            self.app.dimension_point_update(d, g, point);
+        });
     }
 
     /// `DCM2_application_frustum::dimension_parameter_update(value, d, g)` (0x54e1c0): two equal lines
@@ -1767,9 +1773,15 @@ impl<F: Application> AppFrustum<F> {
 /// The callbacks of [`ValueOutput`]. The core calls only `winding_angle_new_value`, in the output of the winding angles
 /// of the arc length d nodes (`output_winding_angles`).
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::equal_distance_dimension_point_update(point, d, g1, g2)` (0x54d9c0): two equal lines
+    /// `( &( x y ) %d %g1 %g2 )` (`vector2`), with the comment of the default between them.
     pub(crate) fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
-        self.unported("DCM_equal_distance_dimension_point_update");
-        self.app.equal_distance_dimension_point_update(d, g1, g2, point);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.vector(&point).pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
+        };
+        self.same_lines("DCM_equal_distance_dimension_point_update", write, || {
+            self.app.equal_distance_dimension_point_update(d, g1, g2, point);
+        });
     }
 
     pub(crate) fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
