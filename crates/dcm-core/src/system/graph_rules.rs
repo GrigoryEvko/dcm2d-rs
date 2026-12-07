@@ -69,7 +69,12 @@
 //! - `closed_patterns`: `DCM2_determine_closed_circular_patterns` (0x7d68a0, step 3 of `DCM2_pin_implies_identical`)
 //!   with `DCM2_closed_pattern_loop_processor` (0x7d6510) and `set_closed_circular` (0x7a49b0).
 //! - `pattern_angle`: `DCM2_pattern_implies_angle` (0x7e5ba0, decompiled line 873) with `pattern_implies_parallel`
-//!   (0x7d6a60), and the guard of its circular pattern branch.
+//!   (0x7d6a60), `imply_angles_from_closed_circular` (0x7d6e40), and `pattern_imply_prune_angle_case_one`
+//!   (0x7e4f00).
+//! - `collapsed_linear`: `DCM2_imply_collapsed_linear_pattern` (0x7e1c30, decompiled line 837) with
+//!   `DCM2_pattern_node::collapse` (0x7a4680) and `zero_r_node` (0x7a0610).
+//! - `conic_controls`: `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0, decompiled lines 1434 and 1802)
+//!   with its four static functions.
 
 mod align_imply;
 mod allowed_merge;
@@ -77,7 +82,9 @@ mod circle_case_9;
 mod circle_on_curve;
 mod circle_star_tangents;
 mod closed_patterns;
+mod collapsed_linear;
 mod concentric_points;
+mod conic_controls;
 mod ellipse_cardinal;
 mod ellipse_cases;
 mod equivalent_patterned;

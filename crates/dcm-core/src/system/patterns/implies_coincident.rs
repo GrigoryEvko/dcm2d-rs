@@ -213,7 +213,8 @@ impl<F: Application> System<F> {
     /// The steps of a circular pattern node in the branch with no list (decompiled lines 834 to 1009). O(b) in the
     /// bonds of the node and of the ends of its stars, plus `concentric_point`.
     ///
-    /// 1. `pattern_imply_prune_angle_case_one(pattern, null)` (0x7e4f00, [`Self::pattern_imply_prune_angle_case_one`]).
+    /// 1. `pattern_imply_prune_angle_case_one(pattern, null)` (0x7e4f00, [`Self::pattern_imply_prune_angle_case_one`]),
+    ///    which changes nothing with no list.
     /// 2. The node goes to the next node if its byte +536 is set, if its reference (slot 369, `pattern_reference`) is
     ///    not a point and has no `concentric_point(false)`, or if its +540 is 0 or not a multiple of 4.
     /// 3. Else the pattern tree of the node, and a `DCM2_constraint_loop` "prune_closed_circular_pattern_coi_points"
@@ -227,7 +228,8 @@ impl<F: Application> System<F> {
     ///
     /// At the pattern tree of step 3, and where step 1 panics (task B.4).
     fn circular_pattern_without_list(&self, pattern: Id<GNode>) {
-        let _ = self.pattern_imply_prune_angle_case_one(pattern);
+        // `pattern_imply_prune_angle_case_one(pattern, null)` changes nothing and gives `false` with no list: refer to
+        // `System::pattern_imply_prune_angle_case_one`.
         let data = self.g_nodes[pattern]
             .pattern
             .as_ref()
