@@ -335,7 +335,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline (its internal geometries), a copy geometry, a pattern with `a3`, a regenerated parametric, and the
+    /// For a spline with control g nodes or interpolation conditions (its internal geometries), a copy geometry, a pattern with `a3`, a regenerated parametric, and the
     /// stops of the entries.
     fn set_starting_positions_of_manager(&mut self, kind: i32, mode: Option<i32>, a3: bool) -> bool {
         let Some(mut caches) = self.pgm.positions.take() else {
@@ -363,10 +363,7 @@ impl<F: Application> System<F> {
                         continue;
                     }
                     if geometry.kind == crate::model::kinds::GeometryKind::SPLINE {
-                        not_ported(
-                            "update_spline_internal_geometries_from_splines of a spline in set_starting_positions",
-                            0x82_4720,
-                        );
+                        self.update_spline_internal_geometries_from_spline(g);
                     }
                     if geometry.original.is_some() {
                         not_ported(
