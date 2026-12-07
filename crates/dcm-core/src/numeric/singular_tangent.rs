@@ -30,10 +30,8 @@ use crate::system::nodes::{Bond, DNode, GNode, VNode};
 /// `find_nodes_in_subdiagram`.
 const OPTION_17403: i32 = 17_403;
 
-/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
-const OPTION_1038100: i32 = 1_038_100;
-
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default)
+#[cfg(test)]
 const OPTION_10510: i32 = 10_510;
 
 /// The type bits of a set (0x4000380)
@@ -522,8 +520,7 @@ impl<F: Application> System<F> {
     /// point is on the two ends of the TANGENT and the two COINCIDENTs are not in the subdiagram. O(b²) in the bonds
     /// of the ends.
     ///
-    /// 1. The manager globals byte +16 is 0 in the port. Option 1038100 must be on, or option 10510 must be more than
-    ///    0.
+    /// 1. The type classes must be in use ([`System::use_type_classes`]).
     /// 2. The type classes of the two ends (`DCM2_g_node::type_class`) must have the kinds 514 and 514, 514 and 1025,
     ///    or 1025 and 514.
     /// 3. `DCM2_pos_type_class::mutual_coincident` (slot 376, 0xb3d080) of the two classes with the kind 512 must
@@ -543,8 +540,7 @@ impl<F: Application> System<F> {
     /// and for
     /// the panics of the steps.
     pub fn collect_tangent_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
-        let options = &self.globals.options;
-        if !(options.flag(OPTION_1038100) || options.get(OPTION_10510) > 0) {
+        if !self.use_type_classes() {
             return false;
         }
         let (a, b) = (self.bonds[h].g_node, self.far_end(h));

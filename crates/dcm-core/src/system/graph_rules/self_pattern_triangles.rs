@@ -36,10 +36,6 @@ use crate::system::{Partition, System};
 
 /// Bit 0 of the d node flag word (+296): an identity d node
 const D_IDENTITY: u32 = 1;
-/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
-const X2D_BEHAVIOUR: i32 = 1_038_100;
-/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default)
-const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// The geometry type of a star g node, which is never a candidate (decompiled line 310)
 const STAR_KIND: GeometryKind = GeometryKind(15);
 
@@ -364,8 +360,7 @@ impl<F: Application> System<F> {
         pattern: Id<GNode>,
         around: bool,
     ) -> Vec<Id<DNode>> {
-        let options = &self.globals.options;
-        if !(options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0) {
+        if !self.use_type_classes() {
             return Vec::new();
         }
         let comp = GComp::of_kind(self.geometry(g).kind);

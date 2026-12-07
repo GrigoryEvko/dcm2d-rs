@@ -1477,14 +1477,17 @@ impl<F: Application> System<F> {
     /// gets no test, else `Some(true)` for the solvability state 2. O(1).
     ///
     /// Slot 276 (`constraint_solvability_state(0, 0, 0)`) gives the state s (an unsigned compare). The state 2 gives
-    /// the test. A state 0 or 1 with t nodes (`use_t_nodes`) gives no test: the port has no t node. Each other state
-    /// gives the test only for the public status 11 (`D_SOLVED`). The argument of the original is null, thus a
+    /// the test. A state 0 or 1 with t nodes (`use_t_nodes` of the partition of the d node) gives no test. Each other
+    /// state gives the test only for the public status 11 (`D_SOLVED`). The argument of the original is null, thus a
     /// different status writes no outcome.
     #[must_use]
     pub fn satisfied_gate(&self, d: Id<super::nodes::DNode>) -> Option<bool> {
         let state = self.constraint_solvability_state(d, 0) as u32;
         if state == 2 {
             return Some(true);
+        }
+        if state <= 1 && self.use_t_nodes(self.partition_of_d(d)) {
+            return None;
         }
         (self.d_nodes[d].status == D_SOLVED).then_some(false)
     }

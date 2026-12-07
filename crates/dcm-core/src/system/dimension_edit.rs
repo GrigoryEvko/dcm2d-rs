@@ -164,10 +164,9 @@ impl<F: Application> System<F> {
             "the replay path of add_d comes with task K.4"
         );
         let equal_derivative = super::equal_derivative::is_equal_derivative_type(kind.0);
-        assert!(
-            !(equal_derivative && self.use_t_nodes(p)),
-            "DCM2_make_t_equal_derivative_d_node (0xaf5140) of add_d with t nodes comes with task B.2"
-        );
+        if equal_derivative {
+            self.stop_with_t_nodes(p, "DCM2_make_t_equal_derivative_d_node of add_d", 0xaf_5140);
+        }
         match self.partitions[p].e_status {
             4 => {
                 self.reset(p, true);
@@ -233,10 +232,11 @@ impl<F: Application> System<F> {
         if !crate::measure::allowed::allowed_one(kind, &facts) {
             return None;
         }
-        assert!(
-            !self.use_t_nodes(p),
-            "DCM2_make_t_curve_length_d_node and DCM2_make_t_equal_derivative_d_node of add_d with one geometry \
-             (0x631200) come with task C.1ml"
+        self.stop_with_t_nodes(
+            p,
+            "DCM2_idimension_system::add_d with one geometry (DCM2_make_t_curve_length_d_node, 0xaf2340, or \
+             DCM2_make_t_equal_derivative_d_node, 0xaf4fc0)",
+            0x63_1200,
         );
         match kind.0 {
             // Measured in `feat_4920_12` (step 14): with the d node of the port and its plain dimension data, the

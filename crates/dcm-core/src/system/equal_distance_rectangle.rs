@@ -73,7 +73,7 @@ impl<F: Application> System<F> {
     /// size, and the bond items of the classes.
     ///
     /// The rule acts only with the type class gate (the manager globals byte +16, option 1038100, or option 10510
-    /// above 0, [`Self::type_class_gate`]). Each equal size of the unknown list (slot 270, [`Self::is_equal_dist`]),
+    /// above 0, [`Self::use_type_classes`]). Each equal size of the unknown list (slot 270, [`Self::is_equal_dist`]),
     /// from the head, whose type class (`DCM2_g_node::type_class`, 0xb39120) has no flag: the class gets the flag
     /// (a `DCM2_auto_reset_flag`), and each active hes node of the equal size (`DCM2_equal_size_util::get_next_hes`,
     /// from the head) gets [`Self::rectangle_first_pair`]. The walk reads the next field after the steps, and a new
@@ -84,7 +84,7 @@ impl<F: Application> System<F> {
     /// For an equal size with identicals ([`Self::equal_size_util_counts`]), for types tables that are not complete,
     /// and as [`Self::rectangle_second_pair`].
     pub(crate) fn imply_missing_rectangle_edges(&mut self, p: Id<Partition>) -> bool {
-        if !self.type_class_gate() {
+        if !self.use_type_classes() {
             return false;
         }
         let tt = self.active_tt(p);

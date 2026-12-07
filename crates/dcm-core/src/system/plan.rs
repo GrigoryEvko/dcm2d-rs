@@ -478,9 +478,9 @@ impl<F: Application> System<F> {
     ///
     /// The drag steps (the decompiled lines 32 thru 50 and 109 thru 126):
     ///
-    /// - The jiggle flag of `prepare_for_resolve` is `jiggle` outside the modes 4 and 5. The slice has no t node.
-    /// - After `prepare_for_resolve`, with `jiggle`: `jiggle_dragged_geometries(false, false)` again if the mode is 4
-    ///   or 5 or the global data has a fixed node (+0).
+    /// - The jiggle flag of `prepare_for_resolve` is `jiggle` outside the modes 4 and 5, and without `use_t_nodes`.
+    /// - After `prepare_for_resolve`, with `jiggle`: `jiggle_dragged_geometries(false, false)` again if the jiggle
+    ///   flag of `prepare_for_resolve` was clear or the global data has a fixed node (+0).
     /// - Then [`Self::do_fix`] outside the modes 4 and 5 (`solving_for_foa` is false).
     /// - `resolve_more` gets `true` only for an empty list with no fix of `do_fix`, because no spline freedom is
     ///   fixed.
@@ -519,7 +519,8 @@ impl<F: Application> System<F> {
         counted: bool,
         jiggle: bool,
     ) -> bool {
-        let first = jiggle && !matches!(self.partitions[p].mode, 4 | 5);
+        // With `use_t_nodes`, the original clears the two flags of the jiggle (decompiled lines 34 thru 40).
+        let first = jiggle && !matches!(self.partitions[p].mode, 4 | 5) && !self.use_t_nodes(p);
         if !self.prepare_for_resolve_with(p, list, first) {
             return false;
         }
@@ -778,8 +779,9 @@ impl<F: Application> System<F> {
             self.owner.insert(l, p);
         }
         self.partitions[p].plan.resolve_flag.clear();
-        // The manager globals byte +237 (`DCM2_set_all_numerical`): no construction (task N.3).
-        let result = if self.globals.all_numerical {
+        // The manager globals byte +237 (`DCM2_set_all_numerical`) or +236 (`DCM2_set_verify_derivatives`): no
+        // construction (task N.3).
+        let result = if self.numerical_backdoor() {
             self.resolve_all_numerically(p, global)
         } else {
             self.resolve_more_loop(p, lists, global)

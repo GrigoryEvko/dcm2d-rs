@@ -31,10 +31,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
-use crate::options::keys::X2D_BEHAVIOUR;
 
-/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default).
-const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// Bit 0 of d +296: an identity bond.
 const D_IDENTITY: u32 = 1;
 /// The levels of `DCM2_patterned::find_int` that the recursion budget of the system (+2672) permits: each level takes
@@ -60,8 +57,7 @@ impl<F: Application> System<F> {
     /// `pattern`. The result is `true` if the function made a constraint, which the port does not do. O(b) in the full
     /// bond list of `pattern`.
     ///
-    /// The function acts only if the manager globals byte +16 is set (the port does not have it, 0 in each measured
-    /// call), if option 1038100 is on, or if option 10510 is more than 0. Then the processor (slot 138,
+    /// The function acts only with the type classes ([`Self::use_type_classes`]). Then the processor (slot 138,
     /// `circular_pattern_node`, of `pattern`) gets its trees ([`Self::generate_patterned_set_trees`]). With the list
     /// and the two flags set, it calls `imply_patterned(list)`, `process_polygon_side(unknown_list, list)`, and
     /// `process_patterned_erts(list)`. Each of the three walks the trees of the processor (+1032, the count +1048),
@@ -71,8 +67,7 @@ impl<F: Application> System<F> {
     ///
     /// Where [`Self::generate_patterned_set_trees`] panics.
     pub(super) fn process_patterned_rigid_sets(&self, pattern: Id<GNode>) -> bool {
-        let options = &self.globals.options;
-        if !(options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0) {
+        if !self.use_type_classes() {
             return false;
         }
         self.generate_patterned_set_trees(pattern);
