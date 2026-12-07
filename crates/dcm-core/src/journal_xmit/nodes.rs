@@ -2574,7 +2574,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             });
         // With the byte +146 clear, the angle +344.
         let angle = if self.asks() {
-            let (code, value) = self.s.app.winding_angle_start_value(self.s.d_nodes[d].app);
+            let (code, value) = self.s.app.winding_angle_start_from(self.s.d_nodes[d].app, angle);
             if code != 0 { value } else { angle }
         } else {
             angle

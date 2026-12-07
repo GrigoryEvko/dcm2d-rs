@@ -912,9 +912,13 @@ impl<F: Application> System<F> {
     /// unless it fails. `hp` is a new help vector of the circle (`DCM2_help_point(g, false)`) with the base v, thus
     /// its `vector(true)` is v plus zero slot vectors.
     ///
+    /// With a help parameter (an end of an ellipse, an offset of an ellipse, a spline, a conic, or a parametric curve):
+    /// the point of the curve at `parameter(true)` of the help object, after `new_parameter` in the limits of the curve.
+    ///
     /// # Panics
     ///
-    /// For a help parameter (an end of an ellipse or a curve, task B.3), and for the panics of `gm_projected_point`.
+    /// For a help parameter of another geometry type (task B.3), and for the panics of `gm_projected_point` and of the
+    /// evaluators.
     pub(crate) fn circle_end_help_point(&self, h: Id<Bond>) -> Option<Vec2> {
         let d = self.bonds[h].d_node;
         let end = usize::from(self.d_nodes[d].bonds[0] != h);
@@ -923,14 +927,38 @@ impl<F: Application> System<F> {
             return None;
         }
         let geometry = self.bond_geometry(self.bonds[h].g_node);
-        let Some(vector_end) = data.vectors[end]
-            .as_ref()
-            .filter(|_| geometry.kind != GeometryKind::ELLIPSE)
-        else {
-            panic!("the help parameter of DCM2_dim_end::dm_help_point (0x38c0c0) comes with task B.3");
-        };
         let globals = self.bond_globals();
         let view = &globals.view;
+        if let Some(parameter_end) = data.parameters[end].as_ref() {
+            // Slot 3 of the help point gives 3 (a help parameter): `new_parameter(dimension_parameter(first))` (slot 8),
+            // that is `parameter(true)` of the help object. The help point of the caller is `DCM2_help_point(g,
+            // false)` (the decompiled line 206 of 0xa3d260), and `vector(true)` gives the point of the curve at its
+            // parameter.
+            let mut hp = crate::model::help_parameter::HelpParameter::new(false);
+            let t = parameter_end.help.parameter(view.state, true);
+            return Some(match geometry.kind {
+                GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => {
+                    hp.new_parameter(
+                        t,
+                        crate::model::help_parameter::ParametricLimits::ELLIPSE,
+                        globals.epsilon,
+                    );
+                    crate::construct::ellipse::help_parameter_point(&geometry, &hp, view)
+                }
+                GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
+                    hp.new_parameter(t, geometry.spline_limits(), globals.epsilon);
+                    crate::construct::spline_root::help_parameter_point(&geometry, &hp, view)
+                }
+                kind => panic!(
+                    "the help parameter of DCM2_dim_end::dm_help_point (0x38c0c0) of the geometry type {} comes with \
+                     task B.3",
+                    kind.0
+                ),
+            });
+        }
+        let Some(vector_end) = data.vectors[end].as_ref() else {
+            panic!("DCM2_dim_end::dm_help_point (0x38c0c0) of a help object with no data comes with task B.3");
+        };
         let mut v = vector_end.vector(view.state, true);
         if view.state.0 != 0 {
             let t = geometry.transform(view);

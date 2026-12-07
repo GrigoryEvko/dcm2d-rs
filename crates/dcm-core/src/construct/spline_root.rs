@@ -497,6 +497,23 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
     }
 }
 
+/// The point at the parameter `t` of a parametric curve: slot 61 with only P, `transformed`, and the side `side`. A
+/// parametric curve of the application asks the application for P only. Each other curve gives P of
+/// [`parametric_point`]. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// For the panics of [`parametric_point`] and of the evaluator of a parametric curve.
+#[must_use]
+pub fn parametric_point_only(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i32) -> Vec2 {
+    if curve.kind == GeometryKind::PARAMETRIC {
+        return curve
+            .parametric_app_evaluator(ctx, t, true, side, super::parametric::POINT_ONLY)
+            .point;
+    }
+    parametric_point(curve, ctx, t, side).0
+}
+
 /// The derivatives of `DCM2_parametric_derivatives(g, curve_data, &P, &P′, &P″, &T, &T′, null)` (0x77c850): T is the
 /// unit tangent, and T′ is its derivative.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -2320,8 +2337,14 @@ pub fn dm_like_minimum_distance(
     globals: &BondGlobals,
 ) -> bool {
     let (spline_first, curve, other) = match (g1.kind, g2.kind) {
-        (GeometryKind::SPLINE | GeometryKind::PARAMETRIC, GeometryKind::POINT | GeometryKind::LINE) => (true, g1, g2),
-        (GeometryKind::POINT | GeometryKind::LINE, GeometryKind::SPLINE | GeometryKind::PARAMETRIC) => (false, g2, g1),
+        (
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC,
+            GeometryKind::POINT | GeometryKind::LINE,
+        ) => (true, g1, g2),
+        (
+            GeometryKind::POINT | GeometryKind::LINE,
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC,
+        ) => (false, g2, g1),
         (k1, k2) => panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             k1.0, k2.0

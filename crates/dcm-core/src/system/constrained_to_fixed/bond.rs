@@ -472,6 +472,10 @@ impl<F: Application> System<F> {
                 };
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
             }
+            // The port of the ellipse (`number & 3 == 0` gives 6, then the parallel and perpendicular lines and the
+            // concentric points) moves the matrix seed 2041 to a difference: after the result 6, the reads of the
+            // fixed line around `old_fix_scaling_freedom` (0xaaea60) of the resolve do not agree (the original reads
+            // the base point and then the direction three times, the port reads the base point two times).
             3 => not_ported("the ellipse of analyse_tangent", 0x4e_b0d0),
             4..=6 => BondResult::Simultaneous,
             _ => BondResult::Nothing,

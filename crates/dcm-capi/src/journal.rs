@@ -1,9 +1,9 @@
-//! The C functions of the journal: `DCM_journal`, `DCM_journal2`, and `DCM_journal_by_name`. Refer to
-//! `dcm_core::journal` for the open, the lines, and the close.
+//! The C functions of the journal: `DCM_journal`, `DCM_journal2`, `DCM_journal_by_name`, and `DCM_journal_by_ptr`.
+//! Refer to `dcm_core::journal` for the open, the lines, and the close.
 //!
 //! The three functions `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and `DCM_debug_xmit_opts2` write the transmit file
-//! (refer to `dcm_core::journal_xmit`). `DCM_journal_by_ptr` stops in the core: the journal of a `DCM2_file` has no
-//! port (task B.7, part b).
+//! (refer to `dcm_core::journal_xmit`). The open of the journal on a `DCM2_file` (`DCM_journal_by_ptr` with
+//! `DCM_JOU_OPT_ON`) stops in the core (task B.7, part b).
 
 use core::ffi::{CStr, c_char, c_int, c_uint};
 
@@ -67,11 +67,14 @@ pub unsafe extern "C" fn DCM_journal_by_name(
 }
 
 /// `DCM_journal_by_ptr(ds, file, options, n)` (0x39b260): `dimension_system::journal_by_ptr` (0x3b22d0). Refer to
-/// `journal::journal_by_ptr` of the core, which stops with a named panic: the journal on a `DCM2_file` has no port.
+/// `journal::journal_by_ptr` of the core. The lines write the `FILE *` at +0 of the file object. The original reads it
+/// with no check, thus a null file object stops the process. The open of the journal on a file object stops in the
+/// core (task B.7, part b).
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library, and `file` a file object of the original library or null.
+/// `ds` must be a live system of this library, and `file` a file object of the original library (its first field is a
+/// `FILE *`) or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_journal_by_ptr(
     ds: *mut ffi::dimension_system,
@@ -79,7 +82,15 @@ pub unsafe extern "C" fn DCM_journal_by_ptr(
     n1: c_uint,
     n2: c_int,
 ) -> c_int {
-    let work = |system: &mut System<CApp>| c_int::from(journal::journal_by_ptr(system, file.addr(), n1, n2));
+    if file.is_null() {
+        crate::fatal(
+            "DCM_journal_by_ptr",
+            "the file object is null, and the original reads its FILE * with no check",
+        );
+    }
+    // SAFETY: the caller guarantees a file object whose first field is a `FILE *`.
+    let stream = unsafe { file.cast::<usize>().read_unaligned() };
+    let work = |system: &mut System<CApp>| c_int::from(journal::journal_by_ptr(system, stream, n1, n2));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, "DCM_journal_by_ptr", 0, work) }
 }

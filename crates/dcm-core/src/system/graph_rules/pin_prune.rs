@@ -520,7 +520,7 @@ impl<F: Application> System<F> {
             d,
             key,
             bias: self.transform_bias_weight(p, d),
-            master: self.guard_n_pattern_master(p),
+            master: self.guard_n_pattern_master(p, d),
             index: -1,
         }
     }
@@ -553,19 +553,35 @@ impl<F: Application> System<F> {
         best.unwrap_or(-1.0)
     }
 
-    /// The static `n_pattern_master(d)` (0x7c31f0): 0 if the count of the 2D patterns (global data +84) is 0. O(1).
+    /// The static `n_pattern_master(d)` (0x7c31f0): 0 if the count of the 2D patterns (global data +84) is 0. O(b) in
+    /// the bonds of the two ends of `d` and of their identical nodes.
     ///
-    /// # Panics
-    ///
-    /// If the count is not 0 (the bonds of the type 62 of the ends): task B.4. Measured: the calls 18 and 20 of
-    /// `x2_comsol_pattern` give a d node with the count 3.
-    fn guard_n_pattern_master(&self, p: Id<Partition>) -> i32 {
-        assert!(
-            self.partitions[p].global_data.patterns == 0,
-            "n_pattern_master (0x7c31f0) with a 2D pattern in DCM2_prune_simple_constraints (0x7e9c80) comes with task \
-             B.4"
-        );
-        0
+    /// Else `store_all_bonds(PATT2D_INT)` (0x5ecc80) of the g node of the first bond of `d`, then of the second, onto
+    /// one stack. Each bond of the stack counts if the identity class (+144) of the gact node of the star of its d node
+    /// (slot 279) is more than 0 and is the class of one of the two ends of that d node.
+    fn guard_n_pattern_master(&self, p: Id<Partition>, d: Id<DNode>) -> i32 {
+        if self.partitions[p].global_data.patterns == 0 {
+            return 0;
+        }
+        let mut stack = Vec::new();
+        for h in self.d_nodes[d].bonds {
+            let g = self.bonds[h].g_node;
+            self.store_all_bonds_of_kind(g, ConstraintKind::PATT2D_INT, None, &mut stack);
+        }
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let count = stack
+            .iter()
+            .filter(|&&h| {
+                let dd = self.bonds[h].d_node;
+                let star = self
+                    .pattern_2d_star_of_d(dd)
+                    .expect("n_pattern_master (0x7c31f0): a PATT2D_INT d node has a 2D pattern star (slot 279)");
+                let c = class(self.gact_node(star));
+                let [b1, b2] = self.d_nodes[dd].bonds;
+                c > 0 && (c == class(self.bonds[b1].g_node) || c == class(self.bonds[b2].g_node))
+            })
+            .count();
+        i32::try_from(count).unwrap_or(i32::MAX)
     }
 
     /// `patt_con_sort_fn(a, b)` (0x7cc6e0), the comparison of the heaps (`a_greater_than_b`): `true` if `b` must stay

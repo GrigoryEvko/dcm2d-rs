@@ -298,7 +298,11 @@ impl<F: Application> System<F> {
         };
         self.arc_lengths.get_mut(&d).expect("the class").winding_angle = new;
         let relative = self.globals.resolutions.relative;
-        if (old - new).abs() > relative.max(new.abs() * relative) {
+        // `DCM2_application_frustum::winding_angle_new_value` (0x550130) does nothing with option 1038200 on (the
+        // manager globals byte +32 is 0).
+        if (old - new).abs() > relative.max(new.abs() * relative)
+            && !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE)
+        {
             let ad = self.d_nodes[d].app;
             self.app.winding_angle_new_value(new, ad);
         }
@@ -377,7 +381,8 @@ impl<F: Application> System<F> {
     /// g node gets its slot 370 (`initialise_value`, 0xb7d8d0).
     pub(crate) fn update_arc_length_cache(&mut self, d: Id<DNode>, full: bool) {
         let ad = self.d_nodes[d].app;
-        let (code, value) = self.app.winding_angle_start_value(ad);
+        let old = self.arc_lengths[&d].winding_angle;
+        let (code, value) = self.app.winding_angle_start_from(ad, old);
         let data = self.arc_lengths.get_mut(&d).expect("the class of an arc length d node");
         data.has_start_value = code != 0;
         data.winding_angle = if code != 0 { value } else { DEFAULT_WINDING_ANGLE };
@@ -880,6 +885,7 @@ impl<F: Application> System<F> {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
         let node = &mut self.e_nodes[e];
+        node.fully_incremental = false;
         node.stored_status = [node.s_status[k]; 2];
         node.s_status = [UNRESOLVED; 3];
         if iteration == 1 {

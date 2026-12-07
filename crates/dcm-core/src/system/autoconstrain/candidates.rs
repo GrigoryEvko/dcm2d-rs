@@ -521,12 +521,7 @@ impl<F: Application + Automatic> System<F> {
 
     /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).
     fn allowed_pair_of(&self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> bool {
-        use super::super::dimension_edit::Facts;
-        let facts = |g: Id<GNode>| Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
-        crate::measure::allowed::allowed_two(kind, &facts(g1), &facts(g2))
+        crate::measure::allowed::allowed_two(kind, &self.facts(g1), &self.facts(g2))
     }
 }
 

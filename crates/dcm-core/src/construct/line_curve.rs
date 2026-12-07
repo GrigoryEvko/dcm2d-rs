@@ -80,8 +80,13 @@ pub fn r_l_pa(b: &mut BondData) -> i32 {
     let p = b.gm_value();
     let direction = b.gm_direction();
     let curve = *b.fixed();
+    // The conic partner stays a stop: after it, the feat seed 3902 gets to `tc_implied_circle_on_curve_2` (0x9f1720,
+    // a rule that the port skips), whose `DCM2_st_circle_on_curve_case_2` reads a line with no cache.
     assert!(
-        curve.kind == GeometryKind::SPLINE || curve.kind == GeometryKind::ELLIPSE,
+        matches!(
+            curve.kind,
+            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+        ),
         "DCM2_r_l_pa (0x78a6e0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -410,7 +415,8 @@ pub fn t_ll_lpa(a: &BondData, d: &mut BondData, t: &mut Transform2d) -> TStatus 
         .expect("DCM2_t_ll_lpa (0x78da90) of a bond with no dimension data reads a null dimension end (+24)");
     let curve = *d.fixed();
     let (_, parameter) = dm_get_parameter(&data, !d.order, &curve, d.moving(), &globals);
-    let (point, _) = parametric_point(&curve, &ctx, parameter, pn_discon_side_f(d));
+    // Slot 61 with only P (the decompiled line 28): a parametric curve of the application gets null outputs for P′ and P″.
+    let point = super::spline_root::parametric_point_only(&curve, &ctx, parameter, pn_discon_side_f(d));
     let mut local = Transform2d::IDENTITY;
     super::points_lines::t_l_l_a(a, &mut local, Some(point));
     let view = *d.view();

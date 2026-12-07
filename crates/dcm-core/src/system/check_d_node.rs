@@ -428,7 +428,8 @@ impl<F: Application> System<F> {
     ///   ([`Self::d_measured_value_in_present_state`]). Its last step negates m for two points with the bit 0 of the
     ///   data byte +122 in each state, thus the differences of `check_d_node` do not change, and the port does not
     ///   do it.
-    /// - ANGLE: `DCM2_dm_measured_value(ANGLE)`, and the result is always true.
+    /// - ANGLE: `DCM2_dm_measured_value(ANGLE)`, and the result is always true. A curve end gives the angle of the
+    ///   directions of slot 172 ([`Self::dm_measured_angle`]).
     /// - CONCENTRIC: the length of the difference of the two centres (slot 169, `value(true)`).
     /// - RADIUS, IDENTICAL, SYMMETRIC, MAJOR_RADIUS, MINOR_RADIUS: `false`.
     /// - PARALLEL: |d1 × d2|. PERPENDICULAR: |d1 · d2|. The directions are slot 172 (`direction(true, true)`).
@@ -458,6 +459,18 @@ impl<F: Application> System<F> {
                 } else {
                     measured(self.measure_directed_distance(d))
                 }
+            }
+            // `DCM2_dm_measured_value(ANGLE)` (0x38aaa0) selects its case by the aliases (slot 3). A curve (the alias
+            // 3) with an end that is not a set or a pattern (the aliases 10, 16, and 17) gives the angle of the two
+            // directions of slot 172, as `DCM2_dm_measured_angle`.
+            1 if [g1, g2]
+                .iter()
+                .any(|&g| self.geometry(g).kind.class_alias() == GeometryKind::ELLIPSE)
+                && ![g1, g2]
+                    .iter()
+                    .any(|&g| matches!(self.geometry(g).kind.class_alias().0, 10 | 16 | 17)) =>
+            {
+                Some(self.dm_measured_angle(g1, g2))
             }
             1 => {
                 let (v1, v2) = (self.view_value(g1), self.view_value(g2));

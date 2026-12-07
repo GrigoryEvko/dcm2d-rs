@@ -790,6 +790,9 @@ impl<F: Application> System<F> {
     /// The status steps of `DCM2_v_node::initialise` (0xb85c00) for one r node: the stored statuses get the status of
     /// the state, the status 1 goes into the slot of the state and then into each slot, and with manager +2224 = 1 the
     /// two previous statuses get the current status. O(1).
+    ///
+    /// Then `DCM2_r_node::initialise` (0x943780) writes 0 into the dword +248, of which the port keeps the bit 0
+    /// ([`RNode::fully_incremental`]). `DCM2_lock_r_node::initialise` (0x943c40) does not write it.
     pub(crate) fn initialise_r_node(&mut self, r: Id<RNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -802,6 +805,9 @@ impl<F: Application> System<F> {
         }
         // `DCM2_v_node::initialise` (0xb85c00) clears the bits 0, 1, and 4 of +228.
         node.depends_on_inequality = false;
+        if node.lock.is_none() {
+            node.fully_incremental = false;
+        }
     }
 
     /// `DCM2_idimension_system::initialise_nodes(a1)` (0x640540) for the slice. O(n) in the nodes.

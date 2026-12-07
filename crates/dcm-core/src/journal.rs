@@ -15,13 +15,14 @@ use std::fs::OpenOptions;
 
 use d3u::journal::{JournalFile, Journaller, Line};
 use dcm_frustum::app::Application;
+use dcm_types::enums::DebugMessageType;
 use dcm_types::texts;
 
 use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 75] = [
+pub const PORTED_API: [&str; 77] = [
     "DCM_add_e",
     "DCM_add_e_pointer_value",
     "DCM_add_e_value",
@@ -73,6 +74,7 @@ pub const PORTED_API: [&str; 75] = [
     "DCM_add_g",
     "DCM_add_r",
     "DCM_add_vd",
+    "DCM_autoconstrain2",
     "DCM_constraint_balance",
     "DCM_delete_dimension_system",
     "DCM_enquire_frustum_functions",
@@ -82,6 +84,7 @@ pub const PORTED_API: [&str; 75] = [
     "DCM_journal",
     "DCM_journal2",
     "DCM_journal_by_name",
+    "DCM_journal_by_ptr",
     "DCM_option_default",
     "DCM_option_state",
     "DCM_re_evaluate",
@@ -763,16 +766,64 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
 
 /// `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)` (0x3b22d0): open or close the journal on a file
 /// object of the application, as [`journal_by_name`] does for a file name. `DCM_journal_by_ptr` (0x39b260) calls it.
+/// `stream` is the `FILE *` at +0 of the `DCM2_file`, which the lines write as a pointer. The result is `true` if the
+/// option `DCM_JOU_OPT_ON` is set.
+///
+/// 1. `DCM_JOU_OPT_XMIT_INC` adds `DCM_JOU_OPT_XMIT`, and `set_jou_opts` keeps the options and the count.
+/// 2. The two lines `DCM_journal_by_ptr ( %stream [ OPTIONS ] n )` go into the open journal, the second line with
+///    `: BOOLEAN`.
+/// 3. `DCM2_manager_globals::resolutions_overridden_by_default` (0x5a6870): if the constructor used the fallback
+///    resolutions, the message "invalid resolutions" goes to the application (slot 114 of the frustum,
+///    `integration_debug_message`).
+/// 4. Without `DCM_JOU_OPT_ON`, the journal closes (`close_journal_file`, 0x698910).
+///
+/// The object at the manager globals +344 (slot 107, 0x856) has no port, as in [`journal_by_name`].
 ///
 /// # Panics
 ///
-/// Always: the journal on a `DCM2_file` object (`file` is its address) has no port (task B.7, part b).
-pub fn journal_by_ptr<F>(s: &System<F>, file: usize, options: u32, n: i32) -> bool {
-    let _ = s;
-    panic!(
-        "the journal on the DCM2_file {file:#x} with the options {options:#x} and {n} (dimension_system::journal_by_ptr, \
-         0x3b22d0) comes with task B.7, part b"
-    )
+/// For the option `DCM_JOU_OPT_ON`: the open of the journal on a `FILE *` of the application (`open_journal_file`
+/// with a `DCM2_file`) has no port (task B.7, part b).
+pub fn journal_by_ptr<F: Application>(s: &mut System<F>, stream: usize, options: u32, n: i32) -> bool {
+    let options = if options & XMIT_INC != 0 {
+        options | XMIT
+    } else {
+        options
+    };
+    assert!(
+        options & ON == 0,
+        "the open of the journal on the FILE * {stream:#x} of a DCM2_file (dimension_system::journal_by_ptr, 0x3b22d0) \
+         comes with task B.7, part b"
+    );
+    let journaller = s.app.journaller().clone();
+    journaller.set_options(options, n);
+    let write = |l: &mut Line<'_>| {
+        l.pointer(stream);
+        options_and_n(l, options, n);
+    };
+    api(
+        s,
+        "DCM_journal_by_ptr",
+        write,
+        |_| (),
+        |l, ()| {
+            write(l);
+            l.returning().boolean(0);
+        },
+    );
+    if s.globals.requested.is_some() {
+        let r = s.globals.resolutions;
+        let text = format!(
+            "Using default resolutions res_linear = {}, size = {}",
+            d3u::journal::g_text(r.linear),
+            d3u::journal::g_text(r.linear / r.angular)
+        );
+        let text = std::ffi::CString::new(text).expect("the text of a number has no zero byte");
+        let ds = s.ds_app;
+        s.app
+            .integration_debug_message(ds, DebugMessageType::InvalidArgument, c"invalid resolutions", &text);
+    }
+    journaller.close();
+    false
 }
 
 /// `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20): write the debug transmit file `name` with the API lines
@@ -1290,6 +1341,69 @@ pub fn evaluate<F>(s: &mut System<F>, n: i32, gns: usize, mode: i32, work: impl 
     })
 }
 
+/// The arguments of `DCM_autoconstrain2` (`DCM_autocon_options`) for its journal lines.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoconArguments<'a> {
+    /// The `DCM_autocon_version` (+0)
+    pub version: i32,
+    /// The linear and the angular tolerance (+8, +16)
+    pub tolerances: [f64; 2],
+    /// The mask (+24)
+    pub mask: i32,
+    /// The second mask (+28): the lines of `DCM_AUTOCON_VERSION_2` give `min(mask2, 63)` (an unsigned minimum)
+    pub mask2: i32,
+    /// The C pointers of the g nodes of the six lists (+32 thru +120). An empty list has a null array.
+    pub lists: [&'a [usize]; 6],
+    /// The `DCM_solving_mode` (+124)
+    pub mode: i32,
+    /// The `DCM_autocon_check_movement` (+128)
+    pub check: i32,
+    /// The two tolerances of the movement check (+136, +144)
+    pub movement: [f64; 2],
+}
+
+/// `dimension_system::autoconstrain(DCM_autocon_options *)` (0x3b4de0): the entry `DCM_autoconstrain2`. The work
+/// gives the `DCM_autocon_result`. O(n) in the listed nodes.
+///
+/// The two lines: the version, the two tolerances, the mask, for `DCM_AUTOCON_VERSION_2` (1) the second mask with
+/// the maximum 63, then each list as `[ %g ... ]` (or `NULL` for a null array) with its count, the solving mode, the
+/// movement check, and the two movement tolerances. The second line adds `: RESULT`. The object at the manager globals
+/// +344 (slot 5 before the work) has no port, as in [`journal_by_name`].
+pub fn autoconstrain2<F>(
+    s: &mut System<F>,
+    args: &AutoconArguments<'_>,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    let write = |l: &mut Line<'_>| {
+        enumeration(l, texts::DCM_autocon_version, args.version);
+        l.double(args.tolerances[0]).double(args.tolerances[1]).int(args.mask);
+        if args.version == 1 {
+            let mask2 = u32::from_ne_bytes(args.mask2.to_ne_bytes()).min(63);
+            l.int(i32::try_from(mask2).unwrap_or(63));
+        }
+        for list in args.lists {
+            if list.is_empty() {
+                l.pointer(0);
+            } else {
+                l.token("[");
+                for &pointer in list {
+                    l.pointer(pointer);
+                }
+                l.token("]");
+            }
+            l.int(i32::try_from(list.len()).unwrap_or(i32::MAX));
+        }
+        enumeration(l, texts::DCM_solving_mode, args.mode);
+        enumeration(l, texts::DCM_autocon_check_movement, args.check);
+        l.double(args.movement[0]).double(args.movement[1]);
+    };
+    api(s, "DCM_autoconstrain2", write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_autocon_result, result);
+    })
+}
+
 /// The arguments of `dimension_system::dynamic_evaluate` for its journal lines.
 #[derive(Clone, Copy, Debug)]
 pub struct DragArguments<'a> {
@@ -1457,7 +1571,7 @@ mod tests {
         // An API call with no port of its lines takes one number with no guess. A frustum default with no port of its
         // lines (refer to `AppFrustum::unported`) makes a guess, and the open stops.
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        api_guard(&s, "DCM_autoconstrain2");
+        api_guard(&s, "DCM_enquire_transform_from_initial2");
         assert_eq!(s.app.journaller().last_line(), 0, "the call takes one number");
         assert_eq!(s.app.journaller().guessed(), None);
         s.app.journaller().guess("DCM_spline_status");
@@ -1786,7 +1900,9 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
         });
         assert_eq!(g.addr(), 0x20);
         api_guard(&s, "DCM_status_g");
-        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_autoconstrain2")));
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            api_guard(&s, "DCM_enquire_transform_from_initial2");
+        }));
         assert!(text.is_err(), "an API call with no port of its lines stops");
         delete(s, |s| drop(s.delete()));
         let text = std::fs::read_to_string(&path).expect("read the journal");

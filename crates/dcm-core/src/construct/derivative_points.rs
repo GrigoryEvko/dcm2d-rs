@@ -40,15 +40,16 @@ pub struct Nr2Info {
     pub result: [f64; 2],
 }
 
-/// The parametric limits (slot 66) and the parametric accuracy (slot 187) of an ellipse or a spline. O(1).
+/// The parametric limits (slot 66) and the parametric accuracy (slot 187) of an ellipse, a spline, a conic, or a
+/// parametric curve of the application ([`BondGeometry::spline_limits`]). O(1).
 ///
 /// # Panics
 ///
-/// For a geometry that is not an ellipse or a spline (task B.3).
+/// For a geometry of another type (task B.3).
 pub(crate) fn curve_limits(curve: &BondGeometry, globals: &BondGlobals) -> (ParametricLimits, f64) {
     let limits = match curve.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
-        GeometryKind::SPLINE => curve.spline_limits(),
+        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => curve.spline_limits(),
         kind => panic!(
             "the limits of DCM2_parasolve_NR2D of the geometry type {} come with task B.3",
             kind.0
@@ -289,7 +290,7 @@ pub(crate) fn nr_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geo
 /// 11 for v) are a maximum, and the statuses 7, 13, and 14 for u (9, 12, and 14 for v) are a minimum. Else the
 /// result of the solve is at the limit if the parametric accuracy is more than its distance to the limit (`comisd`
 /// with `jbe`, thus a NaN is not at the limit).
-fn hit_limit(info: Nr2Info, i: usize, maximum: bool, curve: &BondGeometry, globals: &BondGlobals) -> bool {
+pub(crate) fn hit_limit(info: Nr2Info, i: usize, maximum: bool, curve: &BondGeometry, globals: &BondGlobals) -> bool {
     let (limits, accuracy) = curve_limits(curve, globals);
     if curve.type_bit() & LIMITED_TYPE_BITS != 0 && !limits.limited {
         return false;
