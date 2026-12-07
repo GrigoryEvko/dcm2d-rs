@@ -325,7 +325,8 @@ impl<F: Application> System<F> {
     ///   that [`Self::application_g`] keeps. g2 is not in the result if it is g1.
     /// - `DCM2_symmetric_d_node::get_g` (0x289e40) and `DCM2_midpoint_d_node::get_g` (0x289b40): g1, g2, and g3 (+312
     ///   or +320) with no filter. g3 is not in the result if it is g1 or g2, or if slot 55 of g3 is true. The same for
-    ///   `DCM2_arc_length_d_node::get_g` (0x284360) with the circle (+312).
+    ///   `DCM2_arc_length_d_node::get_g` (0x284360) with the circle (+312), and for `DCM2_patterned_d_node::get_g`
+    ///   (0x289cc0) with the pattern node (+312).
     ///
     /// # Panics
     ///
@@ -338,6 +339,15 @@ impl<F: Application> System<F> {
             // `DCM2_arc_length_d_node::get_g` (0x284360) has the same rule for its circle (+312, slot 178).
             9 | 14 | 31 => {
                 let g3 = node.extra[0].filter(|&g3| g3 != g1 && g3 != g2 && !self.system_node(g3));
+                [g1, g2].into_iter().chain(g3).collect()
+            }
+            // `DCM2_patterned_d_node::get_g` (0x289cc0): g1, g2, and the pattern node (+312) with no filter. The
+            // pattern node is not in the result if it is g1 or g2, or if slot 55 (`system(false)`) of it is true.
+            16 if self.patterned_d(d).is_some() => {
+                let g3 = self
+                    .patterned_d(d)
+                    .map(|data| data.pattern)
+                    .filter(|&g3| g3 != g1 && g3 != g2 && !self.system_node(g3));
                 [g1, g2].into_iter().chain(g3).collect()
             }
             13 | 16 | 17 | 26 | 30 => not_ported(
