@@ -104,6 +104,11 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_inequality_maximum", &[0]),
     ("DCM_equation_residual", &[1]),
     ("DCM_equation_derivative_value", &[3]),
+    ("DCM_underdefined_dof", &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ("DCM_spline_parameter_limits", &[1, 2]),
+    ("DCM_spline_discontinuities", &[2, 3]),
+    ("DCM_equal_distance_help_parameter", &[3]),
+    ("DCM_help_parameters", &[1]),
 ];
 
 /// The erase calls of the API: the first argument is the erased node.

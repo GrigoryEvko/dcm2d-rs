@@ -830,14 +830,21 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `DCM2_application_frustum::set_major_radius(radius, g)` (0x54c990): the two lines `( radius %g )`, as
+    /// `set_radius`. The library has no default of this function, thus no comment.
     pub(crate) fn set_major_radius(&self, g: AppPtr, radius: f64) {
-        self.unported("DCM_set_major_radius");
-        self.app.set_major_radius(g, radius);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(radius).pointer(g.addr());
+        };
+        self.same_lines("DCM_set_major_radius", write, || self.app.set_major_radius(g, radius));
     }
 
+    /// `DCM2_application_frustum::set_minor_radius(radius, g)` (0x54cb60): as [`Self::set_major_radius`].
     pub(crate) fn set_minor_radius(&self, g: AppPtr, radius: f64) {
-        self.unported("DCM_set_minor_radius");
-        self.app.set_minor_radius(g, radius);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(radius).pointer(g.addr());
+        };
+        self.same_lines("DCM_set_minor_radius", write, || self.app.set_minor_radius(g, radius));
     }
 }
 
@@ -1557,8 +1564,31 @@ impl<F: Application> AppFrustum<F> {
         g2: AppPtr,
         want: (bool, bool),
     ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
-        self.unported("DCM_equal_distance_half_space");
-        self.app.equal_distance_half_space(d, g1, g2, want)
+        // `DCM2_application_frustum::equal_distance_half_space(d, g1, g2, h1, h2)` (0x549520): `( %d %g1 %g2 %h1 %h2 )`
+        // with `NULL` for an output that the caller does not ask for, the comment of the default, then `( %d %g1 %g2
+        // &H1 &H2 )` with the `DCM_half_space` text of each output (`&`, `nospace`, and the enum).
+        let outputs = [0_i32; 2];
+        let mut call = self.frustum("DCM_equal_distance_half_space");
+        let asked = [want.0, want.1];
+        call.line(|l| {
+            l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
+            for (output, asked) in outputs.iter().zip(asked) {
+                l.pointer(if asked { core::ptr::from_ref(output).addr() } else { 0 });
+            }
+        });
+        self.default_comment(&call, "equal_distance_half_space");
+        let answer = self.app.equal_distance_half_space(d, g1, g2, want);
+        call.line(|l| {
+            l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
+            for (value, asked) in [answer.0, answer.1].into_iter().zip(asked) {
+                if asked {
+                    l.contents_enum(texts::DCM_half_space(value.0), value.0);
+                } else {
+                    l.pointer(0);
+                }
+            }
+        });
+        answer
     }
 
     pub(crate) fn resolve_zero_diamond(
@@ -1569,8 +1599,23 @@ impl<F: Application> AppFrustum<F> {
         g4: AppPtr,
         diamond: ffi::DCM_diamond_type,
     ) -> ffi::DCM_diamond_type {
-        self.unported("DCM_resolve_zero_diamond");
-        self.app.resolve_zero_diamond(g1, g2, g3, g4, diamond)
+        // `DCM2_application_frustum::resolve_zero_diamond(g1, g2, g3, g4, diamond)` (0x547d90): `( %g1 %g2 %g3 %g4
+        // DIAMOND )`, the comment of the default, then the same tokens with `) :` and the `DCM_diamond_type` answer.
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            for g in [g1, g2, g3, g4] {
+                l.pointer(g.addr());
+            }
+            l.enumeration(texts::DCM_diamond_type(diamond.0), diamond.0);
+        };
+        let mut call = self.frustum("DCM_resolve_zero_diamond");
+        call.line(write);
+        self.default_comment(&call, "resolve_zero_diamond");
+        let answer = self.app.resolve_zero_diamond(g1, g2, g3, g4, diamond);
+        call.line(|l| {
+            write(l);
+            l.returning().enumeration(texts::DCM_diamond_type(answer.0), answer.0);
+        });
+        answer
     }
 
     /// `DCM2_application_frustum::get_scaling_centre(set, out)` (0x550940): `DCM_scaling_centre ( %set %out )`, then

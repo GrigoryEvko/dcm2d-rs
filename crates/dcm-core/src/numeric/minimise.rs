@@ -520,8 +520,16 @@ impl<F: Application> System<F> {
         };
         let new_residuals;
         let r = if updated == 1 {
+            // `residuals` (0x75e3e0) writes each row with its number into the vector r of `minimise`, whose size (+136)
+            // stays the size of the start. A row that `update_inequalities` added has a number at or after that size:
+            // the write goes into the spare capacity of the `vector<double, 16>`, and the readers of the size
+            // (`check_convergence`) do not see it. Thus the port writes into a longer copy and keeps the first values.
+            let size = r.len();
+            let rows = usize::try_from(s.m).unwrap_or(0);
             let mut v = r.to_vec();
+            v.resize(size.max(rows), 0.0);
             let _ = self.residuals(s, &mut v);
+            v.truncate(size);
             new_residuals = v;
             &new_residuals[..]
         } else {
