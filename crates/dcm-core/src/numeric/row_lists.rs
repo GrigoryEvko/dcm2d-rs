@@ -21,6 +21,7 @@
 use dcm_frustum::app::Application;
 
 use super::dependence_row::ChildRow;
+use super::inequality_row::InequalityList;
 use super::process::MatrixRow;
 use super::solve::RowAt;
 use super::subdiagram::{NO_EQUATION_ROW, Subdiagram};
@@ -110,6 +111,8 @@ pub enum RowPlace {
     Main(RowAt),
     /// The row with this index of [`Subdiagram::variable_rows`]
     Variable(usize),
+    /// The inequality row with this index of [`Subdiagram::inequality_rows`], in the list of its field `list`
+    Inequality(usize),
 }
 
 impl Subdiagram {
@@ -132,12 +135,33 @@ impl Subdiagram {
             .map(RowPlace::Variable)
     }
 
+    /// `true` if the row at `place` is in the list +304. O(1).
+    #[must_use]
+    pub fn place_in_main_list(&self, place: RowPlace) -> bool {
+        match place {
+            RowPlace::Main(_) => true,
+            RowPlace::Variable(_) => false,
+            RowPlace::Inequality(k) => self.inequality_rows[k].list == InequalityList::Main,
+        }
+    }
+
+    /// `true` if the row at `place` is in the list +320. O(1).
+    #[must_use]
+    pub fn place_in_variable_list(&self, place: RowPlace) -> bool {
+        match place {
+            RowPlace::Main(_) => false,
+            RowPlace::Variable(_) => true,
+            RowPlace::Inequality(k) => self.inequality_rows[k].list == InequalityList::Variable,
+        }
+    }
+
     /// The first row number of the row at `place`. O(1).
     #[must_use]
     pub fn place_first_number(&self, place: RowPlace) -> i32 {
         match place {
             RowPlace::Main(at) => self.row_numbers(at).first().copied().unwrap_or(-1),
             RowPlace::Variable(k) => self.variable_rows[k].first_number(),
+            RowPlace::Inequality(k) => self.inequality_rows[k].number,
         }
     }
 
@@ -157,6 +181,7 @@ impl Subdiagram {
                 }
                 VariableRow::Equation { number: n, .. } => *n = number,
             },
+            RowPlace::Inequality(k) => self.inequality_rows[k].number = number,
         }
     }
 
@@ -167,6 +192,7 @@ impl Subdiagram {
             RowPlace::Main(RowAt::Matrix(i)) => i32::try_from(self.rows[i].numbers.len()).expect("few numbers"),
             RowPlace::Main(RowAt::Equation(_)) => 1,
             RowPlace::Variable(k) => self.variable_rows[k].n_rows(),
+            RowPlace::Inequality(k) => self.inequality_rows[k].num_rows,
         }
     }
 
@@ -241,6 +267,10 @@ impl Subdiagram {
     pub fn move_to_variable_list(&mut self, place: RowPlace) -> RowPlace {
         match place {
             RowPlace::Variable(_) => place,
+            RowPlace::Inequality(k) => {
+                self.inequality_rows[k].list = InequalityList::Variable;
+                place
+            }
             RowPlace::Main(at) => {
                 let row = self.take_main_row(at);
                 self.variable_rows.push(row);
@@ -255,6 +285,10 @@ impl Subdiagram {
         let row = match place {
             RowPlace::Variable(k) => self.variable_rows.remove(k),
             RowPlace::Main(at) => self.take_main_row(at),
+            RowPlace::Inequality(k) => {
+                self.inequality_rows[k].list = InequalityList::Main;
+                return place;
+            }
         };
         let at = match &row {
             VariableRow::Matrix(_) => RowAt::Matrix(0),
