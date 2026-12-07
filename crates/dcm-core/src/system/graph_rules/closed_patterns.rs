@@ -13,7 +13,8 @@
 //! (0x7d63fd) in 89, and `set_not_resolvable` (0x7d63cb, 0x7d641a) in 41 and 10. `DCM2_pattern_node::collapse`
 //! (0x7a4680), `collapse_points_coi_to_lines` (0x7d5950), and the other two calls of `collapse_pattern_bonds_from`
 //! (0x7d62ef, 0x7d647d) get no hit. The collapse (the module `graph_rules::collapsed_linear`) and the two calls have
-//! a port (task C.1mf). `collapse_points_coi_to_lines` is a named stop.
+//! a port (task C.1mf). `collapse_points_coi_to_lines` and the two constraint loops of the processor (with the r
+//! node) have a port (task C.1mi).
 //!
 //! A `DCM2_closed_pattern_loop` (0x30 bytes) has the processor pattern (+0), the value (+8), the start node (+16), the
 //! end node (+24), the bond of an ANGLE (+32), and the skip byte (+40). The processor keeps its loops on a d3_stl
@@ -33,8 +34,8 @@ use crate::model::list::{NodeList, nodes_of};
 use crate::system::effectively_fixed::a_concentric_geometry;
 use crate::system::nodes::{Bond, DNode, GNode, RNode, VNode};
 use crate::system::pattern_star::PATTERN_STAR_D;
-use crate::system::patterns::map_into_range;
-use crate::system::type_classes::GComp;
+use crate::system::patterns::{map_into_range, points_and_lines};
+use crate::system::type_classes::{GComp, TypeClass};
 use crate::system::zero_triangles::D_IDENTITY;
 use crate::system::{Partition, System};
 
@@ -615,13 +616,13 @@ impl<F: Application> System<F> {
     ///    c2 = |value|. With no R: c2 becomes |value| (c2 = 0) or the divisor, with the dependencies onto S, unless
     ///    the divisor is 1 and c > 1: then the dependencies onto S and `collapse_pattern_bonds_from(start, false, S,
     ///    null)` (0x7d647d).
-    /// 4. With c2 not 0 and the count +540 at 0: [`Self::set_closed_circular`] with c2, R, and s, and the result
-    ///    `true`. Else with F: `collapse_points_coi_to_lines(F)` (a named stop).
+    /// 4. With c2 not 0 and the count +540 at 0: [`Self::set_closed_circular`] with c2, R, and s, then with S not
+    ///    empty and `collect_constraint_loops(0)` the loop "DCM2_determine_closed_circular_patterns" of the r node of
+    ///    the pattern value and S, and the result `true`. Else with F: [`Self::collapse_points_coi_to_lines`].
     ///
     /// # Panics
     ///
-    /// For `collapse_points_coi_to_lines` (0x7d5950), which no measured scenario runs, and for the constraint loops
-    /// (task C.1mf). As the callees.
+    /// As the callees.
     fn process_loops(&mut self, processor: &LoopProcessor) -> bool {
         let n = processor.loops.len();
         if n == 0 {
@@ -745,22 +746,141 @@ impl<F: Application> System<F> {
         }
         let closed = self.g_nodes[pattern].pattern.as_ref().map_or(0, |node| node.int_540);
         if closing == 0 || closed != 0 {
-            if first_free.is_some() {
-                panic!(
-                    "collapse_points_coi_to_lines (0x7d5950) of process_loops (0x7d5e90) comes with task C.1md: no \
-                     matrix scenario of the seeds 0 thru 799 calls it"
-                );
+            if let Some(f) = first_free {
+                result |= self.collapse_points_coi_to_lines(processor, &f);
             }
             return result;
         }
         let list = self.system_radius_list(processor.partition);
-        self.set_closed_circular(pattern, closing, list, processor.r, sign);
-        assert!(
-            stack.is_empty() || !self.collect_constraint_loops(processor.partition, 0),
-            "the constraint loop \"DCM2_determine_closed_circular_patterns\" of process_loops (0x7d5e90), with an r \
-             node, comes with task C.1md"
-        );
+        let r = self.set_closed_circular(pattern, closing, list, processor.r, sign);
+        // The constraint loop "DCM2_determine_closed_circular_patterns" (kind 0): the r node of the pattern value
+        // and the d nodes of the stack.
+        if !stack.is_empty() && self.collect_constraint_loops(processor.partition, 0) {
+            let mut members = vec![VNode::R(r)];
+            members.extend(stack.iter().map(|&d| VNode::D(d)));
+            self.partitions[processor.partition]
+                .plan
+                .closed_circular_angle_loops
+                .push(members);
+        }
         true
+    }
+
+    /// `DCM2_closed_pattern_loop_processor::collapse_points_coi_to_lines(F)` (0x7d5950) of the free angle loop `f`.
+    /// The result is `true` if the function calls `collapse_pattern_bonds_from`. O(t² · b²) for t nodes of the tree
+    /// and b items of the line classes.
+    ///
+    /// The function acts only with [`Self::use_type_classes`]. T is the tree `DCM2_pattern_tree(pattern, true, true,
+    /// false, points_and_lines)`. Each line L of T, in the sequence of the list, whose multiplier from the node before
+    /// it in the list is not known (`mult`), gives the walk of the items of its line class (`line_class`, from the
+    /// head):
+    ///
+    /// 1. An active item to a point class P with no contradiction and no flag of the walk. Q is the point of the item
+    ///    if T has it, else the first member of the class of the point (slot 334) that T has. With no Q, the next item.
+    /// 2. Each node M of T after L in the list: the multiplier m of L and M must be known, else the next item. Each
+    ///    active item of the line class of M to a different point class R with no contradiction: S is the point of
+    ///    the item or the first member of its class that T has. With S, a known multiplier of Q and S that is not m
+    ///    gives P the flag, and the walk goes to the next item of L.
+    ///
+    /// Then the dependencies of `f` go onto the stack ([`Self::stack_dependencies`]). Each flagged class from the last
+    /// flag (`DCM2_flagged_nodes_base::pop`), with the first member that T has, gets `collapse_pattern_bonds_from(member,
+    /// false, S, null)`.
+    ///
+    /// # Panics
+    ///
+    /// For a node M of T with no line class: the original reads a null class. As the callees.
+    fn collapse_points_coi_to_lines(&mut self, processor: &LoopProcessor, f: &ClosedLoop) -> bool {
+        if !self.use_type_classes() {
+            return false;
+        }
+        let tree = self.pattern_tree_with(processor.pattern, Some(points_and_lines));
+        let class_of = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        let in_tree = |s: &Self, g: Id<GNode>| -> Option<Id<GNode>> {
+            if tree.contains(class_of(s, g)) {
+                return Some(g);
+            }
+            let tt = s.active_tt(s.partition_of(g));
+            let c = s.type_classes.type_class(g, GComp::of_kind(s.geometry(g).kind), tt)?;
+            s.type_classes
+                .class(c)
+                .members
+                .iter()
+                .copied()
+                .find(|&m| tree.contains(class_of(s, m)))
+        };
+        let line_class = |s: &Self, g: Id<GNode>| {
+            let tt = s.active_tt(s.partition_of(g));
+            s.type_classes
+                .type_class(g, GComp::LINE, tt)
+                .expect("collapse_points_coi_to_lines (0x7d5950) reads the line class of a node of the tree")
+        };
+        // The point classes of the flagged nodes of the walk, in the sequence of the pushes.
+        let mut flagged: Vec<Id<TypeClass>> = Vec::new();
+        let mut before: Option<Id<GNode>> = None;
+        for (i, node) in tree.nodes.iter().enumerate() {
+            let l = node.g;
+            let previous = before.replace(l);
+            if self.geometry(l).kind != GeometryKind::LINE
+                || previous.is_some_and(|b| tree.mult(class_of(self, b), class_of(self, l)).is_some())
+            {
+                continue;
+            }
+            for t in self.type_classes.class(line_class(self, l)).items.clone() {
+                let item = &self.type_classes.items[t];
+                let Some(partner) = item.partner.filter(|_| !item.passive) else {
+                    continue;
+                };
+                let p_item = &self.type_classes.items[partner];
+                let pc = p_item.class;
+                let class = self.type_classes.class(pc);
+                if class.kind() != GComp::POSITION || class.includes_contradiction() || flagged.contains(&pc) {
+                    continue;
+                }
+                let Some(q) = in_tree(self, self.bonds[p_item.bond].g_node) else {
+                    continue;
+                };
+                'nodes: for later in &tree.nodes[i + 1..] {
+                    let Some(m) = tree.mult(class_of(self, l), class_of(self, later.g)) else {
+                        break;
+                    };
+                    for u in self.type_classes.class(line_class(self, later.g)).items.clone() {
+                        let other = &self.type_classes.items[u];
+                        let Some(o_partner) = other.partner.filter(|_| !other.passive) else {
+                            continue;
+                        };
+                        let o_item = &self.type_classes.items[o_partner];
+                        let rc = o_item.class;
+                        let r_class = self.type_classes.class(rc);
+                        if rc == pc || r_class.kind() != GComp::POSITION || r_class.includes_contradiction() {
+                            continue;
+                        }
+                        let Some(s_node) = in_tree(self, self.bonds[o_item.bond].g_node) else {
+                            continue;
+                        };
+                        if tree
+                            .mult(class_of(self, q), class_of(self, s_node))
+                            .is_some_and(|k| k != m)
+                        {
+                            flagged.push(pc);
+                            break 'nodes;
+                        }
+                    }
+                }
+            }
+        }
+        let mut stack = Vec::new();
+        self.stack_dependencies(processor, f, &mut stack);
+        let mut result = false;
+        while let Some(c) = flagged.pop() {
+            let first = (self.type_classes.class(c).members.iter())
+                .copied()
+                .find(|&g| tree.contains(class_of(self, g)));
+            if let Some(g) = first {
+                self.collapse_pattern_bonds_from(processor, g, &stack, None);
+                result = true;
+            }
+        }
+        result
     }
 
     /// `DCM2_closed_pattern_loop::stack_dependencies(S)` (0x7d39c0) of the loop `l`: the d nodes that the loop
@@ -821,11 +941,12 @@ impl<F: Application> System<F> {
     ///
     /// The make is `make_constraint(G, kind, R, system_dimension_list, null, null, NOT_SPECIFIED, implied, true)`
     /// (0x5f12d0). The byte `implied` goes to the third argument of `initialise`, which acts only with a manager that
-    /// checks the implied bonds, thus the port does not keep it.
+    /// checks the implied bonds, thus the port does not keep it. With `collect_constraint_loops(1)`, the loop
+    /// "DCM2_closed_pattern_loop_processor::collapse_pattern_bonds_from" gets the new d node, the d nodes of S, and r.
     ///
     /// # Panics
     ///
-    /// For the constraint loop (`collect_constraint_loops(1)`): task C.1md. As the callees.
+    /// As the callees.
     fn collapse_pattern_bonds_from(
         &mut self,
         processor: &LoopProcessor,
@@ -872,16 +993,19 @@ impl<F: Application> System<F> {
             } else if use_classes && self.causes_concentric_contradiction(g, reference, tt) {
                 continue;
             }
-            assert!(
-                !self.collect_constraint_loops(p, 1),
-                "the constraint loop \"DCM2_closed_pattern_loop_processor::collapse_pattern_bonds_from\" of the \
-                 stack {stack:?} and the r node {r:?} comes with task C.1md"
-            );
             let list = self.partitions[p].system_dimensions;
-            if points {
-                self.make_identical(p, g, reference, list);
+            let made = if points {
+                self.make_identical(p, g, reference, list)
             } else {
-                self.make_closed_concentric(p, g, reference, list);
+                self.make_closed_concentric(p, g, reference, list)
+            };
+            // The constraint loop "DCM2_closed_pattern_loop_processor::collapse_pattern_bonds_from" (kind 1): the new
+            // d node, the d nodes of the stack, and the r node.
+            if self.collect_constraint_loops(p, 1) {
+                let mut members = vec![VNode::D(made)];
+                members.extend(stack.iter().map(|&d| VNode::D(d)));
+                members.extend(r.map(VNode::R));
+                self.partitions[p].plan.collapse_loops.push(members);
             }
         }
         result
@@ -914,12 +1038,13 @@ impl<F: Application> System<F> {
         g1: Id<GNode>,
         g2: Id<GNode>,
         list: Id<NodeList<DNode>>,
-    ) {
+    ) -> Id<DNode> {
         let d = self.make_constraint(g1, g2, ConstraintKind::CONCENTRIC, list);
         self.set_alignment(d);
         self.update_type_classes_of_new_d(p, d);
         let class = self.g_nodes[g1].classes[1];
         self.replace_class_on_ring(g2, 1, class);
+        d
     }
 
     /// `DCM2_circular_pattern_node::set_closed_circular(n, list, r, s)` (0x7a49b0) of `pattern`. The result is the r

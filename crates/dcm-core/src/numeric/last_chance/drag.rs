@@ -248,17 +248,16 @@ impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::reactivate_passive_inequalities(g)` (0x66b550). O(b + s) in the bonds of `g` and
     /// the stack +17384.
     ///
-    /// Each passive bond of `g` from the head whose d node has bit 0 of +228 goes onto the stack +17384
-    /// ([`LastChance::to_passify`]). Then each bond of the stack from the top becomes active
-    /// (`DCM2_h_node::activate`). Only the inequality e nodes set bit 0 of +228 (refer to `variable_solve`), and the
-    /// port has no inequality, thus no bond goes onto the stack.
+    /// Each passive bond of `g` from the head whose d node depends on an inequality (bit 0 of +228,
+    /// [`crate::system::nodes::DNode::depends_on_inequality`]) goes onto the stack +17384 ([`LastChance::to_passify`]).
+    /// Then each bond of the stack from the top becomes active (`DCM2_h_node::activate`).
+    ///
+    /// Measured with `gdb` in the ineq session 1201 (the second drag): the two DISTANCE d nodes of the variables of
+    /// the inequalities at the dragged point become active here, and the destructor makes them passive again, the
+    /// newest first. That order gives the bond list of the point that the transmit file shows.
     fn lc_reactivate_passive_inequalities(&mut self, lc: &mut LastChance, g: Id<GNode>) {
-        /// Bit 0 of +228 of a d node: no d node of the port has it
-        const fn inequality(_: Id<DNode>) -> bool {
-            false
-        }
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            if self.bonds[h].passive && inequality(self.bonds[h].d_node) {
+            if self.bonds[h].passive && self.d_nodes[self.bonds[h].d_node].depends_on_inequality {
                 lc.to_passify.push(h);
             }
         }

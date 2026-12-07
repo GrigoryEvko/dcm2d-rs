@@ -20,7 +20,7 @@ use dcm_matrix::{Matrix, maths_frustum_solve_general_linear, matrix_rank_with_de
 use super::ie_tracker::{LOOPING, TOO_MANY_ROWS};
 use super::newton::{NewtonLoop, SOLVED_LOOSE, scale_to_limits};
 use super::rank::{RowDependence, zero_matrix_values};
-use super::row_lists::{RecordRow, RowPlace};
+use super::row_lists::RecordRow;
 use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
@@ -471,10 +471,12 @@ impl<F: Application> System<F> {
         if s.inequality_head().is_some_and(|row| !row.linear) {
             for k in (0..s.inequality_rows.len()).rev() {
                 let row = &s.inequality_rows[k];
-                if row.num_rows != -1 || !row.looping() {
+                if !row.in_inequality_list() || row.num_rows != -1 || !row.looping() {
                     continue;
                 }
-                if let Some((place @ RowPlace::Variable(_), v)) = self.inequality_variable_g_row(s, k) {
+                if let Some((place, v)) = self.inequality_variable_g_row(s, k)
+                    && s.place_in_variable_list(place)
+                {
                     self.row_measure_variable_g(s, place, v);
                     s.set_place_first_number(place, count + s.m);
                     count += s.place_n_rows(place);
@@ -491,7 +493,7 @@ impl<F: Application> System<F> {
         let overdefined = self.check_overdefined_inequalities(s, propagate);
         if !overdefined && s.inequality_head().is_some_and(|row| !row.linear) {
             for row in &mut s.inequality_rows {
-                if row.looping() {
+                if row.in_inequality_list() && row.looping() {
                     row.byte_96 = true;
                 }
             }

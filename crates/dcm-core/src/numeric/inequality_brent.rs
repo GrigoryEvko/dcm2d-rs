@@ -80,9 +80,9 @@ impl<F: Application> InequalityBrent<'_, F> {
         if !self.s.has_linear_inequality_rows() {
             return;
         }
-        for k in (0..self.s.inequality_rows.len()).rev() {
-            if let Some((place @ super::row_lists::RowPlace::Variable(_), v)) =
-                self.system.inequality_variable_g_row(self.s, k)
+        for k in self.s.inequality_list() {
+            if let Some((place, v)) = self.system.inequality_variable_g_row(self.s, k)
+                && self.s.place_in_variable_list(place)
             {
                 self.system.row_measure_variable_g(self.s, place, v);
             }
@@ -120,7 +120,7 @@ impl<F: Application> InequalityBrent<'_, F> {
             let previous = self.row;
             let mut best = f64::MAX;
             let mut found = None;
-            for k in (0..self.s.inequality_rows.len()).rev() {
+            for k in self.s.inequality_list() {
                 if self.excluded[k] {
                     continue;
                 }
@@ -161,7 +161,7 @@ impl<F: Application> d3u::search::BrentProblem for InequalityBrent<'_, F> {
     fn initial_bound(&mut self, a: &mut f64, b: &mut f64, fa: &mut f64, fb: &mut f64) -> bool {
         self.move_to_position(0.0);
         if self.s.has_linear_inequality_rows() {
-            for k in (0..self.s.inequality_rows.len()).rev() {
+            for k in self.s.inequality_list() {
                 let r = self.residual(k);
                 if r < self.tolerance() {
                     self.excluded[k] = true;

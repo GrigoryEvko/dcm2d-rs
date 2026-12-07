@@ -5,7 +5,7 @@
 //!
 //! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
 //! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
-//! points, the lines, the circles, and the relative transform nodes, the scalar classes of the variable g nodes
+//! points, the lines, the circles, the patterns, and the relative transform nodes, the scalar classes of the variable g nodes
 //! ([`System::make_new_scalar_type_class`]), the internal freedoms of the circles (module
 //! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
 //! of module `type_classes/merge.rs`. At each other case, the port stops at once with the name of that case
@@ -54,14 +54,15 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 /// 0x280d90, slot 210 0x2802a0, 0x27d0c0, 0x27d350, and `DCM2_internal_freedom_list::prune` 0x65ffb0). The models
 /// are the recorded scenarios and the generated models that reach the case:
 ///
-/// - A circular pattern (the type 17): no hit in `p4_circular_pattern`.
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
 /// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`. The port has the
 ///   move of the points, the directions, the lines, the circles, and the ellipses. The mark stays for the other paths
 ///   of the move ([`super::merge::MAKE_EQUIVALENT_MARK`]).
-pub(crate) const DEFERRED_MARKS: [&str; 3] = [
-    "the type classes of the geometry type 17 (",
+///
+/// The classes of a circular pattern (the type 17, task C.1mi) have a port: [`sub_class`] gives its centre (512) and
+/// its pattern class (520).
+pub(crate) const DEFERRED_MARKS: [&str; 2] = [
     super::merge::IDENTICAL_GEOMETRIES_MARK,
     super::merge::MAKE_EQUIVALENT_MARK,
 ];
@@ -1230,9 +1231,12 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
 /// an ellipse, an offset of an ellipse, a parametric curve, a spline, a fixed-radius circle, a variable g node, a
-/// linear pattern, and a relative transform). `None` for the other types (task B.5, part t). O(1).
+/// linear pattern, a circular pattern, and a relative transform). `None` for the other types (task B.5, part t). O(1).
 ///
-/// A parametric curve (the type 4) gives 1 and then 8193, with the same type class data as a spline.
+/// A parametric curve (the type 4) gives 1 and then 8193, with the same type class data as a spline. A circular
+/// pattern (the type 17) gives 512 and then 520. Slot 41 of `DCM2_circular_pattern_node` is 0x6157e0, thus its type
+/// class data is also a `DCM2_geometry_type_class_data`. Its type nodes (`DCM2_circular_pattern_type_nodes`) keep the
+/// two classes as the point class node and the circular pattern class node.
 ///
 /// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
 /// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
@@ -1256,6 +1260,10 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (6, 1) => Some(GComp::CONIC),
         (11 | 13, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
+        // The circular pattern: its centre (512, the point class node of `DCM2_circular_pattern_type_nodes`) and the
+        // circular pattern class (520, `circular_pattern_class_node`).
+        (17, 0) => Some(GComp::POSITION),
+        (17, 1) => Some(GComp::CIRCULAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
         (7, 0) => Some(GComp::SCALABLE_SET),
         (10, 0) => Some(GComp::RIGID_SET),
@@ -1558,7 +1566,7 @@ pub(crate) mod tests {
             s.mark_type_classes_unported(main, 0, "a case of the test");
         }));
         assert_eq!(text(other), "the make of the type classes stops at a case of the test");
-        let deferred = format!("{} of the test", super::DEFERRED_MARKS[1]);
+        let deferred = format!("{} of the test", super::DEFERRED_MARKS[0]);
         s.mark_type_classes_unported(main, 0, deferred.clone());
         assert_eq!(s.type_classes.marks(main, 0), std::slice::from_ref(&deferred));
         let alignment = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1694,6 +1702,13 @@ pub(crate) mod tests {
         assert_eq!(sub_class(pattern, 1), Some(GComp::LINEAR_PATTERN));
         assert_eq!(GComp::LINEAR_PATTERN.index(), Some(12));
         assert_eq!(GComp::of_kind(pattern), GComp::LINEAR_PATTERN);
+        // The switch of 0xb35fa0 for a circular pattern: 512, then 520.
+        let circular = GeometryKind(17);
+        assert_eq!(sub_class(circular, 0), Some(GComp::POSITION));
+        assert_eq!(sub_class(circular, 1), Some(GComp::CIRCULAR_PATTERN));
+        assert_eq!(sub_class(circular, 2), None);
+        assert_eq!(GComp::CIRCULAR_PATTERN.index(), Some(13));
+        assert_eq!(GComp::of_kind(circular), GComp::CIRCULAR_PATTERN);
     }
 
     /// A free variable gets a scalar class of the scalar type 3 in the table of the index 17, with no mark. A fixed
