@@ -204,10 +204,7 @@ impl<F: Application> System<F> {
             // The type of a `DCM2_directed_dimension` (+8) is DISTANCE.
             CheckDimension::Directed(_) => (ConstraintKind::DISTANCE, AppPtr::NULL, Some(0.0)),
         };
-        let facts = super::dimension_edit::Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = self.facts(g);
         let allowed = crate::measure::allowed::allowed_one(kind, &facts);
         if kind.0 == 37 || !allowed || (32..=34).contains(&kind.0) {
             return e_status;
@@ -288,12 +285,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).
     fn allowed_pair(&self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> bool {
-        use super::dimension_edit::Facts;
-        let facts = |g: Id<GNode>| Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
-        allowed_two(kind, &facts(g1), &facts(g2))
+        allowed_two(kind, &self.facts(g1), &self.facts(g2))
     }
 
     /// The jiggle of a stale partition in `DCM2_idim_sys_manager::check` (0x690530, for example 0x691336 thru

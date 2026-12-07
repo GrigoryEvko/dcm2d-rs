@@ -646,14 +646,12 @@ impl<F: Application + Automatic> System<F> {
         if !self.app_frustum(g1) || !self.app_frustum(g2) || !self.app_frustum(g3) {
             return 0;
         }
-        let allowed = {
-            use super::dimension_edit::Facts;
-            let facts = |n: Id<GNode>| Facts {
-                geometry: self.geometry(n),
-                node: n,
-            };
-            allowed_three(ConstraintKind(d_type), &facts(g2), &facts(g3), &facts(g1))
-        };
+        let allowed = allowed_three(
+            ConstraintKind(d_type),
+            &self.facts(g2),
+            &self.facts(g3),
+            &self.facts(g1),
+        );
         if !allowed {
             return 0;
         }
@@ -690,14 +688,13 @@ impl<F: Application + Automatic> System<F> {
             return 0;
         }
         let [g1, g2, g3, g4] = g;
-        let allowed = {
-            use super::dimension_edit::Facts;
-            let facts = |n: Id<GNode>| Facts {
-                geometry: self.geometry(n),
-                node: n,
-            };
-            allowed_four(ConstraintKind(d_type), &facts(g1), &facts(g2), &facts(g3), &facts(g4))
-        };
+        let allowed = allowed_four(
+            ConstraintKind(d_type),
+            &self.facts(g1),
+            &self.facts(g2),
+            &self.facts(g3),
+            &self.facts(g4),
+        );
         if !allowed {
             return 0;
         }

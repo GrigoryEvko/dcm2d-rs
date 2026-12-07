@@ -13,7 +13,6 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::dimension_edit::Facts;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::measure::allowed::{allowed_four, allowed_three};
@@ -167,10 +166,7 @@ impl<F: Application> System<F> {
             return self.add_equal_constraint_d(p, ad, g1, g2, g3);
         }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
-        let facts = |g: Id<GNode>| Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = |g: Id<GNode>| self.facts(g);
         if !allowed_three(kind, &facts(g1), &facts(g2), &facts(g3)) {
             return None;
         }
@@ -233,10 +229,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
-        let facts = |g: Id<GNode>| Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = |g: Id<GNode>| self.facts(g);
         if !allowed_four(kind, &facts(g1), &facts(g2), &facts(g3), &facts(g4)) {
             return None;
         }

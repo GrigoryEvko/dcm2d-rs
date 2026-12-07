@@ -73,15 +73,16 @@ pub const EQUAL_DERIVATIVE_D_OVERRIDES: [(u16, &str, u32); 4] = [
     (243, "DCM2_equal_derivative_d_node::equal_derivative_d_node", 0x46_1480),
 ];
 
-/// The parametric accuracy (slot 187) of an ellipse or a spline: [`ParametricLimits::accuracy`] of its limits. O(1).
+/// The parametric accuracy (slot 187) of an ellipse, a spline, a conic, or a parametric curve of the application:
+/// [`ParametricLimits::accuracy`] of its limits. O(1).
 ///
 /// # Panics
 ///
-/// For a geometry that is not an ellipse or a spline (task B.3).
+/// For a geometry of another type (task B.3).
 fn parametric_accuracy(b: &BondGeometry<'_>, globals: &crate::construct::bond::BondGlobals) -> f64 {
     let limits = match b.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
-        GeometryKind::SPLINE => b.spline_limits(),
+        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => b.spline_limits(),
         kind => panic!(
             "parametric_accuracy (slot 187) of the geometry type {} of an equal derivative comes with task B.3",
             kind.0
@@ -117,11 +118,36 @@ pub(crate) fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side:
             let e = b.spline_evaluator(ctx, t, true, side);
             (e.first, e.second)
         }
+        GeometryKind::CONIC => {
+            let e = b.conic_evaluator(ctx, t, true);
+            (e.first, e.second)
+        }
+        GeometryKind::OFFSET_ELLIPSE => {
+            let e = b.offset_evaluator(ctx, t, true, true);
+            (e.first, e.second)
+        }
         kind => panic!(
             "slot 61 (parametric_evaluator) of the geometry type {} in current_alignment (0x45ee00) comes with task B.3",
             kind.0
         ),
     }
+}
+
+/// One derivative of slot 61 with the other outputs null: P′ (`parametric_evaluator(t, null, &P′, null, null, true,
+/// side, false)`), or P″ with `second`. A parametric curve of the application asks the application for that output
+/// only. Each other curve gives the output of [`derivatives`]. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// For the panics of [`derivatives`] and of the evaluator of a parametric curve.
+fn derivative(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f64, second: bool) -> Vec2 {
+    if b.kind == GeometryKind::PARAMETRIC {
+        let wanted = [false, !second, second];
+        let e = b.parametric_app_evaluator(ctx, t, true, side, wanted);
+        return if second { e.second } else { e.first };
+    }
+    let (first, second_derivative) = derivatives(b, ctx, t, side, lg);
+    if second { second_derivative } else { first }
 }
 
 impl<F: Application> System<F> {
@@ -233,7 +259,7 @@ impl<F: Application> System<F> {
             19 => {
                 let vector = |g: Id<GNode>, b: &BondGeometry<'_>, t: f64, side: i32| -> Vec2 {
                     if self.alias_is_parametric(g) {
-                        derivatives(b, &view, t, side, globals.accuracy).0
+                        derivative(b, &view, t, side, globals.accuracy, false)
                     } else if b.kind == GeometryKind::LINE {
                         b.direction(&view)
                     } else {
@@ -255,9 +281,9 @@ impl<F: Application> System<F> {
                 }
             }
             21 | 22 => {
-                let pick = |(first, second): (Vec2, Vec2)| if kind == 21 { first } else { second };
-                let v1 = pick(derivatives(&b1, &view, t1, side1, globals.accuracy));
-                let v2 = pick(derivatives(&b2, &view, t2, side2, globals.accuracy));
+                let second = kind == 22;
+                let v1 = derivative(&b1, &view, t1, side1, globals.accuracy, second);
+                let v2 = derivative(&b2, &view, t2, side2, globals.accuracy, second);
                 negative(v1.dot(v2))
             }
             36 => {
