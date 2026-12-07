@@ -40,8 +40,9 @@ impl PortPlay {
     }
 
     /// The step `autoconstrain2`: the entries of the C runner, and `System::autoconstrain` of the core with the request
-    /// of `DCM_autoconstrain2` (task C.1fe). The second mask is `min(mask2, 63)` for `DCM_AUTOCON_VERSION_2` (an
-    /// unsigned minimum), else 63. O(n) in the listed nodes, plus the auto-constrain.
+    /// of `DCM_autoconstrain2` (task C.1fe) in the journal lines of `journal::autoconstrain2`. The second mask is
+    /// `min(mask2, 63)` for `DCM_AUTOCON_VERSION_2` (an unsigned minimum), else 63. O(n) in the listed nodes, plus the
+    /// auto-constrain.
     #[expect(clippy::too_many_arguments, reason = "the fields of one step of the scenario")]
     pub(super) fn autoconstrain2(
         &mut self,
@@ -98,8 +99,28 @@ impl PortPlay {
             check_movement: check == 1,
             movement,
         };
-        let result = self.guarded(|system| system.autoconstrain(&request))?;
-        let result = ffi::DCM_autocon_result::from(result).0;
+        let result = self.guarded(|system| {
+            let pointers: Vec<Vec<usize>> = (request.lists.iter())
+                .map(|list| {
+                    (list.iter())
+                        .map(|&g| super::journal_pointer(system, dcm_core::system::delete::g_handle(g)).addr())
+                        .collect()
+                })
+                .collect();
+            let args = journal::AutoconArguments {
+                version,
+                tolerances,
+                mask: masks[0],
+                mask2: masks[1],
+                lists: core::array::from_fn(|k| pointers[k].as_slice()),
+                mode,
+                check,
+                movement,
+            };
+            journal::autoconstrain2(system, &args, |system| {
+                ffi::DCM_autocon_result::from(system.autoconstrain(&request)).0
+            })
+        })?;
         self.system.app.push(Entry::Return {
             name: NAME.to_owned(),
             out: Vec::new(),
@@ -346,8 +367,9 @@ impl PortPlay {
         Ok(())
     }
 
-    /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, and `DCM_debug_xmit_opts` with the
-    /// journal of the core, and `DCM_journal_by_ptr`, which stops in the core (task B.7, part b).
+    /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and
+    /// `DCM_journal_by_ptr` with the journal of the core. The C runner gives `DCM_journal_by_ptr` a `DCM2_file` of
+    /// zeros (a null `FILE *`) and the options 0, which close the journal.
     pub(super) fn file_output(&mut self, function: &str, n: i32) -> Result<StepOutcome, Error> {
         let int = |value: i32| Value::Int(value.into());
         Ok(match function {
@@ -387,7 +409,7 @@ impl PortPlay {
             }
             "DCM_journal_by_ptr" => {
                 self.call(function, vec![int(0), int(0)]);
-                let result = self.guarded(|system| journal::journal_by_ptr(system, 1, 0, 0));
+                let result = self.guarded(|system| journal::journal_by_ptr(system, 0, 0, 0));
                 result.map(|on| self.finish_return(function, Some(int(i32::from(on)))))
             }
             other => Err(format!("{other} is not a function of the step file_output")),

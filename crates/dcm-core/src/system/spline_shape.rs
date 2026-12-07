@@ -578,8 +578,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a help vector (no scenario reaches it), and for a geometry that is not a spline (the limits of the other
-    /// parametric types, task B.3).
+    /// For a help vector (no scenario reaches it), and for an offset curve (the slot 66 of `spline_limits`).
     pub(crate) fn restrict_help_point_to_limits(&mut self, d: Id<DNode>, a2: bool) {
         let i = usize::from(!a2);
         let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
@@ -593,13 +592,13 @@ impl<F: Application> System<F> {
         if data.parameters[i].is_none() {
             return;
         }
-        if self.geometry(g).kind != GeometryKind::SPLINE {
-            not_ported(
-                "restrict_help_point_to_limits on a parametric that is not a spline",
-                0x8f_c957,
-            );
-        }
-        let limits = self.spline(g).limits;
+        // Slot 66 (`parametric_limits`) of the geometry: the limits of a spline, 2π and 0 of an ellipse, and the cached
+        // limits of a conic or a parametric curve of the application (no callback).
+        let limits = if self.geometry(g).kind == GeometryKind::SPLINE {
+            self.spline(g).limits
+        } else {
+            super::normal_help::curve_limits(&self.bond_geometry(g))
+        };
         let tol = self.globals.resolutions.relative;
         let state = self.globals.apply_state;
         let Some(end) = self.d_nodes[d].data.parameters[i].as_mut() else {

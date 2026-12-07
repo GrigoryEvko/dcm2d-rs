@@ -136,7 +136,7 @@ pub const PATTERN_2D_G_SLOTS: &[Pattern2dSlot] = &[
     row(194, "DCM2_patt2d_g_node::initialise", 0x7a_5fd0, true),
     row(195, "DCM2_patt2d_g_node::activate", 0x7a_5ad0, false),
     row(197, "DCM2_patt2d_g_node::initialise_after_constraints", 0x7a_7810, true),
-    row(317, "DCM2_patt2d_g_node::replace_ref", 0x7a_5b40, false),
+    row(317, "DCM2_patt2d_g_node::replace_ref", 0x7a_5b40, true),
     row(318, "DCM2_patt2d_g_node::generate_foa_data", 0x53_4d50, false),
     row(329, "DCM2_patt2d_g_node::update_comps_from_classes", 0x49_5030, false),
     row(357, "DCM2_patt2d_g_node::export_dependencies", 0x59_5400, false),

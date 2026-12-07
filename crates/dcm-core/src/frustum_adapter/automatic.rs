@@ -84,6 +84,21 @@ impl<F: Application + Automatic> AppFrustum<F> {
         self.same_lines(name, |l| tokens.write(l), run);
     }
 
+    /// The lines of a weight callback: the tokens, the comment of the default, then the tokens and `: weight`.
+    fn weight_lines(&self, name: &'static str, tokens: &ConstraintTokens<'_>, run: impl FnOnce() -> f64) -> f64 {
+        let mut call = self.frustum(name);
+        call.line(|l| tokens.write(l));
+        self.default_comment(&call, &name[4..]);
+        let weight = run();
+        call.line(|l| {
+            tokens.write(l);
+            l.returning().double(weight);
+        });
+        weight
+    }
+
+    /// `DCM2_application_frustum::autodim_weight` (0x549e00): `( TYPE value %a1 %a2 p1 p2 v1 v2 )`, the comment of the
+    /// default, then the same tokens and `: weight`.
     pub(crate) fn autodim_weight(
         &self,
         d_type: DType,
@@ -92,8 +107,16 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) -> f64 {
-        self.unported("DCM_autodim_weight");
-        self.app.autodim_weight(d_type, value, apps, points, values)
+        let tokens = ConstraintTokens {
+            d_type,
+            value: Some(value),
+            nodes: Vec::new(),
+            apps: &apps,
+            help: Some((points, values)),
+        };
+        self.weight_lines("DCM_autodim_weight", &tokens, || {
+            self.app.autodim_weight(d_type, value, apps, points, values)
+        })
     }
 
     #[expect(clippy::too_many_arguments, reason = "the arguments of the C field")]
@@ -107,9 +130,36 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) -> f64 {
-        self.unported("DCM_autodim_dir_weight");
-        self.app
-            .autodim_dir_weight(kind, value, apps, direction, line, points, values)
+        // `DCM2_application_frustum::autodim_dir_weight` (0x54a0e0): `( TYPE value %a1 %a2 direction %line p1 p2 v1 v2
+        // )`, the comment of the default, then the same tokens and `: weight`.
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(dcm_types::texts::DCM_directed_type(kind.0), kind.0)
+                .double(value)
+                .pointer(apps[0].addr())
+                .pointer(apps[1].addr());
+            let vector = |l: &mut d3u::journal::Line<'_>, v: Vector| {
+                match v {
+                    Some(point) => l.vector(&point),
+                    None => l.pointer(0),
+                };
+            };
+            vector(l, direction);
+            l.pointer(line.addr());
+            vector(l, points[0]);
+            vector(l, points[1]);
+            l.double(values[0]).double(values[1]);
+        };
+        let mut call = self.frustum("DCM_autodim_dir_weight");
+        call.line(write);
+        self.default_comment(&call, "autodim_dir_weight");
+        let weight = self
+            .app
+            .autodim_dir_weight(kind, value, apps, direction, line, points, values);
+        call.line(|l| {
+            write(l);
+            l.returning().double(weight);
+        });
+        weight
     }
 
     pub(crate) fn automatic_dimension(
@@ -163,8 +213,18 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) -> f64 {
-        self.unported("DCM_autocon_weight");
-        self.app.autocon_weight(d_type, nodes, apps, points, values)
+        // `DCM2_application_frustum::autocon_weight` (0x54ba60): `( TYPE %g1 %g2 %a1 %a2 p1 p2 v1 v2 )`, the comment of
+        // the default, then the same tokens and `: weight`. The two points are copies of the arguments.
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: Some((points, values)),
+        };
+        self.weight_lines("DCM_autocon_weight", &tokens, || {
+            self.app.autocon_weight(d_type, nodes, apps, points, values)
+        })
     }
 
     pub(crate) fn autocon_weight3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) -> f64 {

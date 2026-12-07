@@ -14,6 +14,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
+use dcm_core::system::p_node::PNode;
 use dcm_core::system::queries::{Walk, Walked};
 use dcm_types::ffi;
 
@@ -82,24 +83,35 @@ unsafe fn walk(
     arrays: [*mut *mut c_void; 2],
     run: impl FnOnce(&System<CApp>, NodeId) -> Walk,
 ) -> c_int {
-    let [nodes, apps] = arrays;
     let work = |system: &mut System<CApp>| {
         let result = run(system, node_of(system, name, node, kinds));
-        for &(index, walked, app) in &result.written {
-            if !nodes.is_null() {
-                let pointer = system.app.pointer(node_id(walked));
-                // SAFETY: the caller guarantees that the array has room for each entry that the original writes.
-                unsafe { nodes.add(index).write(pointer) };
-            }
-            if !apps.is_null() {
-                // SAFETY: as above, for the array of the application pointers.
-                unsafe { apps.add(index).write(app.as_raw()) };
-            }
-        }
+        // SAFETY: the caller guarantees room in the arrays for each entry that the original writes.
+        unsafe { write_entries(system, &result, arrays) };
         result.count
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, 0, work) }
+}
+
+/// Write the entries of a walk into the two arrays (the nodes, then the application pointers) that are not null. O(k)
+/// in the entries.
+///
+/// # Safety
+///
+/// Each array must be null or have room for each entry of the walk.
+unsafe fn write_entries(system: &System<CApp>, result: &Walk, arrays: [*mut *mut c_void; 2]) {
+    let [nodes, apps] = arrays;
+    for &(index, walked, app) in &result.written {
+        if !nodes.is_null() {
+            let pointer = system.app.pointer(node_id(walked));
+            // SAFETY: the caller guarantees that the array has room for each entry that the original writes.
+            unsafe { nodes.add(index).write(pointer) };
+        }
+        if !apps.is_null() {
+            // SAFETY: as above, for the array of the application pointers.
+            unsafe { apps.add(index).write(app.as_raw()) };
+        }
+    }
 }
 
 /// The work of each list `DCM_list_*_nodes`: do the list of `run`, write the entries into the arrays that are not
@@ -250,21 +262,26 @@ pub unsafe extern "C" fn DCM_list_p_nodes(
     unsafe { list(ds, "DCM_list_p_nodes", arrays, |s| s.list_of_p_nodes()) }
 }
 
-/// The work of the walks from a p node: the manager reads the node with no check. A pointer that is not a live p node
-/// stops the process, and a live p node stops in `System::walk_of_p` of the core (task B.2, part p).
+/// The work of the walks from a p node: the manager reads the node with no check, thus a pointer that is not a live p
+/// node stops the process. Then the walk of `run`, the entries into the arrays that are not null, and the count. O(k)
+/// in the entries.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library, and `pn` a live p node of it.
-unsafe fn walk_of_p(ds: *mut ffi::dimension_system, name: &str, pn: *mut ffi::p_node) -> c_int {
+/// `ds` must be a live system of this library, and `pn` a live p node of it. Each array must be null or have room for
+/// each entry that the original writes.
+unsafe fn walk_of_p(
+    ds: *mut ffi::dimension_system,
+    name: &str,
+    pn: *mut ffi::p_node,
+    arrays: [*mut *mut c_void; 2],
+    run: impl FnOnce(&System<CApp>, Id<PNode>) -> Walk,
+) -> c_int {
     let work = |system: &mut System<CApp>| {
-        let p = p_node(system, name, pn);
-        let address = match name {
-            "DCM_get_d_of_p" => 0x69_7f30,
-            "DCM_get_e_of_p" => 0x69_7fa0,
-            _ => 0x69_7f70,
-        };
-        system.walk_of_p(p, name, address).count
+        let result = run(system, p_node(system, name, pn));
+        // SAFETY: the caller guarantees room in the arrays for each entry that the original writes.
+        unsafe { write_entries(system, &result, arrays) };
+        result.count
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, 0, work) }
@@ -294,12 +311,13 @@ pub unsafe extern "C" fn DCM_get_d_of_g(
     }
 }
 
-/// `DCM_get_d_of_p(ds, pn, n, dns, app_ptrs)` (0x39b1c0): the manager (0x697f30) calls `DCM2_p_node::get_d`. The core
-/// makes no p node, thus each pointer stops the process.
+/// `DCM_get_d_of_p(ds, pn, n, dns, app_ptrs)` (0x39b1c0): the manager (0x697f30) calls `DCM2_p_node::get_d`. Refer to
+/// `System::get_d_of_p`.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library, and `pn` a live p node of it.
+/// `ds` must be a live system of this library, and `pn` a live p node of it. Each array must be null or have room for
+/// n entries.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_get_d_of_p(
     ds: *mut ffi::dimension_system,
@@ -308,9 +326,9 @@ pub unsafe extern "C" fn DCM_get_d_of_p(
     dns: *mut *mut ffi::d_node,
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
-    let _ = (n, dns, app_ptrs);
+    let arrays = [dns.cast(), app_ptrs];
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { walk_of_p(ds, "DCM_get_d_of_p", pn) }
+    unsafe { walk_of_p(ds, "DCM_get_d_of_p", pn, arrays, |s, p| s.get_d_of_p(p, n)) }
 }
 
 /// `DCM_get_d_of_v(ds, vn, n, dns, app_ptrs)` (0x39b1a0): the manager (0x697e80). Refer to `System::get_d_of_v`.
@@ -359,12 +377,13 @@ pub unsafe extern "C" fn DCM_get_e_of_g(
     }
 }
 
-/// `DCM_get_e_of_p(ds, pn, n, ens, app_ptrs)` (0x39b1e0): the manager (0x697fa0) calls `DCM2_p_node::get_e`. The core
-/// makes no p node, thus each pointer stops the process.
+/// `DCM_get_e_of_p(ds, pn, n, ens, app_ptrs)` (0x39b1e0): the manager (0x697fa0) calls `DCM2_p_node::get_e`. Refer to
+/// `System::get_e_of_p`.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library, and `pn` a live p node of it.
+/// `ds` must be a live system of this library, and `pn` a live p node of it. Each array must be null or have room for
+/// n entries.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_get_e_of_p(
     ds: *mut ffi::dimension_system,
@@ -373,9 +392,9 @@ pub unsafe extern "C" fn DCM_get_e_of_p(
     ens: *mut *mut ffi::e_node,
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
-    let _ = (n, ens, app_ptrs);
+    let arrays = [ens.cast(), app_ptrs];
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { walk_of_p(ds, "DCM_get_e_of_p", pn) }
+    unsafe { walk_of_p(ds, "DCM_get_e_of_p", pn, arrays, |s, p| s.get_e_of_p(p, n)) }
 }
 
 /// `DCM_get_e_of_v(ds, vn, n, ens, app_ptrs)` (0x39b1b0): the manager (0x697ef0). Refer to `System::get_e_of_v`.
@@ -470,12 +489,13 @@ pub unsafe extern "C" fn DCM_get_g_of_g(
     }
 }
 
-/// `DCM_get_g_of_p(ds, pn, gns, app_ptrs)` (0x39b1d0): the manager (0x697f70) calls `DCM2_p_node::get_g`. The core
-/// makes no p node, thus each pointer stops the process.
+/// `DCM_get_g_of_p(ds, pn, gns, app_ptrs)` (0x39b1d0): the manager (0x697f70) calls `DCM2_p_node::get_g`. Refer to
+/// `System::get_g_of_p`.
 ///
 /// # Safety
 ///
-/// `ds` must be a live system of this library, and `pn` a live p node of it.
+/// `ds` must be a live system of this library, and `pn` a live p node of it. Each array must be null or have room for
+/// one entry.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_get_g_of_p(
     ds: *mut ffi::dimension_system,
@@ -483,9 +503,9 @@ pub unsafe extern "C" fn DCM_get_g_of_p(
     gns: *mut *mut ffi::g_node,
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
-    let _ = (gns, app_ptrs);
+    let arrays = [gns.cast(), app_ptrs];
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { walk_of_p(ds, "DCM_get_g_of_p", pn) }
+    unsafe { walk_of_p(ds, "DCM_get_g_of_p", pn, arrays, |s, p| s.get_g_of_p(p)) }
 }
 
 /// `DCM_get_g_of_r(ds, rn, gns, app_ptrs)` (0x39b140): the manager (0x697d20). Refer to `System::get_g_of_r`.

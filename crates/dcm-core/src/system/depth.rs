@@ -175,8 +175,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the recursion budget (+2672), for a resolved set, a p node with terms (the list +136) on the pair of a bond,
-    /// and for a dragged node in a partition with an EQUAL_DISTANCE (task K.5). Also for the panics of
+    /// At the recursion budget (+2672), for a resolved set, and for a dragged node in a partition with an EQUAL_DISTANCE (task K.5). Also for the panics of
     /// [`Self::variable_set_depth`].
     pub fn set_depth(
         &mut self,
@@ -376,14 +375,24 @@ impl<F: Application> System<F> {
             }
             let other = self.graph_node(self.partner(h));
             self.set_depth(other, next, Some(origin), rc, level + 1);
-            // `DCM2_g_node::parameter_node(h)` (0x854f50) of the partner and the pair bond: only a p node with terms
-            // (the list +136) walks the e nodes of the terms (decompiled lines 130 thru 180).
+            // `DCM2_g_node::parameter_node(h)` (0x854f50) of the partner and the pair bond: a p node P with terms (the
+            // list +136) walks the e nodes of the terms (decompiled lines 130 thru 180). For each term from the head,
+            // each other p node Q of the stack +248 of its e node gives `set_depth(next)` to the end of the d node of
+            // its bond (+112) that is not the curve of Q (`DCM2_p_node::parametric`).
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-            let p_node = self.parameter_node_of_bond(other, pair);
-            assert!(
-                p_node.is_none_or(|p| self.p_nodes.nodes[p].terms.is_empty()),
-                "the terms of a p node in set_depth (0x431690) come with task K.5"
-            );
+            if let Some(p) = self.parameter_node_of_bond(other, pair) {
+                let equations: Vec<_> = self.p_nodes.nodes[p].terms.iter().map(|t| t.equation).collect();
+                for e in equations {
+                    let others = self.p_nodes.e_terms.get(&e).cloned().unwrap_or_default();
+                    for q in others.into_iter().filter(|&q| q != p) {
+                        let dq = self.bonds[self.p_nodes.nodes[q].bond].d_node;
+                        let [b1, b2] = self.d_nodes[dq].bonds;
+                        let (g1, g2) = (self.bonds[b1].g_node, self.bonds[b2].g_node);
+                        let target = if g1 == self.parametric(q) { g2 } else { g1 };
+                        self.set_depth(target, next, Some(origin), rc, level + 1);
+                    }
+                }
+            }
         }
         if let Some(list) = self.g_nodes[g].radius_bonds {
             for hr in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {

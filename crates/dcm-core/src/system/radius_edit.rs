@@ -149,6 +149,7 @@ impl<F: Application> System<F> {
             walk: false,
             stored_status: [16; 2],
             drag_construction: false,
+            fully_incremental: false,
             lock: None,
             directed: None,
             renormalise: None,

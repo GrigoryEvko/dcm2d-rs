@@ -26,7 +26,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{move_to_head, move_to_list, nodes_of};
+use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
@@ -131,11 +131,9 @@ impl<F: Application> System<F> {
         }
         self.pre_resolve_2d_concentric_test(p);
         self.patt2d_preproc_spider(p, false);
-        assert!(
-            self.d_lists[system_dimensions].is_empty() || self.partitions[p].global_data.parametrics == 0,
-            "the parametric part of DCM2_pre_resolve_2d_patterns (0x86a6e0, decompiled lines 702 thru 746) comes with \
-             task B.4"
-        );
+        if self.partitions[p].global_data.parametrics != 0 {
+            self.pre_resolve_2d_parametric_test(system_dimensions);
+        }
         self.pre_resolve_2d_other_star_test(p);
         self.patt2d_preproc_eq_dis2(p);
         assert!(
@@ -226,21 +224,33 @@ impl<F: Application> System<F> {
 
     /// The tests of lines 451 thru 622 of 0x86a6e0. O(n) in `unknown_list`.
     ///
-    /// The spline part runs only for a count of splines (global data +28) that is not 0. The function stops for a
-    /// spline and for a parametric curve (the types 5 and 4). Then, for each star of `unknown_list` whose d node +528 is a
-    /// star d node of a 2D pattern star that is not passive, a gact node of the types 2, 3, or 12 calls
-    /// `concentric_point`, which can make one more star d node.
+    /// 1. The spline part (lines 460 thru 574) runs only for a count of splines (global data +28) that is not 0. For
+    ///    each star of `unknown_list` (slot 130, `star_node`) whose d node +528 is a star d node of a 2D pattern star
+    ///    (slot 215), slot 58 (`spline_g_node_data`) of the node data of its gact node and of its goth node gives the
+    ///    data of a spline. Only a gact node and a goth node that are two splines do more work.
+    /// 2. Then, for each such star whose first star d node is not passive, a gact node of the types 2, 3, or 12 calls
+    ///    `concentric_point`, which can make one more star d node.
     ///
     /// # Panics
     ///
-    /// For a spline or a parametric curve in `unknown_list`, and for a gact node of the types 2, 3, or 12: task B.4.
+    /// For a 2D pattern star between two splines (`same_attributes` and the spline dependees, task B.4), and for a gact
+    /// node of the types 2, 3, or 12 (task B.4).
     fn pre_resolve_2d_concentric_test(&self, p: Id<Partition>) {
+        let spline = |g: Id<GNode>| self.geometry(g).spline.is_some();
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let Some(kind) = self.g_nodes[g].star.as_ref().map(|data| data.kind) else {
+                continue;
+            };
+            if kind != crate::system::star::StarKind::Pattern2d {
+                continue;
+            }
             assert!(
-                !matches!(self.geometry(g).kind.0, 4 | 5),
+                !(spline(self.star_gact(g)) && spline(self.star_goth(g))),
                 "the spline part of DCM2_pre_resolve_2d_patterns (0x86a6e0, decompiled lines 460 thru 574) comes with \
                  task B.4"
             );
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let Some(kind) = self.g_nodes[g].star.as_ref().map(|data| data.kind) else {
                 continue;
             };
@@ -255,6 +265,34 @@ impl<F: Application> System<F> {
             assert!(
                 !matches!(self.geometry(gact).kind.0, 2 | 3 | 12),
                 "concentric_point of a 2D pattern star (0x86a6e0, decompiled line 600) comes with task B.4"
+            );
+        }
+    }
+
+    /// The parametric part of 0x86a6e0 (lines 702 thru 746), for a count of parametrics (global data) that is not 0.
+    /// O(d) in `system_dimensions`.
+    ///
+    /// Each d node of the list that is not passive (slot 106) and is a star d node of a 2D pattern star (slot 215)
+    /// reads the gact node and the goth node of its star. Only a gact node and a goth node that are two regenerated
+    /// parametrics (`a_regenerated_parametric(false)`) do more work: `valid_parametric_patt2d` and the prune of the
+    /// star d node with the status 14.
+    ///
+    /// # Panics
+    ///
+    /// For a 2D pattern star between two regenerated parametrics: task B.4.
+    fn pre_resolve_2d_parametric_test(&self, system_dimensions: Id<NodeList<DNode>>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, system_dimensions) {
+            if self.d_both_passive(d) {
+                continue;
+            }
+            let Some(star) = self.pattern_2d_star_of_d(d) else {
+                continue;
+            };
+            assert!(
+                !(self.a_regenerated_parametric(self.star_gact(star), false)
+                    && self.a_regenerated_parametric(self.star_goth(star), false)),
+                "the parametric part of DCM2_pre_resolve_2d_patterns (0x86a6e0, decompiled lines 702 thru 746) comes \
+                 with task B.4"
             );
         }
     }

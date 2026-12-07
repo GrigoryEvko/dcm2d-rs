@@ -22,11 +22,6 @@ const G_INCREMENTAL: u32 = 0x8;
 /// incremental evaluation: `(+296 >> 8) & 2`.
 const D_INCREMENTAL: u32 = 0x200;
 
-/// Stop with the name, the address, and the task of a part that the port does not have.
-fn not_ported(function: &str, address: u32, task: &str) -> ! {
-    panic!("{function} ({address:#x}) comes with task {task}")
-}
-
 /// The result of the four `last_evaluation_type` methods of a node (0x696fd0, 0x697050, 0x6970d0, 0x697150): 4
 /// (`DCM_NOT_EVAL`) for a node that is not computed. Else the evaluation type of the system, with these changes: 1
 /// (partially incremental) gives 2 if `incremental` is true and 0 if it is false, and a value of 5 or more gives 4.
@@ -220,49 +215,35 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `DCM2_idim_sys_manager::last_evaluation_type(DCM2_r_node *)` (0x6970d0): the same steps as for a d node, with the
-    /// flag word +296 of the r node. O(1).
+    /// `DCM2_idim_sys_manager::last_evaluation_type(DCM2_r_node *)` (0x6970d0): the same steps as for a d node, with
+    /// the bit 0 of the dword +248 of the r node ([`RNode::fully_incremental`]). O(1).
     ///
     /// # Panics
     ///
-    /// If `r` is stale, or if the last evaluation is partially incremental: the port keeps no flag word +296 for an r
-    /// node (task X.1, part q).
+    /// If `r` is stale.
     #[must_use]
     pub fn last_evaluation_type_r(&self, r: Id<RNode>) -> i32 {
         let node = &self.r_nodes[r];
         node_evaluation_type(
             self.last_result,
             not_computed(node.status, node.previous_status),
-            || {
-                not_ported(
-                    "the flag bit 9 of +296 of an r node in last_evaluation_type",
-                    0x69_70d0,
-                    "X.1 (part q)",
-                )
-            },
+            || node.fully_incremental,
         )
     }
 
     /// `DCM2_idim_sys_manager::last_evaluation_type(DCM2_e_node *)` (0x697150): the same steps as for a d node, with bit
-    /// 0 of the word +272 of the e node. O(1).
+    /// 0 of the word +272 of the e node ([`ENode::fully_incremental`]). O(1).
     ///
     /// # Panics
     ///
-    /// If `e` is stale, or if the last evaluation is partially incremental: the port keeps no word +272 for an e node
-    /// (task X.1, part q).
+    /// If `e` is stale.
     #[must_use]
     pub fn last_evaluation_type_e(&self, e: Id<ENode>) -> i32 {
         let node = &self.e_nodes[e];
         node_evaluation_type(
             self.last_result,
             not_computed(node.status, node.previous_status),
-            || {
-                not_ported(
-                    "the bit 0 of +272 of an e node in last_evaluation_type",
-                    0x69_7150,
-                    "X.1 (part q)",
-                )
-            },
+            || node.fully_incremental,
         )
     }
 
@@ -391,22 +372,20 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// A partially incremental evaluation gives 2 for an r node or an e node with the bit of `set_fully_incremental`,
+    /// and 0 without it.
     #[test]
-    #[should_panic(expected = "0x6970d0")]
-    fn a_partially_incremental_type_of_an_r_node_stops() {
-        let (mut s, r, _) = system_with_r_and_e();
+    fn a_partially_incremental_type_reads_the_bit_of_the_r_node_and_the_e_node() {
+        let (mut s, r, e) = system_with_r_and_e();
         s.r_nodes[r].status = 11;
-        s.last_result = EvaluationType::PartiallyIncrementalEval;
-        let _ = s.last_evaluation_type_r(r);
-    }
-
-    #[test]
-    #[should_panic(expected = "0x697150")]
-    fn a_partially_incremental_type_of_an_e_node_stops() {
-        let (mut s, _, e) = system_with_r_and_e();
         s.e_nodes[e].status = 11;
         s.last_result = EvaluationType::PartiallyIncrementalEval;
-        let _ = s.last_evaluation_type_e(e);
+        assert_eq!(s.last_evaluation_type_r(r), 0);
+        assert_eq!(s.last_evaluation_type_e(e), 0);
+        s.r_nodes[r].fully_incremental = true;
+        s.e_nodes[e].fully_incremental = true;
+        assert_eq!(s.last_evaluation_type_r(r), 2);
+        assert_eq!(s.last_evaluation_type_e(e), 2);
     }
 
     #[test]

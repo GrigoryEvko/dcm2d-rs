@@ -314,11 +314,13 @@ impl<F: Application> System<F> {
     /// unknown, the resolved, and the unresolved list gets the bit 3 of +488 (`DCM2_g_node_list::set_fully_incremental`,
     /// 0x72a310), and each d node of the dimension list gets the bit 9 of +296 (0x72dd90). O(n) in the nodes.
     ///
-    /// The r lists (+160, +168) set the bit 0 of r node +248 (0x72ecb0). The port does not keep that word, because only
-    /// `DCM_last_evaluation_type_r` reads it. The d list +112 and the e lists are empty. No node of the slice has a
-    /// member list or p nodes.
+    /// The r lists (+160, +168) set the bit 0 of r node +248 (0x72ecb0, [`super::nodes::RNode::fully_incremental`]),
+    /// and the e lists (+184, +192) the bit 0 of e node +272 (0x72f2c0, [`super::e_node::ENode::fully_incremental`]).
+    /// The port keeps the radius list (+160) and the e node list (+184). The d list +112 is empty. No node of the
+    /// slice has a member list or p nodes.
     pub fn set_fully_incremental(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
+        let radii = q.radii;
         for l in [q.unknown, q.resolved, q.unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, l) {
                 self.g_nodes[g].flags |= G_FULLY_INCREMENTAL;
@@ -326,6 +328,16 @@ impl<F: Application> System<F> {
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, q.dimensions) {
             self.d_nodes[d].flags |= D_FULLY_INCREMENTAL;
+        }
+        if let Some(radii) = radii {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+                self.r_nodes[r].fully_incremental = true;
+            }
+        }
+        if let Some(equations) = self.partitions[p].equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, equations) {
+                self.e_nodes[e].fully_incremental = true;
+            }
         }
     }
 

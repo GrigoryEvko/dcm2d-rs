@@ -322,12 +322,10 @@ impl<F: Application> System<F> {
     ///    measured this list in the CAD seed 28158 (the part child after `partition_nodes`, and the parent after
     ///    `move_refs`).
     /// 3. Slot 317 of `x` (`replace_ref(from, to)`): `DCM2_pattern_node::replace_ref` (0x79da50) writes `to` into the
-    ///    reference (+528) if the reference is `from`. The base function (0x277740) does nothing.
-    ///
-    /// # Panics
-    ///
-    /// For a 2D pattern node: `DCM2_patt2d_g_node::replace_ref` (0x7a5b40) also writes the pattern geometry (task
-    /// K.3).
+    ///    reference (+528) if the reference is `from`. `DCM2_patt2d_g_node::replace_ref` (0x7a5b40) writes `to` into
+    ///    each of the two references (+528, +536) that is `from`. Then slot 98 of its geometry (`patt2d`) gives the
+    ///    `DCM2_patt2d`, whose two reference geometries (+416, +424) become the geometries of the two references. The
+    ///    base function (0x277740) does nothing.
     fn move_g_origin(&mut self, from: Id<GNode>, x: Id<GNode>, to: Id<GNode>) {
         remove_first(&mut self.g_nodes[x].app_g_nodes, &from);
         remove_first(&mut self.g_nodes[from].app_g_nodes, &x);
@@ -337,11 +335,17 @@ impl<F: Application> System<F> {
                 origins.push(node);
             }
         }
-        assert!(
-            self.g_nodes[x].pattern_2d.is_none(),
-            "DCM2_patt2d_g_node::replace_ref (0x7a5b40) of a 2D pattern node in a move of its references comes with task \
-             K.3"
-        );
+        if let Some(data) = self.g_nodes[x].pattern_2d.as_deref_mut() {
+            for reference in &mut data.references {
+                if *reference == from {
+                    *reference = to;
+                }
+            }
+            let references = data.references;
+            if let Some(geometry) = self.geometry_mut(x).pattern_2d.as_mut() {
+                geometry.references = references;
+            }
+        }
         if let Some(data) = self.g_nodes[x].pattern.as_deref_mut()
             && data.reference == from
         {

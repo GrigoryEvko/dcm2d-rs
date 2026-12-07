@@ -3085,17 +3085,28 @@ impl PortPlay {
 
     /// `DCM_help_parameters(ds, d, values)`, as the C runner records it: the two values as an out value. The C runner
     /// starts the buffer with NaN values. An end with no help object makes the original copy an unset stack value,
-    /// which the port cannot give: the port keeps the NaN.
+    /// which the port cannot give: the core stops there.
     fn help_parameters(&mut self, dimension: u32) -> StepOutcome {
         const NAME: &str = "DCM_help_parameters";
         let Some(d) = self.help_dimension(dimension) else {
             return Ok(());
         };
         self.call(NAME, vec![self.dimension_number(d)]);
-        let (result, values) = self.guarded(|system| system.help_parameters(d))?;
+        let (result, values) = self.guarded(|system| {
+            let (result, values) = system.help_parameters(d);
+            let values = values.map(|value| {
+                value.unwrap_or_else(|| {
+                    panic!(
+                        "DCM2_d_node::enquire_help_parameters (0x4076f0) of an end with no help object: the original \
+                         copies an unset stack value, which the port cannot give"
+                    )
+                })
+            });
+            (result, values)
+        })?;
         self.system.app.push(Entry::Return {
             name: NAME.to_owned(),
-            out: vec![Value::doubles(&values.map(|v| v.unwrap_or(f64::NAN)))],
+            out: vec![Value::doubles(&values)],
             result: Some(Value::Int(result.into())),
         });
         Ok(())
@@ -3656,14 +3667,9 @@ fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name
         ('v', PortPointer::D(d)) => system.get_v_of_d(d),
         ('v', PortPointer::E(e)) => system.get_v_of_e(e, n),
         ('v', PortPointer::R(r)) => system.get_v_of_r(r),
-        (_, PortPointer::P(p)) => {
-            let address = match to {
-                'd' => 0x39_b1c0,
-                'e' => 0x39_b1e0,
-                _ => 0x39_b1d0,
-            };
-            system.walk_of_p(p, name, address)
-        }
+        ('d', PortPointer::P(p)) => system.get_d_of_p(p, n),
+        ('e', PortPointer::P(p)) => system.get_e_of_p(p, n),
+        ('g', PortPointer::P(p)) => system.get_g_of_p(p),
         _ => unreachable!("the walk {name} is in the list WALKS"),
     }
 }
