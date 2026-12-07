@@ -67,8 +67,10 @@
 
 use dcm_frustum::app::Application;
 
+use super::nodes::GNode;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::list::{NodeList, nodes_of};
 
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";
@@ -109,6 +111,99 @@ impl<F: Application> System<F> {
         if self.use_t_nodes(p) {
             t_node_stop(what, address);
         }
+    }
+
+    /// The g nodes that the walks of `DCM2_imply_equal_t::imply(list)` (0xb0aeb0) see in the list `list`: each node
+    /// from the head, and before it the members of its member list (slot 26, `g_list`, of a set) with the same
+    /// recursion. O(n) in the nodes and the members.
+    fn equal_t_walk(&self, list: Id<NodeList<GNode>>, out: &mut Vec<Id<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].app_set.is_some() {
+                self.equal_t_walk(self.set_members_list(g), out);
+            }
+            out.push(g);
+        }
+    }
+
+    /// `DCM2_make_t_node_implications(system, pass)` (0xb0fb60) of the partition `p`, at the decompiled lines 601
+    /// (`pass` 1) and 1079 (`pass` 2) of `prune_overconstrained`. The result is `true` if a rule changed the graph.
+    /// O(n) in the nodes of `unknown_list` and the members of their sets.
+    ///
+    /// Without `use_t_nodes` the result is `false`. Else the original repeats these steps while one of them gives
+    /// `true`:
+    ///
+    /// 1. Three passes over `unknown_list`. Each node with a t value g node (slot 287) gets
+    ///    `DCM2_equal_t_occ::imply_from_t_value` (0xb0e080). `imply_equal_t_values(unknown_list)` (0xb08c40) reads
+    ///    the t value g nodes, and each alias parametric node gets `imply_from_triangles` (0xb08940) and
+    ///    `imply_between_offsets` (0xb066a0). The third pass calls `imply_from_curve_join` (0xb0f910) on
+    ///    `dimension_list` and `system_dimension_list`: it acts only on a COINCIDENT whose first bond has a t node
+    ///    (+80), and on a TANGENT whose two bonds have t nodes.
+    /// 2. `DCM2_imply_equal_t::imply(unknown_list)` (0xb0aeb0): `imply_from_fixed_t` (0xb09730, true and then false)
+    ///    and `imply_from_identity` (0xb099d0) act on the alias parametric nodes (the node data slot 13,
+    ///    `offset_base`, of the node, with the recursion into the members of a set), and
+    ///    `imply_from_singular_tangents_on_offsets` (0xb0ac80) needs a position class with an offset member (the bit
+    ///    7 of the kind of the other class). With `pass` 2, `imply_from_singular_tangents` (0xb09d50) and
+    ///    `imply_from_tangents` (0xb0a250) also act on the alias parametric nodes.
+    ///
+    /// Thus with no t node, no alias parametric node, and no offset curve (the count +36), no step acts, and the
+    /// result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes`, for a t node, an alias parametric node, or an offset curve in the partition: the rules of
+    /// the equal t values have no port.
+    pub(crate) fn make_t_node_implications(&self, p: Id<Partition>, pass: i32) -> bool {
+        if !self.use_t_nodes(p) {
+            return false;
+        }
+        let data = &self.partitions[p].global_data;
+        if data.t_nodes > 0 || data.offsets > 0 {
+            t_node_stop(
+                &format!("DCM2_make_t_node_implications({pass}) of a t node or an offset curve"),
+                0xb0_fb60,
+            );
+        }
+        let mut nodes = Vec::new();
+        self.equal_t_walk(self.partitions[p].unknown, &mut nodes);
+        if nodes
+            .iter()
+            .any(|&g| self.an_alias_parametric(g) || self.an_alias_parametric(self.offset_base(g)))
+        {
+            t_node_stop(
+                &format!("DCM2_make_t_node_implications({pass}) of an alias parametric node"),
+                0xb0_fb60,
+            );
+        }
+        false
+    }
+
+    /// `DCM2_imply_more_from_t_nodes(system)` (0xb0f300) of the partition `p`, at the decompiled line 1467 of
+    /// `prune_overconstrained`. The result is `true` if a rule changed the graph. O(n) in the nodes of `unknown_list`.
+    ///
+    /// Without `use_t_nodes` the result is `false`. Else:
+    ///
+    /// 1. `DCM2_imply_from_offset_t_nodes` (0xb13140) acts only with an offset curve (the global data count +36).
+    /// 2. `DCM2_equal_t_occ::imply_from_equal_derivatives()` (0xb0efa0): with a node in `unknown_list`, the list form
+    ///    (0xb0eef0) walks the nodes. A circle gets `merge_equal_curvatures` (0xb078d0), which reads only its bonds
+    ///    of the type 75 (`T_CURVATURE`), and a point gets `imply_equal_direction_on_singular_tangents` (0xb0e9d0),
+    ///    which reads only the COINCIDENT bonds with a t node at the other end (+80). A set gets the same walk of
+    ///    its members. Then the walk of the t nodes (slot 281) of `unknown_list`.
+    ///
+    /// Thus with no t node and no offset curve, no step acts, and the result is `false`. The `T_CURVATURE` d nodes
+    /// come only from the t node form of the equal derivatives (`DCM2_make_t_equal_derivative_d_node`).
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes`, for a t node or an offset curve in the partition.
+    pub(crate) fn imply_more_from_t_nodes(&self, p: Id<Partition>) -> bool {
+        if !self.use_t_nodes(p) {
+            return false;
+        }
+        let data = &self.partitions[p].global_data;
+        if data.t_nodes > 0 || data.offsets > 0 {
+            t_node_stop("DCM2_imply_more_from_t_nodes of a t node or an offset curve", 0xb0_f300);
+        }
+        false
     }
 }
 

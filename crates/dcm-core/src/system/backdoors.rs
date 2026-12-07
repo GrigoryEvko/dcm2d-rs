@@ -561,8 +561,20 @@ fn abort_text(value: i32) -> Option<&'static str> {
 impl<F: Application> System<F> {
     /// The manager globals byte +388 (`DCM2_toggle_simplex_for_inequalities`): the constructor of each subdiagram
     /// (0xabd7d0) reads it ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With the manager globals byte +16 (the t nodes): the constructor writes `use_t_nodes` into the byte +376 of
+    /// the subdiagram, and the numeric solve reads it in many places. The port has no t node path of the numeric
+    /// solve (refer to [`super::t_nodes`]).
     #[must_use]
-    pub const fn simplex(&self) -> bool {
+    pub fn simplex(&self) -> bool {
+        if self.create_t_nodes() {
+            super::t_nodes::t_node_stop(
+                "DCM2_subdiagram::DCM2_subdiagram (the byte +376, use_t_nodes)",
+                0xab_d7d0,
+            );
+        }
         self.globals.backdoor.simplex_for_inequalities
     }
 

@@ -2773,6 +2773,13 @@ impl<F: Application> System<F> {
         }
         self.move_to_unknown_list(p, alt, unknown);
         self.g_nodes[alt].flags &= !S_INDEX_SET;
+        // `LABEL_5` (decompiled lines 139 thru 176): with `use_t_nodes`, `stack_dependents` (0x796ac0) of the node and
+        // slot 202 of each dependent that `locally_numerical_resolvable(0)` accepts.
+        self.stop_with_t_nodes(
+            p,
+            "the dependents of DCM2_g_node::move_now_resolvable_to_unknown_list",
+            0x90_9200,
+        );
         Some(alt)
     }
 

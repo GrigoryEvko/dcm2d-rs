@@ -588,11 +588,10 @@ impl<F: Application> System<F> {
             // port makes no t node (refer to the module `t_nodes`).
             self.add_simple_constraints(fixed_ne);
         }
-        // `DCM2_make_t_node_implications(1)` (line 601) gives `false` without `use_t_nodes`. After a start again,
-        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its guard
-        // stops where it can act.
-        self.stop_with_t_nodes(p, "DCM2_make_t_node_implications(1)", 0xb0_fb60);
-        flags.simple_constraints = false;
+        // `DCM2_make_t_node_implications(1)` (line 601, module `t_nodes`): it gives `false` or stops. After a start
+        // again, `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its
+        // guard stops where it can act.
+        flags.simple_constraints = self.make_t_node_implications(p, 1);
         if flags.alignments {
             self.guard_tan_tan_par_alignments(p);
         }
@@ -731,12 +730,19 @@ impl<F: Application> System<F> {
         // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
         // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
         // The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi` (line 1073, a guard), one test,
-        // `DCM2_make_t_node_implications(2)` (line 1079, `false` without `use_t_nodes`), and three tests.
+        // `DCM2_make_t_node_implications(2)` (line 1079, module `t_nodes`), and three tests.
         self.aborts(2)?;
         self.guard_imply_conic_coi(p);
         self.aborts(1)?;
-        self.stop_with_t_nodes(p, "DCM2_make_t_node_implications(2)", 0xb0_fb60);
+        again(self.make_t_node_implications(p, 2))?;
         self.aborts(3)?;
+        // Decompiled lines 1107 thru 1126: with the object +3280 (null in the port) or option 1038100,
+        // `process_defined_classes(0, null)` (0x4bb430, "BEFORE_STRIPPING") reads the geometries of the defined
+        // classes with the callbacks of the application (measured with `gdb` in the `feat` session 2086).
+        assert!(
+            !self.globals.options.flag(X2D_BEHAVIOUR),
+            "DCM2_idimension_system::process_defined_classes(0) (0x4bb430) with option 1038100 comes with task K.5"
+        );
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
         if best {
@@ -811,13 +817,13 @@ impl<F: Application> System<F> {
         // The test of the line 1428, `DCM2_imply_and_prune_conic_control_constraints(unknown_list,
         // system_dimension_list)` (line 1434, the module `graph_rules::conic_controls`), and the tests of the lines 1439
         // to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth. The original calls it there only
-        // if `use_t_nodes` is true. `DCM2_imply_more_from_t_nodes` (line 1467) after the third test gives `false`
-        // without `use_t_nodes`.
+        // if `use_t_nodes` is true. `DCM2_imply_more_from_t_nodes` (line 1467, module `t_nodes`) comes after the
+        // third test.
         self.aborts(1)?;
         let system = self.partitions[p].system_dimensions;
         again(self.imply_and_prune_conic_control_constraints(p, Some(system)))?;
         self.aborts(3)?;
-        self.stop_with_t_nodes(p, "DCM2_imply_more_from_t_nodes", 0xb0_f300);
+        again(self.imply_more_from_t_nodes(p))?;
         self.aborts(1)?;
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;

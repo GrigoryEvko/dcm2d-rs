@@ -651,18 +651,18 @@ impl<F: Application> System<F> {
     /// `prune_overconstrained` (0x644410). O(1) in the port.
     ///
     /// The original acts only with the type classes ([`Self::use_type_classes`]) and if [`Self::use_t_nodes`] is
-    /// `true`. Then it walks the bond items of the classes of the ellipses, and for each `T_VALUE` d node (the type 7,
-    /// a d node of a t star) whose t node is on an ellipse, it makes a t node at a cardinal point (the parameter 0,
-    /// π/2, π, or 3π/2). The result is `true` if it made one. Else the result is `false`, and the prune continues
-    /// with `DCM2_prune_reflexive`. Thus with no t node in the partition (the counts +148 and +152 are 0), no item
-    /// has a `T_VALUE` d node, and the result is `false`.
+    /// `true`. Then it walks the bond items of the classes of the ellipses, and for each active TANGENT (the type 7)
+    /// to a line whose bond has a t node (+80), it makes a t node at a cardinal point (the parameter 0, π/2, π, or
+    /// 3π/2). The result is `true` if it made one. Else the result is `false`, and the prune continues with
+    /// `DCM2_prune_reflexive`. Thus with no t node in the partition (the counts +148 and +152 are 0), no bond has a
+    /// t node, and the result is `false`.
     ///
     /// The four ellipse scenarios (`b3_` and `e2_`) give `false` (measured with `gdb`): option 10510 is 1, but the
     /// byte +16 and the t node counts are 0.
     ///
     /// # Panics
     ///
-    /// If the walk can find a t star: a t node is in the partition (refer to [`super::t_nodes`]).
+    /// If the walk can find a bond with a t node: a t node is in the partition (refer to [`super::t_nodes`]).
     pub(crate) fn imply_ellipse_cardinal_points(&self, p: Id<Partition>) {
         if self.use_type_classes() && self.use_t_nodes(p) && self.partitions[p].global_data.t_nodes > 0 {
             super::t_nodes::t_node_stop("DCM2_imply_ellipse_cardinal_points", 0x45_5580);
