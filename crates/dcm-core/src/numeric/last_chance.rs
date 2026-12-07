@@ -1905,11 +1905,36 @@ impl<F: Application> System<F> {
     ///
     /// Where the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
-        if self.g_nodes[g].pgm_hub.is_some() {
-            crate::pgm::not_ported(
-                "DCM2_pgm_loop_hub_g_node::lc_stack_immediate_supports (slot 219, centroid 0x82c070)",
-                0x82_bf20,
+        if let Some(data) = self.g_nodes[g].pgm_hub.as_deref() {
+            // `DCM2_pgm_loop_hub_g_node::lc_stack_immediate_supports` (0x82bf20): slot 120 of each d node of the stack
+            // +664, then slot 220 of each node of the computing stack (+648) and of the supporting stack (+656), each
+            // stack from the top, then the radius bonds. A `false` gives `false`.
+            if data.centroid {
+                crate::pgm::not_ported(
+                    "DCM2_pgm_centroid_hub_g_node::lc_stack_immediate_supports (slot 219)",
+                    0x82_c070,
+                );
+            }
+            let (ds, gs) = (
+                data.computing_d.clone(),
+                data.computing
+                    .iter()
+                    .rev()
+                    .chain(data.supporting.iter().rev())
+                    .copied()
+                    .collect::<Vec<_>>(),
             );
+            for d in ds.into_iter().rev() {
+                if !self.lc_d_stack_as_support(p, d, lc) {
+                    return false;
+                }
+            }
+            for x in gs {
+                if !self.lc_g_stack_as_support(p, x, lc) {
+                    return false;
+                }
+            }
+            return self.lc_stack_radius_supports(p, g, lc);
         }
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");

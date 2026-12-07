@@ -32,6 +32,8 @@
 //!   list of the original is [`Pgm::order`].
 
 pub mod hub;
+pub mod hub_aniso;
+pub mod hub_compute;
 pub mod hub_resolve;
 pub mod integrals;
 pub mod interface;
@@ -292,7 +294,7 @@ pub const SLOTS: [Slot; 225] = [
 ];
 
 /// The task of the port of the PGM layer.
-pub const TASK: &str = "C.1ma";
+pub const TASK: &str = "C.1mc";
 
 /// Return the cause of a stop at the slot `index` of the interface, which has no port: the slot, its name, and its
 /// address.

@@ -19,7 +19,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::not_in_slice;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, move_to_tail};
@@ -30,13 +29,9 @@ use crate::system::{Partition, System};
 impl<F: Application> System<F> {
     /// `DCM2_h_node::to_circle_centre()` (0x61dce0): `true` if the g node of the bond is not a circle (type 2).
     /// For a circle, slot 209 of the d node (`DCM2_d_node::to_circle_centre(g)`, 0x400d40) decides: `true` for a
-    /// CONCENTRIC. O(1).
+    /// CONCENTRIC and for the star types 40, 42, 43, and 64. O(1).
     ///
     /// The function is not `would_be_to_circle_centre` (0x61dd10): it has no alias point test.
-    ///
-    /// # Panics
-    ///
-    /// For the star types 40 to 64 of a circle, which read the table `CSWTCH_2298` (task B.4).
     #[must_use]
     pub fn to_circle_centre(&self, h: Id<Bond>) -> bool {
         let g = self.bonds[h].g_node;
@@ -48,11 +43,8 @@ impl<F: Application> System<F> {
         if self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node) {
             return true;
         }
-        match self.d_nodes[self.bonds[h].d_node].kind.0 {
-            2 => true,
-            40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),
-            _ => false,
-        }
+        // The types 40 thru 64 read the table `CSWTCH_2298` (0xb8ff10): 1 for 40, 42, 43, and 64.
+        matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 40 | 42 | 43 | 64)
     }
 
     /// `DCM2_h_node::move_to_g_node(g)` (0x61e3a0): move a bond to the bond list of `g`. O(1).

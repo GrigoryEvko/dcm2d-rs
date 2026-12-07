@@ -33,6 +33,7 @@ mod dangling;
 pub mod decomposition;
 pub mod deduce;
 pub mod delete;
+pub mod dependee_compute;
 pub mod dependee_solver;
 pub mod depth;
 pub mod depth_propagation;
