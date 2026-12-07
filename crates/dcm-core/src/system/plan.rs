@@ -192,17 +192,23 @@ pub struct PlanState {
     pub circle_symmetry_loops: Vec<Vec<Id<super::nodes::DNode>>>,
     /// The `DCM2_constraint_loop` objects ("imply_angles_from_closed_circular") of `add_dependency_to_r_node`
     /// (0x7c16d0): the value r node of the closed circular pattern, the d nodes of the pattern path, and the new
-    /// PARALLEL or PERPENDICULAR. `clean_up_nodes` (0x640850) empties the loop list.
+    /// PARALLEL or PERPENDICULAR. Also the loops "DCM2_determine_closed_circular_patterns" of `process_loops`
+    /// (0x7d5e90): the r node of the pattern value and the d nodes of the dependencies. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
     pub closed_circular_angle_loops: Vec<Vec<super::nodes::VNode>>,
     /// The `DCM2_constraint_loop` objects (kind 1) "DCM2_imply_collapsed_linear_pattern" of the static
-    /// `imply_collapsed_linear_pattern` (0x7c6f70) and "DCM2_pattern_node::collapse" of `DCM2_pattern_node::collapse`
-    /// (0x7a4680): the v nodes of the adds and of the paths, read at the time of the rule. `clean_up_nodes` (0x640850)
-    /// empties the loop list.
+    /// `imply_collapsed_linear_pattern` (0x7c6f70), "DCM2_pattern_node::collapse" of `DCM2_pattern_node::collapse`
+    /// (0x7a4680), and "DCM2_closed_pattern_loop_processor::collapse_pattern_bonds_from" (0x7d4380): the v nodes of
+    /// the adds and of the paths, read at the time of the rule. `clean_up_nodes` (0x640850) empties the loop list.
     pub collapse_loops: Vec<Vec<super::nodes::VNode>>,
     /// The `DCM2_constraint_loop` objects (kind 2) "conic_apex_coincidence" of `conic_apex_coincidence` (0x3129d0): the
     /// two COINCIDENT d nodes, the two TANGENT d nodes, the path of the two points, and the new COINCIDENT.
     /// `clean_up_nodes` (0x640850) empties the loop list.
     pub conic_control_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 0) "DCM2_rewrite_singular::process_point_case_2(implied)" and
+    /// "(occ)" of `replace_point_distances` (0x925650): the pruned DISTANCE, and the new DISTANCE or the COINCIDENT
+    /// d node and the existing DISTANCE. `clean_up_nodes` (0x640850) empties the loop list.
+    pub singular_loops: Vec<Vec<super::nodes::VNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

@@ -41,7 +41,7 @@ pub use pattern_2d::{Pattern2dData, Pattern2dGeometry, Patterned2dD};
 pub use pattern_2d_star::PATTERN_2D_STAR_D;
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};
 pub use transfer::{INT_PATT_VAL_R_OVERRIDES, IntPattVal};
-pub(crate) use tree::{PatternTree, only_circles, only_points};
+pub(crate) use tree::{PatternTree, only_circles, only_points, points_and_lines};
 pub use value::{best_pattern_init, lpattern_value};
 
 use d3u::geom::Vec2;
