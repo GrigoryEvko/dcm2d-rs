@@ -277,7 +277,7 @@ impl<F: Application> System<F> {
             self.partitions[p].last_command = 0;
         }
         self.set_solving_mode(p, mode);
-        Some(self.drag(p, drags, option, a9, false))
+        Some(self.drag(p, drags, option, a9, false, false))
     }
 }
 

@@ -296,6 +296,7 @@ pub unsafe extern "C" fn DCM_erase_r(ds: *mut ffi::dimension_system, rn: *mut ff
             }
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, rn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }

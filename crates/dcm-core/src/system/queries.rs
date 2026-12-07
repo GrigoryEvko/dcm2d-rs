@@ -1112,7 +1112,7 @@ mod tests {
         assert_eq!(s.d_nodes[d[0]].previous_status, [0, 0]);
         assert_eq!(s.partitions[p].changed_status, 2, "until re_evaluate");
         assert_eq!(s.manager_changed, [2, 0]);
-        assert!(s.changed_counter);
+        assert_eq!(s.changed_counter, Some(0));
         // The same mark again changes nothing. The other longevity gives the status 3 of the two kinds.
         s.changed_node(Walked::D(d[0]), 0);
         assert!(s.app.take_log().is_empty());
@@ -1152,7 +1152,7 @@ mod tests {
         assert_eq!(s.r_nodes[r].previous_status, [0, 0]);
         assert_eq!(s.partitions[p].changed_status, 1, "until evaluate");
         assert_eq!(s.manager_changed, [1, 0]);
-        assert!(s.changed_counter);
+        assert_eq!(s.changed_counter, Some(0));
         s.changed_node(Walked::R(r), 1);
         assert!(s.app.take_log().is_empty());
         // The other longevity on a node with a mark gives the status 4 of the partition.

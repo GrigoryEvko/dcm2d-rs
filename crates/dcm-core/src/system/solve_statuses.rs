@@ -774,11 +774,38 @@ impl<F: Application> System<F> {
     /// The journal line number of `DCM2_internal_maths_frustum::solve_general_linear` (0x55b6a0): each call takes one
     /// number with `D3U_journaller::next_line` at its start (in each of its two branches, the dense solve of a matrix
     /// with a side up to 127 and the sparse solve). It writes lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external
-    /// solution, and the open of the port stops for that option (task B.7, part a). Measured with `gdb` in the api
-    /// session of the seed 377: the pre-solve of a drag (`DCM2_subdiagram::solve_constraints`, 0x765850) takes the
-    /// number. O(1).
-    pub fn solve_general_linear_line(&self) {
+    /// solution ([`Self::stop_at_maths_frustum_lines`] for the matrix of `rows` rows and `cols` columns). Measured with
+    /// `gdb` in the api session of the seed 377: the pre-solve of a drag (`DCM2_subdiagram::solve_constraints`,
+    /// 0x765850) takes the number. O(1).
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::stop_at_maths_frustum_lines`] panics.
+    pub fn solve_general_linear_line(&self, rows: usize, cols: usize) {
         let _ = self.app.journaller().next_line();
+        self.stop_at_maths_frustum_lines(rows, cols);
+    }
+
+    /// The journal lines of the maths frustum functions `solve_general_linear` (0x55b6a0) and `form_nr_svd` (0x55bac0)
+    /// for a matrix of `rows` rows and `cols` columns. O(1).
+    ///
+    /// The two functions write their lines only with the manager globals byte +145 ([`super::Globals::maths_journal`])
+    /// and an external solution (`DCubed::dcm2::matrix::v1::external_solution`, 0x6b6940): min(rows, cols) more than
+    /// the cutoff of LAPACK (+128, 100 for a negative cutoff), and a maths frustum with its three routines (+152). The
+    /// port does not keep the maths frustum of the application, thus the test of the size alone is a superset of the
+    /// test of the original.
+    ///
+    /// # Panics
+    ///
+    /// With the byte +145 and a matrix more than the cutoff: the lines of an external solution have no port (task B.7,
+    /// part a).
+    pub fn stop_at_maths_frustum_lines(&self, rows: usize, cols: usize) {
+        let cutoff = usize::try_from(self.globals.backdoor.lapack_cutoff).unwrap_or(dcm_matrix::DEFAULT_LAPACK_CUTOFF);
+        assert!(
+            !(self.globals.maths_journal && rows.min(cols) > cutoff),
+            "the journal lines of the maths frustum for an external solution (external_solution, 0x6b6940) of a \
+             {rows}×{cols} matrix have no port (task B.7, part a)"
+        );
     }
 
     /// `DCM2_idim_sys_manager::update_partition_solve_sigs()` (0x68c3d0): only with the manager globals byte +243

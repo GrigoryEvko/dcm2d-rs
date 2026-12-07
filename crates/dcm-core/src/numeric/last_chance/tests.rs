@@ -934,15 +934,12 @@ fn activate_passive_and_passify_active_change_the_same_bonds() {
 /// parametric gives `false`, thus the pass solves with the configuration of the pass 4. The step of that solve does
 /// not improve the residual: the undo, `change_conditions_and_try_again_if_possible`, and the strict test give the
 /// status 0. The later passes fail, the last chance gets no homotopy, and the result 0 of `compute` gives 1, because
-/// the solving mode 1 is not a localised mode. In the mode 4, the loop of the removed components stops by name.
+/// the solving mode 1 is not a localised mode. In the mode 4, the loop of the removed components finds no component
+/// that the solve fixed, thus the result is also 1.
 #[test]
 fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
     for mode in [1, 4] {
-        let result = std::panic::catch_unwind(|| compute_o4_in_the_mode(mode));
-        match mode {
-            1 => assert_eq!(result.ok(), Some(1)),
-            _ => assert!(result.is_err(), "the mode 4 stops by name"),
-        }
+        assert_eq!(compute_o4_in_the_mode(mode), 1, "the mode {mode}");
     }
 }
 
