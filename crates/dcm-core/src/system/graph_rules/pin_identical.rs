@@ -7,15 +7,9 @@
 //! (0x85034f) in none, and `DCM2_closed_pattern_loop_processor::process_rnodes_and_loops` (0x7d6510) of
 //! `DCM2_determine_closed_circular_patterns` (0x7d68a0) in 260.
 //!
-//! `DCM2_determine_closed_circular_patterns` has no port and no guard (open, task C.1lz). For each node of the
-//! unknown list with a circular pattern node (slot 138), without the byte +536, with a status other than 2, and with
-//! the count +540 at 0 or less, it calls the processor. The processor can write the count (`set_closed_circular`,
-//! 0x79fb80), collapse the pattern (`DCM2_pattern_node::collapse`), give the status 2 to nodes, make a pattern loop not
-//! resolvable, and collapse the pattern bonds of a loop. Measured with `callgrind` on the `matrix` scenarios:
-//! `set_closed_circular` runs in 34 of them, `collapse_pattern_bonds_from` (0x7d63fd) in 89, and `set_not_resolvable`
-//! (0x7d63cb) in 41. A guard on the entry test of the processor stops the recorded scenario `p4_circular_pattern`
-//! (step 14), where the processor does not act, thus the guard needs the loop search of `find_loops` (0x7d5760). The
-//! port writes no count +540, thus the pin loop (`pin_identicals`) makes no d node.
+//! `DCM2_determine_closed_circular_patterns` has a port (task C.1md): refer to the module `closed_patterns`. It can
+//! write the count +540 of a circular pattern (`set_closed_circular`, 0x7a49b0), which the pin loop
+//! (`pin_identicals`) reads.
 
 use std::collections::HashSet;
 
@@ -47,14 +41,14 @@ impl<F: Application> System<F> {
     ///    (`set_flag_on_identicals`) and `id_from_equal_mult` ([`Self::id_from_equal_mult`]).
     /// 2. If the set count (+116) is more than 0, each set of the unknown list (the type bits 0x4000380) with a member
     ///    list (slot 26) gets step 1 on its members.
-    /// 3. `DCM2_determine_closed_circular_patterns` (0x7d68a0): no port (refer to the module doc).
+    /// 3. `DCM2_determine_closed_circular_patterns` (0x7d68a0, [`Self::determine_closed_circular_patterns`]).
     /// 4. The pin loop ([`Self::pin_identicals`]).
     ///
     /// The results are joined with OR.
     ///
     /// # Panics
     ///
-    /// As [`Self::id_from_equal_mult`] and [`Self::pin_identicals`].
+    /// As [`Self::id_from_equal_mult`], [`Self::determine_closed_circular_patterns`], and [`Self::pin_identicals`].
     pub(crate) fn pin_implies_identical(&mut self, p: Id<Partition>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.patterned.wrapping_add(data.type_30) == 0 {
@@ -84,6 +78,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        result |= self.determine_closed_circular_patterns(p);
         result |= self.pin_identicals(p, list);
         result
     }
@@ -230,8 +225,7 @@ impl<F: Application> System<F> {
     /// (`pattern_multiplier(g of the pin, P)`), the loop makes the IDENTICAL `make_constraint(g, IDENTICAL, P, D, null,
     /// null, NOT_SPECIFIED, false, true)` (0x5f12d0).
     ///
-    /// The original writes the count +540 in `DCM2_determine_closed_circular_patterns`, which has no port. Thus the
-    /// count is 0 in the port, and the loop makes no d node.
+    /// `DCM2_determine_closed_circular_patterns` (step 3 of [`Self::pin_implies_identical`]) writes the count +540.
     ///
     /// # Panics
     ///

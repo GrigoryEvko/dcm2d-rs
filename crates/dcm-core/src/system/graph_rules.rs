@@ -65,7 +65,9 @@
 //! - `align_imply`: `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0, decompiled line 691) with
 //!   `DCM2_pp_alignment_handler::add_one` (0x85d390).
 //! - `pin_identical`: `DCM2_pin_implies_identical` (0x84ffe0, decompiled line 867) with `id_from_equal_mult`
-//!   (0x84f9f0) and its pin loop. `DCM2_determine_closed_circular_patterns` (0x7d68a0) is open.
+//!   (0x84f9f0) and its pin loop.
+//! - `closed_patterns`: `DCM2_determine_closed_circular_patterns` (0x7d68a0, step 3 of `DCM2_pin_implies_identical`)
+//!   with `DCM2_closed_pattern_loop_processor` (0x7d6510) and `set_closed_circular` (0x7a49b0).
 //! - `pattern_angle`: `DCM2_pattern_implies_angle` (0x7e5ba0, decompiled line 873) with `pattern_implies_parallel`
 //!   (0x7d6a60), and the guard of its circular pattern branch.
 
@@ -74,9 +76,11 @@ mod allowed_merge;
 mod circle_case_9;
 mod circle_on_curve;
 mod circle_star_tangents;
+mod closed_patterns;
 mod concentric_points;
 mod ellipse_cardinal;
 mod ellipse_cases;
+mod equivalent_patterned;
 mod equivalent_symmetric;
 mod identical_circles;
 mod identical_ellipses;

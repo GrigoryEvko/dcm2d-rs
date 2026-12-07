@@ -326,7 +326,7 @@ impl<F: Application> System<F> {
             members.extend(self.equivalence_path(far, far2, GComp::LINE_OFFSET));
             members.extend(self.equivalence_path(far, far2, GComp::DIRECTION));
             let (near1, near2) = (self.bonds[h].g_node, self.bonds[k].g_node);
-            members.extend(self.stack_pattern_path(p, near1, near2, pattern));
+            members.extend(self.stack_pattern_path(p, near1, near2, pattern, false));
             members
         });
         let new = self.make_self_pattern_parallel(p, far, reference);
@@ -337,7 +337,7 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_g_node::stack_pattern_path(a1, pattern, stack, false)` (0x27fa00) of `g`: the d nodes of a path from
+    /// `DCM2_g_node::stack_pattern_path(a1, pattern, stack, around)` (0x27fa00) of `g`: the d nodes of a path from
     /// `g` to `a1` through the identities and the pattern stars of P, from the top of the stack. O(n + b) for the
     /// walks.
     ///
@@ -345,7 +345,9 @@ impl<F: Application> System<F> {
     /// 10510 more than 0. c is the component of the type of `g` (`DCM2_g_component`), and C1 and C2 the type classes
     /// of `g` and `a1` for c in the active tt (slot 334).
     ///
-    /// - With C1 = C2: the d nodes of `stack_equivalence_path(a1, c)` from `g` ([`Self::equivalence_path`]).
+    /// - With C1 = C2 and `around` false: the d nodes of `stack_equivalence_path(a1, c)` from `g`
+    ///   ([`Self::equivalence_path`]). With `around`, the walk of the pattern stars follows also for C1 = C2: it is
+    ///   the path around a closed pattern.
     /// - Else `propagate_pattern_path` ([`Self::propagate_pattern_path`]) gives a stack of the star bonds from C1 to
     ///   C2. For each bond h from its top: the third star d node of the star of h (`DCM2_star_d_node::third_bond`,
     ///   0x9cbec0, the star +544) goes on the stack, then the equivalence path from the node X (first `a1`) to the
@@ -354,7 +356,14 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For two different classes with no class of `g`: the original reads a null class.
-    fn stack_pattern_path(&self, p: Id<Partition>, g: Id<GNode>, a1: Id<GNode>, pattern: Id<GNode>) -> Vec<Id<DNode>> {
+    pub(super) fn stack_pattern_path(
+        &self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        a1: Id<GNode>,
+        pattern: Id<GNode>,
+        around: bool,
+    ) -> Vec<Id<DNode>> {
         let options = &self.globals.options;
         if !(options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0) {
             return Vec::new();
@@ -363,7 +372,7 @@ impl<F: Application> System<F> {
         let tt = self.active_tt(p);
         let c1 = self.type_classes.type_class(g, comp, tt);
         let c2 = self.type_classes.type_class(a1, comp, tt);
-        if c1 == c2 {
+        if c1 == c2 && !around {
             return self.equivalence_path(g, a1, comp);
         }
         let c1 = c1.expect("stack_pattern_path (0x27fa00) reads the type class of the start node");

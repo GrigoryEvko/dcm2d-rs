@@ -176,7 +176,7 @@ impl<F: Application> System<F> {
 
     /// The number of active radius bonds of the pattern node `g` (+176): `DCM2_pattern_node::value_dimensioned`
     /// (slot 370, 0x79da70) gives it, or 0 with no radius bond list. O(1).
-    pub(super) fn pattern_value_dimensioned(&self, g: Id<GNode>) -> i32 {
+    pub(crate) fn pattern_value_dimensioned(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
         node.radius_bonds.map_or(0, |_| node.radius_bond_counts.0[0])
     }

@@ -594,7 +594,10 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 ///   a function of the `DCM2_r_o_*` family. `DCM2_r_o_pp` (0x7b6c40, the types 0, 2, and 12) gives 0 and writes no
 ///   root. `DCM2_r_o_ll` (0x7b71e0, the type 1) is [`r_o_dd`]. `DCM2_r_o_ee` (0x7b71f0, the type 3) calls [`r_o_dd`]
 ///   and gives −1. `DCM2_r_o_papa` (0x7b7210, the types 4 to 6) writes the root 1 and gives 0. Other partners give
-///   −1. The `DCM2_r_oc_*` family of a clear bit does not occur.
+///   −1.
+/// - A circular pattern with a clear bit 0 of +132 (a closed pattern, [`BondData::open_pattern`] is `false`): the
+///   types 0, 2, and 12 give `DCM2_r_oc_pp` (0x7b7540), which gives 0. The type 1 gives [`r_oc_ll`]. The types 3 to
+///   6 give −1 with the angle part (+122), else `DCM2_r_oc_pp`. Other partners give −1.
 /// - Each other geometry that moves (an end of the star) gives 0 and writes no root.
 ///
 /// # Panics
@@ -608,6 +611,13 @@ pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
         }
         (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
         (16, _) => -1,
+        (17, kind) if !b.open_pattern => match kind {
+            0 | 2 | 12 => 0,
+            1 => r_oc_ll(b),
+            3..=6 if b.angle_part => -1,
+            3..=6 => 0,
+            _ => -1,
+        },
         (17, 0 | 2 | 12) => 0,
         (17, 1) => r_o_dd(b),
         (17, 3) => {
@@ -687,6 +697,34 @@ pub fn r_o_dd(b: &mut BondData) -> i32 {
     };
     b.set_root(root + 1);
     0
+}
+
+/// `DCM2_r_oc_ll(bond)` (0x7b7550): the root of a closed circular pattern (+0) between the two lines of a pattern
+/// star, the partner (+8) and the third end (+48). O(1).
+///
+/// Slot 101 (`an_angular_line`) of the two lines is `false` in the port (refer to [`r_o_dd`]). With u1, u2 the
+/// directions (slot 172), p1, p2 the positions (slot 169), and c the centre of the pattern (slot 95): a = (c − p1) ×
+/// u1 and b = (c − p2) × u2. If L > |a| and L > |b| (L the linear resolution), the result is [`r_o_dd`]. Else k =
+/// (L > b) XOR (L > a), the root is k + 1, and the result is k.
+///
+/// # Panics
+///
+/// If the bond has no third end, and as [`r_o_dd`].
+pub fn r_oc_ll(b: &mut BondData) -> i32 {
+    let g = b.globals;
+    let view = g.view;
+    let third = b.third.expect("DCM2_r_oc_ll (0x7b7550) needs the third end (+48)");
+    let (u1, p1) = (b.fixed().direction(&view), b.fixed().value(&view));
+    let (u2, p2) = (third.direction(&view), third.value(&view));
+    let centre = b.moving().value(&view);
+    let first = (centre - p1).cross(u1);
+    let second = (centre - p2).cross(u2);
+    if g.linear > first.abs() && g.linear > second.abs() {
+        return r_o_dd(b);
+    }
+    let k = i32::from((g.linear > second) ^ (g.linear > first));
+    b.set_root(k + 1);
+    k
 }
 
 /// `DCM2_r_p_p_symmetry(bond)` (0xada650): the root of two symmetric points or circles. The function gives 0 and

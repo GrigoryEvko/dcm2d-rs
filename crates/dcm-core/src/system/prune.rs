@@ -659,9 +659,11 @@ impl<F: Application> System<F> {
         again(self.prune_implied_identical_circles(p))?;
         self.aborts(1)?;
         again(self.imply_identical_ellipses(p))?;
-        // The abort tests of the lines 831 and 840, `DCM2_imply_identical_concentric_points` (line 843), and the tests
-        // of the lines 846 to 914.
+        // The abort test of the line 831, `DCM2_equivalent_and_patterned` (line 834, the module
+        // `graph_rules::equivalent_patterned`), the abort test of the line 840, `DCM2_imply_identical_concentric_points`
+        // (line 843), and the tests of the lines 846 to 914.
         self.aborts(1)?;
+        again(self.equivalent_and_patterned(p))?;
         self.aborts(1)?;
         again(self.imply_identical_concentric_points(p))?;
         // The abort tests of the lines 846 and 855, `DCM2_symmetry_implies_identical` (line 858, the module
