@@ -1144,23 +1144,31 @@ impl<F: Application> System<F> {
 
     /// `DCM2_directed_distance_constructor::update_line(L, h, g)` (0x3baab0): `true` if the bond `h` has a fixed
     /// parameter value (`DCM2_h_node::fixed_parameter_value`, 0x85a8f0). With no t node, that function reads the p
-    /// node of the end for the d node (`DCM2_g_node::parameter_node`), and only a curve end has a p node. The
-    /// result `false` leaves the line. O(1).
+    /// node of the end for the d node (`DCM2_g_node::parameter_node`): no p node, or a p node with a fixed state
+    /// (+248) other than 0 (`FIXED`), gives `false`, which leaves the line. O(1).
     ///
     /// # Panics
     ///
-    /// For an end that is not a point (the p node, the geometry slot 61, and the new base point and direction of
-    /// the line): task B.4 (part p).
+    /// For a partition with t nodes (the t node of the bond, +80), and for a fixed p node (slot 197 of the d node,
+    /// the geometry slot 61, and the new base point and direction of the line): task B.4 (part p).
     fn update_line(&self, h: Id<super::nodes::Bond>) -> bool {
         let g = self.bonds[h].g_node;
-        if self.geometry(g).kind != GeometryKind::POINT {
-            not_ported(
-                "fixed_parameter_value of a curve end in update_line",
-                0x3b_aab0,
-                "B.4 (part p)",
-            );
+        self.stop_with_t_nodes(
+            self.partition_of(g),
+            "DCM2_h_node::fixed_parameter_value in update_line",
+            0x85_a8f0,
+        );
+        let Some(p) = self.parameter_node_of_bond(g, h) else {
+            return false;
+        };
+        if self.p_nodes.nodes[p].fixed != FixedState::FIXED {
+            return false;
         }
-        false
+        not_ported(
+            "fixed_parameter_value of a fixed p node in update_line",
+            0x3b_aab0,
+            "B.4 (part p)",
+        );
     }
 
     /// The `DCM2_directed_d_node(L1, L2, d, list)` constructor (0x413ff0) with its `construct(L1, L2, d)`
