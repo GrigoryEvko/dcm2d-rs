@@ -520,12 +520,14 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930), also inline in path B of
     /// `re_evaluate_compute` (0x64fb4f thru 0x64fb80). O(n) in the nodes of `resolved_list`.
     ///
-    /// If the global data +12 (the count of the circles) or +208 is not 0, [`Self::update_ambiguous_roots`] runs on
-    /// each node of `resolved_list`, from the head. The global data +208 has no known writer:
-    /// `DCM2_global_data::zero` (0x5a6160) clears it, and `count_geometry` (0x5a6230) does not count into it. Thus
-    /// the port reads only the circle count.
+    /// If the global data +12 (the count of the circles) or +208 (the count of the linear inequality e nodes, which
+    /// `DCM2_linear_inequality_e_node::initialise`, 0x65bd70, increments) is not 0, [`Self::update_ambiguous_roots`]
+    /// runs on each node of `resolved_list`, from the head. Measured with `gdb` in the ineq session 57: the
+    /// incremental `re_evaluate` after the inequalities recalculates the root combinations of a point, and the root
+    /// of the combination with the distance changes from 2 to 1.
     pub fn update_ambiguous_roots_of_partition(&mut self, p: Id<Partition>) {
-        if self.partitions[p].global_data.circles == 0 {
+        let data = &self.partitions[p].global_data;
+        if data.circles == 0 && data.linear_inequalities == 0 {
             return;
         }
         let resolved = self.partitions[p].resolved;

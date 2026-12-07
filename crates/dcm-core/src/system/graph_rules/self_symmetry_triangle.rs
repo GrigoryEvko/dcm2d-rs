@@ -281,7 +281,7 @@ impl<F: Application> System<F> {
     /// PARALLEL, or a PERPENDICULAR: [`Self::make_constraint`] (0x5f0ff0 with a5 set), the alignment (slot 258) and
     /// the type classes (slot 210) of the initialise, then `update_parallel_class(g2, c)` with the class c of `g1` for
     /// a PARALLEL and −c for a PERPENDICULAR. O(n) in the g nodes of the partition.
-    pub(super) fn make_triangle_constraint(
+    pub(crate) fn make_triangle_constraint(
         &mut self,
         g1: Id<GNode>,
         g2: Id<GNode>,

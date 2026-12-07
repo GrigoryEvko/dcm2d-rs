@@ -190,6 +190,19 @@ pub struct PlanState {
     /// `DCM2_constraints_implied_by_symmetry` (0xa7ca30): the star d node, the two COINCIDENT d nodes, the path of the
     /// concentric point and the circle, and the new COINCIDENT. `clean_up_nodes` (0x640850) empties the loop list.
     pub circle_symmetry_loops: Vec<Vec<Id<super::nodes::DNode>>>,
+    /// The `DCM2_constraint_loop` objects ("imply_angles_from_closed_circular") of `add_dependency_to_r_node`
+    /// (0x7c16d0): the value r node of the closed circular pattern, the d nodes of the pattern path, and the new
+    /// PARALLEL or PERPENDICULAR. `clean_up_nodes` (0x640850) empties the loop list.
+    pub closed_circular_angle_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 1) "DCM2_imply_collapsed_linear_pattern" of the static
+    /// `imply_collapsed_linear_pattern` (0x7c6f70) and "DCM2_pattern_node::collapse" of `DCM2_pattern_node::collapse`
+    /// (0x7a4680): the v nodes of the adds and of the paths, read at the time of the rule. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub collapse_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 2) "conic_apex_coincidence" of `conic_apex_coincidence` (0x3129d0): the
+    /// two COINCIDENT d nodes, the two TANGENT d nodes, the path of the two points, and the new COINCIDENT.
+    /// `clean_up_nodes` (0x640850) empties the loop list.
+    pub conic_control_loops: Vec<Vec<super::nodes::VNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
