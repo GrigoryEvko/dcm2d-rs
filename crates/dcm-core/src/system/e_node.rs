@@ -481,11 +481,13 @@ impl<F: Application> System<F> {
     /// 1. The manager: slot 7 is the base function. The C function gives 0 for a null node. `merge` puts the
     ///    partition of `e` and the partition of `v` together into P.
     /// 2. The partition: `check_recursion` is false in the port, then `reset(0, 0, 1, 0)`.
-    /// 3. Slot 155 of `e` (`linear_expression`, 0x458170): slot 7 of the equation object. A linear equation gives
-    ///    `true`, and a non-linear equation gives 0.
+    /// 3. Slot 155 of `e` (`linear_expression`, 0x458170): slot 7 of the equation object. A linear equation and a
+    ///    rigid linear inequality (the type 4, 0x45d950) give `true`. A non-linear equation and an inequality (the type
+    ///    2) give 0.
     /// 4. If the cf list (+344) of `v` has a cf node of `e`: `remove_reference` (slot 57) and the erase of the cf node.
     ///    The result is 0.
-    /// 5. Else `DCM2_variable_g_node::add_reference(e, value)` (0xb7c030): `can_i_add` (slot 97) of `e`, then a cf
+    /// 5. Else `DCM2_variable_g_node::add_reference(e, value)` (0xb7c030): `can_i_add` (slot 97) of `e` (a variable,
+    ///    and for a linear inequality an e node with no term, 0x65af30), then a cf
     ///    node with the fixed coefficient (`DCM2_cf_node(value, e, list)`, 0x2d53a0) at the head of the cf list of `v`
     ///    and at the start of the stack of `e`. Then `changed(e, CHANGED_UNTIL_RE_EVALUATE)` and slot 50 of `e`
     ///    (`update_cache(true)`), which reads no coefficient of a fixed term. The result is 1.
@@ -494,7 +496,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an inequality (the equation object of the types 2 and 4, task B.2).
+    /// For a dormant variable (`assert_not_dormant`).
     pub fn add_v_to_e_value(&mut self, value: f64, e: Id<ENode>, v: Id<GNode>) -> i32 {
         self.assert_not_dormant(v, "the term of an e node (DCM2_cf_node)");
         let a = self.partition_of_e(e);
@@ -513,11 +515,13 @@ impl<F: Application> System<F> {
     fn partition_add_v_value(&mut self, p: Id<Partition>, value: f64, e: Id<ENode>, v: Id<GNode>) -> i32 {
         self.reset(p, true);
         let kind = self.e_nodes[e].equation.kind;
-        assert!(
-            !matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY),
-            "linear_expression (0x458170) of an inequality in add_v_to_e(double) (0x62d060) comes with task B.2"
-        );
-        if kind == EType::NON_LINEAR {
+        // Slot 155 (`DCM2_e_node::linear_expression`, 0x458170) of each e node class asks slot 7 of the equation
+        // object: `DCM2_linear_inequality::linear_expression` (0x45d950) gives 1, and the base function (0x45d770) gives
+        // `linear_equation` (slot 6), which only a linear equation (the types 0 and 3) gives.
+        if !matches!(
+            kind,
+            EType::LINEAR | EType::RIGID_LINEAR | EType::RIGID_LINEAR_INEQUALITY
+        ) {
             return 0;
         }
         let old = match self.g_nodes[v].public_variable.as_ref() {
@@ -528,8 +532,11 @@ impl<F: Application> System<F> {
             self.remove_term(e, v);
             return 0;
         }
-        // `can_i_add` (slot 97) of a linear equation accepts a variable only.
-        if !self.is_public_variable(v) {
+        // `can_i_add` (slot 97) of a linear equation (0x458ac0) accepts a variable only. The slot of a linear inequality
+        // (`DCM2_linear_inequality_e_node::can_i_add`, 0x65af30) also needs an empty stack (+1040).
+        if !self.is_public_variable(v)
+            || (self.e_nodes[e].class == EClass::LinearInequality && !self.e_nodes[e].terms.is_empty())
+        {
             return 0;
         }
         let cf_stamp = self.next_cf_stamp(v);

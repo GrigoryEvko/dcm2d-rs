@@ -49,6 +49,11 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_parametric_direction", &[0]),
     ("DCM_measured_value", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
+    ("DCM_variable_angle_value", &[1]),
+    ("DCM_inequality_minimum", &[0]),
+    ("DCM_inequality_maximum", &[0]),
+    ("DCM_equation_residual", &[1]),
+    ("DCM_equation_derivative_value", &[3]),
 ];
 
 /// The entries whose first quoted text is a file name.

@@ -369,7 +369,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the push (0x85c6ea). Measured, no recorded scenario has it.
-    fn set_end_classes(&mut self, d: Id<DNode>, handler: &mut PpAlignmentHandler) {
+    pub(crate) fn set_end_classes(&mut self, d: Id<DNode>, handler: &mut PpAlignmentHandler) {
         let [g1, g2] = self.pp_ends(d);
         let (c1, c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
         let (k1, k2) = (c1 & !3, c2 & !3);

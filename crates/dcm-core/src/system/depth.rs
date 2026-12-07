@@ -250,8 +250,8 @@ impl<F: Application> System<F> {
     ///    set.
     /// 2. With the result `true`: the depth (+272) becomes `d` and the key (+264) 0.0. Then for each cf node of the
     ///    list +344 from the head: an e node (slot 4) gives `d + 1` to the g node of each term of its stack (+240)
-    ///    that is not this cf node, from the head. The port walks the active cf nodes and then the passive ones
-    ///    ([`Self::active_cfs`] and the passive terms): the original moves a passive cf node to the tail of the list.
+    ///    that is not this cf node, from the head. The port walks the active cf nodes and then the passive ones in the
+    ///    order of [`Self::public_cf_list`]: the original moves a passive cf node to the tail of the list.
     /// 3. Then the d node of the cf node (+528, `variable_v`): its two ends (the g node of its first bond +120, then of
     ///    the pair +64) get `d + 1`. The variable of a chain has only the cf node of its d node. An r node (slot 7,
     ///    `an_r_node`) gives `d + 1` to the geometry of its actual r node (slot 67, the r node itself).
@@ -273,18 +273,15 @@ impl<F: Application> System<F> {
         let node = &mut self.g_nodes[v];
         (node.depth, node.heap_key) = (d, 0.0);
         let (equations, dimension) = if self.is_public_variable(v) {
-            let data = self.public_variable(v);
-            let mut equations: Vec<_> = self
-                .active_cfs(v)
+            let equations: Vec<_> = self
+                .public_cf_list(v)
                 .into_iter()
-                .filter_map(|cf| match cf {
+                .filter_map(|(cf, _)| match cf {
                     super::variable_solve::Cf::Equation(e) => Some(e),
                     super::variable_solve::Cf::Dimension(_) | super::variable_solve::Cf::Radius(_) => None,
                 })
                 .collect();
-            let passive = data.equations.iter().copied().filter(|e| !equations.contains(e));
-            equations.extend(passive.collect::<Vec<_>>());
-            (equations, data.dimension)
+            (equations, self.public_variable(v).dimension)
         } else {
             let chain = self.g_nodes[v].variable.as_ref();
             (Vec::new(), chain.map(|chain| super::nodes::VNode::D(chain.d_node)))

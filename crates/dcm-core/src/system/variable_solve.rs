@@ -751,8 +751,9 @@ impl<F: Application> System<F> {
         (bounds.minimum, bounds.maximum)
     }
 
-    /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184) and the cf node of
-    /// each dimension variable (`DCM2_d_node::activate`). O(e + t).
+    /// The equation part of `initialise_nodes` (0x640540): `DCM2_e_node_list::initialise` (+184). O(e + t). The cf
+    /// node of each dimension variable becomes active before, in `DCM2_d_node::activate` (0x414b30) of the d node
+    /// list.
     ///
     /// `DCM2_e_node::initialise` (0x45bcf0): the dword +272 becomes 0, `DCM2_v_node::activate(1)`, each term becomes
     /// active, then `DCM2_v_node::initialise` (0xb85c00): the two stored statuses get the status of the present
@@ -785,11 +786,6 @@ impl<F: Application> System<F> {
                     let data = &mut self.partitions[p].global_data;
                     data.linear_inequalities = data.linear_inequalities.wrapping_add(1);
                 }
-            }
-        }
-        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            if let Some(&v) = self.dimension_variables.get(&d) {
-                self.set_dimension_cf_passive(v, false);
             }
         }
     }

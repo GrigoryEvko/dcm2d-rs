@@ -318,9 +318,10 @@ impl<F: Application> System<F> {
     /// 3. Slot 27 of the scalar freedom (+208): `DCM2_scalar_freedom::reset_transform(false)` (0x599a60).
     /// 4. Slot 369: `DCM2_variable_g_node::set_value(value(true), false, false)` (0xb7d820) with the value of the
     ///    present state.
-    /// 5. Each cf node of the list +344 (from the head) that is an e node term (slot 4): slot 110 of its e node
-    ///    (`DCM2_e_node::propagate_changed`, 0x458620) with `longevity`. The e nodes of the port are in [`super::variables::
-    ///    PublicVariable::equations`], newest first, as the constructors of the cf nodes put them at the head.
+    /// 5. Each cf node of the list +344 (from the head, the active ones and then the passive ones, as
+    ///    [`Self::public_cf_list`] gives them) that is an e node term (slot 4): slot 110 of its e node
+    ///    (`DCM2_e_node::propagate_changed`, 0x458620) with `longevity`. In the ineq session 1221, the passive cf node of
+    ///    an inequality is at the tail, thus its `e_status` callback comes last.
     ///
     /// The slots were read with `gdb` in the API model of seed 249.
     ///
@@ -348,7 +349,15 @@ impl<F: Application> System<F> {
         );
         let value = variable.value_in(state);
         self.public_variable_set_value_with(v, value, false);
-        for e in self.public_variable(v).equations.clone() {
+        let equations: Vec<_> = self
+            .public_cf_list(v)
+            .into_iter()
+            .filter_map(|(cf, _)| match cf {
+                super::variable_solve::Cf::Equation(e) => Some(e),
+                super::variable_solve::Cf::Dimension(_) | super::variable_solve::Cf::Radius(_) => None,
+            })
+            .collect();
+        for e in equations {
             self.propagate_changed_e(e, longevity);
         }
     }
