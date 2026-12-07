@@ -13,7 +13,7 @@
 //!    pointers. The original gives them stack addresses, and it uses one stack slot for different calls, thus they
 //!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence. The
 //!    contents of an output pointer to a pointer (`&%0x...`, `contents`, 0xb6e610) keep the `&` before the normal
-//!    form of the pointer.
+//!    form of the pointer. The tag `[ %tasks : index ]` of a line in a task comes before the entry name.
 //!
 //! After the second line of `DCM_erased_node`, the address of the erased node gets a new index at its next
 //! occurrence, because the allocator can give it to a new node. The second line of the erase call (for example
@@ -96,6 +96,19 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_relative_transform_transform", &[0]),
     ("DCM_pattern_2d_start_value", &[0, 1]),
     ("DCM_measured_value", &[1]),
+    ("DCM_list_p_nodes", &[1, 2]),
+    ("DCM_get_d_of_p", &[2, 3]),
+    ("DCM_get_e_of_p", &[2, 3]),
+    ("DCM_get_p_of_d", &[2, 3]),
+    ("DCM_get_p_of_e", &[2, 3]),
+    ("DCM_get_p_of_g", &[2, 3]),
+    ("DCM_get_g_of_p", &[1, 2]),
+    ("DCM_underdefined_dof", &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ("DCM_spline_discontinuities", &[2, 3]),
+    ("DCM_help_parameters", &[1]),
+    ("DCM_spline_parameter_limits", &[1, 2]),
+    ("DCM_equal_distance_help_point", &[3]),
+    ("DCM_equal_distance_help_parameter", &[3]),
     ("DCM_option_state", &[1]),
     ("DCM_option_default", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
@@ -187,9 +200,16 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     if tokens.len() > 3 && address(&tokens[1]).is_some() && tokens[2] == "->" {
         name_at = 3;
     }
-    let name = tokens.get(name_at).cloned().unwrap_or_default();
     // The system pointer of an entry at the left margin (`%0x... -> NAME`).
     let system = if name_at == 3 { address(&tokens[1]) } else { None };
+    // The tag `[ %tasks : index ]` of a line in a task (`begin_entry`, 0xb6c670) comes before the name.
+    if tokens.get(name_at).is_some_and(|token| token == "[")
+        && tokens.get(name_at + 2).is_some_and(|token| token == ":")
+        && tokens.get(name_at + 4).is_some_and(|token| token == "]")
+    {
+        name_at += 5;
+    }
+    let name = tokens.get(name_at).cloned().unwrap_or_default();
     let outputs = OUTPUTS
         .iter()
         .find(|(entry, _)| *entry == name)
@@ -460,6 +480,29 @@ mod tests {
             6 %P0 -> DCM_add_g ( %0xdc00020 ) : %P2 (T)\n\
             7 DCM_register_frustum_functions0 ( &{ { \"g_identify\" %FN } { \"point_point\" NULL } } )\n";
         assert_eq!(normal_form(text), expected);
+    }
+
+    #[test]
+    fn the_task_tag_the_node_contents_and_erase_all_keep_the_map_one_to_one() {
+        // A line in a task: the name comes after the tag, thus its output pointer becomes %OUT.
+        let tagged = "    5 [ %0x30 : 1 ] DCM_measured_value ( %0xdc00010 %0x7ff0 )\n";
+        assert_eq!(
+            normal_form(tagged),
+            "    5 [ %P0 : 1 ] DCM_measured_value ( %0xdc00010 %OUT )\n"
+        );
+        // The contents of an output pointer to a node get the index of the address.
+        let contents = "1 %0x10 -> DCM_get_g_of_r ( %0x20 %0x7ff0 %0x7ff8 )\n\
+                        1 %0x10 -> DCM_get_g_of_r ( %0x20 &%0x40 &%0xdc00010 ) : 1 (0.1)\n";
+        assert!(normal_form(contents).ends_with("( %P1 &%P2 &%0xdc00010 ) : 1 (T)\n"));
+        // After erase_all, an address gets a new index.
+        let erase = |address: &str| {
+            format!(
+                "1 %0x10 -> DCM_reset_g ( %0x20 )\n1 %0x10 -> DCM_reset_g ( %0x20 ) (0.1)\n\
+                 2 %0x10 -> DCM_erase_all ( )\n2 %0x10 -> DCM_erase_all ( ) (0.1)\n\
+                 3 %0x10 -> DCM_add_g ( %0xdc00010 ) : {address} (0.1)\n"
+            )
+        };
+        assert_eq!(normal_form(&erase("%0x20")), normal_form(&erase("%0x30")));
     }
 
     #[test]

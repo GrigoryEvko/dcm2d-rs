@@ -213,6 +213,11 @@ pub struct JournalFile {
     depth: i32,
     /// A token gets a space before it (jfile +12)
     space: bool,
+    /// The current task (the thread keys +112 and +116 of the jfile): the index and the address of the task set of
+    /// a `run_single_task`, which each line start writes as `[ %tasks : index ]`
+    task: Option<(usize, i32)>,
+    /// The task before the current task (the thread keys +120 and +124), which the end of the task restores
+    saved_task: Option<(usize, i32)>,
 }
 
 impl core::fmt::Debug for JournalFile {
@@ -234,6 +239,19 @@ impl JournalFile {
             wrapper: LineWrapper::new(flush),
             depth: 0,
             space: false,
+            task: None,
+            saved_task: None,
+        }
+    }
+
+    /// `D3U_journal_file::set_current_task(index, tasks)` (0xb6c370): a task set that is not null becomes the current
+    /// task, and the task before it is kept. `None` gives the kept task back. O(1).
+    pub fn set_current_task(&mut self, task: Option<(usize, i32)>) {
+        if task.is_some() {
+            self.saved_task = self.task;
+            self.task = task;
+        } else {
+            self.task = self.saved_task.take();
         }
     }
 
@@ -666,7 +684,8 @@ impl core::fmt::Debug for Line<'_> {
 }
 
 impl Line<'_> {
-    /// Write the start of the entry. The thread tag of a task (`set_current_task`, 0xb6c370) has no port.
+    /// Write the start of the entry. During a task ([`JournalFile::set_current_task`]), the tag `[ %tasks : index ]`
+    /// comes before the name.
     fn begin(&mut self) {
         self.started = true;
         let depth = self.file.depth;
@@ -680,6 +699,9 @@ impl Line<'_> {
             let pointer = format!("%{:#x}", self.system);
             self.token(&pointer);
             self.token("->");
+        }
+        if let Some((tasks, index)) = self.file.task {
+            self.token("[").pointer(tasks).token(":").int(index).token("]");
         }
         let name = self.name;
         self.token(name);
