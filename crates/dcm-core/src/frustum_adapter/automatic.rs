@@ -270,11 +270,32 @@ impl<F: Application + Automatic> AppFrustum<F> {
             .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint3"));
     }
 
+    /// `DCM2_application_frustum::deduced_class` (0x54aae0): two equal lines `( TYPE n [ %g ... ] [ %a ... ] )`, with
+    /// `operator<<(D3U_jarray_void_cptr)` for the two arrays. The function has no default. O(n) in the nodes.
     pub(crate) fn deduced_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) {
-        self.unported("DCM_deduced_class");
-        self.app
-            .deduced_class(d_type, nodes, apps)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_class"));
+        let pointers: Vec<usize> = nodes
+            .iter()
+            .map(|&g| self.journal_node_pointer(dcm_types::handles::AnyNode::G(g)))
+            .collect();
+        let kind = ffi::DCM_d_type::from(d_type).0;
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(dcm_types::texts::DCM_d_type(kind), kind)
+                .int(i32::try_from(nodes.len()).unwrap_or(i32::MAX))
+                .token("[");
+            for &pointer in &pointers {
+                l.pointer(pointer);
+            }
+            l.token("]").token("[");
+            for app in apps {
+                l.pointer(app.addr());
+            }
+            l.token("]");
+        };
+        self.same_lines("DCM_deduced_class", write, || {
+            self.app
+                .deduced_class(d_type, nodes, apps)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_class"));
+        });
     }
 
     pub(crate) fn deduced_constraint(

@@ -104,6 +104,15 @@ fn has_default(field: &str) -> bool {
         .any(|known| known.name == field && known.default.is_some())
 }
 
+/// The tokens of the two lines of the callback `DCM_conic_update`: `%g [ BITS ]`, with the names of the bits 0 thru 10
+/// of `DCM_conic_data_mask` that `conic_mask` (0x66a6f0) reads.
+fn conic_update_tokens(l: &mut d3u::journal::Line<'_>, g: AppPtr, mask: u32) {
+    /// The bits that `conic_mask` (0x66a6f0) reads: 0 thru 10.
+    const CONIC_MASK_BITS: u32 = 0x7FF;
+    l.pointer(g.addr())
+        .bits(mask & CONIC_MASK_BITS, texts::DCM_conic_data_mask);
+}
+
 /// An application in its own allocation, owned through a raw pointer: a `Box` whose pointer stays valid for the
 /// copies of [`Owned::as_ptr`] after each mutable reference ends.
 ///
@@ -608,7 +617,24 @@ impl<F: Application> AppFrustum<F> {
         g2: AppPtr,
         want: (bool, bool),
     ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
-        let mut call = self.frustum("DCM_dimension_half_space");
+        self.half_space_lines("DCM_dimension_half_space", d, g1, g2, want, || {
+            self.app.dimension_half_space(d, g1, g2, want)
+        })
+    }
+
+    /// The lines of the two half space callbacks `dimension_half_space` and `equal_distance_half_space`: `( %d %g1 %g2
+    /// %out1 %out2 )`, the comment of the default, the answer, then `( %d %g1 %g2 &HS1 &HS2 )`, with `NULL` for an
+    /// output that the caller does not want.
+    fn half_space_lines(
+        &self,
+        name: &'static str,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+        ask: impl FnOnce() -> (ffi::DCM_half_space, ffi::DCM_half_space),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let mut call = self.frustum(name);
         let out = [0_i32; 2];
         let pointers = [
             if want.0 { out.as_ptr().addr() } else { 0 },
@@ -624,8 +650,8 @@ impl<F: Application> AppFrustum<F> {
                 .pointer(pointers[0])
                 .pointer(pointers[1]);
         });
-        self.default_comment(&call, "dimension_half_space");
-        let answer = self.app.dimension_half_space(d, g1, g2, want);
+        self.default_comment(&call, &name[4..]);
+        let answer = ask();
         call.line(|l| {
             l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
             for (pointer, value) in pointers.into_iter().zip([answer.0.0, answer.1.0]) {
@@ -766,9 +792,15 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_set_radius", write, || self.app.set_radius(g, radius));
     }
 
+    /// `DCM2_application_frustum::update_copy_transform` (0x54d430): two equal lines `( %copy %original M )`, with the
+    /// comment of the default between them.
     pub(crate) fn update_copy_transform(&self, copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]) {
-        self.unported("DCM_update_copy_transform");
-        self.app.update_copy_transform(copy, original, matrix);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(copy.addr()).pointer(original.addr()).transform(matrix);
+        };
+        self.same_lines("DCM_update_copy_transform", write, || {
+            self.app.update_copy_transform(copy, original, matrix);
+        });
     }
 
     pub(crate) fn spline_changed(&self, g: AppPtr) {
@@ -830,8 +862,8 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
-    /// `DCM2_application_frustum::set_major_radius(radius, g)` (0x54c990): the two lines `( radius %g )`, as
-    /// `set_radius`. The library has no default of this function, thus no comment.
+    /// `DCM2_application_frustum::set_major_radius(radius, g)` (0x54c990): two equal lines `( radius %g )`, as
+    /// [`Self::set_radius`].
     pub(crate) fn set_major_radius(&self, g: AppPtr, radius: f64) {
         let write = |l: &mut d3u::journal::Line<'_>| {
             l.double(radius).pointer(g.addr());
@@ -839,7 +871,7 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_set_major_radius", write, || self.app.set_major_radius(g, radius));
     }
 
-    /// `DCM2_application_frustum::set_minor_radius(radius, g)` (0x54cb60): as [`Self::set_major_radius`].
+    /// `DCM2_application_frustum::set_minor_radius(radius, g)` (0x54cb60): the lines of [`Self::set_major_radius`].
     pub(crate) fn set_minor_radius(&self, g: AppPtr, radius: f64) {
         let write = |l: &mut d3u::journal::Line<'_>| {
             l.double(radius).pointer(g.addr());
@@ -1251,15 +1283,47 @@ impl<F: Application> AppFrustum<F> {
     ///
     /// `this` must point to a live adapter. No mutable reference to the adapter or to its application can exist during
     /// the call.
+    ///
+    /// The method writes `( %ds n %tasks )` with the application pointer of the system, the count, and the address of
+    /// the task set, then the lines of each `DCM_run_single_task` of the application (one level deeper), then
+    /// `( %ds n %tasks ) : DCM_f_outcome`. The task set of the original is a stack object, whose address the
+    /// application gives back to `DCM_run_single_task`: the port writes the address of the task set.
+    ///
+    /// # Panics
+    ///
+    /// If the journal is open and the application did not register the function: the default
+    /// `singlethread_run_multiple_tasks` (0x5410e0) has no port of its lines (task B.7, part a).
     pub(crate) unsafe fn run_multiple_tasks_at(this: *const Self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
-        // SAFETY: the caller guarantees a live adapter with no mutable reference. The shared reference of the guard
-        // ends before the callback.
-        let app = unsafe {
-            (*this).unported("DCM_run_multiple_tasks");
-            (*this).app_ptr()
+        const NAME: &str = "DCM_run_multiple_tasks";
+        let address = std::ptr::from_ref(tasks).cast::<()>().addr();
+        let n = i32::try_from(tasks.count()).unwrap_or(i32::MAX);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(ds.addr()).int(n).pointer(address);
         };
+        // SAFETY: the caller guarantees a live adapter with no mutable reference. The shared references end before
+        // the callback, and the journal call holds only its own reference of the journaller.
+        let (mut call, app) = unsafe {
+            let call = (*this).frustum(NAME);
+            let registered = (*this).app.registered_function("run_multiple_tasks") != 0;
+            assert!(
+                registered || !call.writes(),
+                "the journal lines of the callback {NAME} (frus_app.cpp) have no port (task B.7, part a)"
+            );
+            if !registered && !COUNTED_DEFAULTS.contains(&"run_multiple_tasks") {
+                (*this).journal.guess(NAME);
+            }
+            (call, (*this).app_ptr())
+        };
+        call.line(write);
         // SAFETY: the application lives as long as the adapter, and the caller guarantees no mutable reference to it.
-        unsafe { &*app }.run_multiple_tasks(ds, tasks)
+        let outcome = unsafe { &*app }.run_multiple_tasks(ds, tasks);
+        call.line(|l| {
+            write(l);
+            l.returning();
+            let value = outcome as i32;
+            l.enumeration(texts::DCM_f_outcome(value), value);
+        });
+        outcome
     }
 
     pub(crate) fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
@@ -1564,31 +1628,11 @@ impl<F: Application> AppFrustum<F> {
         g2: AppPtr,
         want: (bool, bool),
     ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
-        // `DCM2_application_frustum::equal_distance_half_space(d, g1, g2, h1, h2)` (0x549520): `( %d %g1 %g2 %h1 %h2 )`
-        // with `NULL` for an output that the caller does not ask for, the comment of the default, then `( %d %g1 %g2
-        // &H1 &H2 )` with the `DCM_half_space` text of each output (`&`, `nospace`, and the enum).
-        let outputs = [0_i32; 2];
-        let mut call = self.frustum("DCM_equal_distance_half_space");
-        let asked = [want.0, want.1];
-        call.line(|l| {
-            l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
-            for (output, asked) in outputs.iter().zip(asked) {
-                l.pointer(if asked { core::ptr::from_ref(output).addr() } else { 0 });
-            }
-        });
-        self.default_comment(&call, "equal_distance_half_space");
-        let answer = self.app.equal_distance_half_space(d, g1, g2, want);
-        call.line(|l| {
-            l.pointer(d.addr()).pointer(g1.addr()).pointer(g2.addr());
-            for (value, asked) in [answer.0, answer.1].into_iter().zip(asked) {
-                if asked {
-                    l.contents_enum(texts::DCM_half_space(value.0), value.0);
-                } else {
-                    l.pointer(0);
-                }
-            }
-        });
-        answer
+        // `DCM2_application_frustum::equal_distance_half_space`: the lines of `dimension_half_space` (measured in the
+        // journals of the API profile).
+        self.half_space_lines("DCM_equal_distance_half_space", d, g1, g2, want, || {
+            self.app.equal_distance_half_space(d, g1, g2, want)
+        })
     }
 
     pub(crate) fn resolve_zero_diamond(
@@ -1599,13 +1643,14 @@ impl<F: Application> AppFrustum<F> {
         g4: AppPtr,
         diamond: ffi::DCM_diamond_type,
     ) -> ffi::DCM_diamond_type {
-        // `DCM2_application_frustum::resolve_zero_diamond(g1, g2, g3, g4, diamond)` (0x547d90): `( %g1 %g2 %g3 %g4
-        // DIAMOND )`, the comment of the default, then the same tokens with `) :` and the `DCM_diamond_type` answer.
+        // `DCM2_application_frustum::resolve_zero_diamond`: `( %g1 %g2 %g3 %g4 DCM_diamond_type )`, the comment of the
+        // default, then the same tokens and `: DCM_diamond_type` (measured in the journals of the API profile).
         let write = |l: &mut d3u::journal::Line<'_>| {
-            for g in [g1, g2, g3, g4] {
-                l.pointer(g.addr());
-            }
-            l.enumeration(texts::DCM_diamond_type(diamond.0), diamond.0);
+            l.pointer(g1.addr())
+                .pointer(g2.addr())
+                .pointer(g3.addr())
+                .pointer(g4.addr())
+                .enumeration(texts::DCM_diamond_type(diamond.0), diamond.0);
         };
         let mut call = self.frustum("DCM_resolve_zero_diamond");
         call.line(write);
@@ -1685,36 +1730,31 @@ impl<F: Application> AppFrustum<F> {
         self.app.equal_value_dimension_type(d)
     }
 
-    /// An answer of the application is its call of `DCM_update_conic` in the callback: the API method
-    /// `dimension_system::update_conic` takes one journal line number after the number of the callback. Measured with
-    /// `gdb` in the api seed 4847: `next_line` from `update_conic` follows each `conic_update` with an answer.
-    ///
-    /// # Panics
-    ///
-    /// If the journal is open and the application answers: the lines of `DCM_update_conic` have no port (task B.7, part
-    /// a).
-    pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
-        /// The bits that `conic_mask` (0x66a6f0) reads: 0 thru 10.
-        const CONIC_MASK_BITS: u32 = 0x7FF;
-        // `DCM2_application_frustum::conic_update` (0x545b10): the two lines `( %g [ BITS ] )`, with the names of
-        // `DCM_conic_data_mask`. The call of `DCM_update_conic` of the application comes between them.
-        let write = |l: &mut d3u::journal::Line<'_>| {
-            l.pointer(g.addr())
-                .bits(mask & CONIC_MASK_BITS, texts::DCM_conic_data_mask);
-        };
+    /// The first part of `DCM2_application_frustum::conic_update` (0x545b10): the line `( %g [ BITS ] )`, with the
+    /// names of `DCM_conic_data_mask`, the comment of the default, and the answer of the application. An answer is
+    /// the call of `DCM_update_conic` of the application in the callback: the caller runs it with its journal lines
+    /// (one level deeper, measured with `gdb` in the api seed 4847), then gives the journal call to
+    /// [`Self::conic_update_end`] for the second line.
+    pub(crate) fn conic_update_begin(&self, g: AppPtr, mask: u32) -> (Option<ConicUpdateAnswer>, Call) {
         let mut callback = self.frustum("DCM_conic_update");
-        callback.line(write);
+        callback.line(|l| conic_update_tokens(l, g, mask));
         self.default_comment(&callback, "conic_update");
-        let answer = self.app.conic_update(g, mask);
-        if answer.is_some() {
-            let call = self.journal.call("DCM_update_conic", self.journal_system());
-            assert!(
-                !call.writes(),
-                "the journal lines of DCM_update_conic in the callback DCM_conic_update have no port (task B.7, part a)"
-            );
-        }
-        callback.line(write);
+        (self.app.conic_update(g, mask), callback)
+    }
+
+    /// The two lines of `DCM2_application_frustum::conic_update` (0x545b10) with no work between them: the form of the
+    /// callback trait. The solve calls [`Self::conic_update_begin`] and [`Self::conic_update_end`] around the work of
+    /// the answer.
+    pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) -> Option<ConicUpdateAnswer> {
+        let (answer, callback) = self.conic_update_begin(g, mask);
+        Self::conic_update_end(callback, g, mask);
         answer
+    }
+
+    /// The second line of `DCM2_application_frustum::conic_update` (0x545b10): the line of
+    /// [`Self::conic_update_begin`] again.
+    pub(crate) fn conic_update_end(mut callback: Call, g: AppPtr, mask: u32) {
+        callback.line(|l| conic_update_tokens(l, g, mask));
     }
 
     /// The result of the answer of `conic_update`: not a callback of the original, thus no journal line.

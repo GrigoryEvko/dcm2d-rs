@@ -1967,14 +1967,18 @@ impl<F: Application> System<F> {
     ///
     /// Slot 27 of the scalar freedom (+208), `DCM2_scalar_freedom::reset_transform(true)` (0x599a60, refer to
     /// [`crate::model::scalar_freedom::reset_transform`]). Then slot 369 (`set_value(value(1), false, true)`) with the
-    /// value of the present state.
+    /// value of the present state. The argument a3 is `true`: the PARAMETER_VALUE d node of the variable of the terms
+    /// of a p node then does not write the help parameter of the bond of the p node
+    /// ([`Self::public_variable_set_value_with`]). `gdb` measured the `api` session of the seed 111: after
+    /// `restore_variable_dimensions` writes the solved value 1.2936, `set_failing_statuses_post_evaluate` resets the
+    /// variable, and the output then sends `dimension_parameter_update(1.2936)`.
     fn variable_g_reset_geometry_transform(&mut self, v: Id<GNode>) {
         let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
         let epsilon = self.globals.resolutions.relative;
         let (transforms, undo_for_dynamic) = self.variable_g_transforms_mut(v);
         crate::model::scalar_freedom::reset_transform(transforms, state, true, undo_for_dynamic, undone, epsilon);
         let value = self.variable_g_value_in(v, state);
-        self.variable_g_set_value(v, value);
+        self.variable_g_set_value_with(v, value, true);
     }
 
     /// `DCM2_variable_g_node::set_not_consistent(s)` (slot 70, 0x9306a0). The result is the status v that the
