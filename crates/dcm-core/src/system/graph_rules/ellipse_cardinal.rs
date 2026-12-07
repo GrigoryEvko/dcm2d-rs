@@ -36,10 +36,6 @@ use crate::model::status::NodeStatus;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
-/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
-const X2D_BEHAVIOUR: i32 = 1_038_100;
-/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`).
-const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// The bit 1 of d +296: a d node between two fixed geometries.
 const D_BETWEEN_FIXED: u32 = 2;
 /// The four cardinal parameters of `collect_cardinal_points` (0x453140): 0, π/2 (`dbl_B879B0`), π (0xB879C0), and
@@ -101,12 +97,11 @@ impl<F: Application> System<F> {
             return false;
         }
         let list = imply.then(|| self.partitions[p].system_dimensions);
-        if list.is_none() {
-            let options = &self.globals.options;
-            let walk = options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0;
-            assert!(
-                !(walk && self.use_t_nodes(p)),
-                "the type class walk of DCM2_process_ellipse_cardinal_points (0x454620) with t nodes comes with task B.2"
+        if list.is_none() && self.use_type_classes() {
+            self.stop_with_t_nodes(
+                p,
+                "the type class walk of DCM2_process_ellipse_cardinal_points",
+                0x45_4620,
             );
         }
         let mut count = 0;

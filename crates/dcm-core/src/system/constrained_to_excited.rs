@@ -130,7 +130,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_new_star(star)` (0x4afde0) for the new symmetry star `star` of `p`, and
     /// `DCM2_constrained_to_excited::process_new_star` (0x4afc50). O(1) plus the analysis.
     ///
-    /// With the manager globals byte +16, option 1038100, or option 10510 above 0 ([`Self::type_class_gate`]), the
+    /// With the manager globals byte +16, option 1038100, or option 10510 above 0 ([`Self::use_type_classes`]), the
     /// original makes the analysis object. The classes are `DCM2_g_node::type_class()` (0xb39120, the class of
     /// `g_comp` in the active tt) of the third node of the star (Z), of `gact_node` (A), and of `goth_node` (O):
     ///
@@ -149,7 +149,7 @@ impl<F: Application> System<F> {
     /// For a node of the star with no class, for a first bond with no item, and for the panics of
     /// [`Self::excited_solve_from_fully_defining`].
     pub(super) fn process_new_star(&mut self, p: Id<Partition>, star: Id<GNode>) {
-        if !self.type_class_gate() {
+        if !self.use_type_classes() {
             return;
         }
         let tt = self.active_tt(p);

@@ -111,8 +111,17 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each path that the slice does not reach, with the task that ports it: one geometry (`g1 == g2`), the
-    /// replay commands, the types 19 to 22 and 36 with t nodes, and the directed distances with a line.
+    /// replay commands, the types 19 to 22 and 36 with t nodes, and the directed distances with a line. One geometry
+    /// with t nodes gives the stop of the t nodes (refer to [`super::t_nodes`]).
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
+        if g1 == g2 {
+            self.stop_with_t_nodes(
+                self.partition_of(g1),
+                "DCM2_idimension_system::add_d with one geometry (DCM2_make_t_curve_length_d_node, 0xaf2340, or \
+                 DCM2_make_t_equal_derivative_d_node, 0xaf4fc0)",
+                0x63_1200,
+            );
+        }
         assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
         let [g1, g2] = self.part_replacements([g1, g2]);
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
@@ -151,10 +160,9 @@ impl<F: Application> System<F> {
             "the replay path of add_d comes with task K.4"
         );
         let equal_derivative = super::equal_derivative::is_equal_derivative_type(kind.0);
-        assert!(
-            !(equal_derivative && self.use_t_nodes(p)),
-            "DCM2_make_t_equal_derivative_d_node (0xaf5140) of add_d with t nodes comes with task B.2"
-        );
+        if equal_derivative {
+            self.stop_with_t_nodes(p, "DCM2_make_t_equal_derivative_d_node of add_d", 0xaf_5140);
+        }
         match self.partitions[p].e_status {
             4 => {
                 self.reset(p, true);

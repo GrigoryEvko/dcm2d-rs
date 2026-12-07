@@ -208,7 +208,8 @@ impl<F: Application> System<F> {
     ///    an abort or with no class.
     ///
     /// The steps that do nothing for the slice: `mark_defined_t_nodes` (0x25cab0) and `process_bf_ted_constraints`
-    /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
+    /// (0xb148c0) act only on the d nodes with a t node at a bond, and the port makes no t node (refer to the module
+    /// `t_nodes`). "d_fixed_ert" stays empty, because
     /// `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0, decompiled line 445) acts only on a fixed relative
     /// transform node (refer to `Self::imply_constraints_from_fixed_rt_nodes`). The loop of the rules
     /// calls the between-fixed steps only in its first pass (the flags `RuleFlags`).
@@ -583,11 +584,14 @@ impl<F: Application> System<F> {
         self.prune_reflexive(p);
         self.aborts(1)?;
         if !flags.simple_constraints {
+            // `mark_defined_t_nodes` (0x25cab0, line 599) acts only on the d nodes with a t node at a bond, and the
+            // port makes no t node (refer to the module `t_nodes`).
             self.add_simple_constraints(fixed_ne);
         }
-        // `DCM2_make_t_node_implications(1)` (line 601) gives `false` with no t node. After a start again,
+        // `DCM2_make_t_node_implications(1)` (line 601) gives `false` without `use_t_nodes`. After a start again,
         // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its guard
         // stops where it can act.
+        self.stop_with_t_nodes(p, "DCM2_make_t_node_implications(1)", 0xb0_fb60);
         flags.simple_constraints = false;
         if flags.alignments {
             self.guard_tan_tan_par_alignments(p);
@@ -726,10 +730,13 @@ impl<F: Application> System<F> {
         again(self.imply_spline_control_constraints(unknown, system, false))?;
         // The six tests of the lines 1063 thru 1106. The rules between them have no port: refer to the table of the
         // module `prune_rules` (`DCM2_rewrite_singular_cases_p1` at the line 1085 is open).
-        // The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi` (line 1073, a guard), and four tests.
+        // The tests of the lines 1063 and 1070, `DCM2_imply_conic_coi` (line 1073, a guard), one test,
+        // `DCM2_make_t_node_implications(2)` (line 1079, `false` without `use_t_nodes`), and three tests.
         self.aborts(2)?;
         self.guard_imply_conic_coi(p);
-        self.aborts(4)?;
+        self.aborts(1)?;
+        self.stop_with_t_nodes(p, "DCM2_make_t_node_implications(2)", 0xb0_fb60);
+        self.aborts(3)?;
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
         if best {
@@ -804,11 +811,14 @@ impl<F: Application> System<F> {
         // The test of the line 1428, `DCM2_imply_and_prune_conic_control_constraints(unknown_list,
         // system_dimension_list)` (line 1434, the module `graph_rules::conic_controls`), and the tests of the lines 1439
         // to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth. The original calls it there only
-        // if `use_t_nodes` is true.
+        // if `use_t_nodes` is true. `DCM2_imply_more_from_t_nodes` (line 1467) after the third test gives `false`
+        // without `use_t_nodes`.
         self.aborts(1)?;
         let system = self.partitions[p].system_dimensions;
         again(self.imply_and_prune_conic_control_constraints(p, Some(system)))?;
-        self.aborts(4)?;
+        self.aborts(3)?;
+        self.stop_with_t_nodes(p, "DCM2_imply_more_from_t_nodes", 0xb0_f300);
+        self.aborts(1)?;
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;
         }
@@ -1075,7 +1085,7 @@ impl<F: Application> System<F> {
             .filter(|&&g| self.geometry(g).kind == GeometryKind::LINE)
             .count();
         assert!(
-            self.type_class_gate() || lines < 2,
+            self.use_type_classes() || lines < 2,
             "the ANGLE d nodes between fixed lines of DCM2_strip_zero_diamonds (0x37d230) come with task C.1gk"
         );
         // The temporary list holds the nodes in the opposite sequence, and the moves back give the sequence again.

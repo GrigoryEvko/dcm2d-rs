@@ -20,10 +20,6 @@ use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 
-/// The key of option 1038100 (`FX2D_BEHAVIOUR`).
-const X2D_BEHAVIOUR: i32 = 1_038_100;
-/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default).
-const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// The types of `DCM2_dimension_data::help_point_available(g)` (0x386220): the mask 0x3C107C.
 const HELP_POINT_TYPES: u32 = 0x003C_107C;
 /// The flag 0x40 of the byte +122 of the dimension data (bit 0x400000 of the flag word +120): the help points of the
@@ -651,40 +647,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::use_t_nodes()` (0xaf7ca0) of the partition `p`: the manager globals byte +16, or a
-    /// sum of the two t node counts of the global data (+148 and +152) that is more than 0. O(1).
-    ///
-    /// Only the backdoor `DCM2_set_use_t_nodes` (0x2b2ea0) sets the byte +16. The port has no backdoor, thus the byte
-    /// is 0. The counts are [`super::prepare::GlobalData::t_nodes`].
-    #[must_use]
-    pub(crate) fn use_t_nodes(&self, p: Id<Partition>) -> bool {
-        self.partitions[p].global_data.t_nodes > 0
-    }
-
     /// `DCM2_imply_ellipse_cardinal_points(system)` (0x455580) of the partition `p`, at the decompiled line 587 of
     /// `prune_overconstrained` (0x644410). O(1) in the port.
     ///
-    /// The original acts only if the manager globals byte +16 is set, if option 1038100 is on, or if option 10510 is
-    /// more than 0, and if [`Self::use_t_nodes`] is `true`. Then it walks the type classes, and makes a t node at a
-    /// cardinal point (the parameter 0, π/2, π, or 3π/2) for a t node on an ellipse. The result is `true` if it made
-    /// one. Else the result is `false`, and the prune continues with `DCM2_prune_reflexive`.
+    /// The original acts only with the type classes ([`Self::use_type_classes`]) and if [`Self::use_t_nodes`] is
+    /// `true`. Then it walks the bond items of the classes of the ellipses, and for each `T_VALUE` d node (the type 7,
+    /// a d node of a t star) whose t node is on an ellipse, it makes a t node at a cardinal point (the parameter 0,
+    /// π/2, π, or 3π/2). The result is `true` if it made one. Else the result is `false`, and the prune continues
+    /// with `DCM2_prune_reflexive`. Thus with no t node in the partition (the counts +148 and +152 are 0), no item
+    /// has a `T_VALUE` d node, and the result is `false`.
     ///
     /// The four ellipse scenarios (`b3_` and `e2_`) give `false` (measured with `gdb`): option 10510 is 1, but the
     /// byte +16 and the t node counts are 0.
     ///
     /// # Panics
     ///
-    /// If the original walks the type classes: the port has no type class and no t node (the t nodes, task B.2).
+    /// If the walk can find a t star: a t node is in the partition (refer to [`super::t_nodes`]).
     pub(crate) fn imply_ellipse_cardinal_points(&self, p: Id<Partition>) {
-        let options = &self.globals.options;
-        if !(options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0) {
-            return;
-        }
-        if self.use_t_nodes(p) {
-            panic!(
-                "DCM2_imply_ellipse_cardinal_points (0x455580) with t nodes comes with task B.2 (the t nodes on \
-                 ellipses)"
-            );
+        if self.use_type_classes() && self.use_t_nodes(p) && self.partitions[p].global_data.t_nodes > 0 {
+            super::t_nodes::t_node_stop("DCM2_imply_ellipse_cardinal_points", 0x45_5580);
         }
     }
 }
@@ -908,6 +889,11 @@ mod tests {
     use crate::model::kinds::GeometryKind;
     use crate::system::test_app::{Shape, TestApp};
 
+    /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
+    const X2D_BEHAVIOUR: i32 = 1_038_100;
+    /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default).
+    const EQUIVALENCE_PROCESSING: i32 = 10_510;
+
     fn system() -> System<TestApp> {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Ellipse([1.0, 0.5], [3.0, 4.0], 3.0, 1.5));
@@ -975,10 +961,11 @@ mod tests {
     }
 
     #[test]
-    fn a_t_node_count_gives_use_t_nodes() {
+    fn the_byte_of_the_t_nodes_alone_finds_no_t_star() {
         let (mut s, p) = system_with_partition();
-        s.partitions[p].global_data.t_nodes = 1;
+        s.globals.backdoor.create_t_nodes = true;
         assert!(s.use_t_nodes(p));
+        s.imply_ellipse_cardinal_points(p);
     }
 
     #[test]

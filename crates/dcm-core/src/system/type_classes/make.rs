@@ -67,13 +67,14 @@ pub(crate) const DEFERRED_MARKS: [&str; 3] = [
 ];
 
 impl<F: Application> System<F> {
-    /// The gate of `update_type_classes_from_constraints` (0x280d90) and of `DCM2_manager_globals::use_type_classes`
-    /// (0x62fa30) with its caller: the manager globals byte +16 (0 in the port), option 1038100, or option 10510 above
-    /// 0. O(1).
+    /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 with the test of the byte in its callers), the gate of the
+    /// type classes: the manager globals byte +16 (the t nodes, [`Self::create_t_nodes`]), option 1038100, or option
+    /// 10510 above 0. `update_type_classes_from_constraints` (0x280d90) and most prune rules have the three tests
+    /// inline. O(1).
     #[must_use]
-    pub fn type_class_gate(&self) -> bool {
+    pub fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
-        options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+        self.create_t_nodes() || options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
     }
 
     /// The active tt of the global data of `p` (+216). O(1).
@@ -188,7 +189,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::update_type_classes_from_constraints(a1, a2)` (0x280d90). O(n + d) for n nodes and d
     /// d nodes.
     ///
-    /// With [`Self::type_class_gate`] and a node in `unknown_list`:
+    /// With [`Self::use_type_classes`] and a node in `unknown_list`:
     ///
     /// 1. `set_status(1)` on the active types tables.
     /// 2. The classes of `unknown_list` ([`Self::create_new_type_classes_of_list`]), then
@@ -210,7 +211,7 @@ impl<F: Application> System<F> {
         a2: Id<NodeList<DNode>>,
     ) {
         let unknown = self.partitions[p].unknown;
-        if !self.type_class_gate() || self.g_lists[unknown].is_empty() {
+        if !self.use_type_classes() || self.g_lists[unknown].is_empty() {
             return;
         }
         let tt = self.active_tt(p);
@@ -1449,7 +1450,7 @@ pub(crate) mod tests {
         s.initialise_nodes(main, false);
         s.pre_resolve(main);
         let _ = s.globals.options.set_key(10_510, 0, || false);
-        assert!(!s.type_class_gate());
+        assert!(!s.use_type_classes());
         let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
         s.initialise_type_classes(main, 0, a1, a2);
         assert_eq!(s.type_classes.status(main, 0), TtStatus::NONE);

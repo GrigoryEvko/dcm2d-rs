@@ -12,7 +12,8 @@
 //! a named panic ([`System::assert_backdoor_defaults`]), until the readers of the value have a port. The values that the
 //! port reads are fields of [`super::Globals`]: `allow_num_occ` (+233), `all_numerical` (+237),
 //! `decompose_before_numeric` (+239), `order_in_prepare` (+244), `singular_mode` (+251), `please_check_constraints`
-//! (+232), and `max_partition_size` (+256).
+//! (+232), and `max_partition_size` (+256). The byte +16 of `DCM2_set_use_t_nodes` stays in [`BackdoorGlobals`], and
+//! the port reads it in [`System::use_t_nodes`] and [`System::use_type_classes`] (refer to [`super::t_nodes`]).
 
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -139,15 +140,14 @@ impl BackdoorGlobals {
     ///
     /// The byte +388 (`DCM2_toggle_simplex_for_inequalities`) has its reader in the port: the constructor of the
     /// subdiagram copies it into +372 ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]).
+    ///
+    /// The byte +16 (`DCM2_set_use_t_nodes`) has its readers in the port: `use_t_nodes` and the gate of the type
+    /// classes (refer to [`super::t_nodes`]). No reader of the solver reads the byte +18 (measured with a watch point
+    /// of `gdb` in the session `feat` 456).
     #[must_use]
     pub fn first_changed(&self) -> Option<(&'static str, &'static str)> {
         let default = Self::default();
         let checks = [
-            (
-                self.create_t_nodes == default.create_t_nodes,
-                "DCM2_set_use_t_nodes",
-                "+16",
-            ),
             (
                 self.lapack_cutoff == default.lapack_cutoff,
                 "DCM2_set_lapack_cutoff",
@@ -840,6 +840,8 @@ mod tests {
         globals.journal_replay = true;
         globals.linear_inequalities_analytical = false;
         globals.simplex_for_inequalities = true;
+        globals.create_t_nodes = true;
+        globals.t_nodes_used = true;
         assert_eq!(globals.first_changed(), None);
         globals.splines_450 = true;
         assert_eq!(globals.first_changed(), Some(("DCM2_set_splines_450", "+249")));
