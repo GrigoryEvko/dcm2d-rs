@@ -198,7 +198,8 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 66 (`parametric_limits`) of the geometry of `g`: the limits of a spline (`DCM2_spline::parametric_limits`,
-    /// 0x5dbfe0) or of a parametric curve of the application ([`ParametricGeometry::limits`]). O(1).
+    /// 0x5dbfe0), of a parametric curve of the application ([`ParametricGeometry::limits`]), or of a conic ([0, 1]).
+    /// O(1).
     ///
     /// # Panics
     ///
@@ -212,6 +213,15 @@ impl<F: Application> System<F> {
         }
         if let Some(curve) = geometry.parametric.as_deref() {
             return curve.limits();
+        }
+        if geometry.conic.is_some() {
+            // `DCM2_conic::parametric_limits` (0x305a80) with no extension (the port has no extension of a conic): 1.0
+            // and 0.0, and the result 1.
+            return ParametricLimits {
+                limited: true,
+                lo: 0.0,
+                hi: 1.0,
+            };
         }
         assert!(
             geometry.kind == GeometryKind::SPLINE,
