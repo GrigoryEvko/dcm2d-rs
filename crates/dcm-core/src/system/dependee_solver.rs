@@ -623,11 +623,12 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy` that is not a regenerated parametric:
-    /// `DCM2_gm_make_identical(copy, original, true, false)`, and for a line `then_translate(q − p, false)` with p
+    /// `DCM2_gm_make_identical(copy, original, true, false)` ([`Self::ds_make_identical`]), and for a line
+    /// `then_translate(q − p, false)` with p
     /// and q the base points of the copy and of the original (slot 51). O(1).
     pub(super) fn ds_update(&mut self, copy: Id<GNode>) {
         let master = self.g_nodes[copy].ds_master.expect("a copy has its original");
-        self.gm_make_identical(copy, master);
+        self.ds_make_identical(copy, master);
         if self.geometry(copy).kind == GeometryKind::LINE {
             let view = self.bond_globals().view;
             let p = self.bond_geometry(copy).line_base_point(&view);

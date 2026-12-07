@@ -114,7 +114,7 @@ impl<F: Application> System<F> {
             if let Some(master) = self.g_nodes[c].ds_master
                 && !self.a_regenerated_parametric(master, false)
             {
-                self.gm_make_identical(master, c);
+                self.ds_make_identical(master, c);
             }
         }
         for &c in &copies {
@@ -127,6 +127,23 @@ impl<F: Application> System<F> {
                     0x35_2a30,
                 );
             }
+        }
+    }
+
+    /// `DCM2_gm_make_identical(a, b, 1, false)` (0x5c75b0), the form of `update_originals_from_copies` (0x352a30) and
+    /// of `ds_update` (0x350e30). O(1).
+    ///
+    /// For a line, `DCM2_gm_make_parallel(a, b, 1)` moves `a` first, and then `a` reads its base point and moves onto
+    /// the projection on `b` ([`Self::gm_make_identical_aligned`]). Measured with `gdb` and a hardware watchpoint in
+    /// the PGM session of the seed 2156: the translation of the line app#105 comes from `then_translate` after
+    /// `DCM2_gm_make_parallel` in `update_originals_from_copies`. The form of the two arguments (0x5c6c10) reads the
+    /// base point before the turn, and gives a translation two ULP different. The other types have the same steps in
+    /// the two forms.
+    pub(crate) fn ds_make_identical(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        if self.geometry(a).kind == GeometryKind::LINE {
+            self.gm_make_identical_aligned(a, b, 1);
+        } else {
+            self.gm_make_identical(a, b);
         }
     }
 
