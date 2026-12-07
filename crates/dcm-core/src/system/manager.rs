@@ -803,13 +803,23 @@ impl<F: Application> System<F> {
     /// after each `reset_for_compute`. The outcomes of the partitions combine: 3 wins, then 2, then 0, then 1. The
     /// stack of the partitions gets `output_data`.
     ///
-    /// The port is in `move_evaluate` ([`Self::move_and_evaluate_manager`]). The C++ function calls the manager with
-    /// no PGM (the manager globals +344 is null). The frustum reads of the geometries with no cache go out at the end.
+    /// The port is in `move_evaluate` ([`Self::move_and_evaluate_manager`]). The C++ function
+    /// (`dimension_system::move_and_evaluate`, 0x3a8320) first asks slot 5 of a registered profile manager (manager
+    /// globals +344). An active PGM gets the solve, and an inactive one leaves it to the manager. The frustum reads of
+    /// the geometries with no cache go out at the end.
     ///
     /// # Panics
     ///
-    /// Where [`Self::move_and_evaluate_manager`] panics.
+    /// For an active PGM (`setup_move_and_evaluate_for_pgm`, 0x817df0, and slot 14 of the profile manager), and where
+    /// [`Self::move_and_evaluate_manager`] panics.
     pub fn move_and_evaluate(&mut self, moves: &[Move], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
+        if self.pgm.manager().is_some_and(|manager| manager.is_active()) {
+            crate::pgm::not_ported(
+                "the move_and_evaluate of an active PGM (setup_move_and_evaluate_for_pgm and slot 14 of the profile \
+                 manager)",
+                0x81_7df0,
+            );
+        }
         self.assert_no_frustum_reads();
         let outcome = self.move_and_evaluate_manager(moves, mode);
         self.send_frustum_reads();

@@ -146,7 +146,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an active r bond: the variable of a loop dimension has no port.
-    fn loop_target(&self, hub: Id<GNode>) -> f64 {
+    pub(super) fn loop_target(&self, hub: Id<GNode>) -> f64 {
         let active = self.g_nodes[hub]
             .radius_bonds
             .and_then(|list| self.radius_bond_lists[list].head())
@@ -161,12 +161,12 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 336 of the loop node (`a_pgm_loop_area_d_node`): `true` for an area. O(1).
-    fn hub_is_area(&self, hub: Id<GNode>) -> bool {
+    pub(super) fn hub_is_area(&self, hub: Id<GNode>) -> bool {
         matches!(self.pgm.nodes[self.hub_data(hub).loop_node].kind, LoopKind::Area)
     }
 
     /// Slot 335 of the loop node (`a_pgm_loop_length_d_node`): `true` for a length. O(1).
-    fn hub_is_length(&self, hub: Id<GNode>) -> bool {
+    pub(super) fn hub_is_length(&self, hub: Id<GNode>) -> bool {
         matches!(self.pgm.nodes[self.hub_data(hub).loop_node].kind, LoopKind::Length)
     }
 
@@ -490,16 +490,31 @@ impl<F: Application> System<F> {
     /// of [`Self::calculate_current_value_for_edge`] over the internal edges, from the first. An area first writes
     /// the average position of the rim (+536, [`Self::calculate_average_position`]). O(e).
     pub(crate) fn calculate_current_value(&mut self, hub: Id<GNode>) -> f64 {
-        if self.hub_is_area(hub) {
-            let average = self.calculate_average_position(hub);
+        let (value, average) = self.current_value_of_edges(hub, false);
+        if let Some(average) = average {
             self.hub_data_mut(hub).average = average;
         }
-        let edges = self.hub_data(hub).internal_edges.clone();
+        value
+    }
+
+    /// The sum of `calculate_current_value(k, 0, null)` (slot 368, 0x838a20) of the hub `hub` for the internal edges
+    /// (+560, k = 1) or the external edges (+568, k = 2, `external`), and the average position of the rim that an
+    /// area writes into +536 first (`None` for a length). The sum starts at 0.0 and adds the value of each edge from
+    /// the first. O(e).
+    pub(crate) fn current_value_of_edges(&self, hub: Id<GNode>, external: bool) -> (f64, Option<Vec2>) {
+        let average = self.hub_is_area(hub).then(|| self.calculate_average_position(hub));
+        let data = self.hub_data(hub);
+        let edges = if external {
+            &data.external_edges
+        } else {
+            &data.internal_edges
+        };
+        let centre = average.unwrap_or(data.average);
         let mut sum = 0.0;
-        for e in &edges {
-            sum += self.calculate_current_value_for_edge(hub, e);
+        for e in edges {
+            sum += self.calculate_current_value_for_edge(hub, e, centre);
         }
-        sum
+        (sum, average)
     }
 
     /// `DCM2_pgm_loop_hub_g_node::calculate_average_position()` (0x838890): the mean of the positions (slot 169,
@@ -593,7 +608,8 @@ impl<F: Application> System<F> {
         node.data.parameters[end].map(|p| p.help.parameter(state, true))
     }
 
-    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_for_edge(edge)` (0x8373e0). O(1).
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_for_edge(edge)` (0x8373e0). `average` is the average
+    /// position of the rim (+536). O(1).
     ///
     /// - A line: the length or the area (about +536) from the start to the end.
     /// - A circle with a start point: the arc from the end to the start (from the start to the end with the sense
@@ -604,13 +620,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the ellipses, the parametric curves, and the offset curves, and for a line edge with no start or end.
-    fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge) -> f64 {
+    fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge, average: Vec2) -> f64 {
         const NAME: &str = "calculate_current_value_for_edge";
         let view = self.bond_globals().view;
         let curve = need(edge.curve, NAME, 0x83_73e0);
         let length = self.hub_is_length(hub);
         let area = self.hub_is_area(hub);
-        let average = self.hub_data(hub).average;
         let value = match self.geometry(curve).kind.0 {
             1 => {
                 let a = self.bond_geometry(need(edge.start, NAME, 0x83_73e0)).value(&view);

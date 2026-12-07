@@ -550,6 +550,16 @@ impl<F: Application> System<F> {
                 break;
             }
         }
+        // The end of `check_dl` (LABEL_21, which a stop of the fast quit does not reach): slot 51 of a registered
+        // profile manager for each node of the high-level list (+2392).
+        let stopped = fast_quit && !ok;
+        if !stopped && p == self.main && self.pgm.manager().is_some() && !self.pgm.order.is_empty() {
+            crate::pgm::not_ported(
+                "slot 51 of the profile manager for a high-level PGM d node in DCM2_model_satisfied::check_dl (the \
+                 mock writes no output status, thus the original pushes the value of the stack)",
+                0x6f_9200,
+            );
+        }
         if ok || !fast_quit {
             ok = true;
             let radii = self.partitions[p]

@@ -27,6 +27,12 @@ pub trait ProfileManager {
     /// conversions of the status version.
     fn d_status(&self, old: i32, new: i32, app: AppPtr);
 
+    /// Slot 52: the satisfied test of the model by the PGM in `DCM2_idim_sys_manager::model_satisfied(all, linear,
+    /// size, unblocked)` (0x6fdd40), with the flag `unblocked` (the last argument of the manager function), the
+    /// option 10275 (`FMS_FAST_QUIT`), and the two resolutions. The answer is the result byte and the output status
+    /// (the library gives 3 at the start). With the byte 0, the library does the test itself.
+    fn model_satisfied(&self, unblocked: bool, fast_quit: bool, linear: f64, size: f64) -> (bool, i32);
+
     /// Slot 98: the frustum pointer of a high-level PGM d node from its application pointer. The constructor of
     /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr;

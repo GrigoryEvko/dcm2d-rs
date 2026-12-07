@@ -734,6 +734,13 @@ impl<F: Application> System<F> {
         }
         let mut distances = Vec::new();
         self.store_all_bonds_of_kind(g2, ConstraintKind::DISTANCE, None, &mut distances);
+        if s.offset_loops && !distances.is_empty() {
+            not_ported(
+                "the DISTANCE walk of collect_nodes with offset loop constraints (the byte +365)",
+                0x97_8c73,
+                "C.1mg",
+            );
+        }
         for &hd in distances.iter().rev() {
             if self.an_internal_equal_distance(self.bonds[hd].d_node) {
                 not_ported(
