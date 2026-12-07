@@ -2914,19 +2914,34 @@ impl<F: Application> Writer<'_, '_, F> {
             self.lines.entry_text("TEXT_LABEL", &text);
         }
         let bounds = equation.bounds;
+        // `DCM2_inequality_e_node::minimum` (0x65b920) gives the double of its stack frame, which only the callback
+        // writes. A callback with the result 0 leaves that double uninitialised, thus the port stops there.
+        let uninitialised = |name: &str| -> ! {
+            panic!(
+                "the debug transmit file of an inequality whose callback {name} gives no bound: \
+                 DCM2_inequality_e_node::minimum (0x65b920) and maximum (0x65b950) write an uninitialised stack \
+                 value (write_inequality, 0x3445d0)"
+            )
+        };
         let minimum = || {
-            if self.asks() {
-                self.s.app.inequality_minimum(equation.app).unwrap_or(bounds.minimum)
-            } else {
-                bounds.minimum
+            if !self.asks() {
+                return bounds.minimum;
             }
+            let mut value = bounds.minimum;
+            if self.s.app.inequality_minimum(equation.app, &mut value) == 0 {
+                uninitialised("DCM_inequality_minimum");
+            }
+            value
         };
         let maximum = || {
-            if self.asks() {
-                self.s.app.inequality_maximum(equation.app).unwrap_or(bounds.maximum)
-            } else {
-                bounds.maximum
+            if !self.asks() {
+                return bounds.maximum;
             }
+            let mut value = bounds.maximum;
+            if self.s.app.inequality_maximum(equation.app, &mut value) == 0 {
+                uninitialised("DCM_inequality_maximum");
+            }
+            value
         };
         let mut text = String::new();
         let variable = first.filter(|&v| self.s.is_variable_g(v) && !self.s.system_node(v));

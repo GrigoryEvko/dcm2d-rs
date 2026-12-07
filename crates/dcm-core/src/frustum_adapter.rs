@@ -1535,35 +1535,46 @@ impl<F: Application> AppFrustum<F> {
         self.app.equation_p_node_derivative_value(e, p, c)
     }
 
-    /// `DCM2_application_frustum::inequality_minimum` (frus_app.cpp): the lines of [`Self::inequality_bound`].
-    pub(crate) fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
-        self.inequality_bound("DCM_inequality_minimum", e, || self.app.inequality_minimum(e))
+    /// `DCM2_application_frustum::inequality_minimum(&value, ae)` (0x5475a0): the lines of [`Self::inequality_bound`].
+    pub(crate) fn inequality_minimum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        self.inequality_bound("DCM_inequality_minimum", e, value, |value| {
+            self.app.inequality_minimum(e, value)
+        })
     }
 
-    /// `DCM2_application_frustum::inequality_maximum` (frus_app.cpp): the lines of [`Self::inequality_bound`].
-    pub(crate) fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
-        self.inequality_bound("DCM_inequality_maximum", e, || self.app.inequality_maximum(e))
+    /// `DCM2_application_frustum::inequality_maximum(&value, ae)` (0x547780): the lines of [`Self::inequality_bound`].
+    pub(crate) fn inequality_maximum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        self.inequality_bound("DCM_inequality_maximum", e, value, |value| {
+            self.app.inequality_maximum(e, value)
+        })
     }
 
-    /// The two lines of `inequality_minimum` and `inequality_maximum` around `run`: `out e`, then `&value e ) : TRUE`
-    /// for a bound, else `out e ) : FALSE`. The functions write no comment for a default. The original writes the
-    /// integer result with `DCU_boolean`; the trait gives a bound for each result that is not 0, thus the port writes
-    /// `TRUE`.
-    fn inequality_bound(&self, name: &'static str, e: AppPtr, run: impl FnOnce() -> Option<f64>) -> Option<f64> {
+    /// The two lines of `inequality_minimum` (0x5475a0) and `inequality_maximum` (0x547780) around `run`: the address
+    /// of `value` and `ae`, then after the callback: for a result r that is not 0, `&value ae ) : r` with the value
+    /// after the callback, else `address ae ) : FALSE`. `DCU_boolean` (0xb6d8d0) writes r as `TRUE` for 1, and as
+    /// `%d` for a value other than 0 and 1. The functions write no comment for a default. The result is r.
+    fn inequality_bound(
+        &self,
+        name: &'static str,
+        e: AppPtr,
+        value: &mut f64,
+        run: impl FnOnce(&mut f64) -> i32,
+    ) -> i32 {
         let mut call = self.frustum(name);
-        let out = 0.0_f64;
-        let address = std::ptr::from_ref(&out).addr();
+        let address = std::ptr::from_mut(value).addr();
         call.line(|l| {
             l.pointer(address).pointer(e.addr());
         });
-        let bound = run();
+        let result = run(value);
+        let written = *value;
         call.line(|l| {
-            match bound {
-                Some(value) => l.contents_double(value).pointer(e.addr()).returning().boolean(1),
-                None => l.pointer(address).pointer(e.addr()).returning().boolean(0),
-            };
+            if result == 0 {
+                l.pointer(address).pointer(e.addr()).returning().boolean(0);
+            } else {
+                l.contents_double(written).pointer(e.addr()).returning().boolean(result);
+            }
         });
-        bound
+        result
     }
 }
 
@@ -1719,8 +1730,8 @@ forward! {
         fn equation_derivative_value(e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64);
         fn variable_angle_value(v: AppPtr) -> (ffi::DCM_variable_angle_return, f64);
         fn equation_p_node_derivative_value(e: AppPtr, p: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64);
-        fn inequality_minimum(e: AppPtr) -> Option<f64>;
-        fn inequality_maximum(e: AppPtr) -> Option<f64>;
+        fn inequality_minimum(e: AppPtr, value: &mut f64) -> i32;
+        fn inequality_maximum(e: AppPtr, value: &mut f64) -> i32;
     }
     Patterns {
         fn pattern_multiplier(d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32;

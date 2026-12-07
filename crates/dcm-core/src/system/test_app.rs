@@ -441,16 +441,22 @@ impl Equations for TestApp {
         self.variables.borrow_mut().insert(v.addr(), value);
     }
 
-    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+    fn inequality_minimum(&self, e: AppPtr, value: &mut f64) -> i32 {
         let minimum = self.bounds.get(&e.addr()).and_then(|&(minimum, _)| minimum);
         self.record(format!("inequality_minimum({}) = {minimum:?}", e.addr()));
-        minimum
+        minimum.map_or(0, |minimum| {
+            *value = minimum;
+            1
+        })
     }
 
-    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+    fn inequality_maximum(&self, e: AppPtr, value: &mut f64) -> i32 {
         let maximum = self.bounds.get(&e.addr()).and_then(|&(_, maximum)| maximum);
         self.record(format!("inequality_maximum({}) = {maximum:?}", e.addr()));
-        maximum
+        maximum.map_or(0, |maximum| {
+            *value = maximum;
+            1
+        })
     }
 
     fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {

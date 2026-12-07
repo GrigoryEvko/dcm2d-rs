@@ -813,9 +813,7 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::rigid_equation_variable()` (0xb7ef60): `true` if one of the active cf nodes (the first
     /// +16 of the list +344) is an e node (slot 4) with the rigid flag (+232 bit 0). O(t).
     ///
-    /// `DCM2_e_node::initialise` writes the flag with `set_rigid_flag(i_am_rigid())` (0x45a820). The port has no rigid
-    /// e node: `add_e` stops at the type 3 (`DCM_RIGID_LINEAR_EQUATION`), and the constant of an e node of the
-    /// application has the flag bit 0 of +20 clear, thus `implicitly_rigid_linear_equation` (0x459120) is false. The
+    /// `DCM2_e_node::initialise` writes the flag with `set_rigid_flag(i_am_rigid())` ([`Self::e_i_am_rigid`]). The
     /// variable of a chain has no term of an e node.
     #[must_use]
     pub fn rigid_equation_variable(&self, v: Id<GNode>) -> bool {
@@ -823,7 +821,7 @@ impl<F: Application> System<F> {
             && self
                 .active_cfs(v)
                 .iter()
-                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].equation.kind == EType::RIGID_LINEAR))
+                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_i_am_rigid(*e)))
     }
 
     /// `DCM2_e_node::active()` (0x45a690): `true` if the e node has no term, or if the passive dword (+52) of the cf

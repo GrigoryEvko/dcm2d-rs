@@ -376,6 +376,61 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `DCM2_e_node::i_am_rigid()` (0x45a820) of the e node `e`: the value that `set_rigid_flag` (0xb862c0) writes into
+    /// the bit 0 of the flag word +232. O(t) in the terms.
+    ///
+    /// 1. Slot 158 (`explicitly_rigid_linear_equation`, 0x4581e0): slot 9 of the equation object. Only
+    ///    `DCM2_linear_equation` (0x45d880) gives 1, for the type 3 (`DCM_RIGID_LINEAR_EQUATION`).
+    /// 2. Slot 10 of the equation object (`explicitly_rigid_nonlinear_equation`) is the base function 0x45d7a0 in each
+    ///    equation class, which gives 0.
+    /// 3. With option 10310 (`FINFER_RIGID_EQUATIONS`) on: slot 159 ([`Self::e_implicitly_rigid`]).
+    /// 4. Slot 155 (`linear_expression`, [`Self::e_linear_expression`]) and then slot 160 (`inequality`): only a
+    ///    `DCM2_linear_inequality_e_node` (the type 4) has the two. The `DCM2_inequality` object of the type 2 is not a
+    ///    linear expression.
+    ///
+    /// Measured with `gdb` in the ineq session 89: each e node of a rigid linear inequality has the word +232 = 0x17 in
+    /// `collect_depth_seeds` (0x6398e0).
+    #[must_use]
+    pub fn e_i_am_rigid(&self, e: Id<ENode>) -> bool {
+        let node = &self.e_nodes[e];
+        if node.equation.kind == EType::RIGID_LINEAR {
+            return true;
+        }
+        if self.globals.options.flag(crate::options::keys::INFER_RIGID_EQUATIONS) && self.e_implicitly_rigid(e) {
+            return true;
+        }
+        self.e_linear_expression(e) && node.class.inequality()
+    }
+
+    /// Slot 159 of the e node `e`: `DCM2_e_node::implicitly_rigid_linear_equation()` (0x459120), or 0 for a
+    /// `DCM2_inequality_e_node` (0x65af10). O(t) in the terms.
+    ///
+    /// 1. A system e node (slot 129, `DCM2_e_node::system`, 0x458210: the e node is not in the e node list +184 or the
+    ///    dormant list +192 of its partition) gives 0. In the port, these are the e nodes of the system e node list
+    ///    (+200).
+    /// 2. Slot 154 (`linear_equation`): slot 6 of the equation object, which only `DCM2_linear_equation` (the types 0
+    ///    and 3) gives. The `DCM2_linear_inequality` of the type 4 has the base function 0x45d760, which gives 0.
+    /// 3. An explicitly rigid equation (slot 158, the type 3) gives 0.
+    /// 4. The constant must be fixed (the bit 0 of the flag word +20 of the equation object).
+    /// 5. Each term of the stack +240 must have a given number (slot 36 of its cf node, `DCM2_cf_node::number_given`,
+    ///    0x2d6310: the coefficient has no application pointer).
+    #[must_use]
+    pub fn e_implicitly_rigid(&self, e: Id<ENode>) -> bool {
+        let node = &self.e_nodes[e];
+        if node.class == EClass::Inequality {
+            return false;
+        }
+        let system = node.links.list().is_some_and(|list| {
+            self.e_owner
+                .get(&list)
+                .is_some_and(|&p| self.partitions[p].system_equations == Some(list))
+        });
+        !system
+            && node.equation.kind == EType::LINEAR
+            && node.equation.flags & 1 != 0
+            && node.terms.iter().all(|term| term.app.is_null())
+    }
+
     /// `DCM2_e_node::sum_linear_terms()` (0x459b10) of the linear e node `e`: for each term of the stack (+240) from
     /// the index 0, s = x·c + s with the value x of the variable in the present state and the cached coefficient c,
     /// then `value()` of the equation object (`DCM2_linear_inequality::value`, 0x45c950: +40 plus +24, because the
