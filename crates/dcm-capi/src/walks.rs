@@ -545,11 +545,10 @@ pub unsafe extern "C" fn DCM_get_p_of_d(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_d";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, dn.cast(), &[is_d], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_d(d_of(NAME, id))
+            s.get_p_of_d(d_of(NAME, id), n)
         })
     }
 }
@@ -569,11 +568,10 @@ pub unsafe extern "C" fn DCM_get_p_of_e(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_e";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, en.cast(), &[is_e], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_e(e_of(NAME, id))
+            s.get_p_of_e(e_of(NAME, id), n)
         })
     }
 }
@@ -593,11 +591,10 @@ pub unsafe extern "C" fn DCM_get_p_of_g(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_g";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, gn.cast(), &[is_g, is_v], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_g(g_of(NAME, id))
+            s.get_p_of_g(g_of(NAME, id), n)
         })
     }
 }
