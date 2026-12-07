@@ -2233,6 +2233,15 @@ impl PortPlay {
         });
     }
 
+    /// Add a call entry for an API call whose journal lines the runner writes itself (with `journal::api_call`): the
+    /// call takes its line number in its lines, thus it does not go through `journal::api_guard`.
+    fn call_with_lines(&self, name: &str, args: Vec<Value>) {
+        self.system.app.push(Entry::Call {
+            name: name.to_owned(),
+            args,
+        });
+    }
+
     /// Add a return entry.
     fn finish_return(&self, name: &str, result: Option<Value>) {
         self.system.app.push(Entry::Return {
@@ -2358,28 +2367,92 @@ impl PortPlay {
             Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
             Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
             Step::GetVersion => {
-                self.call("DCM_get_version", Vec::new());
-                let out = ints(&self.system.version());
-                self.finish_with("DCM_get_version", out, None);
+                const NAME: &str = "DCM_get_version";
+                self.call_with_lines(NAME, Vec::new());
+                // `dimension_system::get_version` (0x3b7500): `( %out )`, then `( &{ a b c } )` with no result. The
+                // output of the C runner is a local version, whose address the first line writes.
+                let buffer = [0_i32; 3];
+                let out = (&raw const buffer).addr();
+                let version = journal::api_call(
+                    &mut self.system,
+                    NAME,
+                    |l| {
+                        l.pointer(out);
+                    },
+                    |s| s.version(),
+                    |l, version| {
+                        version_token(l, "&{", version);
+                    },
+                );
+                self.finish_with(NAME, ints(&version), None);
                 Ok(())
             }
             Step::BehaviourVersion => {
-                self.call("DCM_get_behaviour_version", Vec::new());
-                let out = ints(&self.system.behaviour_version());
-                let result = Some(Value::Int(BehaviourVersionResult::Set as i64));
-                self.finish_with("DCM_get_behaviour_version", out, result);
+                const NAME: &str = "DCM_get_behaviour_version";
+                self.call_with_lines(NAME, Vec::new());
+                // `dimension_system::get_behaviour_version` (0x3b2bd0): `( %out )`, then `( &{ a b c } ) : 0`.
+                let buffer = [0_i32; 3];
+                let out = (&raw const buffer).addr();
+                let set = BehaviourVersionResult::Set as i32;
+                let version = journal::api_call(
+                    &mut self.system,
+                    NAME,
+                    |l| {
+                        l.pointer(out);
+                    },
+                    |s| s.behaviour_version(),
+                    |l, version| {
+                        version_token(l, "&{", version);
+                        l.returning().int(set);
+                    },
+                );
+                self.finish_with(NAME, ints(&version), Some(Value::Int(set.into())));
                 Ok(())
             }
             Step::SetBehaviourVersion { version } => {
-                self.call("DCM_set_behaviour_version", ints(version));
-                let result = self.system.set_behaviour_version(*version) as i32;
-                self.finish_return("DCM_set_behaviour_version", Some(Value::Int(result.into())));
+                const NAME: &str = "DCM_set_behaviour_version";
+                self.call_with_lines(NAME, ints(version));
+                // `dimension_system::set_behaviour_version` (0x3b29e0): `( { a b c } )`, then `( { a b c } ) : result`.
+                let version = *version;
+                let result = journal::api_call(
+                    &mut self.system,
+                    NAME,
+                    |l| {
+                        version_token(l, "{", &version);
+                    },
+                    |s| s.set_behaviour_version(version) as i32,
+                    |l, &result| {
+                        version_token(l, "{", &version);
+                        l.returning().int(result);
+                    },
+                );
+                self.finish_return(NAME, Some(Value::Int(result.into())));
                 Ok(())
             }
             Step::AllBehaviourVersions { n } => {
                 const NAME: &str = "DCM_get_all_behaviour_versions";
-                self.call(NAME, vec![Value::Int((*n).into())]);
-                let (copied, count) = self.system.all_behaviour_versions(*n);
+                self.call_with_lines(NAME, vec![Value::Int((*n).into())]);
+                // `dimension_system::get_all_behaviour_versions` (0x3b2e00): `( n %out )`, then `( n [ { a b c } ... ] )
+                // : count` with the first min(n, count) versions (none for n ≤ 0).
+                let n = *n;
+                let local = [0_i32; 3];
+                let out = (&raw const local).addr();
+                let (copied, count) = journal::api_call(
+                    &mut self.system,
+                    NAME,
+                    |l| {
+                        l.int(n).pointer(out);
+                    },
+                    |s| s.all_behaviour_versions(n),
+                    |l, &(copied, count)| {
+                        l.int(n).token("[");
+                        let shown = usize::try_from(n.min(count)).unwrap_or(0);
+                        for version in copied.iter().take(shown) {
+                            version_token(l, "{", version);
+                        }
+                        l.token("]").returning().int(count);
+                    },
+                );
                 let mut buffer = [[-1; 3]; VERSION_BUFFER];
                 buffer[..copied.len()].copy_from_slice(copied);
                 let result = Some(Value::Int(count.into()));
@@ -3624,6 +3697,130 @@ fn application_entry(letter: char) -> &'static str {
     }
 }
 
+/// Return the journal entry of `DCM_list_<kind>_nodes`.
+fn list_entry(kind: char) -> &'static str {
+    match kind {
+        'g' => "DCM_list_g_nodes",
+        'e' => "DCM_list_e_nodes",
+        'v' => "DCM_list_v_nodes",
+        'd' => "DCM_list_d_nodes",
+        'r' => "DCM_list_r_nodes",
+        _ => "DCM_list_p_nodes",
+    }
+}
+
+/// Return the journal entry of the walk `DCM_get_<to>_of_<from>` with a count (the name of the C function).
+///
+/// # Panics
+///
+/// For a pair with no counted walk in [`WALKS`].
+fn walk_entry(to: char, from: char) -> &'static str {
+    match (to, from) {
+        ('d', 'g') => "DCM_get_d_of_g",
+        ('d', 'p') => "DCM_get_d_of_p",
+        ('d', 'v') => "DCM_get_d_of_v",
+        ('e', 'g') => "DCM_get_e_of_g",
+        ('e', 'p') => "DCM_get_e_of_p",
+        ('e', 'v') => "DCM_get_e_of_v",
+        ('g', 'd') => "DCM_get_g_of_d",
+        ('g', 'e') => "DCM_get_g_of_e",
+        ('g', 'g') => "DCM_get_g_of_g",
+        ('p', 'd') => "DCM_get_p_of_d",
+        ('p', 'e') => "DCM_get_p_of_e",
+        ('p', 'g') => "DCM_get_p_of_g",
+        ('r', 'g') => "DCM_get_r_of_g",
+        ('v', 'e') => "DCM_get_v_of_e",
+        _ => unreachable!("DCM_get_{to}_of_{from} is not a walk with a count"),
+    }
+}
+
+/// Return the journal entry of the walk `DCM_get_<to>_of_<from>` with no count (the name of the C function).
+///
+/// # Panics
+///
+/// For a pair with no walk without a count in [`WALKS`].
+fn single_walk_entry(to: char, from: char) -> &'static str {
+    match (to, from) {
+        ('g', 'p') => "DCM_get_g_of_p",
+        ('g', 'r') => "DCM_get_g_of_r",
+        ('r', 'v') => "DCM_get_r_of_v",
+        ('s', 'g') => "DCM_get_s_of_g",
+        ('v', 'd') => "DCM_get_v_of_d",
+        ('v', 'r') => "DCM_get_v_of_r",
+        _ => unreachable!("DCM_get_{to}_of_{from} is not a walk with no count"),
+    }
+}
+
+/// Return the journal entry of `DCM_list_singular_<kind>_nodes`.
+fn singular_entry(kind: char) -> &'static str {
+    match kind {
+        'd' => "DCM_list_singular_d_nodes",
+        'r' => "DCM_list_singular_r_nodes",
+        _ => "DCM_list_singular_e_nodes",
+    }
+}
+
+/// The journal pointers of the second line of a list or a walk: for the node array, the variable array, and the array
+/// of the application pointers, `None` for a null array (`present` is `false`), else the first min(n, count) entries
+/// of the C buffer. The C runner starts each buffer with null entries, thus an index that the call does not write is
+/// `NULL`. O(n) in the entries.
+fn walk_arrays(system: &System<PortApp>, walk: &Walk, n: i32, present: [bool; 3]) -> [Option<Vec<usize>>; 3] {
+    let shown = usize::try_from(n.min(walk.count)).unwrap_or(0);
+    let mut arrays: [Option<Vec<usize>>; 3] = present.map(|p| p.then(|| vec![0; shown]));
+    for (k, &(index, node, app)) in walk.written.iter().enumerate() {
+        if index >= shown {
+            continue;
+        }
+        if let Some(nodes) = arrays[0].as_mut() {
+            nodes[index] = object_pointer(system, walked_pointer(node));
+        }
+        if let (Some(variables), Some(Some(variable))) = (arrays[1].as_mut(), walk.variables.get(k)) {
+            variables[index] = object_pointer(system, walked_pointer(*variable));
+        }
+        if let Some(apps) = arrays[2].as_mut() {
+            apps[index] = app.addr();
+        }
+    }
+    arrays
+}
+
+/// Write an array of pointers of a second line: `NULL` for a null array, else `[`, each pointer (`NULL` for a null
+/// entry), and `]` (the loops of the list methods, and `operator<<(D3U_jarray_void_cptr)`, 0xb6e940).
+fn array_token(l: &mut d3u::journal::Line<'_>, array: Option<&[usize]>) {
+    let Some(array) = array else {
+        l.pointer(0);
+        return;
+    };
+    l.token("[");
+    for &pointer in array {
+        l.pointer(pointer);
+    }
+    l.token("]");
+}
+
+/// Write a `DCM_version_info` as `operator<<` (0x6694f0) writes it: `open` (`{`, or `&{` for the contents of an
+/// output), the three numbers, and `}`.
+fn version_token(l: &mut d3u::journal::Line<'_>, open: &str, version: &[i32; 3]) {
+    l.token(open);
+    for &part in version {
+        l.int(part);
+    }
+    l.token("}");
+}
+
+/// Return the journal entry of `DCM_set_<letter>_label`: the name of the C function (measured in the journals of the
+/// API profile).
+fn label_entry(letter: char) -> &'static str {
+    match letter {
+        'g' => "DCM_set_g_label",
+        'd' => "DCM_set_d_label",
+        'r' => "DCM_set_r_label",
+        'v' => "DCM_set_v_label",
+        'e' => "DCM_set_e_label",
+        _ => "DCM_set_p_label",
+    }
+}
+
 /// Return the journal entry of `DCM_change_<letter>_pointer` (the name of the C function).
 fn change_entry(letter: char) -> &'static str {
     match letter {
@@ -3857,8 +4054,87 @@ impl PortPlay {
             args.push(Value::Int(n.into()));
         }
         args.extend(arrays.map(|array| Value::Int(i64::from(array))));
-        self.call(&name, args);
-        let walk = self.guarded(|system| walk_of(system, object, to, n, &name))?;
+        let walk = if counted {
+            self.call_with_lines(&name, args);
+            let entry = walk_entry(to, from);
+            // `dimension_system::get_<to>_of_<from>` with a count (0x3ae700 and its forms): `( %node n %nodes %apps )`,
+            // `NULL` for a null array, then `( %node n [ ... ] [ ... ] ) : count` with the first min(n, count) entries
+            // of each array that is not null.
+            let locals = [0_usize; 2];
+            let outs = [0, 1].map(|k| if arrays[k] { (&raw const locals[k]).addr() } else { 0 });
+            self.guarded(|system| {
+                let pointer = object_pointer(system, object);
+                journal::api_call(
+                    system,
+                    entry,
+                    |l| {
+                        l.pointer(pointer).int(n).pointer(outs[0]).pointer(outs[1]);
+                    },
+                    |system| {
+                        let walk = walk_of(system, object, to, n, &name);
+                        let tokens = walk_arrays(system, &walk, n, [arrays[0], false, arrays[1]]);
+                        (walk, tokens)
+                    },
+                    |l, (walk, tokens)| {
+                        l.pointer(pointer).int(n);
+                        array_token(l, tokens[0].as_deref());
+                        array_token(l, tokens[2].as_deref());
+                        l.returning().int(walk.count);
+                    },
+                )
+                .0
+            })?
+        } else {
+            self.call_with_lines(&name, args);
+            let entry = single_walk_entry(to, from);
+            // The walks with no count: `( %node %nodes %apps )`, `NULL` for a null array. `get_g_of_r` (0x3aeeb0) and
+            // `get_s_of_g` (0x3ae500) then write `( %node &%g &%app ) : count`, with `NULL` for a null array or for
+            // the result 0 (`contents`, 0xb6e610); the other walks (`get_v_of_d`, 0x3ae990, and its forms) write the
+            // first `count` entries of each array that is not null, as the walks with a count.
+            let contents = matches!((to, from), ('g', 'r') | ('s', 'g'));
+            let locals = [0_usize; 2];
+            let outs = [0, 1].map(|k| if arrays[k] { (&raw const locals[k]).addr() } else { 0 });
+            self.guarded(|system| {
+                let pointer = object_pointer(system, object);
+                journal::api_call(
+                    system,
+                    entry,
+                    |l| {
+                        l.pointer(pointer).pointer(outs[0]).pointer(outs[1]);
+                    },
+                    |system| {
+                        let walk = walk_of(system, object, to, n, &name);
+                        let tokens = walk_arrays(system, &walk, walk.count, [arrays[0], false, arrays[1]]);
+                        (walk, tokens)
+                    },
+                    |l, (walk, tokens)| {
+                        l.pointer(pointer);
+                        if contents {
+                            for k in [0, 2] {
+                                match tokens[k].as_deref() {
+                                    Some(&[value]) if walk.count != 0 => {
+                                        let text = if value == 0 {
+                                            "NULL".to_owned()
+                                        } else {
+                                            format!("%{value:#x}")
+                                        };
+                                        l.contents(&text);
+                                    }
+                                    _ => {
+                                        l.pointer(0);
+                                    }
+                                }
+                            }
+                        } else {
+                            array_token(l, tokens[0].as_deref());
+                            array_token(l, tokens[2].as_deref());
+                        }
+                        l.returning().int(walk.count);
+                    },
+                )
+                .0
+            })?
+        };
         let mut slots: [[Value; WALK_BUFFER]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
         for &(index, node, app) in &walk.written {
             if arrays[0] {
@@ -3886,11 +4162,35 @@ impl PortPlay {
         let argument = text
             .as_ref()
             .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
-        self.call(&name, vec![self.system.app.number(object), argument]);
-        self.guarded(|system| match (port_walked(object), object) {
-            (Some(node), _) => system.set_label(node, text.as_deref()),
-            (None, PortPointer::P(p)) => system.set_p_label(p, text.as_deref()),
-            (None, other) => unreachable!("a step set_label gives a node, not {other:?}"),
+        self.call_with_lines(&name, vec![self.system.app.number(object), argument]);
+        let entry = label_entry(kind_letter(object));
+        self.guarded(|system| {
+            let pointer = object_pointer(system, object);
+            let input = text.as_ref().map(|text| text.to_bytes().to_vec());
+            // `dimension_system::set_label` (0x3a28d0 and its five forms): `( %node "text" )`, the work, then `( %node
+            // "label" )` with the label of the node after the work (slot 2 of the node), `NULL` for no label.
+            journal::api_call(
+                system,
+                entry,
+                |l| {
+                    l.pointer(pointer).quoted(input.as_deref());
+                },
+                |system| {
+                    match (port_walked(object), object) {
+                        (Some(node), _) => system.set_label(node, text.as_deref()),
+                        (None, PortPointer::P(p)) => system.set_p_label(p, text.as_deref()),
+                        (None, other) => unreachable!("a step set_label gives a node, not {other:?}"),
+                    }
+                    match (port_walked(object), object) {
+                        (Some(node), _) => system.label(node).map(<[u8]>::to_vec),
+                        (None, PortPointer::P(p)) => system.p_labels.get(&p).cloned(),
+                        (None, _) => None,
+                    }
+                },
+                |l, label| {
+                    l.pointer(pointer).quoted(label.as_deref());
+                },
+            );
         })?;
         self.finish_return(&name, None);
         Ok(())
@@ -3933,14 +4233,48 @@ impl PortPlay {
             args.push(Value::Int(i64::from(arrays[1])));
         }
         args.push(Value::Int(i64::from(arrays[2])));
-        self.call(&name, args);
-        let walk = self.guarded(|system| match kind {
-            'g' => system.list_of_g_nodes(n),
-            'e' => system.list_of_e_nodes(n),
-            'v' => system.list_of_v_nodes(n),
-            'd' => system.list_of_d_nodes(n),
-            'r' => system.list_of_r_nodes(n),
-            _ => system.list_of_p_nodes(),
+        self.call_with_lines(&name, args);
+        let entry = list_entry(kind);
+        // `dimension_system::list_<kind>_nodes` (0x3ac050 and its forms): `( n %nodes %variables %apps )` (the variables
+        // only for the d and r nodes, `NULL` for a null array), then `( n [ ... ] [ ... ] [ ... ] ) : count` with the
+        // first min(n, count) entries of each array that is not null.
+        let present = [arrays[0], with_variables && arrays[1], arrays[2]];
+        let (locals, shown) = ([[0_usize; 1]; 3], [true, with_variables, true]);
+        let outs: Vec<usize> = (0..3)
+            .filter(|&k| shown[k])
+            .map(|k| if present[k] { (&raw const locals[k]).addr() } else { 0 })
+            .collect();
+        let walk = self.guarded(|system| {
+            journal::api_call(
+                system,
+                entry,
+                |l| {
+                    l.int(n);
+                    for &out in &outs {
+                        l.pointer(out);
+                    }
+                },
+                |system| {
+                    let walk = match kind {
+                        'g' => system.list_of_g_nodes(n),
+                        'e' => system.list_of_e_nodes(n),
+                        'v' => system.list_of_v_nodes(n),
+                        'd' => system.list_of_d_nodes(n),
+                        'r' => system.list_of_r_nodes(n),
+                        _ => system.list_of_p_nodes(),
+                    };
+                    let tokens = walk_arrays(system, &walk, n, present);
+                    (walk, tokens)
+                },
+                |l, (walk, tokens)| {
+                    l.int(n);
+                    for k in (0..3).filter(|&k| shown[k]) {
+                        array_token(l, tokens[k].as_deref());
+                    }
+                    l.returning().int(walk.count);
+                },
+            )
+            .0
         })?;
         let mut slots: [[Value; WALK_BUFFER]; 3] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
         // The C runner numbers the new pointers of the buffers in their sequence: all nodes, then all variables.
@@ -3977,11 +4311,45 @@ impl PortPlay {
         }
         let name = format!("DCM_list_singular_{kind}_nodes");
         let args = [n, i32::from(arrays[0]), i32::from(arrays[1])];
-        self.call(&name, args.map(|value| Value::Int(value.into())).to_vec());
-        let list = self.guarded(|system| match kind {
-            'd' => system.list_singular_d_nodes(n),
-            'r' => system.list_singular_r_nodes(n),
-            _ => system.list_singular_e_nodes(n),
+        self.call_with_lines(&name, args.map(|value| Value::Int(value.into())).to_vec());
+        let entry = singular_entry(kind);
+        // `dimension_system::list_singular_<kind>_nodes` (0x3b81e0 and its forms): `( %count n %nodes %apps )`, then
+        // `( count n [ ... ] [ ... ] ) : DCM_dos_status` with the first min(n, count) entries of each array.
+        let locals = [0_usize; 3];
+        let count_out = (&raw const locals[0]).addr();
+        let outs = [1, 2].map(|k| {
+            if arrays[k - 1] {
+                (&raw const locals[k]).addr()
+            } else {
+                0
+            }
+        });
+        let list = self.guarded(|system| {
+            journal::api_call(
+                system,
+                entry,
+                |l| {
+                    l.pointer(count_out).int(n).pointer(outs[0]).pointer(outs[1]);
+                },
+                |system| {
+                    let list = match kind {
+                        'd' => system.list_singular_d_nodes(n),
+                        'r' => system.list_singular_r_nodes(n),
+                        _ => system.list_singular_e_nodes(n),
+                    };
+                    let tokens = walk_arrays(system, &list.walk, n, [arrays[0], false, arrays[1]]);
+                    (list, tokens)
+                },
+                |l, (list, tokens)| {
+                    l.int(list.walk.count).int(n);
+                    array_token(l, tokens[0].as_deref());
+                    array_token(l, tokens[2].as_deref());
+                    l.returning();
+                    let status = list.status;
+                    l.enumeration(dcm_types::texts::DCM_dos_status(status), status);
+                },
+            )
+            .0
         })?;
         let mut slots: [[Value; WALK_BUFFER]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
         for &(index, node, app) in &list.walk.written {
@@ -4161,8 +4529,9 @@ impl PortPlay {
     /// The step `erase_all`: `DCM_erase_all` of the port, as the C runner records it. Then the runner forgets each
     /// node.
     fn erase_all(&mut self) -> StepOutcome {
-        self.call("DCM_erase_all", Vec::new());
-        self.guarded(System::erase_all_nodes)?;
+        self.call_with_lines("DCM_erase_all", Vec::new());
+        // `dimension_system::erase_all` (0x39c890): the two lines `( )` around the erase.
+        self.guarded(|system| journal::api_call(system, "DCM_erase_all", |_| {}, System::erase_all_nodes, |_, ()| {}))?;
         self.finish_return("DCM_erase_all", None);
         self.nodes.clear();
         self.system.app.state.borrow_mut().variables.clear();

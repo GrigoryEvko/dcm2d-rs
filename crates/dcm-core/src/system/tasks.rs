@@ -115,8 +115,7 @@ impl<F: Application, C: FnMut(&mut System<F>, usize)> TaskSet for Tasks<'_, F, C
     ///
     /// On a thread other than the thread of the solve, and during a different task of the set: the port runs one task
     /// at a time on the thread of the solve. For an abort request with an index out of the range: the original throws
-    /// `std::out_of_range` (`vector::_M_range_check`). If the journal is open, because the lines of
-    /// `DCM_run_single_task` have no port.
+    /// `std::out_of_range` (`vector::_M_range_check`).
     fn run(&self, index: i32) -> TaskOutcome {
         assert!(
             std::thread::current().id() == self.thread,
@@ -132,7 +131,42 @@ impl<F: Application, C: FnMut(&mut System<F>, usize)> TaskSet for Tasks<'_, F, C
         // reference into the system (refer to the module documentation). No other task runs (the flag above), and
         // this is the thread of the solve. Thus this is the only reference to the system until the end of the task.
         let system = unsafe { &mut *self.system };
-        crate::journal::api_guard(system, "DCM_run_single_task");
+        // The two lines `( %tasks index )` and `( %tasks index ) : DCM_task_outcome`, with the address of the task set
+        // (refer to `AppFrustum::run_multiple_tasks_at`).
+        let address = std::ptr::from_ref(self).addr();
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(address).int(index);
+        };
+        crate::journal::api_call(
+            system,
+            "DCM_run_single_task",
+            write,
+            |system| {
+                // The lines of the task start with the tag `[ %tasks : index ]` (`set_current_task`, 0xb6c370).
+                let journaller = system.app.journaller().clone();
+                journaller.with_file(|f| f.set_current_task(Some((address, index))));
+                let outcome = self.run_task(system, index);
+                journaller.with_file(|f| f.set_current_task(None));
+                outcome
+            },
+            |l, &outcome| {
+                write(l);
+                l.returning();
+                let value = outcome as i32;
+                l.enumeration(dcm_types::texts::DCM_task_outcome(value), value);
+            },
+        )
+    }
+}
+
+impl<F: Application, C: FnMut(&mut System<F>, usize)> Tasks<'_, F, C> {
+    /// The work of `DCM2_idim_sys_manager::run_single_task` (0x693c90) for the task `index`: refer to
+    /// [`TaskSet::run`].
+    ///
+    /// # Panics
+    ///
+    /// For an abort request with an index out of the range: the original throws `std::out_of_range`.
+    fn run_task(&self, system: &mut System<F>, index: i32) -> TaskOutcome {
         let count = self.count();
         let slot = usize::try_from(index).ok().filter(|&slot| slot < count);
         if system.user_abort(true) {

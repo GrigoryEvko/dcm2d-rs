@@ -532,13 +532,15 @@ impl<F: Application> System<F> {
     /// Slot 156 of a g node (`get_g` with a flag and a stack) for `DCM2_g_node_data::get_g` (0x287f50): the g nodes
     /// of the lists +192 of the node and of its split children, then the origins (0x2798d0): the pattern nodes of the
     /// application g list (+40), then [`Self::origins_g`]. A set g node of the application has its own override
-    /// ([`Self::set_get_g`]). O(k) in the d nodes of `g`.
+    /// ([`Self::set_get_g`]). An offset curve (`DCM2_offset_g_node_data::get_g`, 0x288640) gives its offset list
+    /// +192, then its parent (+32), then the origins. Measured in the `api` session of the seed 1104: `DCM_get_g_of_g`
+    /// of an offset curve gives its parent. O(k) in the d nodes of `g`.
     ///
     /// # Panics
     ///
     /// For a node with a split child, a pattern node in its application g list, or a class with a different
-    /// override of slot 156 (a resolved set, a copy, a pattern node, or an offset curve): the port does not have these
-    /// walks (task X.1, part r).
+    /// override of slot 156 (a resolved set, a copy, or a pattern node): the port does not have these walks (task X.1,
+    /// part r).
     fn slot_156(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
         let node = &self.g_nodes[g];
         if let Some(data) = node.app_set.as_deref() {
@@ -558,7 +560,25 @@ impl<F: Application> System<F> {
         if node.set.is_some() || node.pattern.is_some() || node.pattern_2d.is_some() {
             not_ported("an override of DCM2_g_node::get_g (slot 156)", 0x28_3470, WALKS);
         }
-        self.origins_g(g, flagged)
+        let mut out = Vec::new();
+        let offset = node.offset_parent.is_some();
+        // The offset list +192 of the node: `DCM2_g_node_data::get_g` (0x287f50) skips a system node (slot 55 with
+        // `false`), and `DCM2_offset_g_node_data::get_g` (0x288640) tests only the flag.
+        for &o in &node.offsets {
+            if (offset || !self.system_node(o)) && !flagged.contains(&o) {
+                flagged.push(o);
+                out.push(o);
+            }
+        }
+        // `DCM2_offset_g_node_data::get_g` then gives the parent of the offset curve (+32), if it has no flag.
+        if let Some(parent) = node.offset_parent
+            && !flagged.contains(&parent)
+        {
+            flagged.push(parent);
+            out.push(parent);
+        }
+        out.extend(self.origins_g(g, flagged));
+        out
     }
 
     /// `DCM2_idim_sys_manager::get_g_of_g(g, n, ...)` (0x697580): slot 156 of `g`, then slot 156 of each part child

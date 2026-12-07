@@ -351,18 +351,55 @@ impl PortPlay {
     /// null or all set (`CApp::register_maths` of dcm-capi, 0x3b18f0). The table with no function is the table of the
     /// constructor, thus each field of the enquiry is null after the two tables of the step.
     pub(super) fn maths_frustum(&mut self, empty: bool) -> StepOutcome {
+        /// The fields of `DCM_maths_frustum_functions` in the sequence of the journal writer.
+        const FIELDS: [&str; 4] = ["dgesv", "dgesdd", "dgels", "maths_get_version"];
+        // The table `&{ { "name" %fn } ... }`, with `NULL` for a null field. The C runner gives `dgels` a function
+        // that is not null for a table that is not empty.
+        let table = |l: &mut d3u::journal::Line<'_>, dgels: bool| {
+            l.token("&{");
+            for name in FIELDS {
+                let set = dgels && name == "dgels";
+                l.token("{")
+                    .quoted(Some(name.as_bytes()))
+                    .pointer(usize::from(set))
+                    .token("}");
+            }
+            l.token("}");
+        };
         let int = |value: bool| Value::Int(value.into());
         let args = vec![int(!empty), int(false), int(false), int(false)];
-        // Each of the two methods of `dimension_system` (0x3b18f0, 0x3b1cc0) takes one journal line number.
-        dcm_core::journal::api_line(&self.system, "DCM_register_maths_frustum_functions");
+        // `dimension_system::register_maths_frustum_functions` (0x3b18f0): `( TABLE )`, then `( TABLE ) : TRUE` for the
+        // table with no function, and `: FALSE` for the table that the library rejects.
+        journal::api_call(
+            &mut self.system,
+            "DCM_register_maths_frustum_functions",
+            |l| table(l, !empty),
+            |_| i32::from(empty),
+            |l, &result| {
+                table(l, !empty);
+                l.returning().boolean(result);
+            },
+        );
         self.plain_call(
             "DCM_register_maths_frustum_functions",
             args,
             Vec::new(),
             Some(int(empty)),
         );
+        // `dimension_system::enquire_maths_frustum_functions` (0x3b1cc0): `( %out )`, then `( TABLE )` with the
+        // table of the constructor, in which each field is null. The output of the C runner is a local table.
+        let local = [0_usize; 4];
+        let out = (&raw const local).addr();
+        journal::api_call(
+            &mut self.system,
+            "DCM_enquire_maths_frustum_functions",
+            |l| {
+                l.pointer(out);
+            },
+            |_| (),
+            |l, ()| table(l, false),
+        );
         let fields = vec![int(false); 4];
-        dcm_core::journal::api_line(&self.system, "DCM_enquire_maths_frustum_functions");
         self.plain_call("DCM_enquire_maths_frustum_functions", Vec::new(), fields, None);
         Ok(())
     }

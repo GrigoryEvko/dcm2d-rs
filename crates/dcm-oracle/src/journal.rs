@@ -11,13 +11,17 @@
 //! 5. An application pointer of the scenario (refer to [`crate::model::app_pointer`]) stays. A pointer in a frustum
 //!    table `&{ ... }` becomes `%FN`. An output pointer becomes `%OUT`: [`OUTPUTS`] gives the arguments that are output
 //!    pointers. The original gives them stack addresses, and it uses one stack slot for different calls, thus they
-//!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence.
+//!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence. The
+//!    contents `&%0x...` of an output pointer to a node get the index of the address after the `&`.
 //!
 //! After the second line of `DCM_erased_node`, the address of the erased node gets a new index at its next
 //! occurrence, because the allocator can give it to a new node. The second line of the erase call (for example
 //! `DCM_erase_e`) writes the address again, thus the address gets a new index again after the second line of the
-//! call at the left margin. Thus two normal forms are equal only if the map from the addresses of one journal to the
-//! addresses of the other is one to one for each node life.
+//! call at the left margin. The node of an erase call (`DCM_erase_e` and its kinds) gets a new index after the second
+//! line of the call, also with no `DCM_erased_node` (the option `DCM_JOU_OPT_FRU_OFF` writes no callback lines).
+//! After the second line of `DCM_erase_all`, each address gets a new index. Thus two normal
+//! forms are equal only if the map from the addresses of one journal to the addresses of the other is one to one for
+//! each node life.
 //!
 //! A debug transmit file has its own normal form ([`transmit_normal_form`]), and [`first_file_difference`] compares the
 //! files of two runs in these forms.
@@ -58,6 +62,52 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_relative_transform_transform", &[0]),
     ("DCM_pattern_2d_start_value", &[0, 1]),
     ("DCM_measured_value", &[1]),
+    ("DCM_get_version", &[0]),
+    ("DCM_enquire_maths_frustum_functions", &[0]),
+    ("DCM_get_behaviour_version", &[0]),
+    ("DCM_get_all_behaviour_versions", &[1]),
+    ("DCM_list_g_nodes", &[1, 2]),
+    ("DCM_list_e_nodes", &[1, 2]),
+    ("DCM_list_v_nodes", &[1, 2]),
+    ("DCM_list_p_nodes", &[1, 2]),
+    ("DCM_list_d_nodes", &[1, 2, 3]),
+    ("DCM_list_r_nodes", &[1, 2, 3]),
+    ("DCM_list_singular_d_nodes", &[0, 2, 3]),
+    ("DCM_list_singular_r_nodes", &[0, 2, 3]),
+    ("DCM_list_singular_e_nodes", &[0, 2, 3]),
+    ("DCM_get_d_of_g", &[2, 3]),
+    ("DCM_get_d_of_p", &[2, 3]),
+    ("DCM_get_d_of_v", &[2, 3]),
+    ("DCM_get_e_of_g", &[2, 3]),
+    ("DCM_get_e_of_p", &[2, 3]),
+    ("DCM_get_e_of_v", &[2, 3]),
+    ("DCM_get_g_of_d", &[2, 3]),
+    ("DCM_get_g_of_e", &[2, 3]),
+    ("DCM_get_g_of_g", &[2, 3]),
+    ("DCM_get_p_of_d", &[2, 3]),
+    ("DCM_get_p_of_e", &[2, 3]),
+    ("DCM_get_p_of_g", &[2, 3]),
+    ("DCM_get_r_of_g", &[2, 3]),
+    ("DCM_get_v_of_e", &[2, 3]),
+    ("DCM_get_g_of_p", &[1, 2]),
+    ("DCM_get_g_of_r", &[1, 2]),
+    ("DCM_get_r_of_v", &[1, 2]),
+    ("DCM_get_s_of_g", &[1, 2]),
+    ("DCM_get_v_of_d", &[1, 2]),
+    ("DCM_get_v_of_r", &[1, 2]),
+    ("DCM_old_transform_and_evaluate_mode", &[5]),
+    ("DCM_old_transform_and_evaluate2", &[5]),
+    ("DCM_old_transform_and_evaluate3", &[6]),
+    ("DCM_dynamic_evaluate_partitionsg", &[7]),
+    ("DCM_underdefined_dof", &[1, 2, 3, 4, 5, 6, 7, 8]),
+    ("DCM_help_point", &[2]),
+    ("DCM_spline_discontinuities", &[2, 3]),
+    ("DCM_help_parameters", &[1]),
+    ("DCM_spline_parameter_limits", &[1, 2]),
+    ("DCM_equal_distance_help_point", &[3]),
+    ("DCM_equal_distance_help_parameter", &[3]),
+    ("DCM_enquire_transform", &[1, 2, 3, 4, 5]),
+    ("DCM_enquire_transform_from_initial", &[1, 2, 3]),
     ("DCM_option_state", &[1]),
     ("DCM_option_default", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
@@ -66,6 +116,16 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_inequality_maximum", &[0]),
     ("DCM_equation_residual", &[1]),
     ("DCM_equation_derivative_value", &[3]),
+];
+
+/// The erase calls of one node: the first argument is the node.
+const ERASE_ENTRIES: [&str; 6] = [
+    "DCM_erase_g",
+    "DCM_erase_d",
+    "DCM_erase_r",
+    "DCM_erase_e",
+    "DCM_erase_v",
+    "DCM_erase_p",
 ];
 
 /// The entries whose first quoted text is a file name.
@@ -139,6 +199,13 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     if tokens.len() > 3 && address(&tokens[1]).is_some() && tokens[2] == "->" {
         name_at = 3;
     }
+    // The tag `[ %tasks : index ]` of a line in a task (`begin_entry`, 0xb6c670) comes before the name.
+    if tokens.get(name_at).is_some_and(|token| token == "[")
+        && tokens.get(name_at + 2).is_some_and(|token| token == ":")
+        && tokens.get(name_at + 4).is_some_and(|token| token == "]")
+    {
+        name_at += 5;
+    }
     let name = tokens.get(name_at).cloned().unwrap_or_default();
     let outputs = OUTPUTS
         .iter()
@@ -148,6 +215,7 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     if second && let Some(last) = tokens.last_mut() {
         *last = "(T)".to_owned();
     }
+    let first_address = tokens.get(name_at + 2).and_then(|token| address(token));
     let mut quoted_file = FILE_ENTRIES.contains(&name.as_str());
     let mut erased = None;
     let (mut depth, mut table_depth, mut argument) = (0_usize, None, 0_usize);
@@ -169,6 +237,12 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
                 }
                 pointers.name(value)
             };
+        } else if let Some(value) = token.strip_prefix('&').and_then(address)
+            && app_id(std::ptr::without_provenance(value as usize)).is_none()
+        {
+            // The contents of an output pointer to a node (`contents(void **)`, 0xb6e610): `&` and the address of
+            // the node, as one token. The address gets its index as a pointer token does.
+            *token = format!("&{}", pointers.name(value));
         } else if quoted_file && token.starts_with('"') {
             *token = "\"PATH\"".to_owned();
             quoted_file = false;
@@ -204,6 +278,18 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     }
     if second && top {
         for value in std::mem::take(&mut pointers.erased) {
+            pointers.index.remove(&value);
+        }
+        // `DCM_erase_all` deletes each node, also with `DCM_JOU_OPT_FRU_OFF`, which writes no `DCM_erased_node`: each
+        // address gets a new index at its next occurrence.
+        if name == "DCM_erase_all" {
+            pointers.index.clear();
+        }
+        // The node of an erase call (`DCM_erase_g` and the other kinds) ends its life at the call, also with
+        // `DCM_JOU_OPT_FRU_OFF`, which writes no `DCM_erased_node`.
+        if ERASE_ENTRIES.contains(&name.as_str())
+            && let Some(value) = first_address
+        {
             pointers.index.remove(&value);
         }
     }
@@ -392,6 +478,29 @@ mod tests {
             6 %P0 -> DCM_add_g ( %0xdc00020 ) : %P2 (T)\n\
             7 DCM_register_frustum_functions0 ( &{ { \"g_identify\" %FN } { \"point_point\" NULL } } )\n";
         assert_eq!(normal_form(text), expected);
+    }
+
+    #[test]
+    fn the_task_tag_the_node_contents_and_erase_all_keep_the_map_one_to_one() {
+        // A line in a task: the name comes after the tag, thus its output pointer becomes %OUT.
+        let tagged = "    5 [ %0x30 : 1 ] DCM_measured_value ( %0xdc00010 %0x7ff0 )\n";
+        assert_eq!(
+            normal_form(tagged),
+            "    5 [ %P0 : 1 ] DCM_measured_value ( %0xdc00010 %OUT )\n"
+        );
+        // The contents of an output pointer to a node get the index of the address.
+        let contents = "1 %0x10 -> DCM_get_g_of_r ( %0x20 %0x7ff0 %0x7ff8 )\n\
+                        1 %0x10 -> DCM_get_g_of_r ( %0x20 &%0x40 &%0xdc00010 ) : 1 (0.1)\n";
+        assert!(normal_form(contents).ends_with("( %P1 &%P2 &%0xdc00010 ) : 1 (T)\n"));
+        // After erase_all, an address gets a new index.
+        let erase = |address: &str| {
+            format!(
+                "1 %0x10 -> DCM_reset_g ( %0x20 )\n1 %0x10 -> DCM_reset_g ( %0x20 ) (0.1)\n\
+                 2 %0x10 -> DCM_erase_all ( )\n2 %0x10 -> DCM_erase_all ( ) (0.1)\n\
+                 3 %0x10 -> DCM_add_g ( %0xdc00010 ) : {address} (0.1)\n"
+            )
+        };
+        assert_eq!(normal_form(&erase("%0x20")), normal_form(&erase("%0x30")));
     }
 
     #[test]

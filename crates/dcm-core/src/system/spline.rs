@@ -951,15 +951,22 @@ impl<F: Application> System<F> {
 
     /// `DCM2_spline_update_rules::shape_is_rigid` (0x999340) for the spline `g`: `true` for a fixed spline, a `RIGID`
     /// spline, a spline with a `DCM_LOCK_WHOLE` ([`Self::has_lock_whole_rnode`]), and a `FLEXIBLE` spline in a rigid
-    /// set or with a part child. O(b) in the radius bonds of the spline.
+    /// set or with a split child. O(b) in the radius bonds of the spline.
     fn spline_shape_is_rigid(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         let rigidity = self.spline(g).rigidity;
         if node.fixed == FixedState::FIXED || rigidity == 0 || self.has_lock_whole_rnode(g) {
             return true;
         }
-        // The port has no rigid set (task B.5): `in_rigid_set` is false.
-        rigidity == 3 && !node.part_children.is_empty()
+        // The port has no rigid set (task B.5): `in_rigid_set` is false. `DCM2_g_node::child(0)` (0x9b2eb0) reads the
+        // split parent data (+112, `DCM2_split_parent_data::add_child`, 0x9ae2e0): the first split child. Measured
+        // with `gdb` in the `ineq` session of the seed 1730: after the split of a flexible spline, its update mask is 0.
+        rigidity == 3
+            && self
+                .split_nodes
+                .children
+                .get(&g)
+                .is_some_and(|children| !children.is_empty())
     }
 
     /// `DCM2_spline_g_node_data::synchronise_control_point_data(all, opts)` (0x997a50): refresh each control g node of
