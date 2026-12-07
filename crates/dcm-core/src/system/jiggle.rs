@@ -337,36 +337,41 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_transform_2d::then_offset_1(&delta, &E)` (0xb18ac0) on the slot of the apply-transforms state: the
-    /// offset 1 becomes `offset_1 + delta` for a slot with the identity scale.
-    ///
-    /// # Panics
-    ///
-    /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
+    /// offset 1 becomes `offset_1 + delta` for the identity scale or a scale that is not invertible to E (slot 19).
+    /// A scale of kind 2 that is not isotropic (slot 16) changes nothing. Else the offset becomes
+    /// `delta / λ + offset_1` with λ the slot 26.
     pub(crate) fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
         let k = self.globals.apply_state.slot();
+        let epsilon = self.globals.resolutions.relative;
         let slot = &mut self.geometry_mut(g).slots.slots[k];
-        assert!(
-            slot.scale.kind() == 0,
-            "the offset of a scaled transform comes with task B.5"
-        );
-        slot.offset_1 += delta;
+        let scale = slot.scale;
+        if scale.kind() == 0 || !scale.is_invertible(epsilon) {
+            slot.offset_1 += delta;
+            return;
+        }
+        if scale.kind() > 1 && !scale.is_isotropic() {
+            return;
+        }
+        // The original adds the offset to the quotient: the addition commutes, thus the bits are the same.
+        slot.offset_1 += delta / scale.iso_scale();
     }
 
     /// `DCM2_transform_2d::then_offset_2(&delta, &E)` (0xb18b70) on the slot of the apply-transforms state: the
-    /// offset 2 becomes `offset_2 + delta` for a slot with the identity scale. `DCM2_geometry::then_offset_2(delta,
-    /// false)` (0x5baef0) calls it on the same slot.
-    ///
-    /// # Panics
-    ///
-    /// For a slot with a scale object that is not kind 0 (slot 19 of the scale object, task B.5).
+    /// offset 2 changes as the offset 1 of [`Self::then_offset_1`]. `DCM2_geometry::then_offset_2(delta, false)`
+    /// (0x5baef0) calls it on the same slot.
     pub(crate) fn then_offset_2(&mut self, g: Id<GNode>, delta: f64) {
         let k = self.globals.apply_state.slot();
+        let epsilon = self.globals.resolutions.relative;
         let slot = &mut self.geometry_mut(g).slots.slots[k];
-        assert!(
-            slot.scale.kind() == 0,
-            "the offset of a scaled transform comes with task B.5"
-        );
-        slot.offset_2 += delta;
+        let scale = slot.scale;
+        if scale.kind() == 0 || !scale.is_invertible(epsilon) {
+            slot.offset_2 += delta;
+            return;
+        }
+        if scale.kind() > 1 && !scale.is_isotropic() {
+            return;
+        }
+        slot.offset_2 += delta / scale.iso_scale();
     }
 
     /// `DCM2_gm_jiggle(geometry, factor, size, rotate, zero_offsets)` (0x5c25c0) for a point, a line, a circle, an

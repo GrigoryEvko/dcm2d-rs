@@ -22,6 +22,11 @@ pub trait ProfileManager {
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
 
+    /// Slot 50: the status of a high-level PGM d node, `DCM2_frustum_wrapper::d_status(old, new, app, true, version,
+    /// globals)` (0x5603e0) with the application pointer of the node. `old` and `new` are the statuses after the
+    /// conversions of the status version.
+    fn d_status(&self, old: i32, new: i32, app: AppPtr);
+
     /// Slot 98: the frustum pointer of a high-level PGM d node from its application pointer. The constructor of
     /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr;

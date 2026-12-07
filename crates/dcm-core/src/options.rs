@@ -852,6 +852,8 @@ pub mod keys {
     pub const LARGE_CHANGE_SOLVING: i32 = 10260;
     /// `FPRE_RESOLVE_LEVEL`
     pub const PRE_RESOLVE_LEVEL: i32 = 10280;
+    /// `FINFER_RIGID_EQUATIONS`: the implicitly rigid linear equations
+    pub const INFER_RIGID_EQUATIONS: i32 = 10310;
     /// `FMULTITHREAD_PARTS_MODE`
     pub const MULTITHREAD_PARTS_MODE: i32 = 10400;
     /// `FBLOCK_OLD_INEQUALITIES`

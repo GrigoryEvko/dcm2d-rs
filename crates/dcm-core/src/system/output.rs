@@ -49,6 +49,9 @@ impl<F: Application> System<F> {
         self.output_e_statuses(p, sel);
         self.output_all_pattern_values(p);
         self.output_winding_angles(p);
+        if p == self.main {
+            self.output_high_level_statuses();
+        }
         if self.globals.cache_status != 4 {
             self.globals.cache_status = 4;
         }
@@ -350,6 +353,40 @@ impl<F: Application> System<F> {
         self.p_node_list_output_status(node, sel);
         if old_under != under {
             self.change_underdefined_status(old_under, under, ag);
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::output_status(version, sel)` (0x80de10) on the high-level list of the main
+    /// partition (+2392), from the head, after the winding angles. O(n) in the high-level nodes.
+    ///
+    /// Each node has the base slot 48 (`DCM2_high_level_pgm_d_node::output_status`, inline): with the old status
+    /// +224 and the new status +216, converted for the status version (option 10060), and with no change test,
+    /// `DCM2_frustum_wrapper::d_status` (0x5603e0) sends slot 50 of the profile manager with the application pointer
+    /// (+312), then the `d_status` of the application frustum with the frustum pointer (+320), each if it is not null.
+    ///
+    /// # Panics
+    ///
+    /// For a high-level node with an application pointer and no profile manager: the original calls a null pointer.
+    fn output_high_level_statuses(&self) {
+        let version = self.globals.options.get(keys::VERSION_NUMBER);
+        let convert = |v: i32| convert_not_changed(version, convert_not_consistent(version, v));
+        for &h in &self.pgm.order {
+            let node = &self.pgm.nodes[h];
+            let (old, new) = (convert(node.previous_status[1]), convert(node.status));
+            if !node.app.is_null() {
+                let manager = self
+                    .pgm
+                    .manager
+                    .clone()
+                    .expect("a high-level PGM d node has the profile manager of the PGM");
+                manager.d_status(old, new, node.app);
+            }
+            if !node.frustum.is_null() {
+                let status = |v: i32| {
+                    DNodeStatus::try_from(ffi::d_node_status(v)).expect("the status maps give the values 0 to 11 only")
+                };
+                self.app.d_status(status(old), status(new), node.frustum);
+            }
         }
     }
 

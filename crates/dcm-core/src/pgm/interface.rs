@@ -91,7 +91,66 @@ const fn manager_call(kind: i32) -> ManagerCall {
     })
 }
 
+/// A d node argument of a slot of the interface: a high-level PGM d node or a d node of a partition.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DArg {
+    /// A high-level PGM d node
+    Loop(Id<super::loops::HighLevelD>),
+    /// A d node of a partition
+    D(Id<crate::system::nodes::DNode>),
+}
+
 impl<F: Application> System<F> {
+    /// Slot 131 `d_identify(d)` (0x80e890): the type word +236 of `d`, or 0 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_d_identify(&self, d: Option<DArg>) -> i32 {
+        match d {
+            None => 0,
+            Some(DArg::Loop(h)) => self.pgm.nodes[h].kind.type_word(),
+            Some(DArg::D(d)) => self.d_nodes[d].kind.0,
+        }
+    }
+
+    /// Slot 132 `d_external_status(d)` (0x80e8e0): the public status +216 of `d`, or 0 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_d_external_status(&self, d: Option<DArg>) -> i32 {
+        match d {
+            None => 0,
+            Some(DArg::Loop(h)) => self.pgm.nodes[h].status,
+            Some(DArg::D(d)) => self.d_nodes[d].status,
+        }
+    }
+
+    /// Slot 16 `get_loop_d_value(d, &value)` (0x80f0c0) of the loop node `h`: `DCM2_idimension_system::
+    /// get_loop_d_value` (0x829f40) asks the application frustum (slot 27, `dimension_value`) with the frustum pointer
+    /// (+320, `app_pointer`), then `DCM2_idim_sys_manager::get_loop_d_value` deletes the two checkers. O(1).
+    pub fn pgm_get_loop_d_value(&mut self, h: Id<super::loops::HighLevelD>) -> f64 {
+        let value = self.app.dimension_value(self.pgm.nodes[h].frustum);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        value
+    }
+
+    /// Slot 133 `get_worst_internal_d_external_status(d)` (0x813e70): for a loop node (slot 121) with a hub (+384),
+    /// the worst (`DCM2_worse_d_node_status`) of 11 (`D_SOLVED`) and the public status of the d node of each bond of
+    /// the hub (`DCM2_v_node::dcm_status`), from the head. Else 0 (`D_UNKNOWN`), also for a hub with no bond. O(b).
+    #[must_use]
+    pub fn pgm_get_worst_internal_d_external_status(&self, d: Option<DArg>) -> i32 {
+        let Some(DArg::Loop(h)) = d else {
+            return 0;
+        };
+        let Some(hub) = self.pgm.nodes[h].hub else {
+            return 0;
+        };
+        let bonds = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[hub].bonds);
+        if bonds.is_empty() {
+            return 0;
+        }
+        bonds.into_iter().fold(11, |worst, b| {
+            crate::system::statuses::worse_d_node_status(worst, self.d_dcm_status(self.bonds[b].d_node))
+        })
+    }
+
     /// `DCM2_idim_sys_manager::on_pgm_compute_start(type, &evaluation)` (0x81d540). O(n) in the nodes.
     ///
     /// The manager globals byte +370 becomes 1, then `partition()` (with an active PGM: the merge of all partitions)

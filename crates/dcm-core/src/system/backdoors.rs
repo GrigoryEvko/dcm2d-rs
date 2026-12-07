@@ -795,28 +795,11 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_get_equation_implicit_rigidity(e)` (0x2b2d00): slot 159 of the e node. A `DCM2_inequality_e_node` (the
-    /// type `DCM_INEQUALITY`) gives 0 (0x65af10). The other classes have `implicitly_rigid_linear_equation` (0x459120):
-    ///
-    /// 1. A system e node (not in the e node list +184 or the dormant list +192 of its partition) gives 0. Each e node
-    ///    of the application passes.
-    /// 2. The equation object must be linear (slot 6 of the object): the types `DCM_LINEAR_EQUATION`,
-    ///    `DCM_RIGID_LINEAR_EQUATION`, and `DCM_RIGID_LINEAR_INEQUALITY` have a `DCM2_linear_equation`.
-    /// 3. An explicitly rigid equation (slot 9 of the object: the type 3, `DCM_RIGID_LINEAR_EQUATION`) gives 0.
-    /// 4. The constant must be fixed (bit 0 of +20).
-    /// 5. Each term of the stack +240 must have a given number (slot 36 of its coefficient: the coefficient has no
-    ///    application pointer).
-    ///
-    /// The result is 1 if all tests pass. O(t) in the terms.
+    /// `DCM2_get_equation_implicit_rigidity(e)` (0x2b2d00): slot 159 of the e node ([`Self::e_implicitly_rigid`]).
+    /// O(t) in the terms.
     #[must_use]
     pub fn equation_implicit_rigidity(&self, e: Id<ENode>) -> bool {
-        use super::e_node::EType;
-        let node = &self.e_nodes[e];
-        let kind = node.equation.kind;
-        if kind != EType::LINEAR && kind != EType::RIGID_LINEAR_INEQUALITY {
-            return false;
-        }
-        node.equation.flags & 1 != 0 && node.terms.iter().all(|term| term.app == dcm_types::AppPtr::NULL)
+        self.e_implicitly_rigid(e)
     }
 }
 

@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dcm_core::model::arena::Id;
+use dcm_core::pgm::interface::DArg;
 use dcm_core::pgm::loops::{EdgeInput, HighLevelD, LoopKind};
 use dcm_core::pgm::{Interface, ProfileManager};
 use dcm_core::system::nodes::GNode;
@@ -116,6 +117,11 @@ impl ProfileManager for PortManager {
     fn is_active(&self) -> bool {
         self.record(5, Vec::new(), Some(Value::Int(self.active.into())));
         self.active
+    }
+
+    fn d_status(&self, old: i32, new: i32, app: AppPtr) {
+        let pointer = self.state.borrow_mut().pointer(app);
+        self.record(50, vec![Value::Int(old.into()), Value::Int(new.into()), pointer], None);
     }
 
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
@@ -374,6 +380,41 @@ impl PortPlay {
                     None => Interface::set_starting_positions(s, kind, a3),
                 })?;
                 self.pgm_return(slot, Vec::new(), byte(status));
+                Ok(())
+            }
+            16 => {
+                let h = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::L(h) => h,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a loop"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.guarded(|s| s.pgm_get_loop_d_value(h))?;
+                self.pgm_return(slot, vec![Value::doubles(&[value])], byte(0));
+                Ok(())
+            }
+            131..=133 | 199 => {
+                let d = match args.first() {
+                    Some(Arg::Node(id)) if index != 199 => match self.pgm_object(*id, 'd')? {
+                        PortPointer::L(h) => Some(DArg::Loop(h)),
+                        PortPointer::D(d) => Some(DArg::D(d)),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for an r node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = match index {
+                    131 => self.system.pgm_d_identify(d),
+                    132 => self.system.pgm_d_external_status(d),
+                    133 => self.system.pgm_get_worst_internal_d_external_status(d),
+                    // `DCM2_profile_itf_impl::tag` (0x80e540) gives 0.
+                    _ => 0,
+                };
+                self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
                 Ok(())
             }
             _ => Err(dcm_core::pgm::slot_stop_text(index)),
