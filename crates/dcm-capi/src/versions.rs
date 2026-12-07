@@ -140,16 +140,17 @@ pub unsafe extern "C" fn DCM_get_all_behaviour_versions(
     unsafe { with_system(ds, NAME, 0, work) }
 }
 
-/// The work of the two option queries: write the value, and give the code. The manager writes the value with no check,
-/// thus a null pointer stops the process. A failed system gives `DCM_SET_OPT_ERROR`, the failure value of
-/// `DCM_set_option2`.
+/// The work of the two option queries for the option `key`: the journal lines (`dcm_core::journal::option_query`),
+/// the value, and the code. The manager writes the value with no check, thus a null pointer stops the process. A
+/// failed system gives `DCM_SET_OPT_ERROR`, the failure value of `DCM_set_option2`.
 ///
 /// # Safety
 ///
 /// `ds` must be a live system of this library, and `value` must point to a writable `int`.
 unsafe fn option_query(
     ds: *mut ffi::dimension_system,
-    name: &str,
+    name: &'static str,
+    key: c_int,
     value: *mut c_int,
     query: impl FnOnce(&System<CApp>) -> OptionQuery,
 ) -> ffi::DCM_set_option_return {
@@ -160,10 +161,14 @@ unsafe fn option_query(
                 "the value pointer is null, and the original writes it with no check",
             );
         }
-        let result = query(system);
+        let ask = |s: &mut System<CApp>| {
+            let result = query(s);
+            (result.value, ffi::DCM_set_option_return::from(result.code).0)
+        };
+        let (written, code) = dcm_core::journal::option_query(system, name, key, value.addr(), ask);
         // SAFETY: the pointer is not null, and the caller guarantees a writable `int`.
-        unsafe { value.write(result.value) };
-        result.code.into()
+        unsafe { value.write(written) };
+        ffi::DCM_set_option_return(code)
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, SetOptionReturn::Error.into(), work) }
@@ -182,7 +187,7 @@ pub unsafe extern "C" fn DCM_option_state(
     counts: *mut c_int,
 ) -> ffi::DCM_set_option_return {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { option_query(ds, "DCM_option_state", counts, |system| system.option_state(n)) }
+    unsafe { option_query(ds, "DCM_option_state", n, counts, |system| system.option_state(n)) }
 }
 
 /// `DCM_option_default(ds, key, value)` (0x39af30): `dimension_system::option_default` (0x3b14e0) calls the manager
@@ -198,5 +203,5 @@ pub unsafe extern "C" fn DCM_option_default(
     counts: *mut c_int,
 ) -> ffi::DCM_set_option_return {
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { option_query(ds, "DCM_option_default", counts, |system| system.option_default(n)) }
+    unsafe { option_query(ds, "DCM_option_default", n, counts, |system| system.option_default(n)) }
 }

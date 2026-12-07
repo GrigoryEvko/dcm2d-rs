@@ -9,7 +9,6 @@ use dcm_frustum::automatic::Automatic;
 use dcm_types::enums::DType;
 use dcm_types::{AppPtr, ffi};
 
-use super::super::dimension_edit::Facts;
 use super::super::nodes::GNode;
 use super::super::{Partition, System};
 use super::frame::AutoconRun;
@@ -320,10 +319,7 @@ impl<F: Application + Automatic> System<F> {
         if result != 0 {
             return result;
         }
-        let facts = |g: Id<GNode>| Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = |g: Id<GNode>| self.facts(g);
         if !crate::measure::allowed::allowed_three(kind, &facts(g1), &facts(g2), &facts(g3)) {
             return super::super::check::UNKNOWN;
         }

@@ -40,7 +40,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::e_node::{CfOwner, ENode, EType};
+use crate::system::e_node::{CfOwner, EClass, ENode, EType};
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 
 /// A node on the stack of the walk: a `DCM2_s_node`.
@@ -327,12 +327,14 @@ impl<F: Application> System<F> {
     ///
     /// For an explicitly rigid linear equation (the type 3): `add_e` of the port does not make one (task B.2).
     ///
-    /// Slot 108 of a `DCM2_inequality_e_node` is 0x65af10, which gives 0: such a node is never scale invariant. A
-    /// `DCM2_linear_inequality_e_node` has the base slot.
+    /// `DCM2_inequality_e_node` has its own slot 108 (0x65af10, which also gives `linear_equation` and
+    /// `non_linear_equation` of that class): the result is always `false`. `gdb` measured it in the `ineq` session
+    /// of the seed 24: `correct_fix_scaling_freedom` (0xab0e50) of a last chance subdiagram reads the inequality e
+    /// record first, and returns 1 with no scalable freedom.
     #[must_use]
     pub fn e_scale_invariant(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
-        if node.class == crate::system::e_node::EClass::Inequality {
+        if node.class == EClass::Inequality {
             return false;
         }
         let equation = node.equation;
@@ -359,9 +361,15 @@ impl<F: Application> System<F> {
     /// `DCM2_e_node::angle_equation()` (slot 153, 0x458c70): an e node with terms, whose equation is a linear
     /// expression (slot 7 of the equation, `DCM2_equation::linear_equation`, 0x45d760: not a non-linear equation),
     /// and with a term of an angle freedom (`angle_freedom`, 0x2d3ec0). O(t) in the terms of `e`.
+    ///
+    /// `DCM2_inequality_e_node` has its own slot 153 (0x65aeb0): the stack of the terms (+240) has an item, and the
+    /// term of the bottom item has an angle freedom. The equation is not read.
     #[must_use]
     pub fn e_angle_equation(&self, e: Id<ENode>) -> bool {
         let node = &self.e_nodes[e];
+        if node.class == EClass::Inequality {
+            return node.terms.first().is_some_and(|t| self.angle_freedom(t.variable));
+        }
         node.equation.kind != EType::NON_LINEAR
             && !node.terms.is_empty()
             && node.terms.iter().any(|t| self.angle_freedom(t.variable))

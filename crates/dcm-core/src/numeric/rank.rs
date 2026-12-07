@@ -1055,8 +1055,7 @@ impl<F: Application> System<F> {
     /// take the line numbers 58 and 59 and write no line.
     pub(super) fn maths_frustum_svd_line(&self, j: &Matrix) {
         if crate::branch::jbe(self.globals.resolutions.relative, j.max_absolute_value()) {
-            // The deferred reads of the geometries with no cache occurred before this call in the original: they
-            // take their line numbers first.
+            // The reads of a part child with no cache before the call occur before its line number.
             self.app.send_frustum_reads();
             let _ = self.app.journaller().next_line();
             self.stop_at_maths_frustum_lines(j.rows(), j.cols());
