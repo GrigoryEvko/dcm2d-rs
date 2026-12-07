@@ -391,9 +391,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. A set that does not have the status `RESOLVED` gets slot 186 ([`Self::set_restore_graph`]), and the result
     ///    is `true`.
-    /// 2. T starts as the identity. `the_internal_compute_method(prop, T)` (0x8fdcb0): the `DCM2_computer` loop calls
-    ///    slot 40 ([`Self::set_compute_root`]) one time with the supports of slot 38, because no support has an
-    ///    inequality. The construction writes T.
+    /// 2. T starts as the identity. `the_internal_compute_method(prop, T)` (0x8fdcb0): with no support of an
+    ///    associated inequality, the `DCM2_computer` loop calls slot 40 ([`Self::set_compute_root`]) one time with the
+    ///    supports of slot 38. Else the loop runs over the combinations ([`Self::computer_loop_with`]). The
+    ///    construction writes T.
     /// 3. A success: slot 29 writes the status 13 (`UNDER_DEF`). A `DCM2_resolved_set_data` (0x26f340) with T, the
     ///    variable circle (+552), the kind (+548), and the status walks from the member of the first support of the
     ///    array +528 (`set_data_next`). With the incremental argument, a T that is not the identity with offsets (E
@@ -410,14 +411,13 @@ impl<F: Application> System<F> {
             self.set_restore_graph(set);
             return true;
         }
-        assert!(
-            self.g_nodes[set].root_combinations.is_none(),
-            "the DCM2_computer loop over the inequality combinations of a resolved set (the_internal_compute_method, \
-             0x8fdcb0) comes with task C.1lu"
-        );
         let mut t = Transform2d::IDENTITY;
         let supports = self.set_support_h_nodes(set);
-        let status = self.set_compute_root(set, &supports, args.transform_propagation, &mut t);
+        let status = if self.g_nodes[set].root_combinations.is_some() {
+            self.computer_loop_with(set, &supports, args.transform_propagation, Some(&mut t))
+        } else {
+            self.set_compute_root(set, &supports, args.transform_propagation, &mut t)
+        };
         if status == TStatus::Failed {
             self.set_restore_graph(set);
             return false;
