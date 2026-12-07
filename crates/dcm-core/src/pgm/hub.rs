@@ -495,6 +495,9 @@ pub(crate) mod tests {
         fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
             app
         }
+        fn iteration_query(&self) -> i32 {
+            0
+        }
     }
 
     /// A system with the geometries `shapes`, the coincidents `pairs` (indices into `shapes`), and a loop length of

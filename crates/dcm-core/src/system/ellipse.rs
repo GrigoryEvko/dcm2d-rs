@@ -365,7 +365,7 @@ impl<F: Application> System<F> {
         // `LABEL_14`: `DCM2_get_improved_dimension_points` (0x38ed50) of two ends with no radius (the type bits 0x404)
         // is `DCM2_get_dimension_points`, and its result is not read. The pgm frustum pointer test has no effect.
         assert!(
-            spline_point || point_spline,
+            spline_point || point_spline || point_ellipse,
             "DCM2_get_improved_dimension_points in DCM2_dm_update_help_points (0x395280) of the types {} and {} comes \
              with task B.3",
             bg1.kind.0,
@@ -374,8 +374,10 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let help = if spline_point {
             crate::construct::spline_root::spline_point_dimension_points(&bg1, &bg2, &data, &globals).1
-        } else {
+        } else if point_spline {
             crate::construct::spline_root::point_spline_dimension_points(&bg1, &bg2, &data, &globals).2
+        } else {
+            point_ellipse_failed_help_parameter(&bg1, &bg2, &data, &globals)
         };
         self.set_end_help_parameter(d, end, &help);
     }

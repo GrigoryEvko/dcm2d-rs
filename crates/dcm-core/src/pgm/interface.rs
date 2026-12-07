@@ -55,14 +55,24 @@ pub trait Interface {
     fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8;
 
     /// A slot with no argument and a status: 67 `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
-    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 89 `regenerate_parametrics_and_splines` (0x810cf0), 109
-    /// `store_temporary_node_statuses` (0x811480), 112 `dynamically_update_roots` (0x811590), and 114
-    /// `set_all_bond_roots` (0x811640).
+    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 85 `regenerate_parametrics_and_splines` (0x810cf0), 89
+    /// `activate_lock_bonds` (0x810e10), 109
+    /// `store_temporary_node_statuses` (0x811480), 110 `restore_temporary_node_statuses` (0x8114d0), 112
+    /// `dynamically_update_roots` (0x811590), and 114 `set_all_bond_roots` (0x811640).
     ///
     /// # Panics
     ///
     /// For another slot, with the text of [`super::slot_stop_text`].
     fn plain_slot(&mut self, index: usize) -> u8;
+
+    /// Slot 70 `internal_evaluate(n, gs, mode, …, &evaluation, …)` (0x8106e0): the status (always 0) and the
+    /// `DCM_evaluation_type` of the output. `mode` is the `DCM2_PGM_solving_mode` (0 or 1).
+    fn internal_evaluate(
+        &mut self,
+        nodes: &[Id<crate::system::nodes::GNode>],
+        mode: i32,
+        args: super::evaluate::InternalEvaluate,
+    ) -> (u8, i32);
 
     /// A slot that the solves of the profile manager call, and that has no port.
     ///
@@ -335,7 +345,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline (its internal geometries), a copy geometry, a pattern with `a3`, a regenerated parametric, and the
+    /// For a spline with control g nodes or interpolation conditions (its internal geometries), a copy geometry, a pattern with `a3`, a regenerated parametric, and the
     /// stops of the entries.
     fn set_starting_positions_of_manager(&mut self, kind: i32, mode: Option<i32>, a3: bool) -> bool {
         let Some(mut caches) = self.pgm.positions.take() else {
@@ -363,10 +373,7 @@ impl<F: Application> System<F> {
                         continue;
                     }
                     if geometry.kind == crate::model::kinds::GeometryKind::SPLINE {
-                        not_ported(
-                            "update_spline_internal_geometries_from_splines of a spline in set_starting_positions",
-                            0x82_4720,
-                        );
+                        self.update_spline_internal_geometries_from_spline(g);
                     }
                     if geometry.original.is_some() {
                         not_ported(
@@ -506,12 +513,25 @@ impl<F: Application> Interface for System<F> {
             67 => self.reset_geometry_transforms(),
             68 => self.reset_output_statuses(),
             69 => self.ensure_dcm_internal_bonds(),
-            89 => self.regenerate_parametrics_and_splines(),
+            85 => self.regenerate_parametrics_and_splines(),
+            89 => self.activate_lock_bonds(),
             112 => self.dynamically_update_roots(),
             109 => self.store_temporary_node_statuses(),
+            110 => self.restore_temporary_node_statuses(),
             114 => self.set_all_bond_roots(),
             _ => slot_not_ported(index),
         };
         status(ok)
+    }
+
+    fn internal_evaluate(
+        &mut self,
+        nodes: &[Id<crate::system::nodes::GNode>],
+        mode: i32,
+        args: super::evaluate::InternalEvaluate,
+    ) -> (u8, i32) {
+        let evaluation = self.pgm_internal_evaluate(nodes, mode, args);
+        self.send_frustum_reads();
+        (0, evaluation)
     }
 }
