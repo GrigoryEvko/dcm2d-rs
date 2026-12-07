@@ -373,6 +373,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.zero_radius_circle_loops.clear();
         self.partitions[p].plan.circle_symmetry_loops.clear();
         self.partitions[p].plan.closed_circular_angle_loops.clear();
+        self.partitions[p].plan.collapse_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };

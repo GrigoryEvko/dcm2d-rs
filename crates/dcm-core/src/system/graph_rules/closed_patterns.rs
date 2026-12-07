@@ -12,7 +12,8 @@
 //! in 263 scenarios, `set_closed_circular` in 34 (24 from the r nodes, 10 from the loops), `collapse_pattern_bonds_from`
 //! (0x7d63fd) in 89, and `set_not_resolvable` (0x7d63cb, 0x7d641a) in 41 and 10. `DCM2_pattern_node::collapse`
 //! (0x7a4680), `collapse_points_coi_to_lines` (0x7d5950), and the other two calls of `collapse_pattern_bonds_from`
-//! (0x7d62ef, 0x7d647d) get no hit: they are named stops.
+//! (0x7d62ef, 0x7d647d) get no hit. The collapse (the module `graph_rules::collapsed_linear`) and the two calls have
+//! a port (task C.1mf). `collapse_points_coi_to_lines` is a named stop.
 //!
 //! A `DCM2_closed_pattern_loop` (0x30 bytes) has the processor pattern (+0), the value (+8), the start node (+16), the
 //! end node (+24), the bond of an ANGLE (+32), and the skip byte (+40). The processor keeps its loops on a d3_stl
@@ -140,15 +141,16 @@ impl<F: Application> System<F> {
     ///    rigid ones whose values differ (|`map_into_range(a − b, 0, 2π)`| more than A, the angular resolution) give
     ///    the status 2 (slot 29) to the pattern and the two r nodes, and the result `false`.
     /// 2. With a rigid r node R of the value v: s is the sign of v if |v| > A, else 0. If A > |`map_into_range(v, −π,
-    ///    π)`|, or k = `floor(2π / v + 0.5)` is 0 with |2π / v − k| ≤ A, `DCM2_pattern_node::collapse` follows (a
-    ///    named stop). With |2π / v − k| ≤ A and k not 0, [`Self::set_closed_circular`] with |k|, R, and s, and the
-    ///    result `true`. The processor r node (+32) is the r node that is not rigid, else R.
+    ///    π)`|, or k = `floor(2π / v + 0.5)` is 0 with |2π / v − k| ≤ A, `DCM2_pattern_node::collapse` follows
+    ///    ([`Self::collapse_pattern_node`]) with the result `true`. With |2π / v − k| ≤ A and k not 0,
+    ///    [`Self::set_closed_circular`] with |k|, R, and s, and the result `true`. The processor r node (+32) is the r
+    ///    node that is not rigid, else R.
     /// 3. With only an r node that is not rigid, it is the processor r node.
     /// 4. [`Self::find_loops`] and [`Self::process_loops`]. The result is joined with OR.
     ///
     /// # Panics
     ///
-    /// For `DCM2_pattern_node::collapse` (0x7a4680), which no measured scenario calls. As the callees.
+    /// As the callees.
     fn process_rnodes_and_loops(&mut self, processor: &mut LoopProcessor) -> bool {
         let pattern = processor.pattern;
         let tolerance = self.globals.resolutions.angular;
@@ -204,12 +206,12 @@ impl<F: Application> System<F> {
             };
             // `comisd` of A and |v| with `ja` (0x7d671a): a NaN does not take the branch of the collapse.
             if tolerance > map_into_range(v, -PI, PI).abs() {
-                return self.collapse_pattern_node(pattern);
+                return self.collapse_pattern_node(processor);
             }
             let (k, distance) = loop_count(v);
             if jbe(distance, tolerance) {
                 if k == 0 {
-                    return self.collapse_pattern_node(pattern);
+                    return self.collapse_pattern_node(processor);
                 }
                 let list = self.system_radius_list(processor.partition);
                 self.set_closed_circular(pattern, k.wrapping_abs(), list, Some(r), sense);
@@ -223,17 +225,16 @@ impl<F: Application> System<F> {
         result | self.process_loops(processor)
     }
 
-    /// `DCM2_pattern_node::collapse(null)` (0x7a4680): no measured scenario calls it from the processor.
+    /// `DCM2_pattern_node::collapse(null)` (0x7a4680, [`Self::collapse_pattern`]) of the processor: the processor
+    /// ignores the result of the collapse (the call at 0x7d67ab) and gives `true`. No measured scenario calls it from the
+    /// processor.
     ///
     /// # Panics
     ///
-    /// Always: the zero r node and the IDENTICAL of each pattern star come with task C.1md.
-    fn collapse_pattern_node(&self, pattern: Id<GNode>) -> bool {
-        panic!(
-            "DCM2_pattern_node::collapse (0x7a4680) of the circular pattern {pattern:?} with a step value of 0 in \
-             process_rnodes_and_loops (0x7d6510) comes with task C.1md: no matrix scenario of the seeds 0 thru 799 \
-             calls it"
-        );
+    /// As [`Self::collapse_pattern`].
+    fn collapse_pattern_node(&mut self, processor: &LoopProcessor) -> bool {
+        let _ = self.collapse_pattern(processor.partition, processor.pattern, None);
+        true
     }
 
     /// `DCM2_closed_pattern_loop_processor::find_loops()` (0x7d5760): the loops of the pattern stars. O(b · (n + b)).
@@ -608,19 +609,19 @@ impl<F: Application> System<F> {
     ///    onto S, and c = |value| or `largest_common_divisor(c, |value|)`. A rigid angle loop with a value that is not
     ///    0 gives the sign s of its value, if s is still 0.
     /// 3. The third walk, on the loops with the skip byte that are not free angle loops, with c2 = c: with F, the
-    ///    dependencies of the loop and of F onto S and [`Self::collapse_pattern_bonds_from`] from its start (the
-    ///    named stop of 0x7d647d's sibling 0x7d62ef). With R that fails the test of step 2: the dependencies onto S
-    ///    and `collapse_pattern_bonds_from(start, true, S, R)`. With R and c2 = 0: the dependencies onto S and c2 =
-    ///    |value|. With no R: c2 becomes |value| (c2 = 0) or the divisor, with the dependencies onto S, unless the
-    ///    divisor is 1 and c > 1: then the dependencies onto S and `collapse_pattern_bonds_from(start, false, S,
-    ///    null)` (a named stop).
+    ///    dependencies of the loop and of F onto S and `collapse_pattern_bonds_from(start, true, S, null)`
+    ///    ([`Self::collapse_pattern_bonds_from`], 0x7d62ef). With R that fails the test of step 2: the dependencies
+    ///    onto S and `collapse_pattern_bonds_from(start, true, S, R)`. With R and c2 = 0: the dependencies onto S and
+    ///    c2 = |value|. With no R: c2 becomes |value| (c2 = 0) or the divisor, with the dependencies onto S, unless
+    ///    the divisor is 1 and c > 1: then the dependencies onto S and `collapse_pattern_bonds_from(start, false, S,
+    ///    null)` (0x7d647d).
     /// 4. With c2 not 0 and the count +540 at 0: [`Self::set_closed_circular`] with c2, R, and s, and the result
     ///    `true`. Else with F: `collapse_points_coi_to_lines(F)` (a named stop).
     ///
     /// # Panics
     ///
-    /// For the paths that no measured scenario runs, and for the constraint loops, which come with task C.1md. As the
-    /// callees.
+    /// For `collapse_points_coi_to_lines` (0x7d5950), which no measured scenario runs, and for the constraint loops
+    /// (task C.1mf). As the callees.
     fn process_loops(&mut self, processor: &LoopProcessor) -> bool {
         let n = processor.loops.len();
         if n == 0 {
@@ -712,11 +713,9 @@ impl<F: Application> System<F> {
             if let Some(f) = first_free {
                 self.stack_dependencies(processor, &l, &mut stack);
                 self.stack_dependencies(processor, &f, &mut stack);
-                panic!(
-                    "collapse_pattern_bonds_from (0x7d62ef) of a loop with a free angle loop in process_loops \
-                     (0x7d5e90) comes with task C.1md: no matrix scenario of the seeds 0 thru 799 calls it \
-                     (start {start:?})"
-                );
+                // The call at 0x7d62ef: `collapse_pattern_bonds_from(start, true, S, null)`.
+                result |= self.collapse_pattern_bonds_from(processor, start, &stack, None);
+                continue;
             }
             if let Some(r) = processor.r {
                 if r_fails(self, r, &l) {
@@ -741,10 +740,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.stack_dependencies(processor, &l, &mut stack);
-            panic!(
-                "collapse_pattern_bonds_from (0x7d647d) of a loop whose divisor is 1 in process_loops (0x7d5e90) \
-                 comes with task C.1md: no matrix scenario of the seeds 0 thru 799 calls it (start {start:?})"
-            );
+            // The call at 0x7d647d: `collapse_pattern_bonds_from(start, false, S, null)`.
+            result |= self.collapse_pattern_bonds_from(processor, start, &stack, None);
         }
         let closed = self.g_nodes[pattern].pattern.as_ref().map_or(0, |node| node.int_540);
         if closing == 0 || closed != 0 {

@@ -660,10 +660,12 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         again(self.imply_identical_ellipses(p))?;
         // The abort test of the line 831, `DCM2_equivalent_and_patterned` (line 834, the module
-        // `graph_rules::equivalent_patterned`), the abort test of the line 840, `DCM2_imply_identical_concentric_points`
-        // (line 843), and the tests of the lines 846 to 914.
+        // `graph_rules::equivalent_patterned`), `DCM2_imply_collapsed_linear_pattern` (line 837, the module
+        // `graph_rules::collapsed_linear`, with no abort test before it), the abort test of the line 840,
+        // `DCM2_imply_identical_concentric_points` (line 843), and the tests of the lines 846 to 914.
         self.aborts(1)?;
         again(self.equivalent_and_patterned(p))?;
+        again(self.imply_collapsed_linear_pattern(p))?;
         self.aborts(1)?;
         again(self.imply_identical_concentric_points(p))?;
         // The abort tests of the lines 846 and 855, `DCM2_symmetry_implies_identical` (line 858, the module

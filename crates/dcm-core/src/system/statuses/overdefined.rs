@@ -344,7 +344,12 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
-        for members in plan.zero_radius_loops.iter().chain(&plan.closed_circular_angle_loops) {
+        for members in plan
+            .zero_radius_loops
+            .iter()
+            .chain(&plan.closed_circular_angle_loops)
+            .chain(&plan.collapse_loops)
+        {
             let nodes = members
                 .iter()
                 .map(|&v| match v {
