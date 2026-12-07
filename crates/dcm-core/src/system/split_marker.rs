@@ -847,30 +847,22 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `x2_comsol_polygon` (step 538): an EQUAL_DISTANCE with two passive bonds gives 0, an
     /// angle with the byte +32 gives 0, and a renormalised d node of a positioned marker gives 0.
     ///
-    /// # Panics
-    ///
-    /// For the t nodes and the manager globals byte +19 (task B.5).
+    /// With the manager globals byte +19, [`Self::non_rigid_bond`] takes the path of `correct_non_rigid_bond`.
     fn point_d_hit(&self, data: &PointData, h: Id<Bond>) -> bool {
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         if self.bonds[h].passive && self.bonds[pair].passive {
             return false;
         }
         let d = self.bonds[h].d_node;
-        if self.use_t_nodes(self.partition_of(self.bonds[h].g_node)) {
-            not_ported("d_hit of a point data with t nodes", 0x26_a8b0);
-        }
-        if self.globals.use_best_code {
-            not_ported("non_rigid_bond in d_hit with the manager globals byte +19", 0x40_b3b0);
-        }
-        if matches!(self.d_nodes[d].kind.0, 46 | 66) || self.non_rigid_bond(d) {
+        let p = self.partition_of(self.bonds[h].g_node);
+        if !self.use_t_nodes(p) && (matches!(self.d_nodes[d].kind.0, 46 | 66) || self.non_rigid_bond(d)) {
             return false;
         }
         if !self.split_propagate_along(d, data.angles) || self.d_positioned(d) {
             return false;
         }
-        // The byte +19 is clear here (the test above).
         match data.translation {
-            Some(v) if self.partitions[self.partition_of(self.bonds[h].g_node)].mode == 0 => {
+            Some(v) if !self.globals.use_best_code && self.partitions[p].mode == 0 => {
                 !self.d_translation_invariant(d, v)
             }
             _ => true,
