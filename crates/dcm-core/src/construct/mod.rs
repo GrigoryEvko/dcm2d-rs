@@ -16,6 +16,7 @@
 //! - [`minimum`]: the construction of a point with a distance and a minimum distance (`DCM2_t_1d_1mind`)
 //! - [`circle_three`]: the roots of a variable circle with three bonds (`variable_circle_root_from_three`)
 //! - [`line_curve`]: the root of a line with a parametric partner (`DCM2_r_l_pa`)
+//! - [`curve_pair`]: the root of a distance between two parametric curves (`DCM2_r_pa_pa`)
 //! - [`line_intersection`]: the intersection of a line and a parametric curve (`DCM2_gm_intersection_point`)
 //! - [`parametric`]: the evaluator of a parametric curve of the application, through its evaluation cache
 //! - [`copy_parametric`]: the reads of the copy of a curve, through its original and the copy transform
@@ -28,6 +29,7 @@ pub mod bond;
 pub mod circle_centre;
 pub mod circle_three;
 pub mod copy_parametric;
+pub mod curve_pair;
 pub mod derivative_points;
 pub mod direction_point;
 pub mod dispatch;

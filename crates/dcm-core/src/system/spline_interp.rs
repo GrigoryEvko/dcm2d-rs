@@ -197,8 +197,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the branches that the measured scenarios do not reach (task B.3): a condition of a type more than 1 with the
-    /// parameterisation 2 thru 4, no parameters, and the types 4, 5, and 6 in the groups of equal parameters.
+    /// For the panics of [`Self::rule_conditions_ok`] and [`Self::check_interp_data`].
     pub(crate) fn is_interp_spline(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
         let m = data.mask;
         let nodes_or_vectors = m & (INTERP_G_NODES | INTERP_VECTORS);
@@ -255,6 +254,10 @@ impl<F: Application> System<F> {
                 *bad = INTERP_G_NODES | INTERP_VECTORS | PARAMETERISATION;
                 return false;
             }
+            if m & INTERP_N == 0 {
+                *bad = INTERP_N | PARAMETERISATION;
+                return false;
+            }
             if m & DEPENDENCE == 0 || data.dependence != 1 {
                 *bad = DEPENDENCE | PARAMETERISATION;
                 return false;
@@ -263,15 +266,9 @@ impl<F: Application> System<F> {
                 *bad = INTERP_TYPES | PARAMETERISATION;
                 return false;
             }
-            assert!(
-                parameters,
-                "is_spline (0x99a040) of a parameterisation rule with no parameters comes with task B.3"
-            );
-            assert!(
-                data.interp.types.iter().all(|&kind| kind <= G_COI),
-                "is_spline (0x99a040) of the parameterisation rules with the condition types 2 thru 6 comes with task \
-                 B.3"
-            );
+            if !self.rule_conditions_ok(data, parameters, bad) {
+                return false;
+            }
             !SPLINES_450
         } else {
             nodes_or_vectors != 0 && !SPLINES_450 && typed
@@ -289,14 +286,84 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The groups of equal parameters in `is_spline` (0x99a040, the decompiled lines 504 thru 580). A group holds the
-    /// next conditions with a parameter in t ± `maxsd(tol, |t| tol)`, with the parameter t of the first condition of
-    /// the group and the tolerance of the manager globals +104. A parameter less than the group gives
-    /// `INTERP_PARAMETERS`, and so do two `COI` conditions at one parameter. O(n) in the conditions.
+    /// The conditions of a parameterisation rule (2 thru 4) in `is_spline` (0x99a040, the decompiled lines 403 thru
+    /// 603). O(n) in the conditions.
+    ///
+    /// The conditions divide into the points (the types 0 and 1, an unsigned compare) and the derivatives (the other
+    /// types), each in the sequence of the data, with their parameters if the mask has `INTERP_PARAMETERS`.
+    ///
+    /// - With no `INTERP_PARAMETERS` in the mask: the rule 4 (no reparameterisation) or a derivative condition writes
+    ///   `INTERP_PARAMETERS | PARAMETERISATION` (with no OR) and gives `false`.
+    /// - With `INTERP_PARAMETERS` and a derivative condition: if the first derivative comes before the first point and
+    ///   its parameter is less than the parameter of the first point by more than (|t| + 1) tol, the result is
+    ///   `false` with `INTERP_TYPES | PARAMETERISATION` (with no OR). The same occurs if the spline is not periodic
+    ///   (the periodicity field is 0), the last derivative comes after the last point, and its parameter is more than
+    ///   the parameter of the last point by more than (|t| + 1) tol. The compares are `comisd` with `ja`, thus a NaN
+    ///   gives `true`, and the tolerance is the argument `tol` of `is_spline` (the manager globals +104).
     ///
     /// # Panics
     ///
-    /// For the types `CURVATURE`, `DERIV1_DIR`, and `DERIV1_LEN` (4, 5, and 6) in a group: task B.3.
+    /// For derivative conditions with no point condition (the original reads the first point of an empty vector), and
+    /// for `INTERP_PARAMETERS` in the mask with no parameter array (the original reads a null pointer): task B.3.
+    fn rule_conditions_ok(&self, data: &SplineInput<'_>, parameters: bool, bad: &mut u32) -> bool {
+        let tol = self.globals.resolutions.relative;
+        let n = usize::try_from(data.interp_n).unwrap_or(0);
+        let types = data.interp.types;
+        let params = data.interp.parameters;
+        assert!(
+            !parameters || params.len() >= n,
+            "is_spline (0x99a040) of a parameterisation rule with INTERP_PARAMETERS and no parameter array reads a null \
+             pointer (task B.3)"
+        );
+        // The derivative conditions (index and parameter), and the point conditions.
+        let mut derivatives: Vec<(usize, f64)> = Vec::new();
+        let mut points: Vec<(usize, f64)> = Vec::new();
+        for (i, &kind) in types.iter().enumerate().take(n) {
+            let t = if parameters { params[i] } else { 0.0 };
+            // The unsigned compare: a negative type is a derivative condition.
+            if u32::try_from(kind).is_ok_and(|k| k <= 1) {
+                points.push((i, t));
+            } else {
+                derivatives.push((i, t));
+            }
+        }
+        if !parameters {
+            if data.parameterisation == 4 || !derivatives.is_empty() {
+                *bad = INTERP_PARAMETERS | PARAMETERISATION;
+                return false;
+            }
+            return true;
+        }
+        let (Some(&first_d), Some(&last_d)) = (derivatives.first(), derivatives.last()) else {
+            return true;
+        };
+        let (Some(&first_p), Some(&last_p)) = (points.first(), points.last()) else {
+            panic!(
+                "is_spline (0x99a040) of a parameterisation rule with derivative conditions and no point condition reads \
+                 an empty vector (task B.3)"
+            )
+        };
+        let margin = |t: f64| (t.abs() + 1.0) * tol;
+        if first_d.0 < first_p.0 && first_p.1 - first_d.1 > margin(first_d.1) {
+            *bad = INTERP_TYPES | PARAMETERISATION;
+            return false;
+        }
+        if data.periodicity != 0 || last_d.0 <= last_p.0 || last_d.1 - last_p.1 <= margin(last_d.1) {
+            return true;
+        }
+        *bad = INTERP_TYPES | PARAMETERISATION;
+        false
+    }
+
+    /// The groups of equal parameters in `is_spline` (0x99a040, the decompiled lines 504 thru 580). A group holds the
+    /// next conditions with a parameter in t ± `maxsd(tol, |t| tol)`, with the parameter t of the first condition of
+    /// the group and the tolerance of the manager globals +104. O(n) in the conditions.
+    ///
+    /// - A parameter less than the group gives `INTERP_PARAMETERS`, and so do two `COI` conditions at one parameter.
+    /// - A `CURVATURE` (4) condition gives `INTERP_TYPES`: at once if it is the last condition, else at the end of its
+    ///   group.
+    /// - At the end of a group, a number of `DERIV1_DIR` (5) conditions that is not the number of `DERIV1_LEN` (6)
+    ///   conditions gives `INTERP_TYPES`.
     fn interp_groups_ok(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
         let tol = self.globals.resolutions.relative;
         let params = data.interp.parameters;
@@ -305,6 +372,7 @@ impl<F: Application> System<F> {
         while i < params.len() {
             let t = params[i];
             let band = maxsd(tol, t.abs() * tol);
+            let (mut curvatures, mut directions, mut lengths) = (0, 0, 0);
             let mut j = i;
             while j < params.len() {
                 let u = params[j];
@@ -315,19 +383,30 @@ impl<F: Application> System<F> {
                     *bad |= INTERP_PARAMETERS;
                     return false;
                 }
-                let kind = data.interp.types[j];
-                assert!(
-                    !matches!(kind, 4..=6),
-                    "the condition types 4, 5, and 6 in the groups of is_spline (0x99a040) come with task B.3"
-                );
-                if kind == COI {
-                    if coi.is_some_and(|c| band > (c - t).abs()) {
-                        *bad |= INTERP_PARAMETERS;
-                        return false;
+                match data.interp.types[j] {
+                    COI => {
+                        if coi.is_some_and(|c| band > (c - t).abs()) {
+                            *bad |= INTERP_PARAMETERS;
+                            return false;
+                        }
+                        coi = Some(t);
                     }
-                    coi = Some(t);
+                    4 => {
+                        curvatures += 1;
+                        if j + 1 >= params.len() {
+                            *bad |= INTERP_TYPES;
+                            return false;
+                        }
+                    }
+                    5 => directions += 1,
+                    6 => lengths += 1,
+                    _ => {}
                 }
                 j += 1;
+            }
+            if curvatures > 0 || directions != lengths {
+                *bad |= INTERP_TYPES;
+                return false;
             }
             i = j;
         }
