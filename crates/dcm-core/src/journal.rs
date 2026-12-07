@@ -15,13 +15,14 @@ use std::fs::OpenOptions;
 
 use d3u::journal::{JournalFile, Journaller, Line};
 use dcm_frustum::app::Application;
+use dcm_types::enums::DebugMessageType;
 use dcm_types::texts;
 
 use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 36] = [
+pub const PORTED_API: [&str; 37] = [
     "DCM_add_offset_g",
     "DCM_evaluate",
     "DCM_evaluate_mode",
@@ -45,6 +46,7 @@ pub const PORTED_API: [&str; 36] = [
     "DCM_journal",
     "DCM_journal2",
     "DCM_journal_by_name",
+    "DCM_journal_by_ptr",
     "DCM_re_evaluate",
     "DCM_register_frustum_functions",
     "DCM_reset",
@@ -724,16 +726,64 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
 
 /// `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)` (0x3b22d0): open or close the journal on a file
 /// object of the application, as [`journal_by_name`] does for a file name. `DCM_journal_by_ptr` (0x39b260) calls it.
+/// `stream` is the `FILE *` at +0 of the `DCM2_file`, which the lines write as a pointer. The result is `true` if the
+/// option `DCM_JOU_OPT_ON` is set.
+///
+/// 1. `DCM_JOU_OPT_XMIT_INC` adds `DCM_JOU_OPT_XMIT`, and `set_jou_opts` keeps the options and the count.
+/// 2. The two lines `DCM_journal_by_ptr ( %stream [ OPTIONS ] n )` go into the open journal, the second line with
+///    `: BOOLEAN`.
+/// 3. `DCM2_manager_globals::resolutions_overridden_by_default` (0x5a6870): if the constructor used the fallback
+///    resolutions, the message "invalid resolutions" goes to the application (slot 114 of the frustum,
+///    `integration_debug_message`).
+/// 4. Without `DCM_JOU_OPT_ON`, the journal closes (`close_journal_file`, 0x698910).
+///
+/// The object at the manager globals +344 (slot 107, 0x856) has no port, as in [`journal_by_name`].
 ///
 /// # Panics
 ///
-/// Always: the journal on a `DCM2_file` object (`file` is its address) has no port (task B.7, part b).
-pub fn journal_by_ptr<F>(s: &System<F>, file: usize, options: u32, n: i32) -> bool {
-    let _ = s;
-    panic!(
-        "the journal on the DCM2_file {file:#x} with the options {options:#x} and {n} (dimension_system::journal_by_ptr, \
-         0x3b22d0) comes with task B.7, part b"
-    )
+/// For the option `DCM_JOU_OPT_ON`: the open of the journal on a `FILE *` of the application (`open_journal_file`
+/// with a `DCM2_file`) has no port (task B.7, part b).
+pub fn journal_by_ptr<F: Application>(s: &mut System<F>, stream: usize, options: u32, n: i32) -> bool {
+    let options = if options & XMIT_INC != 0 {
+        options | XMIT
+    } else {
+        options
+    };
+    assert!(
+        options & ON == 0,
+        "the open of the journal on the FILE * {stream:#x} of a DCM2_file (dimension_system::journal_by_ptr, 0x3b22d0) \
+         comes with task B.7, part b"
+    );
+    let journaller = s.app.journaller().clone();
+    journaller.set_options(options, n);
+    let write = |l: &mut Line<'_>| {
+        l.pointer(stream);
+        options_and_n(l, options, n);
+    };
+    api(
+        s,
+        "DCM_journal_by_ptr",
+        write,
+        |_| (),
+        |l, ()| {
+            write(l);
+            l.returning().boolean(0);
+        },
+    );
+    if s.globals.requested.is_some() {
+        let r = s.globals.resolutions;
+        let text = format!(
+            "Using default resolutions res_linear = {}, size = {}",
+            d3u::journal::g_text(r.linear),
+            d3u::journal::g_text(r.linear / r.angular)
+        );
+        let text = std::ffi::CString::new(text).expect("the text of a number has no zero byte");
+        let ds = s.ds_app;
+        s.app
+            .integration_debug_message(ds, DebugMessageType::InvalidArgument, c"invalid resolutions", &text);
+    }
+    journaller.close();
+    false
 }
 
 /// `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20): write the debug transmit file `name` with the API lines

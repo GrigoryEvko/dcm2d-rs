@@ -346,8 +346,9 @@ impl PortPlay {
         Ok(())
     }
 
-    /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, and `DCM_debug_xmit_opts` with the
-    /// journal of the core, and `DCM_journal_by_ptr`, which stops in the core (task B.7, part b).
+    /// The step `file_output`: `DCM_journal`, `DCM_journal2`, `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and
+    /// `DCM_journal_by_ptr` with the journal of the core. The C runner gives `DCM_journal_by_ptr` a `DCM2_file` of
+    /// zeros (a null `FILE *`) and the options 0, which close the journal.
     pub(super) fn file_output(&mut self, function: &str, n: i32) -> Result<StepOutcome, Error> {
         let int = |value: i32| Value::Int(value.into());
         Ok(match function {
@@ -387,7 +388,7 @@ impl PortPlay {
             }
             "DCM_journal_by_ptr" => {
                 self.call(function, vec![int(0), int(0)]);
-                let result = self.guarded(|system| journal::journal_by_ptr(system, 1, 0, 0));
+                let result = self.guarded(|system| journal::journal_by_ptr(system, 0, 0, 0));
                 result.map(|on| self.finish_return(function, Some(int(i32::from(on)))))
             }
             other => Err(format!("{other} is not a function of the step file_output")),
