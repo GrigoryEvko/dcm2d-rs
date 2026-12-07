@@ -114,7 +114,7 @@ impl<F: Application> System<F> {
             if let Some(master) = self.g_nodes[c].ds_master
                 && !self.a_regenerated_parametric(master, false)
             {
-                self.gm_make_identical(master, c);
+                self.ds_make_identical(master, c);
             }
         }
         for &c in &copies {
@@ -125,6 +125,46 @@ impl<F: Application> System<F> {
                 not_ported(
                     "regenerate_during_compute of a regenerated parametric original in update_originals_from_copies",
                     0x35_2a30,
+                );
+            }
+        }
+    }
+
+    /// `DCM2_gm_make_identical(a, b, 1, false)` (0x5c75b0), the form of `update_originals_from_copies` (0x352a30) and
+    /// of `ds_update` (0x350e30). O(1).
+    ///
+    /// For a line, `DCM2_gm_make_parallel(a, b, 1)` moves `a` first, and then `a` reads its base point and moves onto
+    /// the projection on `b` ([`Self::gm_make_identical_aligned`]). Measured with `gdb` and a hardware watchpoint in
+    /// the PGM session of the seed 2156: the translation of the line app#105 comes from `then_translate` after
+    /// `DCM2_gm_make_parallel` in `update_originals_from_copies`. The form of the two arguments (0x5c6c10) reads the
+    /// base point before the turn, and gives a translation two ULP different. The other types have the same steps in
+    /// the two forms.
+    pub(crate) fn ds_make_identical(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        if self.geometry(a).kind == GeometryKind::LINE {
+            self.gm_make_identical_aligned(a, b, 1);
+        } else {
+            self.gm_make_identical(a, b);
+        }
+    }
+
+    /// `DCM2_dependee_solver::reset(true)` (0x3531c0) of the solver `id`: the field +2864 of the partition of the
+    /// owner becomes null (the port has no such field: refer to [`Self::compute_dependees`]). Then each copy of the
+    /// list from the head that is not a spline or a conic (the types 5 and 6) and that is a regenerated parametric
+    /// takes the regenerated parametric of its original back to its transform. O(n).
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric copy that is not a spline or a conic.
+    pub(crate) fn ds_reset(&mut self, id: Id<DependeeSolver>) {
+        let copies = nodes_of(&self.g_nodes, &self.g_lists, self.dependee_solvers[id].nodes);
+        for c in copies {
+            if matches!(self.geometry(c).kind.0, 5 | 6) {
+                continue;
+            }
+            if self.a_regenerated_parametric(c, false) {
+                not_ported(
+                    "DCM2_dependee_solver::reset(true) of a regenerated parametric copy",
+                    0x35_31c0,
                 );
             }
         }

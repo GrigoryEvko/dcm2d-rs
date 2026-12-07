@@ -124,6 +124,18 @@ impl ProfileManager for PortManager {
         self.record(50, vec![Value::Int(old.into()), Value::Int(new.into()), pointer], None);
     }
 
+    /// Slot 52: the answer of the mock (`slot52` of [`crate::pgm::mock`]), the byte 0 with no change of the status.
+    fn model_satisfied(&self, unblocked: bool, fast_quit: bool, linear: f64, size: f64) -> (bool, i32) {
+        let args = vec![
+            Value::Int(unblocked.into()),
+            Value::Int(fast_quit.into()),
+            Value::F64(linear.into()),
+            Value::F64(size.into()),
+        ];
+        self.record(52, args, Some(Value::Int(0)));
+        (false, 3)
+    }
+
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
         let value = self.state.borrow_mut().pointer(app);
         self.record(98, vec![value.clone()], Some(value));

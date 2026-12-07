@@ -37,6 +37,7 @@ pub mod hub_compute;
 pub mod hub_resolve;
 pub mod integrals;
 pub mod interface;
+pub mod loop_row;
 pub mod loops;
 pub mod manager;
 pub mod positions;
@@ -294,7 +295,7 @@ pub const SLOTS: [Slot; 225] = [
 ];
 
 /// The task of the port of the PGM layer.
-pub const TASK: &str = "C.1mc";
+pub const TASK: &str = "C.1mg";
 
 /// Return the cause of a stop at the slot `index` of the interface, which has no port: the slot, its name, and its
 /// address.

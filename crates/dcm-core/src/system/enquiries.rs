@@ -261,12 +261,15 @@ impl<F: Application> System<F> {
     /// function gives the last argument `true`, thus no frustum output is blocked. O(n) in the nodes.
     ///
     /// 1. Each partition in the sequence of the manager list gets the resolution test of [`Self::d_satisfied`], and
-    ///    the result is 0 at the first failure. The port has no extension object (manager globals +344), thus its
-    ///    status stays 3.
-    /// 2. Each partition gets the refresh of [`Self::d_satisfied`], then [`Self::check_model`]. With option 10275
-    ///    (`FMS_FAST_QUIT`), a failure in a partition stops the walk.
-    /// 3. `DCM2_model_satisfied_data::ret` ([`Self::output_model_satisfied`]) sends the statuses of the failures and
-    ///    gives the result. With option 10275, a result that is not 3 becomes 1.
+    ///    the result is 0 at the first failure.
+    /// 2. A registered profile manager (manager globals +344) gets slot 52 with `true`, option 10275 (`FMS_FAST_QUIT`),
+    ///    and the two resolutions. If it answers 1 with option 10275, its status 0 gives 0 and a status other than 3
+    ///    gives 1. The answer 0 keeps the status 3.
+    /// 3. Each partition gets the refresh of [`Self::d_satisfied`], then [`Self::check_model`]. With option 10275, a
+    ///    failure in a partition stops the walk.
+    /// 4. `DCM2_model_satisfied_data::ret` ([`Self::output_model_satisfied`]) sends the statuses of the failures and
+    ///    gives the status of the library. The result is the first status of the sequence 0, 1, 4, 2, 5 that one of the
+    ///    two statuses has, else 3. With option 10275, a result that is not 3 becomes 1.
     ///
     /// # Panics
     ///
@@ -277,6 +280,19 @@ impl<F: Application> System<F> {
             return 0;
         }
         let fast_quit = self.globals.options.flag(10_275);
+        let mut pgm = SS_SATISFIED;
+        if let Some(manager) = self.pgm.manager() {
+            let (answered, status) = manager.model_satisfied(true, fast_quit, linear, size);
+            if answered {
+                pgm = status;
+                if fast_quit && pgm == 0 {
+                    return 0;
+                }
+                if fast_quit && pgm != SS_SATISFIED {
+                    return SS_NOT_SATISFIED;
+                }
+            }
+        }
         let mut data = ModelSatisfiedData::default();
         for p in self.partition_list.clone() {
             self.satisfied_refresh(p);
@@ -285,7 +301,13 @@ impl<F: Application> System<F> {
                 break;
             }
         }
-        let result = self.output_model_satisfied(&data);
+        let library = self.output_model_satisfied(&data);
+        // LABEL_30: the worse of the two statuses, in the sequence 0, 1, 4, 2, 5. Option 10275 makes each status
+        // that is not 3 the status 1.
+        let result = [0, SS_NOT_SATISFIED, 4, 2, 5]
+            .into_iter()
+            .find(|&k| pgm == k || library == k)
+            .unwrap_or(SS_SATISFIED);
         if fast_quit && result != SS_SATISFIED {
             SS_NOT_SATISFIED
         } else {
