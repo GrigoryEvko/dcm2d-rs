@@ -468,7 +468,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::rc::Rc;
 
     use dcm_types::enums::DType;
@@ -489,6 +489,9 @@ mod tests {
             false
         }
         fn d_status(&self, _: i32, _: i32, _: AppPtr) {}
+        fn model_satisfied(&self, _: bool, _: bool, _: f64, _: f64) -> (bool, i32) {
+            (false, 3)
+        }
         fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
             app
         }
@@ -497,7 +500,7 @@ mod tests {
     /// A system with the geometries `shapes`, the coincidents `pairs` (indices into `shapes`), and a loop length of
     /// one edge from `edge` (the start, the curve, and the end as indices). Return the system, the g nodes, and the
     /// loop node.
-    fn loop_system(
+    pub(crate) fn loop_system(
         shapes: &[Shape],
         pairs: &[(usize, usize)],
         edge: (Option<usize>, usize, Option<usize>),

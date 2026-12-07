@@ -425,7 +425,7 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_nr_simplex::update_residual` (0xad0e70) of a subdiagram with a minimum (+356) first writes the
     /// drag residual (+168): slot 312 (`minimum_distance`, [`Self::minimum_distance`]) of the minimum row, if the
     /// list +336 has one.
-    pub fn update_residual(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+    pub fn update_residual(&mut self, s: &Subdiagram, nr: &mut NewtonLoop) {
         if nr.class == NrClass::Simplex && s.minimum && !s.min_rows.is_empty() {
             nr.simplex.drag_residual = self.minimum_distance(s);
         }
@@ -589,7 +589,7 @@ impl<F: Application> System<F> {
         // `process_offset_loop_circle_inversions` runs only with the byte +365.
         assert!(
             !contains_offset_loop_constraints(s),
-            "process_offset_loop_circle_inversions of take_valid_step (0xad2d20) is not in the slice"
+            "process_offset_loop_circle_inversions (0x75d540) of take_valid_step (0xad2d20) has no port (task C.1mg)"
         );
         if !self.check_step(s, &mut nr.delta, false) {
             if self.post_iteration_check(s, &nr.delta, false, false) {
@@ -644,6 +644,11 @@ impl<F: Application> System<F> {
             if self.solution_has_improved(s, nr) {
                 return true;
             }
+            assert!(
+                !contains_offset_loop_constraints(s),
+                "process_offset_loop_circle_inversions (0x75d540) of take_step_that_improves_solution (0xad24b0) has \
+                 no port (task C.1mg)"
+            );
             let factor = if trial == 0 { -0.5 } else { 0.5 };
             for d in &mut nr.delta {
                 *d *= factor;
@@ -1111,6 +1116,10 @@ impl<F: Application> System<F> {
     /// For a `DCM2_singular_parametric_row` (task N.3, part s).
     fn row_variables_at_compute_success(&mut self, s: &Subdiagram, row: &super::process::MatrixRow) {
         let in_subdiagram = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        // Slot 49 of a loop row is 0x6cf370, one `retn`.
+        if row.loop_row.is_some() {
+            return;
+        }
         if let Some(e) = &row.equal_derivative {
             self.equal_derivative_variables_at_compute_success(e);
             return;
@@ -1207,12 +1216,10 @@ pub fn scale_to_limits(delta: &mut [f64], limits: &[f64]) {
     }
 }
 
-/// `DCM2_subdiagram::contains_offset_loop_constraints()` (0x75cd00): the byte +365 of the subdiagram. Only a loop hub
-/// of a pattern (the type 24) sets it in `process_members` (0xaa7a30), and the port stops at that member. Thus the
-/// byte is clear. O(1).
+/// `DCM2_subdiagram::contains_offset_loop_constraints()` (0x75cd00): the byte +365 of the subdiagram
+/// ([`Subdiagram::offset_loops`]). O(1).
 const fn contains_offset_loop_constraints(s: &Subdiagram) -> bool {
-    let _ = s;
-    false
+    s.offset_loops
 }
 
 /// The limit of the jiggle counter (+36 of the state) for the offset loops of `process_failure` (0xad2a20): 9.

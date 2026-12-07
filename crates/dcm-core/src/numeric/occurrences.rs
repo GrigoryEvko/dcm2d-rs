@@ -92,6 +92,11 @@ impl<F: Application> System<F> {
         if row.singular.is_some() {
             return level != 3;
         }
+        // `DCM2_pgm_loop_dimension_row::omit_from_solve_constraints` (0x6e32f0): not slot 370 of the hub
+        // (`is_centroid`).
+        if let Some(lr) = &row.loop_row {
+            return !self.hub_is_centroid(lr.hub);
+        }
         // Slot 448 of a scale row is `DCM2_parameter_row::omit_from_solve_constraints` (0x6cfc60).
         if row.scale.is_some() {
             return level != 0;
@@ -367,6 +372,11 @@ impl<F: Application> System<F> {
         if row.scale.is_some() {
             return false;
         }
+        // `DCM2_pgm_loop_dimension_row::possible_occ_row` (0x6d01b0): slot 370 of the hub (`is_centroid`), and not
+        // the argument.
+        if let Some(lr) = &row.loop_row {
+            return self.hub_is_centroid(lr.hub) && !a1;
+        }
         // The two parametric subclasses of the singular tangent row have 0x6cfce0, which gives 0.
         if let Some(st) = &row.singular
             && st.class != super::singular_tangent_row::SingularClass::Tangent
@@ -432,6 +442,11 @@ impl<F: Application> System<F> {
             row.singular.is_none(),
             "DCM2_singular_tangent_row::mark_occ_row (0x6d6800) comes with task N.4"
         );
+        // `DCM2_pgm_loop_dimension_row::mark_occ_row` (0x6d9530) does nothing for a hub that is not a centroid
+        // (slot 370). The row of a centroid hub stops at its constructor.
+        if row.loop_row.is_some() {
+            return;
+        }
         let number = if mark { -4 } else { -1 };
         match usize::try_from(k) {
             Ok(k) => row.numbers[k] = number,

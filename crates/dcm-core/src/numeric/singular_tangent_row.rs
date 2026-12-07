@@ -450,6 +450,7 @@ impl<F: Application> System<F> {
             equal_derivative: None,
             parameter: None,
             scale: None,
+            loop_row: None,
             occ: false,
         }
     }

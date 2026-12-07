@@ -255,8 +255,8 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn affected_by_regeneration(&self, s: &Subdiagram, row: ChildRow, g: Id<GNode>) -> bool {
         let row = Self::child_row(s, row);
-        // Slot 568 of a scale row is 0x6cf2c0, which gives 0.
-        if row.scale.is_some() {
+        // Slot 568 of a scale row is 0x6cf2c0, and of a loop row 0x6e3310: the two give 0.
+        if row.scale.is_some() || row.loop_row.is_some() {
             return false;
         }
         assert!(

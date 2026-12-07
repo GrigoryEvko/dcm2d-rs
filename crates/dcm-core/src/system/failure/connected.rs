@@ -1342,6 +1342,10 @@ impl<F: Application> System<F> {
     /// library (the API model of seed 4190). The 2D pattern star (`DCM2_patt2d_star`) is not measured and stops the
     /// walk.
     ///
+    /// The hub of a PGM loop dimension (`DCM2_pgm_loop_hub_g_node`, type 24, vtable 0xe09ad0, and the centroid hub,
+    /// vtable 0xe0a680) has the base slots 36 (0x2834a0, which calls slot 2 of its `DCM2_g_node_data`), 48, 59, 69, 70,
+    /// 94, 241, and 310 (read in the two vtables of the loaded library with `gdb`).
+    ///
     /// A `DCM2_chain_g_node` (vtable 0xda3ed8) also has the base slots of the walk. Measured with `gdb` in the
     /// generated COMSOL seed 11955 (step 407): `set_uncomputed_statuses` of a chain gives a walk of `not_changed` and a
     /// walk of `reset_not_changed_transforms` from the chain. Each walk visits the chain with a `DCM2_g_node_data`
@@ -1357,6 +1361,7 @@ impl<F: Application> System<F> {
                 )
             }),
             GeometryKind::LINEAR_PATTERN => node.pattern.is_some(),
+            GeometryKind::PGM_LOOP_HUB_NODE => node.pgm_hub.is_some(),
             _ => node.chain.is_some(),
         }
     }

@@ -287,6 +287,10 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
+            if row.loop_row.is_some() {
+                self.loop_write_derivative(s, row, j, limits);
+                continue;
+            }
             if let Some(scale) = &row.scale {
                 match &scale.pp {
                     Some(pp) => self.write_pp_scale_derivative(s, row, pp, j, limits),
@@ -476,7 +480,7 @@ impl<F: Application> System<F> {
     /// The record of a g node in a subdiagram: `numeric_geom` (0xab3640) and `use_numericg` (0xab0670) read the
     /// record at +296 of the g node, which is the record of a set member at an end for a member
     /// ([`Subdiagram::set_members`]). A record with children (+60) is not in the slice. O(n).
-    pub(super) fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
+    pub(crate) fn numeric_record(s: &Subdiagram, g: Id<GNode>) -> Option<&NumericG> {
         s.g.iter().chain(&s.fixed).chain(&s.set_members).find(|r| r.node == g)
     }
 
@@ -971,7 +975,7 @@ impl<F: Application> System<F> {
     /// into the derivatives of its set (`convert_to_set_derivatives`, [`Self::convert_to_set_derivatives`]). Then the
     /// record of the set (`use_numericg` of the member) gives the components and the columns. Each row calls the
     /// conversion of an end immediately before the write of that end.
-    pub(super) fn write_derivative_terms(
+    pub(crate) fn write_derivative_terms(
         &self,
         s: &Subdiagram,
         r: &NumericG,

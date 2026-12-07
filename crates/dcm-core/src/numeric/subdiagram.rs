@@ -378,6 +378,9 @@ pub struct Subdiagram {
     pub a_ang: f64,
     /// The byte +366: `resolvable` sets it if `quick_resolvable` is true
     pub quick: bool,
+    /// The byte +365 (`contains_offset_loop_constraints`, 0x75cd00): `process_members` (0xaa7a30) sets it for a
+    /// member loop hub whose loop constrains an offset (`constrains_offset`, 0x8385b0: the byte +394 of the loop)
+    pub offset_loops: bool,
     /// The byte +178: `modify_geometries` (0x761600) sets it
     pub modified: bool,
     /// The pointers +136 of the v nodes of the v records (`DCM2_v_node::numeric_v`, slot 103 of a d node) are set:
@@ -619,6 +622,7 @@ impl Subdiagram {
             a_lin: 0.0,
             a_ang: 0.0,
             quick: false,
+            offset_loops: false,
             modified: false,
             numerics: false,
             size_256: 0.0,
@@ -1580,22 +1584,19 @@ impl<F: Application> System<F> {
     ///    That record clears +357. Slot 7 of a d node is false: `actual_r_node` of a d node (0xb85430) is null. Slot
     ///    82 of a plain `DCM2_r_node` (0x93dd40) gives 0, and each r node of the port is a plain r node. Thus no
     ///    record clears +357 (measured in `o4_tangent_circles`: the v records 10, 15, and 11 give +357 = 1).
-    /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal size member (slot 267) that does not
-    ///    have the d nodes of all its active hes nodes in the subdiagram leaves the g records and clears +357
-    ///    ([`Self::remove_partial_equal_size_members`]).
+    /// 2. A member of type 24 (the hub of a PGM loop dimension) whose loop constrains an offset
+    ///    ([`System::hub_constrains_offset`]) sets +365 ([`Subdiagram::offset_loops`]). An equal size member (slot
+    ///    267) that does not have the d nodes of all its active hes nodes in the subdiagram leaves the g records and
+    ///    clears +357 ([`Self::remove_partial_equal_size_members`]).
     /// 3. With renormalised d nodes (+96), `process_renormalised` keeps some of them and makes v records of the others,
     ///    and +357 becomes 0.
     /// 4. Without the constructor flag, +357 becomes 1 again.
-    ///
-    /// # Panics
-    ///
-    /// For a member of type 24 (task N.3).
     #[must_use]
     pub fn process_members(&self, s: &mut Subdiagram) -> bool {
-        assert!(
-            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
-            "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
-        );
+        let hub = |g| self.geometry(g).kind == crate::model::kinds::GeometryKind::PGM_LOOP_HUB_NODE;
+        if s.g.iter().any(|r| hub(r.node) && self.hub_constrains_offset(r.node)) {
+            s.offset_loops = true;
+        }
         let mut flag_357 = !self.remove_partial_equal_size_members(s);
         if !s.renormalised.is_empty() {
             self.process_renormalised(s);

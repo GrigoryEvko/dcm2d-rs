@@ -200,6 +200,11 @@ impl<F: Application> System<F> {
             }
             RowAt::Matrix(i) => &s.rows[i],
         };
+        // `DCM2_pgm_loop_dimension_row::omit_from_solve_overconstrained` (0x6d6080): the d node (+72) is null, which
+        // gives 1.
+        if row.loop_row.is_some() {
+            return 1;
+        }
         let simple = |v: Option<Id<crate::system::nodes::GNode>>| v.is_some_and(|v| self.simple_inequality_variable(v));
         if row.pp_on_l.is_some() {
             // `DCM2_pp_on_l_row::omit_from_solve_overconstrained` (0x6d31a0): the d node (+96) needs no type test,

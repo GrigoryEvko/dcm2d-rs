@@ -55,7 +55,11 @@ const NEGATIVE_BI_SCALE_2_OPTION: i32 = 10380;
 pub(crate) fn update_bonds_d_node(row: &MatrixRow) -> Option<Id<DNode>> {
     match row.d {
         VNode::D(d)
-            if row.singular.is_none() && row.pattern.is_none() && row.pp_on_l.is_none() && row.scale.is_none() =>
+            if row.singular.is_none()
+                && row.pattern.is_none()
+                && row.pp_on_l.is_none()
+                && row.scale.is_none()
+                && row.loop_row.is_none() =>
         {
             Some(d)
         }
@@ -334,8 +338,11 @@ impl<F: Application> System<F> {
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
             // (`t_value_g_node`, 0x270bf0) gives null. A size (type 11) has the same cases and the same slot 287. The
             // vector of an equal derivative (type 14) goes to the default of the two functions, which gives `false`.
+            // The hub of a PGM loop dimension (type 24) has no freedoms (`n_freedoms` gives 0), thus the original
+            // calls the two functions for no component of it.
             assert!(
-                matches!(kind.0, 0..=3 | 5 | 7..=11 | 13..=16),
+                matches!(kind.0, 0..=3 | 5 | 7..=11 | 13..=16)
+                    || (kind.0 == 24 && self.subdiagram_n_freedoms(s, r.node) == 0),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
