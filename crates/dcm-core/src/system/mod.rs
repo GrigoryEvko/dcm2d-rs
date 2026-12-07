@@ -382,6 +382,9 @@ pub struct Partition {
     pub last_e_status: i32,
     /// The copy of the changed status (+2780)
     pub changed_status_copy: i32,
+    /// The byte +2784: `DCM2_partition::partition_changed` (0x6a9730) of a drag wrote the stack entry of this
+    /// partition for a changed status that is not 0. The constructor writes 0.
+    pub changed_in_drag: bool,
     /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
     pub global_data: prepare::GlobalData,
     /// The pairs of parallel classes of the bad data of the global data (+224, `DCM2_baddata`, the two int vectors
@@ -631,6 +634,7 @@ impl Partition {
             selector: false,
             last_e_status: 0,
             changed_status_copy: 0,
+            changed_in_drag: false,
             global_data: prepare::GlobalData::default(),
             conflicting_par_nos: Vec::new(),
             mode: 1,
@@ -749,10 +753,10 @@ pub struct System<F> {
     /// a partition, and `reset_changed_status` of the manager (0x698960) moves it to +2244. Only the drag
     /// (`dynamic_evaluate_internal`, 0x69d330) reads the two words. Refer to `System::changed_node`.
     pub manager_changed: [i32; 2],
-    /// The counter object of the changes at manager +2200 (vtable 0xd96c48, 16 bytes): `DCM_changed_d` makes it
-    /// with the count 0, and `reset_changed_status` of the manager deletes it when the two words of
-    /// [`Self::manager_changed`] are 0.
-    pub changed_counter: bool,
+    /// The counter object of the changes at manager +2200 (vtable 0xd96c48, 16 bytes) and its count (+8):
+    /// `DCM_changed_d` makes it with the count 0, each drag adds 1 to the count, and `reset_changed_status` of the
+    /// manager deletes it when the two words of [`Self::manager_changed`] are 0.
+    pub changed_counter: Option<i32>,
     /// The partition shuffle of the manager (+2516 and +2520): `DCM2_set_shuffle_partitions` writes it
     pub partition_shuffle: list_ints::PartitionShuffle,
     /// The PGM interface of the manager (+2448): the 24 bytes of the object that
@@ -959,7 +963,7 @@ impl<F: Application> System<F> {
             re_evaluate_checker: None,
             changes_marked: false,
             manager_changed: [0, 0],
-            changed_counter: false,
+            changed_counter: None,
             partition_shuffle: list_ints::PartitionShuffle::default(),
             pgm_interface: None,
             pgm: crate::pgm::Pgm::default(),
