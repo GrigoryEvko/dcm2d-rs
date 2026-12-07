@@ -527,6 +527,62 @@ impl Transform2d {
         }
     }
 
+    /// Replace the scale with a rigid motion that moves the circle with the centre `c` and the radius `r` onto its
+    /// scaled image: `DCM2_simplify_transform::circle(c, r, T, Lg)` (0xb1b540). O(1).
+    ///
+    /// A scale of kind 0 changes nothing. Else, with λ the slot 26 of the scale and o the offset 1, the radius change
+    /// is `(λ − 1)·r + o` if 0.2·Lg is more than |o|, else `(λ − 1)·(r + o) + o`. Then
+    /// `DCM2_simplify_transform::point(c, T, false, 0.0)` (the second path of [`Self::simplify_at_point`]: the
+    /// translation becomes `(T(c) − R(c)) + 0`, the offsets 0, and the scale the identity), and the offset 1 becomes
+    /// the radius change plus the offset 1.
+    pub fn simplify_circle(&mut self, c: Vec2, r: f64, lg: f64) {
+        if self.scale.kind() == 0 {
+            return;
+        }
+        let k = self.scale.iso_scale() - 1.0;
+        let o = self.offset_1;
+        let change = if 0.2 * lg > o.abs() { k * r } else { k * (r + o) } + o;
+        let rotated = Vec2::new((c.y * self.s) + (self.c * c.x), (c.y * self.c) + ((-self.s) * c.x));
+        let q = self.apply(c) - rotated;
+        self.tx = q.x + 0.0;
+        self.ty = q.y + 0.0;
+        self.scale.set_identity();
+        self.offset_1 = 0.0;
+        self.offset_2 = 0.0;
+        self.offset_1 = change + self.offset_1;
+    }
+
+    /// Replace the scale with a rigid motion that moves the ellipse with the centre `c` and the radii `a` and `b` onto
+    /// its scaled image: `DCM2_simplify_transform::ellipse(c, a, b, T, Lg)` (0xb1b610). O(1).
+    ///
+    /// A scale of kind 0 changes nothing. Else, with λ the slot 26 of the scale and k = λ − 1: the change of the major
+    /// radius is `a·k` if 0.2·Lg is more than |o1|, else `(o1 + a)·k`; the change of the minor radius is `(o2 + b)·k`
+    /// if 0.2·Lg is not more than |o2|, else `b·k`. The translation gets `R(c)·k` with the rotation R of T, the scale
+    /// becomes the identity (slot 2), and the offsets get the two changes.
+    pub fn simplify_ellipse(&mut self, c: Vec2, a: f64, b: f64, lg: f64) {
+        if self.scale.kind() == 0 {
+            return;
+        }
+        let k = self.scale.iso_scale() - 1.0;
+        let limit = 0.2 * lg;
+        let d1 = if limit > self.offset_1.abs() {
+            a * k
+        } else {
+            (self.offset_1 + a) * k
+        };
+        let d2 = if limit <= self.offset_2.abs() {
+            (self.offset_2 + b) * k
+        } else {
+            b * k
+        };
+        let rotated = Vec2::new((c.y * self.s) + (self.c * c.x), (c.y * self.c) + ((-self.s) * c.x));
+        self.tx += rotated.x * k;
+        self.ty += rotated.y * k;
+        self.scale.set_identity();
+        self.offset_1 += d1;
+        self.offset_2 += d2;
+    }
+
     /// Replace the scale with a rigid motion that moves the line through `p` with the direction `d` onto its scaled
     /// image: `DCM2_simplify_transform::line(p, d, T, true, L, A, E)` (0xb1b220). O(1).
     ///
@@ -572,6 +628,30 @@ impl Transform2d {
     pub fn then_scale_factor(&mut self, a: f64) {
         self.tx = self.tx * a;
         self.ty = self.ty * a;
+        match &mut self.scale {
+            Scale::Identity => {
+                if a != 1.0 {
+                    self.set_scale(a);
+                }
+            }
+            Scale::Iso(lambda) => *lambda = *lambda * a,
+            Scale::Orth { lambda1, lambda2, .. } => {
+                *lambda1 = *lambda1 + a;
+                *lambda2 = *lambda2 + a;
+            }
+        }
+    }
+
+    /// Scale the transform by the factor `a` around the centre `p` after it: `then_scale(const DCM2_vec_2d &, const
+    /// double &)` (0xb18650).
+    ///
+    /// The translation becomes `(p.x·(1 − a) + a·tx, a·ty + (1 − a)·p.y)`. The scale changes as in
+    /// [`Self::then_scale_factor`]. O(1).
+    pub fn then_scale_about(&mut self, p: Vec2, a: f64) {
+        let k = 1.0 - a;
+        let (x, y) = (p.x * k, k * p.y);
+        self.tx = x + a * self.tx;
+        self.ty = a * self.ty + y;
         match &mut self.scale {
             Scale::Identity => {
                 if a != 1.0 {
@@ -1431,6 +1511,29 @@ mod tests {
         t.scale = Scale::Iso(1.0);
         t.remove_scale_trf(1.0e-10);
         assert_eq!(t.scale, Scale::Iso(1.0));
+    }
+
+    #[test]
+    fn a_scale_about_a_centre_keeps_the_centre_and_simplifies_to_a_rigid_motion() {
+        let c = Vec2::new(2.0, 3.0);
+        let mut t = Transform2d::IDENTITY;
+        t.then_scale_about(c, 2.0);
+        assert_eq!(t.scale, Scale::Iso(2.0));
+        assert_eq!(t.apply(c), c);
+        assert_eq!(t.apply(Vec2::new(3.0, 3.0)), Vec2::new(4.0, 3.0));
+        // A circle of the radius 1 at (3, 3) goes to the radius 2 at (4, 3): the scale becomes the identity, the
+        // translation moves the centre, and the offset 1 adds 1 to the radius.
+        let mut circle = t;
+        circle.simplify_circle(Vec2::new(3.0, 3.0), 1.0, 1.0e-8);
+        assert_eq!(circle.scale, Scale::Iso(1.0));
+        assert_eq!(circle.apply(Vec2::new(3.0, 3.0)), Vec2::new(4.0, 3.0));
+        assert_eq!(circle.offset_1, 1.0);
+        // An ellipse with the radii 2 and 1 gets the changes 2 and 1.
+        let mut ellipse = t;
+        ellipse.simplify_ellipse(Vec2::new(3.0, 3.0), 2.0, 1.0, 1.0e-8);
+        assert_eq!(ellipse.scale, Scale::Iso(1.0));
+        assert_eq!((ellipse.offset_1, ellipse.offset_2), (2.0, 1.0));
+        assert_eq!(ellipse.apply(Vec2::new(3.0, 3.0)), Vec2::new(4.0, 3.0));
     }
 
     #[test]

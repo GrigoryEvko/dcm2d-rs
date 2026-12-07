@@ -33,6 +33,7 @@
 
 pub mod hub;
 pub mod hub_aniso;
+pub mod hub_compute;
 pub mod hub_resolve;
 pub mod integrals;
 pub mod interface;

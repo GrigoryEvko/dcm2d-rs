@@ -51,7 +51,8 @@
 //!   byte +247 of the manager globals (`initialise_dependee_solvers`, 0x727000, from `prepare_for_resolve`), which
 //!   is 0 in the port.
 //! - The paths with no port stop with their address: the copies of the curve types other than a point, a line, and
-//!   a circle, a COINCIDENT with a help point, a subdiagram of the resolve, and the compute.
+//!   a circle, a COINCIDENT with a help point, and a subdiagram of the resolve. The compute is in
+//!   [`super::dependee_compute`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -624,7 +625,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy` that is not a regenerated parametric:
     /// `DCM2_gm_make_identical(copy, original, true, false)`, and for a line `then_translate(q − p, false)` with p
     /// and q the base points of the copy and of the original (slot 51). O(1).
-    fn ds_update(&mut self, copy: Id<GNode>) {
+    pub(super) fn ds_update(&mut self, copy: Id<GNode>) {
         let master = self.g_nodes[copy].ds_master.expect("a copy has its original");
         self.gm_make_identical(copy, master);
         if self.geometry(copy).kind == GeometryKind::LINE {
@@ -720,7 +721,7 @@ impl<F: Application> System<F> {
 
     /// `enquire_help_point(g)` (slot 16 of the dimension data, 0x382d00) of the d node `d` is not null: the type of
     /// `g` is in the mask 0x3C107C, and the end of `d` on `g` has a help parameter or a help vector. O(1).
-    fn d_help_point_on(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
+    pub(super) fn d_help_point_on(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         let in_mask = u32::try_from(kind).is_ok_and(|k| k <= 21 && 0x3C_107C >> k & 1 != 0);
         if !in_mask {

@@ -188,7 +188,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::convert_from_scale`].
-    fn scale_transform_geometry(&mut self, g: Id<GNode>, t: &Transform2d) {
+    pub(crate) fn scale_transform_geometry(&mut self, g: Id<GNode>, t: &Transform2d) {
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }
@@ -263,7 +263,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the other types (the circles, the ellipses, the curves, the linear pattern, and the offsets): task K.5.
+    /// For the other types (the fixed-radius circles, the curves, the linear pattern, and the offsets):
+    /// task K.5.
     fn convert_from_scale(&self, g: Id<GNode>, t: &mut Transform2d, untransformed: bool) {
         let mut view = self.bond_globals().view;
         if untransformed {
@@ -281,6 +282,24 @@ impl<F: Application> System<F> {
                     let direction = geometry.line_direction(&view, !untransformed, true);
                     t.simplify_along_line(base, direction, r.linear, r.angular, view.epsilon);
                 }
+            }
+            // `DCM2_circle::convert_from_scale` (0x5b92a0): the centre (slot 53) and the radius (slot 54) in the view,
+            // then `DCM2_simplify_transform::circle` with Lg (g2 globals +88).
+            2 => t.simplify_circle(
+                geometry.value(&view),
+                geometry.radius(&view),
+                self.globals.linear_accuracy,
+            ),
+            // `DCM2_ellipse::convert_from_scale` (0x43f600): the centre and the two radii in the view (the cached
+            // values with `untransformed`), then `DCM2_simplify_transform::ellipse` with Lg.
+            3 => {
+                let transformed = !untransformed;
+                t.simplify_ellipse(
+                    geometry.ellipse_centre(&view, transformed),
+                    geometry.ellipse_major_radius(&view, transformed),
+                    geometry.ellipse_minor_radius(&view, transformed),
+                    self.globals.linear_accuracy,
+                );
             }
             7..=11 | 13..=15 => {}
             17 => t.set_identity(),

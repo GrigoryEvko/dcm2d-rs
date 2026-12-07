@@ -112,6 +112,9 @@ pub struct HubData {
     pub end_chains: Vec<(usize, usize)>,
     /// The dependee solvers of the compute chains (+632), in the sequence of the appends
     pub chain_solvers: Vec<Id<crate::system::dependee_solver::DependeeSolver>>,
+    /// The average position of the rim (+536): `calculate_current_value` (0x838a20) of an area writes it, and the
+    /// area of each edge is about it
+    pub average: d3u::geom::Vec2,
 }
 
 impl<F: Application> System<F> {
@@ -204,6 +207,7 @@ impl<F: Application> System<F> {
             scale_chains: Vec::new(),
             end_chains: Vec::new(),
             chain_solvers: Vec::new(),
+            average: d3u::geom::Vec2::ZERO,
         }));
         hub
     }
@@ -484,6 +488,7 @@ mod tests {
         fn is_active(&self) -> bool {
             false
         }
+        fn d_status(&self, _: i32, _: i32, _: AppPtr) {}
         fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
             app
         }

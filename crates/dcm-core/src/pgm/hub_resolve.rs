@@ -1,5 +1,5 @@
 //! The resolve of a hub g node: the edge data of `store_hub_gnode_data` (0x839a90), the computing g nodes of
-//! `determine_computing_gnodes` (0x83f2a0), and the slots 165, 174, 177, 178, 185, and 260 of
+//! `determine_computing_gnodes` (0x83f2a0), and the slots 165, 174, 177, 178, and 260 of
 //! `DCM2_pgm_loop_hub_g_node` and `DCM2_pgm_centroid_hub_g_node`.
 //!
 //! # The original
@@ -20,8 +20,8 @@
 //! # The port
 //!
 //! The stacks are vectors in the sequence of the pushes. The functions read them from the top where the original
-//! does. The flags of the original are sets. The anisotropic test is in [`super::hub_aniso`]. The dependee solve of
-//! the computing g nodes of a centroid and the computes of the cases 2, 3, and 5 stop with their addresses.
+//! does. The flags of the original are sets. The anisotropic test is in [`super::hub_aniso`], and the compute (slot
+//! 185) in [`super::hub_compute`]. The dependee solve of the computing g nodes of a centroid stops with its address.
 
 use std::collections::HashSet;
 
@@ -34,9 +34,6 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::System;
 use crate::system::nodes::{DNode, FixedState, GNode};
-
-/// The internal status 13 (`UNDER_DEF`) of slot 29.
-const UNDER_DEF: i32 = 13;
 
 /// The position of a rim g node on its edge (`DCM2_pgm_edge_position`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -793,7 +790,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a regenerated parametric curve: its `stack_all_dependees` has no port.
-    fn unique_rim_gnodes(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(super) fn unique_rim_gnodes(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
         let edges = &self.hub_data(hub).internal_edges;
         let mut stack: Vec<Id<GNode>> = Vec::new();
         for edge in edges {
@@ -882,29 +879,5 @@ impl<F: Application> System<F> {
         let result = self.resolve_node(p, hub, unknown);
         self.hub_data_mut(hub).resolved = false;
         result
-    }
-
-    /// Slot 185 (`compute`) of a hub: `DCM2_pgm_loop_hub_g_node::compute(args)` (0x840fb0). The case 1 gives the
-    /// status 13 (slot 29) and `true`, and the case 4 gives `true`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For the cases 2 (`isotropic_compute` 0x83e800), 3 (`anisotropic_compute` 0x8409b0), and 5
-    /// (`translation_compute` 0x83eed0), and for another case (the worst t status 0).
-    pub(crate) fn hub_compute(&mut self, hub: Id<GNode>) -> bool {
-        match self.hub_data(hub).case {
-            1 => {
-                self.set_g_status(hub, UNDER_DEF);
-                true
-            }
-            4 => true,
-            2 => not_ported("DCM2_pgm_loop_hub_g_node::isotropic_compute", 0x83_e800),
-            3 => not_ported("DCM2_pgm_loop_hub_g_node::anisotropic_compute", 0x84_09b0),
-            5 => not_ported("DCM2_pgm_centroid_hub_g_node::translation_compute", 0x83_eed0),
-            _ => not_ported(
-                "DCM2_pgm_loop_hub_g_node::compute of a case with no compute (the worst t status 0)",
-                0x84_0fb0,
-            ),
-        }
     }
 }
