@@ -214,22 +214,38 @@ impl<F: Application> System<F> {
     /// - A linear pattern node (`DCM2_pattern_node::equal_multipliers`, 0x37ea60) and a relative transform node
     ///   (`DCM2_relative_transform_node::equal_multipliers`, 0x94d3d0): `a == b`.
     /// - A circular pattern node (`DCM2_circular_pattern_node::equal_multipliers`, 0x79dab0): with the count +540
-    ///   at 0, `a == b`. Else the two multipliers go into the range of the count, and they are compared modulo the
-    ///   count. Measured in `p4_circular_pattern` (the centre test of `DCM2_prune_part_pins`): +540 is 0.
-    ///
-    /// # Panics
-    ///
-    /// For a circular pattern node with a count that is not 0: task B.4. No scenario gives it.
+    ///   at 0, `a == b`. Else refer to [`Self::equal_multipliers_half`]. Measured in `p4_circular_pattern` (the
+    ///   centre test of `DCM2_prune_part_pins`): +540 is 0.
     pub(crate) fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
-        if self.geometry(hub).kind == GeometryKind::CIRCULAR_PATTERN {
-            let count = self.g_nodes[hub].pattern.as_ref().map_or(0, |data| data.int_540);
-            assert!(
-                count == 0,
-                "DCM2_circular_pattern_node::equal_multipliers (0x79dab0) with the count {count} (+540) comes with \
-                 task B.4"
-            );
+        self.equal_multipliers_half(hub, a, b, false)
+    }
+
+    /// Slot 367 of a hub (`equal_multipliers(a, b, half)`). O(|a| / n + |b| / n) for a circular count n, else O(1).
+    ///
+    /// The circular pattern node (0x79dab0) with the count n (+540) not 0: each negative multiplier gets n until it is
+    /// 0 or more. The result is `a % n == b % n`. If the two are not equal, `half` is set, and n is even, b % n
+    /// becomes (b + n / 2) % n before the compare. Each other hub, and a count of 0, gives `a == b`.
+    pub(crate) fn equal_multipliers_half(&self, hub: Id<GNode>, a: i32, b: i32, half: bool) -> bool {
+        if self.geometry(hub).kind != GeometryKind::CIRCULAR_PATTERN {
+            return a == b;
         }
-        a == b
+        let n = self.g_nodes[hub].pattern.as_ref().map_or(0, |data| data.int_540);
+        if n == 0 {
+            return a == b;
+        }
+        let (mut a, mut b) = (a, b);
+        while a < 0 {
+            a = a.wrapping_add(n);
+        }
+        while b < 0 {
+            b = b.wrapping_add(n);
+        }
+        let x = a % n;
+        let mut y = b % n;
+        if x != y && half && n & 1 == 0 {
+            y = b.wrapping_add(n / 2) % n;
+        }
+        x == y
     }
 
     /// `DCM2_g_node::self_pinned(hub)` (0x8460a0): [`Self::self_patterned`] for a pattern hub. O(1).
