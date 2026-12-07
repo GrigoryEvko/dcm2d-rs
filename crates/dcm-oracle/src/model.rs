@@ -632,33 +632,33 @@ impl Model {
     ///
     /// The library asks the profile manager for the value of a loop with the flag "constrains offset" (+394 of the
     /// loop node, from slot 18): the trimmed length or area of the loop (the residual of a loop dimension row,
-    /// 0x71e600), or the coordinate `index` of the centroid (0x8393d0). The application of the oracle has no geometry
-    /// engine to trim the offsets. Thus it gives the value of a loop that satisfies its dimension: the value of the
-    /// length or the area (after the `set_value` steps), and the position of the point of a centroid. The value is a
-    /// function of the model only, thus the mock of the original and the profile manager of the port give the same
-    /// bits.
+    /// 0x71e600), or the coordinate `index` of the centroid (0x8393d0). For a centroid, the library computes the same
+    /// value itself without the flag (0x838c00): the coordinate of the centroid of the edges minus the coordinate of
+    /// the centroid point, thus the offset of the centroid from its point.
+    ///
+    /// The application of the oracle has no geometry engine to trim the offsets. Thus it gives the value of a loop
+    /// that satisfies its dimension: the value of the length or the area (after the `set_value` steps), and 0 for each
+    /// coordinate of a centroid. The value is a function of the model only, thus the mock of the original and the
+    /// profile manager of the port give the same bits.
     ///
     /// # Errors
     ///
-    /// If `id` is not a loop dimension, if the point of a centroid is not a point, or if `index` is not 0 or 1 for a
-    /// centroid.
+    /// If `id` is not a loop dimension, or if `index` is not 0 or 1 for a centroid.
     pub fn pgm_loop_value(&self, id: u32, index: i32) -> Result<f64, String> {
         let dimension = self.dimension(id)?;
         if dimension.d_type != LOOP_D_TYPE {
             return Err(format!("app#{id} is not a loop dimension of the PGM interface"));
         }
-        let Some(point) = dimension.centroid else {
+        if dimension.centroid.is_none() {
             return Ok(dimension.value);
-        };
-        let Shape::Point(position) = self.shape(point)? else {
-            return Err(format!(
-                "the centroid point app#{point} of the loop app#{id} is not a point"
-            ));
-        };
-        usize::try_from(index)
-            .ok()
-            .and_then(|k| position.get(k).copied())
-            .ok_or_else(|| format!("the centroid loop app#{id} has no component {index}. Give 0 or 1"))
+        }
+        if matches!(index, 0 | 1) {
+            Ok(0.0)
+        } else {
+            Err(format!(
+                "the centroid loop app#{id} has no component {index}. Give 0 or 1"
+            ))
+        }
     }
 
     /// Return the mutable dimension `id`.

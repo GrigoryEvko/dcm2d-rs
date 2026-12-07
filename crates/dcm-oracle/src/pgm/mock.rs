@@ -20,8 +20,8 @@
 //!   88, and 89 are notifications or the defaults of the library.
 //! - Slot 98 gives the frustum pointer of a high-level d node from its application pointer: the identity. Thus the
 //!   library asks the callbacks of the application for the value of a loop dimension.
-//! - Slot 96 gives the value of a loop with the flag "constrains offset": the value of its dimension, or the position
-//!   of the point of a centroid (refer to [`crate::model::Model::pgm_loop_value`]).
+//! - Slot 96 gives the value of a loop with the flag "constrains offset": the value of its dimension, or 0 for each
+//!   coordinate of the offset of a centroid from its point (refer to [`crate::model::Model::pgm_loop_value`]).
 //! - Slot 110 starts the PGM part of a debug transmit: the profile manager asks the transmit tags (slots 205 thru 207)
 //!   of the loop d nodes and the g nodes of the run, which the library permits only here.
 //! - The other known slots are notifications with no answer, or queries whose answer is 0 or `false`.
@@ -1135,8 +1135,8 @@ unsafe extern "C" fn slot50(_this: *mut c_void, old: c_int, new: c_int, frustum:
 /// Slot 96 (`calculate_trimmed_current_value_from_pgm`, 0x8383a0): the double value (in xmm0) of a loop with the flag
 /// "constrains offset", with the frustum pointer of the loop and the component. The library calls it for the residual
 /// and the numerical derivatives of a loop dimension row (0x8382a0) and for the coordinates of a centroid (0x8393d0).
-/// The answer is [`crate::model::Model::pgm_loop_value`]: the value of the loop dimension, or the position of the
-/// point of a centroid.
+/// The answer is [`crate::model::Model::pgm_loop_value`]: the value of the loop dimension, or 0 for a coordinate of
+/// the offset of a centroid from its point.
 unsafe extern "C" fn slot96(_this: *mut c_void, frustum: *mut c_void, index: c_int) -> f64 {
     callback(NAMES[96], 0.0, |session| {
         let value = session.model.pgm_loop_value(app_of(frustum)?, index)?;
