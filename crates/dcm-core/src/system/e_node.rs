@@ -174,6 +174,10 @@ pub struct ENode {
     /// The bit 0 of the flag word +228: the e node depends on an inequality. `mark_dependents` of the two inequality e
     /// nodes (0x65afb0, 0x65b030) and `propagate_depends_on_inequality` (0xb7f250) set it
     pub depends_on_inequality: bool,
+    /// The bit 0 of the dword +272: `DCM2_e_node_list::set_fully_incremental` (0x72f2c0) sets it on each e node of the
+    /// e node list, and the constructor and `DCM2_e_node::initialise` (0x45bcf0) write 0 into the dword.
+    /// `DCM_last_evaluation_type_e` (0x697150) reads it.
+    pub fully_incremental: bool,
     /// The threshold of an inequality e node (+296): the linear resolution (manager globals +88) or the angular
     /// resolution (+96) for an angle, or the value that `mark_dependents` writes. A cell, because the readers of the
     /// threshold (`threshold`, 0x65ba10, and `satisfied`, 0x65b630) write it the first time
@@ -382,6 +386,7 @@ impl<F: Application> System<F> {
             number: 0,
             walk: false,
             depends_on_inequality: false,
+            fully_incremental: false,
             threshold: core::cell::Cell::new(0.0),
             threshold_set: core::cell::Cell::new(false),
         });

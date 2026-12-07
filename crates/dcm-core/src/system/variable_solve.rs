@@ -781,6 +781,7 @@ impl<F: Application> System<F> {
                 }
                 // `DCM2_v_node::initialise` (0xb85c00) clears the bits 0, 1, and 4 of +228.
                 node.depends_on_inequality = false;
+                node.fully_incremental = false;
                 // `DCM2_linear_inequality_e_node::initialise` (0x65bd70) adds 1 to the dword +208 of the global data.
                 if node.class == super::e_node::EClass::LinearInequality {
                     let data = &mut self.partitions[p].global_data;

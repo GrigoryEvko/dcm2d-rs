@@ -866,6 +866,10 @@ pub struct RNode {
     /// the r node of a radius drag, and `DCM2_r_node::initialise` (0x943780) clears the dword. `DCM2_r_node::satisfied`
     /// (0x93fc50) reads it.
     pub drag_construction: bool,
+    /// Bit 0 of the dword +248: `DCM2_r_node_list::set_fully_incremental` (0x72ecb0) sets it on each r node of the
+    /// radius list, and `DCM2_r_node::initialise` (0x943780) clears the dword. `DCM2_lock_r_node::initialise`
+    /// (0x943c40) does not clear it. `DCM_last_evaluation_type_r` (0x6970d0) reads it.
+    pub fully_incremental: bool,
     /// The fields of a lock r node (`DCM2_lock_r_node`, the types 32 to 34), or `None` for each other r node
     pub lock: Option<LockData>,
     /// The original DISTANCE (+256) of a `DCM2_directed_r_node` (0x108 bytes, vtable 0xe110f8), the PATTERN_VALUE of

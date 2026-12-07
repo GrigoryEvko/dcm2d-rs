@@ -478,9 +478,30 @@ impl<F: Application> AppFrustum<F> {
         self.app.equal_distance_dimension_point(d, g1, g2)
     }
 
+    /// [`Self::winding_angle_start_from`] with the output 0.0 before the call.
     pub(crate) fn winding_angle_start_value(&self, d: AppPtr) -> (i32, f64) {
-        self.unported("DCM_winding_angle_start_value");
-        self.app.winding_angle_start_value(d)
+        self.winding_angle_start_from(d, 0.0)
+    }
+
+    /// `DCM2_application_frustum::winding_angle_start_value(&value, ad)` (0x548c80, frustum slot 97): `( %out %d )`,
+    /// the comment of the default, then `( &value %d ) : BOOLEAN`. `initial` is the value of the output of the caller
+    /// before the call: the second line always gives the contents of the output.
+    ///
+    /// The application of the port gives the value 0.0 if it writes nothing, thus the second line of an answer 0 gives
+    /// `initial`, the value of the original if the callback writes nothing.
+    pub(crate) fn winding_angle_start_from(&self, d: AppPtr, initial: f64) -> (i32, f64) {
+        let mut call = self.frustum("DCM_winding_angle_start_value");
+        let out = [initial];
+        call.line(|l| {
+            l.pointer(out.as_ptr().addr()).pointer(d.addr());
+        });
+        self.default_comment(&call, "winding_angle_start_value");
+        let (code, value) = self.app.winding_angle_start_value(d);
+        let contents = if code != 0 { value } else { initial };
+        call.line(|l| {
+            l.contents_double(contents).pointer(d.addr()).returning().boolean(code);
+        });
+        (code, value)
     }
 
     pub(crate) fn dimension_parameters(&self, d: AppPtr) -> [f64; 2] {
@@ -680,17 +701,52 @@ impl<F: Application> AppFrustum<F> {
         answer
     }
 
+    /// `DCM2_application_frustum::relative_transform_transform(transform, r)` (0x542720): `( %out %r )`, the comment
+    /// of the default, then `( [ MATRIX ] %r ) : RETURN`. For the answer `DCM_RELATIVE_TRANSFORM_IDENTITY` the
+    /// original writes the eight values 1, 0, 0, 0, 1, 0, 0, 0 into its local before the second line, and the ninth
+    /// value stays 0. Thus the line gives the matrix with 0 in its last value.
     pub(crate) fn relative_transform_transform(
         &self,
         r: AppPtr,
     ) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]) {
-        self.unported("DCM_relative_transform_transform");
-        self.app.relative_transform_transform(r)
+        let mut call = self.frustum("DCM_relative_transform_transform");
+        let out = [[0.0_f64; 3]; 3];
+        call.line(|l| {
+            l.pointer(out.as_ptr().addr()).pointer(r.addr());
+        });
+        self.default_comment(&call, "relative_transform_transform");
+        let answer = self.app.relative_transform_transform(r);
+        call.line(|l| {
+            let kind = answer.0.0;
+            let matrix = if answer.0 == ffi::DCM_relative_transform_transform_return::DCM_RELATIVE_TRANSFORM_IDENTITY {
+                [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0]]
+            } else {
+                answer.1
+            };
+            l.transform(&matrix)
+                .pointer(r.addr())
+                .returning()
+                .enumeration(texts::DCM_relative_transform_transform_return(kind), kind);
+        });
+        answer
     }
 
+    /// `DCM2_application_frustum::copy_transform(copy, original, matrix)` (0x5429c0): `( %copy %original %out )`, the
+    /// comment of the default, then `( %copy %original [ MATRIX ] )`.
     pub(crate) fn copy_transform(&self, copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3] {
-        self.unported("DCM_copy_transform");
-        self.app.copy_transform(copy, original)
+        let mut call = self.frustum("DCM_copy_transform");
+        let out = [[0.0_f64; 3]; 3];
+        call.line(|l| {
+            l.pointer(copy.addr())
+                .pointer(original.addr())
+                .pointer(out.as_ptr().addr());
+        });
+        self.default_comment(&call, "copy_transform");
+        let matrix = self.app.copy_transform(copy, original);
+        call.line(|l| {
+            l.pointer(copy.addr()).pointer(original.addr()).transform(&matrix);
+        });
+        matrix
     }
 }
 
@@ -838,9 +894,24 @@ impl<F: Application> crate::construct::parametric::ParametricCallbacks for AppFr
 /// 0x545770). The parametric curve of the application calls the members of [`Parametrics`] (refer to
 /// `system::parametric`). `DCM_add_offset_g` is a stub of `dcm-capi`, thus no path of the core calls [`Offsets`].
 impl<F: Application> AppFrustum<F> {
+    /// `DCM2_application_frustum::parametric_limits(&lo, &hi, g)` (0x543d30): `( %lo %hi %g )`, then
+    /// `( &lo &hi %g ) : TRUE` with the contents of the two outputs, or `( %lo %hi %g ) : FALSE`.
     pub(crate) fn parametric_limits(&self, g: AppPtr) -> Option<[f64; 2]> {
-        self.unported("DCM_parametric_limits");
-        self.app.parametric_limits(g)
+        let mut call = self.frustum("DCM_parametric_limits");
+        let out = [0.0_f64; 2];
+        let outputs = [out.as_ptr().addr(), out.as_ptr().wrapping_add(1).addr()];
+        call.line(|l| {
+            l.pointer(outputs[0]).pointer(outputs[1]).pointer(g.addr());
+        });
+        let answer = self.app.parametric_limits(g);
+        call.line(|l| {
+            match answer {
+                Some([lo, hi]) => l.contents_double(lo).contents_double(hi),
+                None => l.pointer(outputs[0]).pointer(outputs[1]),
+            };
+            l.pointer(g.addr()).returning().boolean(i32::from(answer.is_some()));
+        });
+        answer
     }
 
     pub(crate) fn parametric_period(&self, g: AppPtr) -> f64 {
@@ -854,14 +925,44 @@ impl<F: Application> AppFrustum<F> {
         self.vector_out("DCM_parametric_direction", g, || self.app.parametric_direction(g))
     }
 
+    /// `DCM2_application_frustum::parametric_evaluator(p, d1, d2, g, t)` (0x5440d0): `( %p %d1 %d2 %g t )`, then
+    /// `( &( P ) &( D1 ) &( D2 ) %g t )`. An output that the library does not request is null: `NULL` in the two
+    /// lines. The field has no default, thus no comment.
     pub(crate) fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
-        self.unported("DCM_parametric_evaluator");
-        self.app.parametric_evaluator(g, t, requested)
+        let mut call = self.frustum("DCM_parametric_evaluator");
+        let out = [[0.0_f64; 2]; 3];
+        let pointers: [usize; 3] = core::array::from_fn(|k| if requested[k] { out[k].as_ptr().addr() } else { 0 });
+        call.line(|l| {
+            for &pointer in &pointers {
+                l.pointer(pointer);
+            }
+            l.pointer(g.addr()).double(t);
+        });
+        let values = self.app.parametric_evaluator(g, t, requested);
+        call.line(|l| {
+            for (k, value) in values.iter().enumerate() {
+                if requested[k] {
+                    l.vector(value);
+                } else {
+                    l.pointer(0);
+                }
+            }
+            l.pointer(g.addr()).double(t);
+        });
+        values
     }
 
+    /// `DCM2_application_frustum::parametric_n_discons(g)` (0x544790): `( %g )`, the comment of the default, then
+    /// `( %g ) : n`.
     pub(crate) fn parametric_n_discons(&self, g: AppPtr) -> i32 {
-        self.unported("DCM_parametric_n_discons");
-        self.app.parametric_n_discons(g)
+        self.one_pointer(
+            "DCM_parametric_n_discons",
+            g,
+            || self.app.parametric_n_discons(g),
+            |l, &n| {
+                l.int(n);
+            },
+        )
     }
 
     pub(crate) fn parametric_discon_data(
@@ -1015,24 +1116,45 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_d_status", write, || self.app.d_status(old, new, d));
     }
 
+    /// `DCM2_application_frustum::e_status` (0x54f2e0): the lines of [`Self::d_status`] with the name `DCM_e_status`.
     pub(crate) fn e_status(&self, old: DNodeStatus, new: DNodeStatus, e: AppPtr) {
-        self.unported("DCM_e_status");
-        self.app.e_status(old, new, e);
+        let (a, b) = (ffi::d_node_status::from(old).0, ffi::d_node_status::from(new).0);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::d_node_status(a), a)
+                .enumeration(texts::d_node_status(b), b)
+                .pointer(e.addr());
+        };
+        self.same_lines("DCM_e_status", write, || self.app.e_status(old, new, e));
+    }
+
+    /// The two equal lines `( STATUS %node )` of the three satisfied status callbacks (`d_satisfied_status`,
+    /// 0x54f740, and the methods of `r_satisfied_status` and `e_satisfied_status`), with the comment of the default
+    /// between them.
+    fn satisfied_lines(&self, name: &'static str, status: SatisfiedStatus, node: AppPtr, run: impl FnOnce()) {
+        let value = ffi::DCM_satisfied_status::from(status).0;
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::DCM_satisfied_status(value), value)
+                .pointer(node.addr());
+        };
+        self.same_lines(name, write, run);
     }
 
     pub(crate) fn d_satisfied_status(&self, status: SatisfiedStatus, d: AppPtr) {
-        self.unported("DCM_d_satisfied_status");
-        self.app.d_satisfied_status(status, d);
+        self.satisfied_lines("DCM_d_satisfied_status", status, d, || {
+            self.app.d_satisfied_status(status, d);
+        });
     }
 
     pub(crate) fn r_satisfied_status(&self, status: SatisfiedStatus, r: AppPtr) {
-        self.unported("DCM_r_satisfied_status");
-        self.app.r_satisfied_status(status, r);
+        self.satisfied_lines("DCM_r_satisfied_status", status, r, || {
+            self.app.r_satisfied_status(status, r);
+        });
     }
 
     pub(crate) fn e_satisfied_status(&self, status: SatisfiedStatus, e: AppPtr) {
-        self.unported("DCM_e_satisfied_status");
-        self.app.e_satisfied_status(status, e);
+        self.satisfied_lines("DCM_e_satisfied_status", status, e, || {
+            self.app.e_satisfied_status(status, e);
+        });
     }
 
     pub(crate) fn circle_inverted(&self, g: AppPtr) {
@@ -1045,9 +1167,13 @@ impl<F: Application> AppFrustum<F> {
         self.app.circle_just_inverted(g);
     }
 
+    /// `DCM2_application_frustum::spline_status` (0x54de00): two equal lines `( %g )`, with the comment of the default
+    /// between them.
     pub(crate) fn spline_status(&self, g: AppPtr) {
-        self.unported("DCM_spline_status");
-        self.app.spline_status(g);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(g.addr());
+        };
+        self.same_lines("DCM_spline_status", write, || self.app.spline_status(g));
     }
 }
 
@@ -1323,9 +1449,32 @@ impl<F: Application> AppFrustum<F> {
         answer
     }
 
+    /// `DCM2_application_frustum::pattern_2d_start_value(&v1, &v2, p)` (0x549ba0): `( %v1 %v2 %p )`, the comment of the
+    /// default, then `( &v1 &v2 %p ) : RETURN` for an answer that is not 0, or `( %v1 %v2 %p ) :
+    /// DCM_PATTERN_START_VALUE_DEFAULT`.
     pub(crate) fn pattern_2d_start_value(&self, pattern: AppPtr) -> (ffi::DCM_pattern_start_value_return, f64, f64) {
-        self.unported("DCM_pattern_2d_start_value");
-        self.app.pattern_2d_start_value(pattern)
+        let mut call = self.frustum("DCM_pattern_2d_start_value");
+        let out = [0.0_f64; 2];
+        let outputs = [out.as_ptr().addr(), out.as_ptr().wrapping_add(1).addr()];
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(outputs[0]).pointer(outputs[1]).pointer(pattern.addr());
+        };
+        call.line(write);
+        self.default_comment(&call, "pattern_2d_start_value");
+        let answer = self.app.pattern_2d_start_value(pattern);
+        call.line(|l| {
+            let kind = answer.0.0;
+            if kind == 0 {
+                write(l);
+            } else {
+                l.contents_double(answer.1)
+                    .contents_double(answer.2)
+                    .pointer(pattern.addr());
+            }
+            l.returning()
+                .enumeration(texts::DCM_pattern_start_value_return(kind), kind);
+        });
+        answer
     }
 
     /// Measured in the journals of the API profile: two equal lines `DCM_pattern_value_update ( %p value )`.
@@ -1598,9 +1747,15 @@ impl<F: Application> AppFrustum<F> {
 
     /// `DCM2_application_frustum::winding_angle_new_value(value, ad)` (0x550130, frustum slot 98). The original calls
     /// it in `DCM2_arc_length_d_node::output_winding_angle` (0x283c30) after a solve, if the winding angle changed.
+    ///
+    /// The lines: two equal lines `( value %d )`, with the comment of the default between them.
     pub(crate) fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
-        self.unported("DCM_winding_angle_new_value");
-        self.app.winding_angle_new_value(value, d);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(value).pointer(d.addr());
+        };
+        self.same_lines("DCM_winding_angle_new_value", write, || {
+            self.app.winding_angle_new_value(value, d);
+        });
     }
 }
 
