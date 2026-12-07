@@ -75,21 +75,15 @@ impl<F: Application> System<F> {
     /// `super::local_subdiagram`.
     ///
     /// An e node with a fixed constant (`DCM_add_e_value` and `DCM_add_e_pointer_value`, the bit 0 of the flag word
-    /// +20 of the equation object) can also stop: `DCM2_e_node::implicitly_rigid_linear_equation` (0x459120) is true
-    /// for such a linear equation with no term (and with terms whose cf nodes pass slot 36), thus `i_am_rigid`
-    /// (0x45a820) gives the e node the rigid flag, and the port has no rigid e node. The records of the profile api
-    /// show two cases. An e node with no term and a constant that is not near 0 gets the status `D_OVER_DEFINED` in the
-    /// original and in the port (the seeds 456 and 1 thru 999). An e node with no term and the constant 0 gets
-    /// `D_SOLVED` in the original, but `D_OVER_DEFINED` in the port (the seeds 80, 257, and 456). Thus the e nodes with
-    /// a fixed constant and terms, and with a constant near 0, stop.
+    /// +20 of the equation object) is implicitly rigid (`DCM2_e_node::implicitly_rigid_linear_equation`, 0x459120):
+    /// the readers of the rigid flag use [`Self::e_i_am_rigid`] (0x45a820), for example `process_degenerate_e_nodes`
+    /// (0x62d480) and the exciting test of the depth seeds.
     ///
     /// # Panics
     ///
-    /// If an e node is an inequality, or has a fixed constant and terms or a constant that is not more than
-    /// 1000 times the linear resolution.
+    /// If an e node is an inequality.
     #[track_caller]
     pub(crate) fn stop_at_equation_solve(&self) {
-        let near_zero = 1000.0 * self.globals.resolutions.linear;
         for (_, e) in self.e_nodes.iter() {
             // The two inequality classes continue: the readers of their marks (`mark_inequality_dependents`) and of
             // their rows stop at their first use. An inequality object in a plain e node does not.
@@ -99,19 +93,6 @@ impl<F: Application> System<F> {
             ) && !e.class.inequality()
             {
                 not_ported("the solve of an inequality", 0x45_b7d0, "B.2 (inequalities)");
-            }
-            let equation = &e.equation;
-            let satisfied_or_terms = !e.terms.is_empty() || (equation.constant + equation.offset).abs() <= near_zero;
-            // `implicitly_rigid_linear_equation` is false for a non-linear equation (the arc length equations have the
-            // flag bit 0).
-            let linear = equation.kind == super::e_node::EType::LINEAR;
-            if linear && equation.flags & 1 != 0 && satisfied_or_terms {
-                not_ported(
-                    "the solve of an implicitly rigid e node with a fixed constant and terms or a residual near 0 \
-                     (implicitly_rigid_linear_equation)",
-                    0x45_9120,
-                    "B.2 (rigid equations)",
-                );
             }
         }
     }

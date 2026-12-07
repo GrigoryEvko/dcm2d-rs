@@ -954,16 +954,37 @@ impl<F: Application> System<F> {
         );
         self.conic_mut(g).in_update = true;
         let app = self.geometry(g).app;
-        if let Some(answer) = self.app.conic_update(app, mask) {
+        let (answer, callback) = self.app.conic_update_begin(app, mask);
+        if let Some(answer) = answer {
             let input = ConicInput {
                 mask: answer.mask,
                 rho: answer.rho,
                 ..ConicInput::default()
             };
-            let change = self.update_conic(Some(g), Some(&input), Some(reason));
+            // The lines of `dimension_system::update_conic` (0x39ec50) in the callback: `( %g DATA )`, the work, then
+            // `( %g DATA ) : DCM_conic_status` (`DCM2_journal_conic_data`, 0x66a7b0).
+            let pointer = self.app.journal_node_pointer(super::delete::g_handle(g));
+            let (data_mask, rho) = (answer.mask, answer.rho);
+            let change = crate::journal::api_call(
+                self,
+                "DCM_update_conic",
+                |l| {
+                    l.pointer(pointer);
+                    journal_conic_data(l, data_mask, rho, None);
+                },
+                |s| s.update_conic(Some(g), Some(&input), Some(reason)),
+                |l, change| {
+                    l.pointer(pointer);
+                    journal_conic_data(l, data_mask, rho, Some(change.bad_mask.unwrap_or(0)));
+                    l.returning();
+                    let status = ffi_status(change.status);
+                    l.enumeration(dcm_types::texts::DCM_conic_status(status), status);
+                },
+            );
             self.app
                 .conic_update_answered(app, ffi_status(change.status), change.bad_mask.unwrap_or(0));
         }
+        crate::frustum_adapter::AppFrustum::<F>::conic_update_end(callback, app, mask);
         let conic = self.conic_mut(g);
         let in_update = conic.in_update;
         conic.in_update = false;
@@ -1405,6 +1426,35 @@ impl<F: Application> System<F> {
 /// The `DCM_conic_status` value of a status, for the callback of the answer.
 const fn ffi_status(status: ConicStatus) -> i32 {
     status as i32
+}
+
+/// `DCM2_journal_conic_data(j, data, true, output, E)` (0x66a7b0) of the data of an answer of `conic_update`: `&(`,
+/// the names of the set bits 0 thru 10 of the mask in `[ ]`, with `output` the second mask (+4) in `[ ]`, then the
+/// fields of the set bits, and `)`. The answer of the port gives only the Bezier rho (the bit 8, the double +24).
+///
+/// # Panics
+///
+/// For a mask with a bit other than `DCM_CONIC_BEZIER_RHO`: the fields of the other bits have no port (task B.7, part
+/// a).
+fn journal_conic_data(l: &mut d3u::journal::Line<'_>, mask: u32, rho: f64, output: Option<u32>) {
+    /// The bits that the writer reads: 0 thru 10.
+    const MASK_BITS: u32 = 0x7FF;
+    /// `DCM_CONIC_BEZIER_RHO`
+    const BEZIER_RHO: u32 = 8;
+    assert!(
+        mask & MASK_BITS & !BEZIER_RHO == 0,
+        "DCM2_journal_conic_data (0x66a7b0) of the mask {mask:#x}: the fields other than the Bezier rho have no port \
+         (task B.7, part a)"
+    );
+    l.token("&(")
+        .bits(mask & MASK_BITS, dcm_types::texts::DCM_conic_data_mask);
+    if let Some(second) = output {
+        l.bits(second & MASK_BITS, dcm_types::texts::DCM_conic_data_mask);
+    }
+    if mask & BEZIER_RHO != 0 {
+        l.double(rho);
+    }
+    l.token(")");
 }
 
 #[cfg(test)]

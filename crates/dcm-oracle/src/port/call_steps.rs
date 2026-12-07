@@ -353,6 +353,23 @@ fn output_address() -> usize {
     (&raw const OUTPUT_BUFFER).addr()
 }
 
+thread_local! {
+    /// A value of the work of a call step that the second journal line needs but the log does not show: the journal
+    /// pointer of the new node of `DCM_add_dv`. The work keeps it with [`keep_journal_result`], and the second line
+    /// takes it with [`take_journal_result`].
+    static JOURNAL_RESULT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keep a value of the work for the second journal line of the call step.
+fn keep_journal_result(pointer: usize) {
+    JOURNAL_RESULT.with(|cell| cell.set(Some(pointer)));
+}
+
+/// Take the value that the work of the call step kept, or `None`.
+fn take_journal_result() -> Option<usize> {
+    JOURNAL_RESULT.with(std::cell::Cell::take)
+}
+
 /// The values of the output `index` of a work, as `Value::Doubles` gives them, or no value.
 fn output_doubles(output: &Output, index: usize) -> Vec<f64> {
     match output.0.get(index) {
@@ -564,6 +581,7 @@ fn result_int(output: &Output) -> i32 {
 ///   call, then `: n` with the result as an int.
 /// - `DCM_change_chirality` and `DCM_change_chirality_ex`: `( %d %g1 %g2 )` (`NULL` for the second g node of
 ///   `DCM_change_chirality`), then `: DCM_chirality_status`.
+/// - `DCM_add_dv`: `( %ad %g %v )`, then `: %d` with the new d node.
 ///
 /// # Errors
 ///
@@ -594,6 +612,192 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     if let Some(Value::F64(value)) = output.1 {
                         l.double(f64::from_bits(value.0));
                     }
+                }),
+            }
+        }
+        "DCM_spline_discontinuities" => {
+            // `dimension_system::spline_discontinuities` (0x39e780): `( %g n %count %values )`, then `( %g n &count [
+            // v ... ] ) : DCM_bs_status`. The C runner gives the two buffers, thus the second line reads them.
+            let g = g_pointer(s, typed.optional_node(0)?);
+            let n = typed.int(1)?;
+            let locals = [0_u8; 2];
+            let outs = [(&raw const locals[0]).addr(), (&raw const locals[1]).addr()];
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g).int(n).pointer(outs[0]).pointer(outs[1]);
+                }),
+                second: Box::new(move |l, output| {
+                    let count = match output.0.first() {
+                        Some(Value::Int(value))
+                            if *value >= 0 && *value != i64::from(crate::scenario::OUT_SENTINEL) =>
+                        {
+                            *value
+                        }
+                        _ => panic!(
+                            "the journal lines of DCM_spline_discontinuities (0x39e780) with a count that the call does \
+                             not write have no port (task B.7, part a)"
+                        ),
+                    };
+                    let values: Vec<f64> = match output.0.get(1) {
+                        Some(Value::Doubles(v)) => v
+                            .iter()
+                            .take(usize::try_from(count).unwrap_or(0))
+                            .map(|x| f64::from_bits(x.0))
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    l.pointer(g).int(n).contents(&count.to_string()).token("[");
+                    for value in values {
+                        l.double(value);
+                    }
+                    l.token("]").returning();
+                    enum_token(l, texts::DCM_bs_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_equal_distance_help_point" | "DCM_equal_distance_help_parameter" => {
+            // `dimension_system::equal_distance_help_point` (0x3a5710): `( %g1 %g2 %d %out )`, then `( %g1 %g2 %d &( x y
+            // ) )`. `dimension_system::equal_distance_help_parameter` (0x3a5900): the same first line, then `( %g1 %g2
+            // %d &t ) : 1`, or `( %g1 %g2 %d %out ) : 0` if the call gives no value.
+            let g1 = node_pointer(s, Walked::G(typed.node(0)?));
+            let g2 = node_pointer(s, Walked::G(typed.node(1)?));
+            let d = match typed.dimension(2)? {
+                Dimension::D(d) => node_pointer(s, Walked::D(d)),
+                Dimension::R(r) => node_pointer(s, Walked::R(r)),
+            };
+            let point = name == "DCM_equal_distance_help_point";
+            let local = [0.0_f64; 2];
+            let out = (&raw const local).addr();
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g1).pointer(g2).pointer(d).pointer(out);
+                }),
+                second: Box::new(move |l, output| {
+                    l.pointer(g1).pointer(g2).pointer(d);
+                    // An output that the call does not write keeps the value of the buffer of the C runner, and the
+                    // original writes that value.
+                    let values: Vec<f64> = match output.0.first() {
+                        Some(Value::Doubles(v)) => v.iter().map(|x| f64::from_bits(x.0)).collect(),
+                        _ => Vec::new(),
+                    };
+                    if point {
+                        l.vector(&values);
+                        return;
+                    }
+                    let result = result_int(output);
+                    match (result, values.first()) {
+                        (1, Some(&value)) => l.contents_double(value),
+                        (0, _) => l.pointer(out),
+                        _ => panic!(
+                            "the journal lines of DCM_equal_distance_help_parameter (0x3a5900) with the result {result} \
+                             have no port (task B.7, part a)"
+                        ),
+                    };
+                    l.returning().int(result);
+                }),
+            }
+        }
+        "DCM_spline_parameter_limits" => {
+            // `dimension_system::spline_parameter_limits` (0x39e350): `( %g %low %high )`, then `( %g &low &high ) :
+            // DCM_bs_status`.
+            let g = node_pointer(s, Walked::G(typed.node(0)?));
+            let locals = [0.0_f64; 2];
+            let outs = [(&raw const locals[0]).addr(), (&raw const locals[1]).addr()];
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g).pointer(outs[0]).pointer(outs[1]);
+                }),
+                second: Box::new(move |l, output| {
+                    let value = |k: usize| match output.0.get(k) {
+                        Some(Value::Doubles(v)) if v.len() == 1 => f64::from_bits(v[0].0),
+                        _ => panic!(
+                            "the journal lines of DCM_spline_parameter_limits (0x39e350) with limits that the call \
+                             does not write have no port (task B.7, part a)"
+                        ),
+                    };
+                    let (low, high) = (value(0), value(1));
+                    l.pointer(g).contents_double(low).contents_double(high).returning();
+                    enum_token(l, texts::DCM_bs_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_help_parameters" => {
+            // `dimension_system::help_parameters` (0x3a5500): `( %d %out )`, then `( %d [ p1 p2 ] ) : BOOL`. The call
+            // changes nothing, thus the values come from the system before the call.
+            let (d, help) = match typed.dimension(0)? {
+                Dimension::D(d) => (
+                    node_pointer(s, Walked::D(d)),
+                    dcm_core::system::curves::HelpDimension::D(d),
+                ),
+                Dimension::R(r) => (
+                    node_pointer(s, Walked::R(r)),
+                    dcm_core::system::curves::HelpDimension::R(r),
+                ),
+            };
+            let (result, values) = s.help_parameters(help);
+            let local = [0.0_f64; 2];
+            let out = (&raw const local).addr();
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(d).pointer(out);
+                }),
+                second: Box::new(move |l, _| {
+                    let [Some(first), Some(second)] = values else {
+                        panic!(
+                            "the journal lines of DCM_help_parameters (0x3a5500) of an end with no help object: the \
+                             original writes an unset stack value (task B.7, part a)"
+                        );
+                    };
+                    l.pointer(d)
+                        .token("[")
+                        .double(first)
+                        .double(second)
+                        .token("]")
+                        .returning()
+                        .boolean(result);
+                }),
+            }
+        }
+        "DCM_underdefined_dof" => {
+            // `dimension_system::underdefined_dof` (0x3a46b0): `( %g %out ... )` with the eight outputs, then `( %g
+            // rotations translations internal1 internal2 TYPE1 [ x y ] TYPE2 [ x y ] ) : DCM_dof_result_status`.
+            let g = g_pointer(s, typed.optional_node(0)?);
+            let locals = [0_u8; 8];
+            let outs: Vec<usize> = (0..8).map(|k| (&raw const locals[k]).addr()).collect();
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g);
+                    for &out in &outs {
+                        l.pointer(out);
+                    }
+                }),
+                second: Box::new(move |l, output| {
+                    let int = |k: usize| match output.0.get(k) {
+                        Some(Value::Int(value)) => i32::try_from(*value).unwrap_or(0),
+                        _ => 0,
+                    };
+                    let pair = |k: usize| match output.0.get(k) {
+                        Some(Value::Doubles(v)) if v.len() == 2 => {
+                            Some([f64::from_bits(v[0].0), f64::from_bits(v[1].0)])
+                        }
+                        _ => None,
+                    };
+                    let (Some(first), Some(second)) = (pair(5), pair(7)) else {
+                        panic!(
+                            "the journal lines of DCM_underdefined_dof (0x3a46b0) with outputs that the call does not \
+                             write have no port (task B.7, part a)"
+                        );
+                    };
+                    l.pointer(g);
+                    for k in 0..4 {
+                        l.int(int(k));
+                    }
+                    enum_token(l, texts::DCM_dof_info_type, int(4));
+                    doubles_token(l, &first);
+                    enum_token(l, texts::DCM_dof_info_type, int(6));
+                    doubles_token(l, &second);
+                    l.returning();
+                    enum_token(l, texts::DCM_dof_result_status, result_int(output));
                 }),
             }
         }
@@ -715,6 +919,23 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     write(l);
                     l.returning();
                     enum_token(l, texts::DCM_chirality_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_add_dv" => {
+            let ad = typed.app(0)?.addr();
+            let g = node_pointer(s, Walked::G(typed.node(1)?));
+            let v = node_pointer(s, Walked::V(typed.variable(2)?));
+            // `dimension_system::add_d(void *, g_node *, v_node *)` (0x39f5f0): `( %ad %g %v )`, then `: %d` with the
+            // journal pointer of the new d node (or `NULL`), which the work keeps in [`JOURNAL_RESULT`].
+            let write = move |l: &mut JournalLine<'_>| {
+                l.pointer(ad).pointer(g).pointer(v);
+            };
+            Lines {
+                first: Box::new(write),
+                second: Box::new(move |l, _| {
+                    write(l);
+                    l.returning().pointer(take_journal_result().unwrap_or(0));
                 }),
             }
         }
@@ -1728,6 +1949,7 @@ impl PortPlay {
                 let (ad, g, v) = (typed.app(0)?, typed.node(1)?, typed.variable(2)?);
                 Box::new(move |s| {
                     let d = s.add_dv(ad, g, v);
+                    keep_journal_result(d.map_or(0, |d| node_pointer(s, Walked::D(d))));
                     let result = d.map_or(Value::Null, |d| s.app.number(PortPointer::D(d)));
                     Ok((Vec::new(), Some(result)))
                 })
