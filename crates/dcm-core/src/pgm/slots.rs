@@ -9,11 +9,14 @@
 
 use dcm_frustum::app::Application;
 
-use super::not_ported;
+use super::{NodeInfo, not_ported};
+use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
+use crate::system::edit::status_slot;
+use crate::system::nodes::GNode;
 
 impl<F: Application> System<F> {
     /// Run `work` in the scope of `DCM2_internal_evaluate_manager(globals, true)` (0x553080, the destructor 0x5530b0).
@@ -216,17 +219,187 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::store_temporary_node_statuses()` (0x8183b0) of slot 109
-    /// (`store_temporary_node_statuses`, 0x811480). The result is `true`. O(1).
+    /// (`store_temporary_node_statuses`, 0x811480). The result is `true`. O(n) in the nodes.
     ///
     /// The old temporary nodes info cache (manager +2472) goes, and its destructor clears the temporary cache pointer
-    /// of each node in it. The new cache (its byte +0 is 1) gets one entry for each node of the lists of each partition
-    /// (`cache_node_statuses`, 0x815280): the status of the state and the stored statuses of the node, and the node
-    /// gets the entry as its temporary cache pointer. `cache_node_info` (0x7243e0) gives `false` only for a node that
-    /// has a temporary cache pointer, which no node has after the destructor. Only slot 110
-    /// (`restore_temporary_node_statuses`, 0x8114d0) reads the entries, and it has no port: thus the port keeps only
-    /// the existence of the cache ([`super::Pgm::temporary_cache`]).
+    /// of each node in it. The new cache (its byte +0 is 1) gets one entry for each node of the lists of each partition,
+    /// from the head of the partition list (`cache_node_statuses`, 0x815280): the unknown, the level-1, the resolved,
+    /// and the unresolved list, the dimension list, the system dimension list, the system radius list, the radius list,
+    /// the equation list, and the high-level PGM list. The lists +136, +176, and +200 of the original have no node in
+    /// the port. `DCM2_s_node_list::cache_node_info` (0x9d70c0) walks each list from the head: the member list of a
+    /// set and the p node list of a g node go before the node. `DCM2_nodes_info_cache::cache_node_info` (0x7243e0)
+    /// gives each node one entry, which keeps its internal status (`DCM2_s_node::status` in the apply state of the g2
+    /// globals of its partition) and its public status ([`NodeInfo`]).
     pub(crate) fn store_temporary_node_statuses(&mut self) -> bool {
-        self.pgm.temporary_cache = true;
+        let mut cache = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for p in self.partition_list.clone() {
+            let k = status_slot(self.partition_g2(p).apply_state.0);
+            let q = &self.partitions[p];
+            let g_lists = [
+                Some(q.unknown),
+                q.plan.level_1_list,
+                Some(q.resolved),
+                Some(q.unresolved),
+            ];
+            for list in g_lists.into_iter().flatten() {
+                self.cache_g_list_info(list, k, &mut seen, &mut cache);
+            }
+            let q = &self.partitions[p];
+            for list in [q.dimensions, q.system_dimensions] {
+                for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                    let node = &self.d_nodes[d];
+                    cache.push(NodeInfo::D {
+                        d,
+                        status: node.s_status[k],
+                        public: node.status,
+                    });
+                }
+            }
+            for list in [q.system_radii, q.radii].into_iter().flatten() {
+                for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                    let node = &self.r_nodes[r];
+                    cache.push(NodeInfo::R {
+                        r,
+                        status: node.s_status[k],
+                        public: node.status,
+                    });
+                }
+            }
+            if let Some(list) = q.equations {
+                for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                    let node = &self.e_nodes[e];
+                    cache.push(NodeInfo::E {
+                        e,
+                        status: node.s_status[k],
+                        public: node.status,
+                    });
+                }
+            }
+            if p == self.main {
+                for &h in &self.pgm.order {
+                    cache.push(NodeInfo::HighLevel {
+                        h,
+                        public: self.pgm.nodes[h].status,
+                    });
+                }
+            }
+        }
+        self.pgm.temporary_cache = Some(cache);
+        true
+    }
+
+    /// The g node part of `DCM2_s_node_list::cache_node_info` (0x9d70c0) on the list `list`, with the status slot `k`.
+    /// A node that has an entry (`seen`, the temporary cache pointer) gets no second one. O(n).
+    fn cache_g_list_info(
+        &self,
+        list: Id<crate::model::list::NodeList<GNode>>,
+        k: usize,
+        seen: &mut std::collections::HashSet<Id<GNode>>,
+        cache: &mut Vec<NodeInfo>,
+    ) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(data) = &self.g_nodes[g].app_set {
+                self.cache_g_list_info(data.members, k, seen, cache);
+            }
+            if let Some(&plist) = self.p_nodes.by_g.get(&g) {
+                for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, plist) {
+                    let node = &self.p_nodes.nodes[p];
+                    cache.push(NodeInfo::P {
+                        p,
+                        status: node.s_status[k],
+                        public: node.status,
+                    });
+                }
+            }
+            if seen.insert(g) {
+                let node = &self.g_nodes[g];
+                cache.push(NodeInfo::G {
+                    g,
+                    status: node.s_status[k],
+                    public: node.status,
+                    underdefined: node.underdefined,
+                });
+            }
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::restore_temporary_node_statuses()` (0x818460) of slot 110
+    /// (`restore_temporary_node_statuses`, 0x8114d0): with a temporary nodes info cache, each entry with a node gives
+    /// its statuses back (`update_current_node_statuses_from_previous`, 0x724820), and the cache goes. The result is
+    /// `false` with no cache. O(n) in the entries.
+    ///
+    /// The internal status goes into the slot of the apply state of the g2 globals of the partition of the node
+    /// (`set_status(s, false)`, slot 29). A g node (0x723be0) first gets `set_output_status` of its public status
+    /// (slot 68, which keeps the worse status) and its under-defined bit set (+508). `DCM2_g_node::set_status`
+    /// (0x730f20) ignores the statuses 4, 5, 14, and 15. A d node, an r node, and an e node (0x723b90) first get
+    /// `override_output_status` (slot 44: +216 becomes the status). A p node (0x723ac0) first gets +256. A high-level
+    /// node gets its public status: the port keeps no internal status of a high-level node.
+    pub(crate) fn restore_temporary_node_statuses(&mut self) -> bool {
+        let Some(cache) = self.pgm.temporary_cache.take() else {
+            return false;
+        };
+        for entry in cache {
+            match entry {
+                NodeInfo::G {
+                    g,
+                    status,
+                    public,
+                    underdefined,
+                } => {
+                    if self.g_nodes.get(g).is_none() {
+                        continue;
+                    }
+                    self.set_output_status(g, public);
+                    self.g_nodes[g].underdefined = underdefined;
+                    if !matches!(status, 4 | 5 | 14 | 15) {
+                        let k = status_slot(self.partition_g2(self.partition_of(g)).apply_state.0);
+                        self.g_nodes[g].s_status[k] = status;
+                    }
+                }
+                NodeInfo::D { d, status, public } => {
+                    if self.d_nodes.get(d).is_none() {
+                        continue;
+                    }
+                    let k = status_slot(self.partition_g2(self.partition_of_d(d)).apply_state.0);
+                    let node = &mut self.d_nodes[d];
+                    node.status = public;
+                    node.s_status[k] = status;
+                }
+                NodeInfo::R { r, status, public } => {
+                    if self.r_nodes.get(r).is_none() {
+                        continue;
+                    }
+                    let k = status_slot(self.partition_g2(self.partition_of_r(r)).apply_state.0);
+                    let node = &mut self.r_nodes[r];
+                    node.status = public;
+                    node.s_status[k] = status;
+                }
+                NodeInfo::E { e, status, public } => {
+                    if self.e_nodes.get(e).is_none() {
+                        continue;
+                    }
+                    let k = status_slot(self.partition_g2(self.partition_of_e(e)).apply_state.0);
+                    let node = &mut self.e_nodes[e];
+                    node.status = public;
+                    node.s_status[k] = status;
+                }
+                NodeInfo::P { p, status, public } => {
+                    if self.p_nodes.nodes.get(p).is_none() {
+                        continue;
+                    }
+                    let k = status_slot(self.partition_g2(self.partition_of_p(p)).apply_state.0);
+                    let node = &mut self.p_nodes.nodes[p];
+                    node.status = public;
+                    node.s_status[k] = status;
+                }
+                NodeInfo::HighLevel { h, public } => {
+                    if let Some(node) = self.pgm.nodes.get_mut(h) {
+                        node.status = public;
+                    }
+                }
+            }
+        }
         true
     }
 

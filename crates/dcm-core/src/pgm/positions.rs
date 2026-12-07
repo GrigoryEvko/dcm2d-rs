@@ -20,6 +20,7 @@ use super::not_ported;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::transform::{Scale, Transform2d};
+use crate::model::view::ApplyState;
 use crate::system::nodes::{DNode, GNode};
 use crate::system::{Partition, System};
 
@@ -106,6 +107,9 @@ pub enum HelpPosition {
         initial: Vec2,
         /// The base vector at the time of the store (+72)
         previous: Vec2,
+        /// The normal position (+104): the constructor writes (0, 0), and `store_normal_help_point_position`
+        /// (0x618bf0) writes the vector of the help object
+        normal: Vec2,
     },
 }
 
@@ -552,6 +556,7 @@ impl<F: Application> System<F> {
                 position,
                 initial: position,
                 previous: base,
+                normal: Vec2::ZERO,
             }
         } else {
             return;
@@ -778,6 +783,59 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `DCM2_help_point_positions_cache::store_normal_help_point_positions()` (0x619510): slot 9 of each entry with
+    /// a help object. A help parameter (0x6187e0) keeps `parameter(true)` in the apply state 4 (+72). A help vector
+    /// (0x618bf0) keeps `vector(true)` in the present apply state (+104). O(n) in the entries.
+    pub(crate) fn store_normal_help_point_positions(&mut self) {
+        let Some(mut caches) = self.pgm.positions.take() else {
+            return;
+        };
+        let state = self.globals.apply_state;
+        for i in 0..caches.help.len() {
+            if !self.help_of_entry(&caches.help[i], i) {
+                continue;
+            }
+            let entry = &mut caches.help[i];
+            let data = &self.d_nodes[entry.d].data;
+            match (
+                &mut entry.position,
+                &data.parameters[entry.end],
+                &data.vectors[entry.end],
+            ) {
+                (HelpPosition::Parameter { normal, .. }, Some(e), _) => *normal = e.help.parameter(ApplyState(4), true),
+                (HelpPosition::Vector { normal, .. }, None, Some(e)) => *normal = e.vector(state, true),
+                _ => unreachable!("an entry keeps the kind of its help object"),
+            }
+        }
+        self.pgm.positions = Some(caches);
+    }
+
+    /// `DCM2_help_point_positions_cache::transform_help_points_to_normal_positions()` (0x619590): slot 10 of each
+    /// entry with a help object, in the apply state 4. A help parameter (0x618c60) gets `set_value(+72)` (slot 30),
+    /// and a help vector (0x618b80) `set_value(+104)` (slot 29). O(n) in the entries.
+    pub(crate) fn transform_help_points_to_normal_positions(&mut self) {
+        let Some(caches) = self.pgm.positions.take() else {
+            return;
+        };
+        let state = ApplyState(4);
+        for (i, entry) in caches.help.iter().enumerate() {
+            if !self.help_of_entry(entry, i) {
+                continue;
+            }
+            let data = &mut self.d_nodes[entry.d].data;
+            match (
+                entry.position,
+                data.parameters[entry.end].as_mut(),
+                data.vectors[entry.end].as_mut(),
+            ) {
+                (HelpPosition::Parameter { normal, .. }, Some(e), _) => e.help.set_value(state, normal),
+                (HelpPosition::Vector { normal, .. }, None, Some(e)) => e.set_value(state, normal),
+                _ => unreachable!("an entry keeps the kind of its help object"),
+            }
+        }
+        self.pgm.positions = Some(caches);
     }
 }
 
