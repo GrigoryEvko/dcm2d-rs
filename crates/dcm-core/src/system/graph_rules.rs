@@ -73,6 +73,8 @@
 //!   (0x7e4f00).
 //! - `collapsed_linear`: `DCM2_imply_collapsed_linear_pattern` (0x7e1c30, decompiled line 837) with
 //!   `DCM2_pattern_node::collapse` (0x7a4680) and `zero_r_node` (0x7a0610).
+//! - `conic_controls`: `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0, decompiled lines 1434 and 1802)
+//!   with its four static functions.
 
 mod align_imply;
 mod allowed_merge;
@@ -82,6 +84,7 @@ mod circle_star_tangents;
 mod closed_patterns;
 mod collapsed_linear;
 mod concentric_points;
+mod conic_controls;
 mod ellipse_cardinal;
 mod ellipse_cases;
 mod equivalent_patterned;

@@ -349,6 +349,7 @@ impl<F: Application> System<F> {
             .iter()
             .chain(&plan.closed_circular_angle_loops)
             .chain(&plan.collapse_loops)
+            .chain(&plan.conic_control_loops)
         {
             let nodes = members
                 .iter()

@@ -199,6 +199,10 @@ pub struct PlanState {
     /// (0x7a4680): the v nodes of the adds and of the paths, read at the time of the rule. `clean_up_nodes` (0x640850)
     /// empties the loop list.
     pub collapse_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects (kind 2) "conic_apex_coincidence" of `conic_apex_coincidence` (0x3129d0): the
+    /// two COINCIDENT d nodes, the two TANGENT d nodes, the path of the two points, and the new COINCIDENT.
+    /// `clean_up_nodes` (0x640850) empties the loop list.
+    pub conic_control_loops: Vec<Vec<super::nodes::VNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

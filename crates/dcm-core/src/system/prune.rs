@@ -430,6 +430,9 @@ impl<F: Application> System<F> {
         }
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let _ = self.imply_spline_control_constraints(unknown, system, true);
+        // `DCM2_imply_and_prune_conic_control_constraints(unknown_list, null)` (line 1802, the module
+        // `graph_rules::conic_controls`), whose result the caller does not read.
+        let _ = self.imply_and_prune_conic_control_constraints(p, None);
         if self.abort_tests(4) {
             return false;
         }
@@ -798,9 +801,14 @@ impl<F: Application> System<F> {
         again(self.merge_equal_distance(p, false))?;
         self.aborts(5)?;
         again(self.imply_equal_radius_pattern_diamonds(p))?;
-        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth. The
-        // original calls it there only if `use_t_nodes` is true.
-        self.aborts(5)?;
+        // The test of the line 1428, `DCM2_imply_and_prune_conic_control_constraints(unknown_list,
+        // system_dimension_list)` (line 1434, the module `graph_rules::conic_controls`), and the tests of the lines 1439
+        // to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth. The original calls it there only
+        // if `use_t_nodes` is true.
+        self.aborts(1)?;
+        let system = self.partitions[p].system_dimensions;
+        again(self.imply_and_prune_conic_control_constraints(p, Some(system)))?;
+        self.aborts(4)?;
         if self.use_t_nodes(p) {
             again(self.add_offset_equal_parameters(p))?;
         }
