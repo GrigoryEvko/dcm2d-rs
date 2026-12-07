@@ -2746,13 +2746,18 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         let node = &self.s.r_nodes[r];
         let (number, g, data, app, kind) = (node.number, node.g_node, node.data, node.app, node.kind.0);
         let variable = node.variable;
-        let hr_number = self.s.radius_bonds[node.bond].number;
+        let bond = node.bond;
+        let hr_number = self.s.radius_bonds[bond].number;
         let expression = self.write_expression(variable);
         let tag = self.next_tag();
         self.lines.entry_int("CLASS POINT", tag);
-        let bits = self.s.geometry(g).type_bit;
+        // The point is the geometry of the g node of the list of the radius bond (+120, the list +8, the node +24),
+        // not of the g node of the r node: `gdb` measured a different geometry after a `dynamic_evaluate` in the
+        // `ineq` session of the seed 709.
+        let owner = self.s.radius_bonds[bond].g_node;
+        let bits = self.s.geometry(owner).type_bit;
         if bits & NOT_GEOMETRY == 0 && bits & WITH_POSITION != 0 {
-            let value = self.position_of(g);
+            let value = self.position_of(owner);
             self.lines.entry_vector("FVALUE", [value.x, value.y]);
         } else {
             self.lines.entry("FVALUE 0.0 0.0");

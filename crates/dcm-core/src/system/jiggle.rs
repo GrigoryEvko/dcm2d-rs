@@ -1240,9 +1240,11 @@ impl<F: Application> System<F> {
     /// Each public variable of a d node writes its value in the present state into the dimension data of the d node
     /// (slot 936 of `variable_v`, `set_dimension_value(value, false)`). The value has no start sign. Thus a distance
     /// variable with the start sign 1 gets the positive value, which `set_value` (0xb7d820) wrote as the negative
-    /// value (measured in `cb_variables` with a `gdb` break on `DCM2_dimension_data::set_value`, 0x3849a0). The port
-    /// has no write of a variable into an r node (refer to [`Self::public_variable_set_value`]), thus a variable of an
-    /// r node writes nothing.
+    /// value (measured in `cb_variables` with a `gdb` break on `DCM2_dimension_data::set_value`, 0x3849a0). The
+    /// variable of an r node writes its value into the dimension data of the r node (slot 117 of the r node,
+    /// `DCM2_v_node::set_dimension_value`, 0xb85b00). `gdb` measured the write in the `ineq` session of the seed 156
+    /// with a watchpoint on the value (+48) of the RADIUS with a variable: each compute of a solve writes the jiggled
+    /// value, and this function writes the start value 1.35 again, which the transmit of the next `re_evaluate` shows.
     ///
     /// The variable of the terms of a p node has a PARAMETER_VALUE (46) d node: its slot 117 writes the value into the
     /// help parameter of the end of the bond of the free p node, not into the dimension data
@@ -1256,13 +1258,20 @@ impl<F: Application> System<F> {
                 let Some(public) = &self.g_nodes[g].public_variable else {
                     continue;
                 };
-                if let Some(VNode::D(d)) = public.dimension {
-                    let value = self.variable_g_value_in(g, self.globals.apply_state);
-                    if self.var_para_pnode(d).is_some() {
-                        self.var_para_set_dimension_value(d, value);
-                    } else {
-                        self.d_nodes[d].data.set_value(value);
+                match public.dimension {
+                    Some(VNode::D(d)) => {
+                        let value = self.variable_g_value_in(g, self.globals.apply_state);
+                        if self.var_para_pnode(d).is_some() {
+                            self.var_para_set_dimension_value(d, value);
+                        } else {
+                            self.d_nodes[d].data.set_value(value);
+                        }
                     }
+                    Some(VNode::R(r)) => {
+                        let value = self.variable_g_value_in(g, self.globals.apply_state);
+                        self.r_nodes[r].data.set_value(value);
+                    }
+                    None => {}
                 }
             }
         }
