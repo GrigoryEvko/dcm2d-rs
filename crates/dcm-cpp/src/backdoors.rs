@@ -981,6 +981,7 @@ pub unsafe extern "C" fn set_dormant_state(node_type: c_int, node: *mut c_void, 
             Walked::D(_) => 1,
             Walked::R(_) => 2,
             Walked::E(_) => 3,
+            Walked::P(_) => -1,
         };
         if kind != node_type {
             fatal(NAME, "the node is not of the type of the call");
@@ -1011,6 +1012,7 @@ const fn walked_id(node: Walked) -> NodeId {
         Walked::D(d) => NodeId::D(d),
         Walked::R(r) => NodeId::R(r),
         Walked::E(e) => NodeId::E(e),
+        Walked::P(p) => NodeId::P(p),
     }
 }
 

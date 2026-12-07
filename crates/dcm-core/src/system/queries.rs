@@ -42,6 +42,8 @@ pub enum Walked {
     R(Id<RNode>),
     /// An e node
     E(Id<ENode>),
+    /// A p node
+    P(Id<super::p_node::PNode>),
 }
 
 /// The kind of the nodes of a list function of a partition, and of the backdoors `DCM2_get_part_X_of_node`.
@@ -876,18 +878,33 @@ impl<F: Application> System<F> {
         Walk::first(self.all_partition_entries(PartKind::E), n)
     }
 
-    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the p nodes of the g nodes of the lists. With no p
-    /// node, the result is 0. O(1).
+    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the application p nodes of the curves of each
+    /// partition, from the head of the list of the manager. The original writes the entry k if k < n. O(n) in the g
+    /// nodes and the p nodes.
     ///
-    /// # Panics
+    /// `DCM2_idimension_system::list_p_nodes` (0x278cf0) calls `list_p_nodes_in_list` (0x278860) for the six g lists
+    /// +56 thru +96 (`listed_g_nodes`: the lists +64 and +88 are empty outside a solve). Each list gives its
+    /// nodes from the head, then the members of each set of the list (the type bits 0x4000380, slot 26). A node gives
+    /// the p nodes of its p node list (+184, `list_p_nodes_on_g_node` 0x2786e0) with the application bit (bit 0 of
+    /// +184), from the head, if it is not a system node (slot 55 with `false`) and its type bit has no bit of
+    /// 0xA703800 and a bit of 0xF0078 (a curve). A `DCM2_t_of_p_node` (slot 56, `faked_external_p_node`) gives the p
+    /// node of its t node, but the port makes no t node of a p node.
     ///
-    /// If the system has a p node: the walk comes with task B.2 (part p).
+    /// The manager moves the two arrays by the count of each partition, and n down by it: thus the index of an entry is
+    /// its index in the sequence of all the partitions.
     #[must_use]
-    pub fn list_of_p_nodes(&self) -> Walk {
-        if self.p_nodes.nodes.iter().next().is_some() {
-            not_ported("DCM2_idim_sys_manager::list_p_nodes with p nodes", 0x69_4020, P_NODES);
-        }
-        Walk::default()
+    pub fn list_of_p_nodes(&self, n: i32) -> Walk {
+        let entries = (self.partition_list.iter())
+            .flat_map(|&p| self.listed_g_nodes(p))
+            .filter(|&g| {
+                let bits = self.geometry(g).type_bit;
+                !self.system_node(g) && bits & 0xA70_3800 == 0 && bits & 0xF_0078 != 0
+            })
+            .flat_map(|g| self.p_nodes_of_g(g))
+            .filter(|&q| self.p_nodes.nodes[q].flags & super::p_node::APPLICATION != 0)
+            .map(|q| (Walked::P(q), self.p_nodes.nodes[q].app))
+            .collect();
+        Walk::first(entries, n)
     }
 
     /// `DCM2_idim_sys_manager::set_label(node, text)` (0x6924e0 thru 0x6925a0): `D3U_text_label::set_text_label`
@@ -941,6 +958,7 @@ impl<F: Application> System<F> {
                 let list = (self.e_nodes[e].links.list_field()).expect("an application e node is in a list");
                 self.e_owner[&list]
             }
+            Walked::P(p) => self.partition_of_p(p),
         }
     }
 
@@ -983,6 +1001,7 @@ impl<F: Application> System<F> {
             Walked::D(d) => self.changed_d(d, longevity),
             Walked::R(r) => self.changed_r(r, longevity),
             Walked::E(e) => self.changed_e_node(e, longevity),
+            Walked::P(_) => panic!("DCM2_idim_sys_manager::changed has no form for a p node (0x6937c0)"),
         }
     }
 
@@ -1126,7 +1145,7 @@ mod tests {
         assert_eq!(nodes(&s.list_of_r_nodes(8)), [Walked::R(r)]);
         assert_eq!(s.list_of_e_nodes(8), Walk::default());
         assert_eq!(s.list_of_v_nodes(8), Walk::default());
-        assert_eq!(s.list_of_p_nodes(), Walk::default());
+        assert_eq!(s.list_of_p_nodes(8), Walk::default());
     }
 
     #[test]
@@ -1317,11 +1336,18 @@ mod tests {
         let (s, g, _, _) = system_with_p_node();
         // The point has no p node.
         assert_eq!(s.get_p_of_g(g[1]), Walk::default());
-        let stops = [
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.get_p_of_g(g[0]))).is_err(),
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.list_of_p_nodes())).is_err(),
-        ];
-        assert_eq!(stops, [true, true]);
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.get_p_of_g(g[0]))).is_err());
+    }
+
+    /// The list of the p nodes gives the application p node of the ellipse, and counts it also with no room.
+    #[test]
+    fn the_list_of_the_p_nodes_gives_the_p_node_of_the_curve() {
+        let (s, _, _, p) = system_with_p_node();
+        let walk = s.list_of_p_nodes(4);
+        assert_eq!(walk.count, 1);
+        assert_eq!(walk.written, vec![(0, Walked::P(p), AppPtr::from_addr(20))]);
+        let walk = s.list_of_p_nodes(0);
+        assert_eq!((walk.count, walk.written.len()), (1, 0));
     }
 
     #[test]
