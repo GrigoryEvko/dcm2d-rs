@@ -20,6 +20,7 @@ use dcm_frustum::app::Application;
 use super::super::System;
 use super::super::nodes::{DNode, GNode};
 use super::super::pattern_star::PATTERN_STAR_D;
+use super::super::type_classes::GComp;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 
@@ -38,14 +39,26 @@ pub(crate) struct TreeNode {
     pub(crate) root: Id<GNode>,
     /// The multiplier from the root (+40)
     pub(crate) mult: i32,
-    /// The alignment sign from the root (+44). `None` where the port does not have `parallel_alignment_sign`
-    /// (0x3b9a30) of a directed node: refer to [`PatternTree::sign`].
+    /// The alignment sign from the root (+44). `None` where `parallel_alignment_sign` (0x3b9a30) reads an alignment
+    /// table with a case that the port does not have: refer to [`System::parallel_alignment_sign`].
     sign: Option<i32>,
 }
 
 /// The filter of a pattern tree (+88): a function of the geometry type of a g node. A node that the filter rejects does
 /// not go into the tree.
 pub(crate) type TreeFilter = fn(GeometryKind) -> bool;
+
+/// The filter of a tree: none, a function of the geometry type ([`TreeFilter`]), or
+/// `supported_for_imply_angles_from_closed_circular` (0x7c5220), which reads more than the type.
+#[derive(Clone, Copy, Debug)]
+enum Filter {
+    /// No filter (+88 is null)
+    None,
+    /// A filter of the geometry type
+    Kind(TreeFilter),
+    /// `supported_for_imply_angles_from_closed_circular` (0x7c5220): refer to [`System::supported_for_closed_angles`]
+    ClosedCircularAngles,
+}
 
 /// `only_points(g)` (0x7c11a0 and 0x362c10): the geometry type 0. O(1).
 pub(crate) fn only_points(kind: GeometryKind) -> bool {
@@ -72,8 +85,8 @@ pub(crate) fn points_and_circles(kind: GeometryKind) -> bool {
 pub(crate) struct PatternTree {
     /// The pattern node (+0)
     pub(crate) pattern: Id<GNode>,
-    /// The filter (+88), or `None` for a tree with no filter
-    filter: Option<TreeFilter>,
+    /// The filter (+88)
+    filter: Filter,
     /// The nodes in the sequence of the list from the head (+8)
     pub(crate) nodes: Vec<TreeNode>,
     /// The hash table (+64): for each key, the indices of its nodes in the sequence of the inserts
@@ -142,20 +155,21 @@ impl PatternTree {
         self.find(class).is_some()
     }
 
-    /// `true` if the filter of the tree takes a node of the type `kind`, or if the tree has no filter. O(1).
-    fn takes(&self, kind: GeometryKind) -> bool {
-        self.filter.is_none_or(|filter| filter(kind))
+    /// The number of nodes of the tree (+32). O(1).
+    pub(crate) fn len(&self) -> usize {
+        self.nodes.len()
     }
 
     /// The alignment sign (+44) of the node of the key `class`. O(1).
     ///
-    /// The callers of the port do not read it: `DCM2_pattern_diamonds` gives null for the last argument of each call
-    /// of `mult`. The function is for the unit tests and for the rules that read it.
+    /// `DCM2_pattern_diamonds` gives null for the last argument of each call of `mult`, thus it does not read the
+    /// sign. `imply_angles_from_closed_circular` reads it with [`System::tree_mult_signed`]. The function is for the
+    /// unit tests.
     ///
     /// # Panics
     ///
-    /// For a sign that comes from `parallel_alignment_sign` (0x3b9a30) of a directed node, which reads the type classes
-    /// (task B.4).
+    /// For a sign that `parallel_alignment_sign` (0x3b9a30) cannot give (an alignment table with a case that the port
+    /// does not have, task B.4).
     #[cfg(test)]
     pub(crate) fn sign(&self, class: i32) -> Option<i32> {
         self.find(class).map(|node| {
@@ -194,6 +208,57 @@ fn sign_product(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 type Neighbour = (Id<GNode>, i32, Option<i32>);
 
 impl<F: Application> System<F> {
+    /// `true` if the filter of `tree` takes the g node `g`, or if the tree has no filter. O(1).
+    fn tree_takes(&self, tree: &PatternTree, g: Id<GNode>) -> bool {
+        match tree.filter {
+            Filter::None => true,
+            Filter::Kind(filter) => filter(self.geometry(g).kind),
+            Filter::ClosedCircularAngles => self.supported_for_closed_angles(g),
+        }
+    }
+
+    /// `supported_for_imply_angles_from_closed_circular(g)` (0x7c5220): `an_angular_geometry(true)` (0x5913e0,
+    /// [`Self::an_angular_geometry_strict`]), not a regenerated parametric (`a_regenerated_parametric(false)`), and
+    /// not a copy node (slot 304, `a_copy_g_node`). O(1).
+    pub(crate) fn supported_for_closed_angles(&self, g: Id<GNode>) -> bool {
+        self.an_angular_geometry_strict(g)
+            && !self.a_regenerated_parametric(g, false)
+            && self.g_nodes[g].copy_of.is_none()
+    }
+
+    /// `DCM2_pattern_tree::mult(it, jt, &m, &s)` (0x7fe430) with the two tree nodes `i` and `j` (indices into
+    /// [`PatternTree::nodes`]): the multiplier m and the alignment sign s from the node of `i` to the node of `j`, or
+    /// `None` if the result is `false`. O(1).
+    ///
+    /// Two g nodes in one positive identity class (+144) give m = 0 and s = `parallel_alignment_sign` of the two g
+    /// nodes ([`Self::parallel_alignment_sign`]). Else the two tree nodes must have the same root: m is the multiplier
+    /// of `j` minus the multiplier of `i`, and s is the product of their signs.
+    ///
+    /// # Panics
+    ///
+    /// For a sign that `parallel_alignment_sign` cannot give (an alignment table with a case that the port does not
+    /// have, task B.4).
+    pub(crate) fn tree_mult_signed(&self, tree: &PatternTree, i: usize, j: usize) -> Option<(i32, i32)> {
+        let (a, b) = (&tree.nodes[i], &tree.nodes[j]);
+        let class = self.g_nodes[a.g].identity_class;
+        let sign = if class > 0 && self.g_nodes[b.g].identity_class == class {
+            Some((0, self.parallel_alignment_sign(a.g, b.g)))
+        } else if a.root == b.root {
+            Some((b.mult.wrapping_sub(a.mult), sign_product(b.sign, a.sign)))
+        } else {
+            None
+        };
+        sign.map(|(m, s)| {
+            let s = s.unwrap_or_else(|| {
+                panic!(
+                    "the sign of DCM2_pattern_tree::mult (0x7fe430) from parallel_alignment_sign (0x3b9a30) of a \
+                     direction alignment table with a case that the port does not have comes with task B.4"
+                )
+            });
+            (m, s)
+        })
+    }
+
     /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, null)` (0x800080) with `generate` (0x7ffef0):
     /// [`Self::pattern_tree_with`] with no filter. O(n + b) for the n nodes and b bonds of the trees.
     ///
@@ -214,9 +279,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a goth that the filter takes and that is not in a tree after the tree of its gact: no scenario gives it
-    /// (task B.4).
+    /// As [`Self::add_tree`].
     pub(crate) fn pattern_tree_with(&self, pattern: Id<GNode>, filter: Option<TreeFilter>) -> PatternTree {
+        self.generate_tree(pattern, filter.map_or(Filter::None, Filter::Kind))
+    }
+
+    /// `DCM2_pattern_tree(pattern, true, true, false, supported_for_imply_angles_from_closed_circular)` (0x800080), as
+    /// `imply_angles_from_closed_circular` (0x7d6e40) makes it: the trees of the angular geometries of the pattern
+    /// stars ([`Self::supported_for_closed_angles`]). O(n + b) for the n nodes and b bonds of the trees.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::add_tree`].
+    pub(crate) fn closed_circular_angle_tree(&self, pattern: Id<GNode>) -> PatternTree {
+        self.generate_tree(pattern, Filter::ClosedCircularAngles)
+    }
+
+    /// The constructor (0x800080) and `generate` (0x7ffef0) of a tree with the filter `filter`: refer to
+    /// [`Self::pattern_tree_with`]. O(n + b).
+    fn generate_tree(&self, pattern: Id<GNode>, filter: Filter) -> PatternTree {
         let mut tree = PatternTree {
             pattern,
             filter,
@@ -234,18 +315,16 @@ impl<F: Application> System<F> {
                 .pattern_star_of_d(d)
                 .expect("a d node of the type 42 is a star d node of a pattern star");
             let gact = self.gact_node(star);
-            if !tree.takes(self.geometry(gact).kind) {
+            if !self.tree_takes(&tree, gact) {
                 continue;
             }
             if !tree.in_tree.contains(&gact) {
                 self.add_tree(&mut tree, gact);
             }
             let goth = self.goth_node(star);
-            assert!(
-                !tree.takes(self.geometry(goth).kind) || tree.in_tree.contains(&goth),
-                "add_tree (0x7ff730) of the goth of a pattern star in DCM2_pattern_tree::generate (0x7ffef0) comes with \
-                 task B.4"
-            );
+            if self.tree_takes(&tree, goth) && !tree.in_tree.contains(&goth) {
+                self.add_tree(&mut tree, goth);
+            }
         }
         tree
     }
@@ -267,6 +346,10 @@ impl<F: Application> System<F> {
     /// is not in a tree gets a [`TreeNode`] and `push_identicals` (0x5ef0b0). Each popped node gets
     /// `collect_neighbours`, and each neighbour goes to the stacks with the multiplier plus its step and the sign times
     /// its step. Thus the walk takes the neighbours in the sequence of `collect_neighbours`.
+    ///
+    /// # Panics
+    ///
+    /// For a tree of 23 nodes or more ([`PatternTree::insert`]).
     fn add_tree(&self, tree: &mut PatternTree, root: Id<GNode>) {
         tree.pushed.insert(root);
         let mut stack: Vec<Neighbour> = vec![(root, 0, Some(1))];
@@ -306,33 +389,27 @@ impl<F: Application> System<F> {
     ///
     /// For each active bond of `g` (the first bonds of the full bond list +168, as many as its active count +16):
     ///
-    /// - An identity bond (bit 0 of d +296): the other node, the step 0, and `parallel_alignment_sign(g, other)`.
-    /// - A PARALLEL with slot 113 of `g` (`angle_only`): a named panic.
+    /// - An identity bond (bit 0 of d +296), or a PARALLEL with slot 113 of `g` (`angle_only`): the other node, the
+    ///   step 0, and `parallel_alignment_sign(g, other)` ([`Self::parallel_alignment_sign`]). The byte +82 is clear,
+    ///   thus slot 107 of the d node is not read.
     /// - A valid pattern ([`Self::valid_tree_pattern`]) of the pattern node of the tree (`DCM2_h_node::pattern_node`):
     ///   the partner (`star_partner`), the step slot 293 (`pattern_multiplier(g, partner)`, the call at 0x7feaaa reads
     ///   the partner in rdx), and the sign −1 for the root 2 or 4 of the PATTERNED d node (+560 of the star), else 1.
     ///
     /// The filter of the tree must take a neighbour, and a neighbour must also be new in the set +56
     /// (`DCM2_flagged_nodes_base::push`).
-    ///
-    /// # Panics
-    ///
-    /// For a PARALLEL of a node with `angle_only`: no scenario gives it (task B.4).
     fn tree_neighbours(&self, tree: &mut PatternTree, g: Id<GNode>) -> Vec<Neighbour> {
         let mut out = Vec::new();
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+            if self.d_nodes[d].flags & D_IDENTITY != 0
+                || (self.d_nodes[d].kind == ConstraintKind::PARALLEL && self.angle_only(g))
+            {
                 let other = self.other_node(h);
-                if tree.takes(self.geometry(other).kind) && tree.pushed.insert(other) {
-                    out.push((other, 0, self.tree_alignment_sign(g)));
+                if self.tree_takes(tree, other) && tree.pushed.insert(other) {
+                    out.push((other, 0, self.parallel_alignment_sign(g, other)));
                 }
                 continue;
-            }
-            if self.d_nodes[d].kind == ConstraintKind::PARALLEL && self.angle_only(g) {
-                panic!(
-                    "the PARALLEL of an angle only node in DCM2_pattern_tree::collect_neighbours (0x7fe710) comes with task B.4"
-                );
             }
             if !self.valid_tree_pattern(d) || self.bond_pattern_node(h) != Some(tree.pattern) {
                 continue;
@@ -343,7 +420,7 @@ impl<F: Application> System<F> {
             let partner = self
                 .star_partner_of(star, self.bonds[h].g_node)
                 .expect("an end of a pattern star has a partner (slot 277)");
-            if !tree.takes(self.geometry(partner).kind) || !tree.pushed.insert(partner) {
+            if !self.tree_takes(tree, partner) || !tree.pushed.insert(partner) {
                 continue;
             }
             let origin = self
@@ -357,12 +434,48 @@ impl<F: Application> System<F> {
         out
     }
 
-    /// `DCM2_g_node::parallel_alignment_sign(other)` (0x3b9a30) of `g` in a pattern tree: 0 for a node that is not
-    /// directed. `None` for a directed node: the function reads the type classes or the parallel alignment, which the
-    /// port does not have here (task B.4). O(1).
-    fn tree_alignment_sign(&self, g: Id<GNode>) -> Option<i32> {
-        (!self.directed(g)).then_some(0)
+    /// `DCM2_g_node::parallel_alignment_sign(other)` (0x3b9a30) of `g`: 1 for two aligned nodes, −1 for two
+    /// anti-aligned nodes, else 0. O(1).
+    ///
+    /// 1. A node that is not directed (`DCM2_g_node::directed`) gives 0.
+    /// 2. With a type class of `g` (`DCM2_g_node::type_class()`, 0xb39120): `relative_alignment(other)` (0x3b9700)
+    ///    gives 1 for ALIGN (2), −1 for ANTI_ALIGN (3), else 0.
+    /// 3. Else with a pp alignment class of `g` (+164): `DCM2_g_node_util::parallel_alignment(g, other)` (0x85b450,
+    ///    [`parallel_alignment`]). Else 0.
+    ///
+    /// The result is `None` if `relative_alignment` reads an alignment table with a case that the port does not have.
+    pub(crate) fn parallel_alignment_sign(&self, g: Id<GNode>, other: Id<GNode>) -> Option<i32> {
+        if !self.directed(g) {
+            return Some(0);
+        }
+        if self.node_class(g, GComp::of_kind(self.geometry(g).kind)).is_none() {
+            let (a, b) = (self.g_nodes[g].pp_class, self.g_nodes[other].pp_class);
+            return Some(if a != 0 { parallel_alignment(a, b) } else { 0 });
+        }
+        let p = self.partition_of(g);
+        let alignment = self.relative_alignment(p, self.active_tt(p), g, other).ok()?;
+        Some(match alignment {
+            2 => 1,
+            3 => -1,
+            _ => 0,
+        })
     }
+}
+
+/// `DCM2_g_node_util::parallel_alignment(a, b)` (0x85b450) with the pp alignment classes (+164) `a` and `b`: 0 if
+/// the two classes (the bits from 2 up) differ or are 0. Else the difference d of the rotations (the bits 0 and 1, b
+/// minus a, plus 4 if negative) gives 1 for 0, −1 for 2, and 0 for the other values. O(1).
+fn parallel_alignment(a: i32, b: i32) -> i32 {
+    if b & !3 != a & !3 || a & !3 == 0 {
+        return 0;
+    }
+    let mut d = (b & 3) - (a & 3);
+    if d < 0 {
+        d += 4;
+    } else if d == 0 {
+        return 1;
+    }
+    -i32::from(d == 2)
 }
 
 #[cfg(test)]
@@ -427,13 +540,48 @@ pub(super) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the sign of a pattern tree node from parallel_alignment_sign (0x3b9a30)")]
-    fn the_sign_of_a_line_from_an_identity_bond_is_not_ported() {
+    fn the_alignment_sign_of_two_lines_with_no_type_class_reads_the_pp_classes() {
         let (mut s, g, _) = lines();
+        assert_eq!(s.parallel_alignment_sign(g[1], g[2]), Some(0), "no pp class");
+        s.g_nodes[g[1]].pp_class = 8;
+        s.g_nodes[g[2]].pp_class = 8;
+        assert_eq!(s.parallel_alignment_sign(g[1], g[2]), Some(1), "the same rotation");
+        s.g_nodes[g[2]].pp_class = 10;
+        assert_eq!(s.parallel_alignment_sign(g[1], g[2]), Some(-1), "the opposite rotation");
+        s.g_nodes[g[2]].pp_class = 9;
+        assert_eq!(
+            s.parallel_alignment_sign(g[1], g[2]),
+            Some(0),
+            "a perpendicular rotation"
+        );
+        s.g_nodes[g[2]].pp_class = 12;
+        assert_eq!(s.parallel_alignment_sign(g[1], g[2]), Some(0), "a different class");
+        assert_eq!(
+            s.parallel_alignment_sign(g[0], g[2]),
+            Some(0),
+            "a point is not directed"
+        );
+    }
+
+    #[test]
+    fn parallel_alignment_gives_minus_one_only_for_the_opposite_rotation() {
+        assert_eq!(parallel_alignment(4, 4), 1);
+        assert_eq!(parallel_alignment(5, 7), -1);
+        assert_eq!(parallel_alignment(7, 5), -1);
+        assert_eq!(parallel_alignment(7, 4), 0);
+        assert_eq!(parallel_alignment(0, 0), 0, "the class 0");
+    }
+
+    #[test]
+    fn the_closed_circular_angle_tree_takes_the_lines_of_a_star() {
+        // The line g1 and the line g2 are the two ends of one star, thus they are in one tree.
+        let (mut s, g, d) = lines();
         with_classes(&mut s, &g);
-        let mut tree = s.pattern_tree(g[3]);
-        tree.nodes[1].sign = s.tree_alignment_sign(g[1]);
-        let _ = tree.sign(3);
+        let tree = s.closed_circular_angle_tree(g[3]);
+        let m = s.signed_pattern_multiplier(d, g[1], g[2]);
+        let nodes: Vec<(Id<GNode>, i32)> = tree.nodes.iter().map(|n| (n.g, n.mult)).collect();
+        assert_eq!(nodes, [(g[1], 0), (g[2], m)]);
+        assert_eq!(s.tree_mult_signed(&tree, 0, 1).map(|(m, _)| m), Some(m));
     }
 
     #[test]
