@@ -57,10 +57,16 @@ impl<F: Application> System<F> {
     /// record 0 has no node, or with `solving_for_foa`. The base `contains_pp_symmetry` (0xaa34b0) gives 0, slot 104
     /// of a local subdiagram gives 1, and the port has no first-order analysis.
     ///
-    /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e node (slot 4) that is dragged.
-    /// No v record of the port is an e node. Thus the first member that is a concentric geometry
-    /// (`a_concentric_geometry`) or a set gets the fixed type 2 in its components 0 and 1 (LABEL_28). A subdiagram with
-    /// no such member stays as it is. A set record gets the same two fixed types (LABEL_28 does not test the type).
+    /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e record (slot 4, `an_e_node`)
+    /// whose e node (slot 69, `actual_e_node`) is an inequality (slot 160). With such a record, the first member that
+    /// is dragged directly (`being_dragged_directly(false)`) and is a concentric geometry (`a_concentric_geometry`) or
+    /// a set is the candidate. The last member before it that is concentric with it (`DCM2_g_node::concentric`) gets
+    /// the fixed type 2 in its components 0 and 1, else the candidate gets them (LABEL_28). With no such record or no
+    /// such member, the first member that is a concentric geometry or a set gets them. A subdiagram with no such member
+    /// stays as it is. A set record gets the same two fixed types (LABEL_28 does not test the type).
+    ///
+    /// Measured with `gdb` in the ineq session 322 (the eighth drag): the subdiagram of the dragged point has two
+    /// inequality e records, and the dragged point (not the first point member) loses its two columns, thus n = 7.
     ///
     /// # Panics
     ///
@@ -73,10 +79,30 @@ impl<F: Application> System<F> {
         if !s.fixed.is_empty() || s.local || s.g.is_empty() {
             return;
         }
-        let found = s.g.iter().position(|r| {
-            let geometry = self.geometry(r.node);
+        let candidate = |g: Id<GNode>| {
+            let geometry = self.geometry(g);
             a_concentric_type(geometry.kind.0) || geometry.type_bit & SET_TYPE_BITS != 0
-        });
+        };
+        // LABEL_15: an e record (slot 4, `an_e_node`) whose e node (slot 69, `actual_e_node`) is an inequality (slot
+        // 160) selects the search of LABEL_20 for a dragged member first.
+        let inequality = s.equations.iter().any(|&e| self.e_nodes[e].class.inequality());
+        let dragged = if inequality {
+            s.g.iter()
+                .position(|r| self.being_dragged_directly(r.node, false) && candidate(r.node))
+        } else {
+            None
+        };
+        let found = match dragged {
+            // The last member before the dragged member that is concentric with it (`DCM2_g_node::concentric`,
+            // 0x48d0f0), else the dragged member.
+            Some(i) => Some(
+                (0..i)
+                    .rev()
+                    .find(|&j| self.concentric_classes(s.g[i].node, s.g[j].node))
+                    .unwrap_or(i),
+            ),
+            None => s.g.iter().position(|r| candidate(r.node)),
+        };
         let Some(i) = found else {
             return;
         };
