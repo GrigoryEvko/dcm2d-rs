@@ -576,16 +576,19 @@ impl<F: Application> System<F> {
         self.update_partition_cache_status(p, 2);
         let equation = self.e_nodes[e].equation;
         if equation.kind == EType::INEQUALITY {
-            // `DCM2_inequality::update_cache(full)` (0x45cb70): a callback that gives false writes no value.
+            // `DCM2_inequality::update_cache(full)` (0x45cb70): the callbacks get the addresses of the cached bounds
+            // (+48, +56), and the flags (+40, +41) get `result != 0`. A callback that does not write keeps the cache.
             if full {
-                let minimum = self.app.inequality_minimum(equation.app);
+                let mut minimum = equation.bounds.minimum;
+                let found = self.app.inequality_minimum(equation.app, &mut minimum);
                 let bounds = &mut self.e_nodes[e].equation.bounds;
-                bounds.has_minimum = minimum.is_some();
-                bounds.minimum = minimum.unwrap_or(bounds.minimum);
-                let maximum = self.app.inequality_maximum(equation.app);
+                bounds.has_minimum = found != 0;
+                bounds.minimum = minimum;
+                let mut maximum = bounds.maximum;
+                let found = self.app.inequality_maximum(equation.app, &mut maximum);
                 let bounds = &mut self.e_nodes[e].equation.bounds;
-                bounds.has_maximum = maximum.is_some();
-                bounds.maximum = maximum.unwrap_or(bounds.maximum);
+                bounds.has_maximum = found != 0;
+                bounds.maximum = maximum;
             }
         } else {
             // `DCM2_linear_equation::update_cache` (0x45cdb0) and `DCM2_linear_inequality::update_cache` (0x45cbd0).

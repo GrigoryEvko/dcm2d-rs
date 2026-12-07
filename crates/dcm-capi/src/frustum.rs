@@ -1039,20 +1039,16 @@ impl Equations for CApp {
         (status, d)
     }
 
-    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+    fn inequality_minimum(&self, e: AppPtr, value: &mut f64) -> i32 {
         let f = self.required(self.table.inequality_minimum, c"DCM_inequality_minimum");
-        let mut value = 0.0;
         // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
-        let found = unsafe { f(&raw mut value, e.as_raw()) };
-        (found != 0).then_some(value)
+        unsafe { f(value, e.as_raw()) }
     }
 
-    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+    fn inequality_maximum(&self, e: AppPtr, value: &mut f64) -> i32 {
         let f = self.required(self.table.inequality_maximum, c"DCM_inequality_maximum");
-        let mut value = 0.0;
         // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
-        let found = unsafe { f(&raw mut value, e.as_raw()) };
-        (found != 0).then_some(value)
+        unsafe { f(value, e.as_raw()) }
     }
 }
 

@@ -963,26 +963,31 @@ pub trait Equations {
         (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0)
     }
 
-    /// Return the minimum of an inequality, or `None` if it has no minimum (the C result `DCM_FALSE`). Field
-    /// `inequality_minimum` (offset 800), method 0x5475a0. `DCM2_inequality::update_cache` (0x45cb70) calls it. The
-    /// original has no default.
+    /// Write the minimum of an inequality into `value`, and return the integer result of the C callback: 0
+    /// (`DCM_FALSE`) for no minimum, else the inequality has a minimum. Field `inequality_minimum` (offset 800),
+    /// method 0x5475a0. The original has no default.
+    ///
+    /// The library gives the address of its own double, and the callback can write it also when its result is 0.
+    /// `DCM2_inequality::update_cache` (0x45cb70) gives the cached minimum (+48) of the equation object, thus a write
+    /// with the result 0 changes the cache. The journal writes the result with `DCU_boolean`.
     ///
     /// # Panics
     ///
     /// The default panics, because the original calls the null field.
-    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
-        let _ = e;
+    fn inequality_minimum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        let _ = (e, value);
         panic!("the application did not register DCM_inequality_minimum, which has no default")
     }
 
-    /// Return the maximum of an inequality, or `None` if it has no maximum. Field `inequality_maximum` (offset 808),
-    /// method 0x547780. The original has no default.
+    /// Write the maximum of an inequality into `value`, and return the integer result of the C callback: 0 for no
+    /// maximum. Field `inequality_maximum` (offset 808), method 0x547780. The original has no default. The rules of
+    /// [`Self::inequality_minimum`] apply, with the cached maximum (+56).
     ///
     /// # Panics
     ///
     /// The default panics, because the original calls the null field.
-    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
-        let _ = e;
+    fn inequality_maximum(&self, e: AppPtr, value: &mut f64) -> i32 {
+        let _ = (e, value);
         panic!("the application did not register DCM_inequality_maximum, which has no default")
     }
 }
