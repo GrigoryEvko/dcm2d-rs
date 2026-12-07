@@ -194,8 +194,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the changed status 1 without the flag: only `changed()` gives that status, and
-    /// `incremental_compute_resolved` is not in the slice.
+    /// For the panics of the computes.
     pub fn re_evaluate_path_b(
         &mut self,
         p: Id<Partition>,
@@ -239,7 +238,7 @@ impl<F: Application> System<F> {
             if !self.initialise_step_handlers(p, false) {
                 return false;
             }
-            panic!("incremental_compute_resolved (0x65abc0) of a changed partition is not in the slice: task K.4")
+            self.incremental_compute_resolved(p)
         } else {
             self.plain_compute(p, state)
         };
@@ -261,6 +260,159 @@ impl<F: Application> System<F> {
         self.reset_for_compute(p, false)
             && self.initialise_step_handlers(p, true)
             && self.compute_resolved(p, false, false, false)
+    }
+
+    /// `DCM2_idimension_system::incremental_compute_resolved()` (0x65abc0): the compute of path B for a partition with
+    /// the changed status 1. The result is `false` after a failed step. O(n) in the nodes, plus the computes.
+    ///
+    /// 1. With the incremental status (+2816) 0 or 2: each node of the resolved list loses the incremental bit (bit 0
+    ///    of +488). A `DCM2_apply_transforms` sets the state 5 if the state is 4, 5, 8, or 13 (the mask 0x2130), else
+    ///    2, and gives the old state back at its end. Then `reset_for_compute(false)`, [`Self::jiggle_changed`] (the
+    ///    manager is not configuring, thus no `jiggle_for_configure`), and `compute_resolved(false, true, false)`.
+    ///    After a success, the incremental status 4 marks each node of the resolved list (`mark_incremental`) and
+    ///    gives 1, a compute that is not complete (+2813) marks each node and gives 3, and else the status is 1. Then
+    ///    [`Self::unjiggle_all`] and `DCM2_g_node_list::reset_transforms` (0x728a00) of the resolved list
+    ///    ([`Self::reset_list_transforms`]). A failed compute gives `unjiggle_all` and `false`, and a failed reset
+    ///    gives `false`.
+    /// 2. With the drag arrays (+2552 is more than 0): `reset_for_compute_for_drag(true)` (a failure gives
+    ///    `clean_up_abort` and `false`) and `prepare_dragged_geometries_for_compute`. Else `reset_for_compute(false)`.
+    /// 3. [`Self::compute_incrementally`]. With a complete compute, the incremental status 3 becomes 0.
+    fn incremental_compute_resolved(&mut self, p: Id<Partition>) -> bool {
+        use super::drag_compute::G_INCREMENTAL;
+        let status = self.partitions[p].incremental_status;
+        if status & !2 == 0 {
+            let resolved = self.partitions[p].resolved;
+            for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+                self.g_nodes[g].flags &= !G_INCREMENTAL;
+            }
+            let saved = self.globals.apply_state;
+            let state = u32::try_from(saved.0).unwrap_or(u32::MAX);
+            let jiggled = state <= 13 && (0x2130_u32 >> state) & 1 != 0;
+            self.globals.apply_state = ApplyState(if jiggled { 5 } else { 2 });
+            let computed = self.reset_for_compute(p, false) && {
+                self.jiggle_changed(p);
+                let computed = self.compute_resolved(p, false, true, false);
+                if computed {
+                    let complete = self.partitions[p].compute_complete;
+                    let incremental = self.partitions[p].incremental_status;
+                    if incremental == 4 || !complete {
+                        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+                            self.mark_incremental(g);
+                        }
+                    }
+                    self.partitions[p].incremental_status = if incremental != 4 && !complete { 3 } else { 1 };
+                }
+                self.unjiggle_all(p);
+                if computed {
+                    self.reset_list_transforms(resolved);
+                }
+                computed
+            };
+            self.globals.apply_state = saved;
+            if !computed {
+                return false;
+            }
+        }
+        if self.partitions[p].drag_arrays.nodes.is_empty() {
+            if !self.reset_for_compute(p, false) {
+                return false;
+            }
+        } else {
+            if !self.reset_for_compute_for_drag(p, true) {
+                self.clean_up_abort(p);
+                return false;
+            }
+            self.prepare_dragged_geometries_for_compute(p);
+        }
+        if !self.compute_incrementally(p) {
+            return false;
+        }
+        if self.partitions[p].compute_complete && self.partitions[p].incremental_status == 3 {
+            self.partitions[p].incremental_status = 0;
+        }
+        true
+    }
+
+    /// `DCM2_idimension_system::jiggle_changed()` (0x659c80): the offsets of the changed v nodes (the change mark +144
+    /// is not 2). With k = L/√A (the manager globals +88 and +96) and a counter c from 1 that goes back to 1 after
+    /// 10, the offset is (c·0.1 + 1.0)·(1.92837465·k): the data offset (+112 of slot 40) of each d node of the
+    /// dimension list (+104) and of each r node of the radius list (+160), then the offset (+24) of the equation of
+    /// each e node of the e node list (+184). O(n) in the v nodes.
+    fn jiggle_changed(&mut self, p: Id<Partition>) {
+        let r = &self.globals.resolutions;
+        let k = r.linear / d3u::maths::sqrt(r.angular);
+        let mut c = 1_i32;
+        let mut next = || {
+            let offset = (f64::from(c) * 0.1 + 1.0) * (1.928_374_65 * k);
+            c += 1;
+            if c > 10 {
+                c = 1;
+            }
+            offset
+        };
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            if self.d_nodes[d].changed != 2 {
+                self.d_nodes[d].data.offset = next();
+            }
+        }
+        if let Some(list) = self.partitions[p].radii {
+            for x in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                if self.r_nodes[x].changed != 2 {
+                    self.r_nodes[x].data.offset = next();
+                }
+            }
+        }
+        if let Some(list) = self.partitions[p].equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                if self.e_nodes[e].changed != 2 {
+                    self.e_nodes[e].equation.offset = next();
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::unjiggle_all()` (0x65a180): the offsets of [`Self::jiggle_changed`] become 0.0 for
+    /// each node of the three lists. O(n) in the v nodes.
+    fn unjiggle_all(&mut self, p: Id<Partition>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            self.d_nodes[d].data.offset = 0.0;
+        }
+        if let Some(list) = self.partitions[p].radii {
+            for x in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                self.r_nodes[x].data.offset = 0.0;
+            }
+        }
+        if let Some(list) = self.partitions[p].equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                self.e_nodes[e].equation.offset = 0.0;
+            }
+        }
+    }
+
+    /// `DCM2_g_node_list::reset_transforms()` (0x728a00): slot 27 (`reset_transform(false)`) of slot 20
+    /// (`geometry_freedom`) of the geometry of each node, then the same for the member list of a set (slot 26), as
+    /// the first step of [`Self::reset_during_steps`]. O(n) in the nodes and the members.
+    fn reset_list_transforms(&mut self, list: Id<crate::model::list::NodeList<GNode>>) {
+        let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
+        let epsilon = self.globals.resolutions.relative;
+        for g in self.g_list_tree(list) {
+            if let Some(size) = self.g_nodes[g].equal_size.as_deref_mut() {
+                let undo = size.undo_for_dynamic;
+                crate::model::scalar_freedom::reset_transform(
+                    &mut size.transforms,
+                    state,
+                    false,
+                    undo,
+                    undone,
+                    epsilon,
+                );
+            } else if self.is_variable_g(g) {
+                let (transforms, undo) = self.variable_g_transforms_mut(g);
+                crate::model::scalar_freedom::reset_transform(transforms, state, false, undo, undone, epsilon);
+            } else {
+                self.reset_transform(g, false);
+            }
+        }
     }
 
     /// The end of path B (0x64f940, LABEL_59): `position_soft_references(n, list, false)` and `tidy_up(null, last,

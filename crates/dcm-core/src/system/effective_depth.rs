@@ -98,15 +98,16 @@ impl<F: Application> System<F> {
     /// - The type 2: the node with the component 2.
     /// - The types 3, 4, 7, 12 thru 21, 23, 24, 28, 29, and 31: the node with its component.
     /// - The type 6: each member of the possibly resolvable set (`possibly_resolvable_set_components`).
-    /// - Each other type that the switch does not name: no component.
+    /// - The types 10 and 11: the nodes of the ladder (`ladder_set_components`).
+    /// - The type 27 and each other type that the switch does not name: no component.
     ///
     /// A node with bit 24 of +488 (the dangling flag) first gives the nodes of its dangling trees
     /// (`dangling_components` of the module `dangling`).
     ///
     /// # Panics
     ///
-    /// For the types 8 and 9 (the symmetric pairs), 10 and 11 (the ladder sets), 25, 26, 27, and 30 (task K.5), and
-    /// for the panics of the walk of a set.
+    /// For the types 8 and 9 (the symmetric pairs), 25, 26, and 30 (task K.5), and for the panics of the walk of a
+    /// set.
     #[must_use]
     pub fn resolving_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
         let mut components = if self.g_nodes[g].flags & G_DANGLING != 0 {
@@ -148,6 +149,38 @@ impl<F: Application> System<F> {
             .collect()
     }
 
+    /// The cases 10 and 11 (the ladder sets) of `stack_resolving_components` (0x90c520, decompiled lines 802 thru 951).
+    /// O(n · (n + b)) in the nodes of the ladder.
+    ///
+    /// `get_ladder_resolved_set_nodes(stack, flag, 5, along)` (0x91e360) with a new flag, the maximum 5, and the
+    /// bond type `along` of `CSWTCH_2427` for the set bond type +292 (0 → 1, 1 → 2, 2 → 8, 3 → 0, each other → 8).
+    /// The code does not read the result: a walk that fails keeps the nodes that it pushed
+    /// ([`Self::ladder_resolved_set_walk`]). Each node from the top of the stack then gives, by the set bond type:
+    ///
+    /// - 0: the component `g_comp_centre` of the node with the set bond type 0.
+    /// - 1 and 3: the component of the node (`g_comp`) with the set bond type 5.
+    /// - Each other type: no component.
+    fn ladder_set_components(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
+        let kind = self.g_nodes[g].set_bond_type;
+        let along = match kind {
+            0 => 1,
+            1 => 2,
+            3 => 0,
+            _ => 8,
+        };
+        let (_, nodes) = self.ladder_resolved_set_walk(g, 5, along);
+        let of = |y: Id<GNode>| GComp::of_kind(self.geometry(y).kind);
+        nodes
+            .into_iter()
+            .rev()
+            .filter_map(|x| match kind {
+                0 => Some((x, super::type_classes::make::centre(of(x)), 0)),
+                1 | 3 => Some((x, of(x), SET_BOND_TYPE)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The switch on the resolvable type of [`Self::resolving_components`]. O(1) for the cases of the port.
     fn resolving_components_of_type(&self, g: Id<GNode>) -> Vec<(Id<GNode>, GComp, i32)> {
         let node = &self.g_nodes[g];
@@ -167,7 +200,15 @@ impl<F: Application> System<F> {
                 components
             }
             6 => self.possibly_resolvable_set_components(g),
-            kind @ (8..=11 | 25..=27 | 30) => not_ported(
+            10 | 11 => self.ladder_set_components(g),
+            // The case 27 (decompiled lines 1187 thru 1254): slot 165 (`resolvable(0, stack, true, null)`) stacks the
+            // bonds of the util of the point, which are the active bonds of the node. Each bond gives the node of its
+            // list (`*(*(h + 8) + 24)`), and `DCM2_flagged_nodes::push` adds a component only for a node that has no
+            // flag. The node itself has the flag first, thus the case adds no component. Measured with `gdb` in the
+            // ineq model of the seed 364: the point with three bonds stacks its three bonds, each of the list of the
+            // point, and no component follows.
+            27 => Vec::new(),
+            kind @ (8 | 9 | 25 | 26 | 30) => not_ported(
                 &format!("the resolvable type {kind} of stack_resolving_components"),
                 0x90_c520,
                 "K.5",
