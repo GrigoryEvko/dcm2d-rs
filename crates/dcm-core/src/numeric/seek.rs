@@ -295,7 +295,7 @@ impl<F: Application> System<F> {
         }
         // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
         // else to `unresolved_list`.
-        let target = if self.globals.all_numerical {
+        let target = if self.numerical_backdoor() {
             self.partitions[p].unknown
         } else {
             unresolved

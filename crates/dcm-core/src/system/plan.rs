@@ -773,8 +773,9 @@ impl<F: Application> System<F> {
             self.owner.insert(l, p);
         }
         self.partitions[p].plan.resolve_flag.clear();
-        // The manager globals byte +237 (`DCM2_set_all_numerical`): no construction (task N.3).
-        let result = if self.globals.all_numerical {
+        // The manager globals byte +237 (`DCM2_set_all_numerical`) or +236 (`DCM2_set_verify_derivatives`): no
+        // construction (task N.3).
+        let result = if self.numerical_backdoor() {
             self.resolve_all_numerically(p, global)
         } else {
             self.resolve_more_loop(p, lists, global)

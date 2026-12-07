@@ -54,6 +54,8 @@ const D_FLAG_2: u32 = 2;
 const D_IDENTITY: u32 = 1;
 /// The bit of +296 of a d node for a rigid bond.
 const D_RIGID: u32 = 0x100;
+/// The d node type 25 (`CURVE_LENGTH`).
+const CURVE_LENGTH: i32 = 25;
 /// The bit of a root that `DCM2_roots::calculate` (0x948440) with the allowed roots 2 and
 /// `DCM2_g_node::update_ambiguous_roots` (0x5f62b0) test.
 const AMBIGUOUS_ROOT: i32 = 0x200;
@@ -2762,13 +2764,19 @@ impl<F: Application> System<F> {
         let (code, _, alt) = self.resolvable_with(node, true, false, true);
         if code == 0 {
             // Each chain of +248 that is not `RESOLVED` goes to U (slot 202) and loses bit 29 of +488 (decompiled
-            // lines 76 to 95). The test of the manager byte +238 and of the global data +60 that follows is false.
+            // lines 76 to 95).
             for c in self.g_nodes[node].chains.clone() {
                 if self.g_status(c) != RESOLVED {
                     self.move_to_unknown_list(p, c, unknown);
                     self.g_nodes[c].flags &= !S_INDEX_SET;
                 }
             }
+            self.move_now_resolvable_through_bonds(p, node, unknown);
+            self.stop_with_t_nodes(
+                p,
+                "the dependents of DCM2_g_node::move_now_resolvable_to_unknown_list",
+                0x90_9200,
+            );
             return None;
         }
         self.move_to_unknown_list(p, alt, unknown);
@@ -2781,6 +2789,44 @@ impl<F: Application> System<F> {
             0x90_9200,
         );
         Some(alt)
+    }
+
+    /// The bond loop of `move_now_resolvable_to_unknown_list` (0x909200, decompiled lines 96 thru 135) for a node `g`
+    /// that is not resolvable. O(b) in the active bonds of `g`.
+    ///
+    /// The loop runs if the manager globals byte +238 (`DCM2_set_curve_length_scaling`) is set or the global data
+    /// counts an EQUAL_DISTANCE (+60). For each active bond of `g`, from the head of the list, with the d node D:
+    ///
+    /// - Without `use_t_nodes`, with the byte +238 and a CURVE_LENGTH D: slot 305 (`solve_object`) of D goes to U if
+    ///   it is not in U and not `RESOLVED`. The port has no CURVE_LENGTH d node (a named stop in `add_d`).
+    /// - An internal equal distance D (`an_internal_equal_distance`, 0x40b6f0): its equal size (slot 77) goes to U
+    ///   (slot 202 with `true`) if it is not in U, is not `RESOLVED`, and has the resolvable type 26 (+288). Then it
+    ///   loses bit 29 of +488, and +288 becomes 0.
+    fn move_now_resolvable_through_bonds(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if !self.curve_length_scaling() && self.partitions[p].global_data.equal_distances <= 0 {
+            return;
+        }
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if !self.use_t_nodes(p) && self.curve_length_scaling() && self.d_nodes[d].kind.0 == CURVE_LENGTH {
+                panic!(
+                    "the solve object of a CURVE_LENGTH in move_now_resolvable_to_unknown_list (0x909200) has no port \
+                     (task B.3)"
+                );
+            }
+            if !self.an_internal_equal_distance(d) {
+                continue;
+            }
+            let size = self
+                .equal_size_of_d(d)
+                .expect("slot 77 of an internal equal distance gives its equal size");
+            let in_unknown = self.g_nodes[size].links.list() == Some(unknown);
+            if !in_unknown && self.g_status(size) != RESOLVED && self.g_nodes[size].resolvable_type == 26 {
+                self.move_to_unknown_list(p, size, unknown);
+                self.g_nodes[size].flags &= !S_INDEX_SET;
+                self.g_nodes[size].resolvable_type = 0;
+            }
+        }
     }
 
     /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
