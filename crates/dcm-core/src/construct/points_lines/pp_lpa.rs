@@ -20,6 +20,7 @@ use crate::construct::ellipse::{
     dm_relax_parameter, dm_set_help_parameter, ellipse_parameter, help_point_available_at,
 };
 use crate::construct::geometry::BondGeometry;
+use crate::construct::parametric::Wanted;
 use crate::construct::spline_root::{PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point};
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
@@ -189,8 +190,21 @@ impl Nr1Interface for PpLpaTData<'_> {
 /// `DCM2_g_misc::zero_curvature(g, t)` (0x5d5a70): |P″(t)| ≤ 10·Lg (`setbe`, thus a NaN gives `true`), with P″ of
 /// slot 61 with `true` and the side 2. O(p²) in the degree of a spline.
 fn zero_curvature(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> bool {
+    let (_, _, second) = slot_61(curve, t, globals, [false, false, true]);
+    branch::jbe(second.length(), 10.0 * globals.accuracy)
+}
+
+/// P, P′, and P″ of slot 61 of `curve` at `t` with `transformed` and the side 2, for the outputs `wanted` of the call
+/// of the original. Only a parametric curve of the application sends `wanted` to the application (its cache and its
+/// callback). The other curves give the values of [`parametric_derivatives`], which calls no application function.
+/// O(p²) in the degree of a spline.
+fn slot_61(curve: &BondGeometry, t: f64, globals: &BondGlobals, wanted: Wanted) -> (Vec2, Vec2, Vec2) {
+    if curve.kind == GeometryKind::PARAMETRIC {
+        let e = curve.parametric_app_evaluator(&globals.view, t, true, PN_DEFAULT, wanted);
+        return (e.point, e.first, e.second);
+    }
     let e = parametric_derivatives(curve, t, PN_DEFAULT, globals);
-    branch::jbe(e.second.length(), 10.0 * globals.accuracy)
+    (e.point, e.first, e.second)
 }
 
 /// `DCM2_g_misc::zero_curvature_section(g, a, b)` (0x5d5b10): the curve is straight from a to b. O(p²) in the degree
@@ -199,15 +213,26 @@ fn zero_curvature(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> bool {
 /// With n = `normalise(P′(a))`: for the ten parameters s = (i·(b − a))/9 + a (i = 0 thru 9), the result is `false` if
 /// |P″(s)| > Lg·10 or |(P(s) − P(a)) × n| > Lg. Slot 228 (`in_parameter_discontinuity`) gives `false` for an ellipse
 /// and for a spline of the port (no discontinuity). Else `true`.
+///
+/// # Panics
+///
+/// For a parametric curve of the application with discontinuities (slot 228, task CB.P).
 pub(crate) fn zero_curvature_section(curve: &BondGeometry, a: f64, b: f64, globals: &BondGlobals) -> bool {
-    let start = parametric_derivatives(curve, a, PN_DEFAULT, globals);
-    let n = start.first.normalised();
+    // The first call of slot 61 asks for P and P′, each call of the loop for P and P″ (0x5d5b10).
+    let discontinuities = curve.parametric.map_or(0, |r| r.curve.discontinuities.count());
+    assert!(
+        discontinuities == 0,
+        "slot 228 (in_parameter_discontinuity) of a parametric curve with discontinuities in \
+         DCM2_g_misc::zero_curvature_section (0x5d5b10) comes with task CB.P"
+    );
+    let (start, first, _) = slot_61(curve, a, globals, [true, true, false]);
+    let n = first.normalised();
     let lg = globals.accuracy;
     let span = b - a;
     (0..10).all(|i| {
         let s = (f64::from(i) * span) / 9.0 + a;
-        let e = parametric_derivatives(curve, s, PN_DEFAULT, globals);
-        branch::jbe(e.second.length(), lg * 10.0) && branch::jbe((e.point - start.point).cross(n).abs(), lg)
+        let (point, _, second) = slot_61(curve, s, globals, [true, false, true]);
+        branch::jbe(second.length(), lg * 10.0) && branch::jbe((point - start).cross(n).abs(), lg)
     })
 }
 
@@ -287,7 +312,12 @@ pub fn t_pp_lpa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         parametric_dimension_point_f(b, ctx.state)
     };
     if zero_curvature(&curve, start, &g) {
-        let (_, first) = parametric_point(&curve, &ctx, start, PN_DEFAULT);
+        // Slot 61 with P′ only (decompiled line 158).
+        let first = if curve.kind == GeometryKind::PARAMETRIC {
+            slot_61(&curve, start, &g, [false, true, false]).1
+        } else {
+            parametric_point(&curve, &ctx, start, PN_DEFAULT).1
+        };
         if g.angular > first.normalised().cross(d).abs() {
             let dimension = b
                 .dimension
@@ -344,8 +374,18 @@ pub fn t_pp_lpa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         let Some((hi, lo)) = limits.filter(|_| g.accuracy > distance.abs() && g.accuracy > value.abs()) else {
             return TStatus::Failed;
         };
-        let (p_hi, _) = parametric_point(&curve, &ctx, hi, side);
-        let (p_lo, _) = parametric_point(&curve, &ctx, lo, side);
+        // Slot 61 with P only for the two limits (decompiled lines 288 and 298).
+        let point = |t: f64| {
+            if curve.kind == GeometryKind::PARAMETRIC {
+                curve
+                    .parametric_app_evaluator(&ctx, t, true, side, [true, false, false])
+                    .point
+            } else {
+                parametric_point(&curve, &ctx, t, side).0
+            }
+        };
+        let p_hi = point(hi);
+        let p_lo = point(lo);
         let e_hi = (p_hi - f).cross(d).abs();
         let e_lo = (p_lo - f).cross(d).abs();
         let l = g.linear;

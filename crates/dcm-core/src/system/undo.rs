@@ -217,11 +217,6 @@ impl<F: Application> System<F> {
             self.reset(p, true);
             let unknown = self.partitions[p].unknown;
             self.invert_transforms(unknown);
-            assert!(
-                !self.has_help_objects(p),
-                "the undo of the help points in the first case of DCM2_idimension_system::undo (0x641830, after \
-                 reset) is not measured: task K.4"
-            );
             self.undo_partition_help_points(p, false);
             self.toggle_status(p);
             return;
@@ -269,18 +264,6 @@ impl<F: Application> System<F> {
         } else {
             q.e_status = 3;
         }
-    }
-
-    /// Return `true` if a d node of the dimension list or of the system dimension list of `p` has a help vector or a
-    /// help parameter at an end. O(d).
-    fn has_help_objects(&self, p: Id<Partition>) -> bool {
-        let q = &self.partitions[p];
-        [q.dimensions, q.system_dimensions].into_iter().any(|list| {
-            nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
-                let data = &self.d_nodes[d].data;
-                data.vectors.iter().any(Option::is_some) || data.parameters.iter().any(Option::is_some)
-            })
-        })
     }
 
     /// [`Self::undo_help_points`] on the dimension list (+104) and then on the system dimension list (+144) of `p`.

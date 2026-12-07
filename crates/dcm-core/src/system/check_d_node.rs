@@ -440,18 +440,28 @@ impl<F: Application> System<F> {
     /// - NORMAL: |h1 − h2| of the help points of `get_help_points(h1, h2, null, false)` (0x73fa20,
     ///   [`Self::normal_get_help_points_with_result`]), with the result of that function.
     ///
+    /// A d node of an offset tree (+296 bit 2) with an effective type (slot 155) that is not ANGLE gives
+    /// `measure_offset_dimension` ([`Self::measure_offset_dimension`]) before the switch of the types (decompiled lines
+    /// 52 thru 79 of 0x415ac0).
+    ///
     /// # Panics
     ///
-    /// For an offset (+296 bit 2), for the other types (task CC.2), and for the panics of the measures.
+    /// For an ANGLE or a directed distance of an offset tree, for the other types (task CC.2), and for the panics of
+    /// the measures.
     pub(crate) fn check_slot_93(&self, d: Id<DNode>) -> Option<f64> {
         let node = &self.d_nodes[d];
-        assert!(
-            node.flags & 4 == 0,
-            "measure_offset_dimension (0x409e80) of the slot 93 of check_d_node (0x2db8a0) comes with task CC.2"
-        );
+        let measured = |(ok, m): (bool, f64)| ok.then_some(m);
+        if node.flags & 4 != 0 {
+            assert!(
+                crate::construct::bond::effective_type(node.data.kind) != ConstraintKind::ANGLE
+                    && self.d_directed_distance(d).0 == 0,
+                "the slot 93 of check_d_node (0x2db8a0) of an angle or a directed distance of an offset tree comes \
+                 with task CC.2"
+            );
+            return measured(self.measure_offset_dimension(d));
+        }
         let (g1, g2) = self.check_ends(d);
         let view = self.bond_globals().view;
-        let measured = |(ok, m): (bool, f64)| ok.then_some(m);
         match node.kind.0 {
             0 => {
                 if self.d_directed_distance(d).0 == 0 {
