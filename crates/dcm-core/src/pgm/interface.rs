@@ -55,7 +55,8 @@ pub trait Interface {
     fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8;
 
     /// A slot with no argument and a status: 67 `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
-    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 89 `regenerate_parametrics_and_splines` (0x810cf0), 109
+    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 85 `regenerate_parametrics_and_splines` (0x810cf0), 89
+    /// `activate_lock_bonds` (0x810e10), 109
     /// `store_temporary_node_statuses` (0x811480), 110 `restore_temporary_node_statuses` (0x8114d0), 112
     /// `dynamically_update_roots` (0x811590), and 114 `set_all_bond_roots` (0x811640).
     ///
@@ -512,7 +513,8 @@ impl<F: Application> Interface for System<F> {
             67 => self.reset_geometry_transforms(),
             68 => self.reset_output_statuses(),
             69 => self.ensure_dcm_internal_bonds(),
-            89 => self.regenerate_parametrics_and_splines(),
+            85 => self.regenerate_parametrics_and_splines(),
+            89 => self.activate_lock_bonds(),
             112 => self.dynamically_update_roots(),
             109 => self.store_temporary_node_statuses(),
             110 => self.restore_temporary_node_statuses(),

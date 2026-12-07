@@ -199,13 +199,20 @@ impl<F: Application> System<F> {
         groups
     }
 
-    /// The stop of the value of an offset loop (`calculate_current_value_with_dependee_solve_and_trim`, 0x8382a0,
-    /// which asks slot 96 of the profile manager). O(1).
+    /// The stop of the value of an offset loop (`calculate_current_value_with_dependee_solve_and_trim`, 0x8382a0).
+    /// O(1).
+    ///
+    /// The value of an offset loop is the double result of slot 96 of the profile manager
+    /// (`calculate_current_value(frustum, k)`, the call at 0x8382f7 and 0x838347, xmm0 after the call). The slot 96 of
+    /// the mock has no result: the original reads the xmm0 that the mock leaves. `gdb` measured 0x6 (a subnormal
+    /// number) in the pgm session of the seed 1067. Thus the port can agree only after a change of the mock (a double
+    /// result) and a new pgm recording.
     fn offset_loop_stop(&self, hub: Id<GNode>) {
         if self.hub_constrains_offset(hub) {
             not_ported(
-                "DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve_and_trim (slot 96 of the \
-                 profile manager)",
+                "DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve_and_trim: the value is the \
+                 result of slot 96 of the profile manager, which the mock does not give (the original reads the xmm0 \
+                 of the mock, 0x6 in the seed 1067)",
                 0x83_82a0,
             );
         }

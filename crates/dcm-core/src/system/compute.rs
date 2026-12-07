@@ -1648,7 +1648,7 @@ impl<F: Application> System<F> {
         let _ = root;
         let d = self.bonds[h].d_node;
         if self.d_nodes[d].kind.0 == 81 {
-            not_ported("the type 81 of DCM2_rigid_set_g_compute", 0x2f_a020, "B.4");
+            return self.centroid_rigid_set_g_compute(h, t);
         }
         let w = self.load_into_bond_writes(h, true);
         let (mut b, ok) = self.load_written_into_bond(h, true, &w);

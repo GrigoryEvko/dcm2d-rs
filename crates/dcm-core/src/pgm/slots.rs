@@ -1,9 +1,10 @@
 //! The manager functions of the slots of the evaluate script between `set_starting_positions` and the internal
 //! evaluate: 69 (`ensure_dcm_internal_bonds`), 67 (`reset_geometry_transforms`), 68 (`reset_output_statuses`), 89
-//! (`regenerate_parametrics_and_splines`), 112 (`dynamically_update_roots`), 114 (`set_all_bond_roots`), and 109
-//! (`store_temporary_node_statuses`).
+//! (`activate_lock_bonds`), 112 (`dynamically_update_roots`), 114 (`set_all_bond_roots`), and 109
+//! (`store_temporary_node_statuses`), and the slots 110 (`restore_temporary_node_statuses`) and 85
+//! (`regenerate_parametrics_and_splines`) after the internal evaluate.
 //!
-//! The slots 69, 67, 68, and 89 run in the scope of a `DCM2_internal_evaluate_manager(globals, true)` (0x553080): the
+//! The slots 69, 67, 68, and 85 run in the scope of a `DCM2_internal_evaluate_manager(globals, true)` (0x553080): the
 //! manager globals byte +33 is set during the call if the geometry positions cache exists
 //! ([`super::Pgm::in_pgm_internal_evaluate`]).
 
@@ -133,7 +134,32 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_idim_sys_manager::regenerate_parametrics_splines_and_conics(2, false)` (0x8192b0, slot 89): on each
+    /// `DCM2_idim_sys_manager::activate_lock_bonds()` (0x819320) of slot 89 (`activate_lock_bonds`, 0x810e10): on
+    /// each partition, from the tail of the partition list to the head, `DCM2_idimension_system::activate_lock_bonds`
+    /// (0x635ff0), which is `DCM2_r_node_list::activate_and_do_lock_constraints` (0x942540) on the radius list: slot
+    /// 52 (`activate(true)`) of each r node that is not a lock, from the head, then of the locks (refer to
+    /// `r_node_initialise_sequence`). The result is `true`. O(n) in the r nodes.
+    pub(crate) fn activate_lock_bonds(&mut self) -> bool {
+        for p in self.partition_list.clone().into_iter().rev() {
+            let Some(radii) = self.partitions[p].radii else {
+                continue;
+            };
+            let nodes: Vec<_> = nodes_of(&self.r_nodes, &self.r_lists, radii)
+                .into_iter()
+                .map(|r| (r, self.r_nodes[r].lock.map(|_| self.r_nodes[r].kind)))
+                .collect();
+            for r in crate::system::locks::r_node_initialise_sequence(&nodes) {
+                if self.r_nodes[r].lock.is_some() {
+                    self.activate_lock_r_node(r);
+                } else {
+                    self.activate_r_node(r);
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_idim_sys_manager::regenerate_parametrics_splines_and_conics(2, false)` (0x8192b0, slot 85): on each
     /// partition of the ring from the second (`regenerate_some_parametrics(2)`, 0x635f70, and
     /// `regenerate_all_splines_and_conics(false, false)`). The result is `true` if each regenerate succeeds. O(n) in
     /// the nodes.
