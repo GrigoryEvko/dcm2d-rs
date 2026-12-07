@@ -21,10 +21,13 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 70] = [
+pub const PORTED_API: [&str; 73] = [
     "DCM_add_e",
     "DCM_add_e_pointer_value",
     "DCM_add_e_value",
+    "DCM_add_g_to_e",
+    "DCM_add_v_to_e",
+    "DCM_add_v_to_e_value",
     "DCM_application_d_pointer",
     "DCM_application_e_pointer",
     "DCM_application_g_pointer",
@@ -970,6 +973,48 @@ pub fn add_e_pointer_value<F, T>(
         },
         work,
     )
+}
+
+/// The coefficient argument of an add of a term ([`add_term`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TermCoefficient {
+    /// The application pointer of the coefficient
+    App(usize),
+    /// The fixed value of `DCM_add_v_to_e_value`
+    Value(f64),
+}
+
+/// `dimension_system::add_v_to_e(void *, e_node *, v_node *)` (0x3a0a60), `add_g_to_e(void *, e_node *, g_node *)`
+/// (0x3a0e30), and `add_v_to_e(double, e_node *, v_node *)` (0x3a0c40): the entries `DCM_add_v_to_e`,
+/// `DCM_add_g_to_e`, and `DCM_add_v_to_e_value`. The first line writes the coefficient (the application pointer, or
+/// the value of `DCM_add_v_to_e_value` with `operator<<(double)`), the e node, and the node. The second line adds
+/// `returning` and the result with `DCU_boolean`. The work gives the result.
+///
+/// # Panics
+///
+/// For an entry name that is not one of the three.
+pub fn add_term<F>(
+    s: &mut System<F>,
+    name: &'static str,
+    coefficient: TermCoefficient,
+    [e, node]: [usize; 2],
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    assert!(
+        matches!(name, "DCM_add_v_to_e" | "DCM_add_g_to_e" | "DCM_add_v_to_e_value"),
+        "the entry {name} is not an add of a term with a port of its journal lines"
+    );
+    let write = |l: &mut Line<'_>| {
+        match coefficient {
+            TermCoefficient::App(app) => l.pointer(app),
+            TermCoefficient::Value(value) => l.double(value),
+        };
+        l.pointer(e).pointer(node);
+    };
+    api(s, name, write, work, |l, &result| {
+        write(l);
+        l.returning().boolean(result);
+    })
 }
 
 /// The lines of an add with one result node: the arguments of `write`, then the arguments, `returning`, and the C

@@ -1265,7 +1265,14 @@ impl PortPlay {
             "DCM_add_v_to_e_value" => {
                 let (value, e, v) = (typed.double(0)?, typed.equation(1)?, typed.variable(2)?);
                 Box::new(move |s| {
-                    let result = s.add_v_to_e_value(value, e, v);
+                    let nodes = [
+                        super::object_pointer(s, PortPointer::E(e)),
+                        super::object_pointer(s, PortPointer::V(v)),
+                    ];
+                    let coefficient = journal::TermCoefficient::Value(value);
+                    let result = journal::add_term(s, "DCM_add_v_to_e_value", coefficient, nodes, |s| {
+                        s.add_v_to_e_value(value, e, v)
+                    });
                     Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
             }

@@ -2708,11 +2708,21 @@ impl PortPlay {
         ];
         self.call(name, args);
         let ac = app_ptr(id);
-        let result = self.guarded(|system| match object {
-            PortPointer::V(v) => system.add_v_to_e(ac, e, v),
-            PortPointer::G(g) => system.add_g_to_e(ac, e, g),
-            PortPointer::P(p) => system.add_p_to_e(ac, e, p),
-            other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
+        let result = self.guarded(|system| {
+            let run = |system: &mut System<PortApp>| match object {
+                PortPointer::V(v) => system.add_v_to_e(ac, e, v),
+                PortPointer::G(g) => system.add_g_to_e(ac, e, g),
+                PortPointer::P(p) => system.add_p_to_e(ac, e, p),
+                other => unreachable!("a term is a variable, a geometry, or a p node, not {other:?}"),
+            };
+            if matches!(object, PortPointer::P(_)) {
+                return run(system);
+            }
+            let nodes = [
+                object_pointer(system, PortPointer::E(e)),
+                object_pointer(system, object),
+            ];
+            journal::add_term(system, name, journal::TermCoefficient::App(ac.addr()), nodes, run)
         })?;
         self.finish_return(name, Some(Value::Int(result.into())));
         Ok(())

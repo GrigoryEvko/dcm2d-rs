@@ -7,7 +7,7 @@
 use core::ffi::{c_int, c_void};
 use core::ptr::null_mut;
 
-use dcm_core::journal;
+use dcm_core::journal::{self, TermCoefficient};
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::e_node::ENode;
@@ -159,8 +159,10 @@ pub unsafe extern "C" fn DCM_add_v_to_e(
         let v = v_node(system, NAME, vn);
         system.add_v_to_e(AppPtr::from_raw(app_ptr), e, v)
     };
+    let coefficient = TermCoefficient::App(app_ptr.addr());
+    let journalled = |s: &mut System<CApp>| journal::add_term(s, NAME, coefficient, [en.addr(), vn.addr()], work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, 0, work) }
+    unsafe { with_system(ds, NAME, 0, journalled) }
 }
 
 /// `DCM_add_e_value(ds, value)` (0x39a840): a linear equation with the fixed constant `value` and no application
@@ -227,8 +229,10 @@ pub unsafe extern "C" fn DCM_add_v_to_e_value(
         let v = v_node(system, NAME, vn);
         system.add_v_to_e_value(value, e, v)
     };
+    let nodes = [en.addr(), vn.addr()];
+    let journalled = |s: &mut System<CApp>| journal::add_term(s, NAME, TermCoefficient::Value(value), nodes, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, 0, work) }
+    unsafe { with_system(ds, NAME, 0, journalled) }
 }
 
 /// `DCM_add_dv(ds, app_ptr, gn, vn)` (0x39a7b0): `dimension_system::add_d(void *, g_node *, v_node *)` (0x39f5f0)
@@ -281,8 +285,10 @@ pub unsafe extern "C" fn DCM_add_g_to_e(
         let g = g_node(system, NAME, gn);
         system.add_g_to_e(AppPtr::from_raw(app_ptr), e, g)
     };
+    let coefficient = TermCoefficient::App(app_ptr.addr());
+    let journalled = |s: &mut System<CApp>| journal::add_term(s, NAME, coefficient, [en.addr(), gn.addr()], work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, 0, work) }
+    unsafe { with_system(ds, NAME, 0, journalled) }
 }
 
 /// `DCM_add_p_to_e(ds, app_ptr, en, pn)` (0x39a890): add a p node to an equation. Refer to `System::add_p_to_e` of
