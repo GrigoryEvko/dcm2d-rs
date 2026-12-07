@@ -158,8 +158,9 @@ impl<F: Application> System<F> {
 
     /// Slot 157 of a g node (`get_d`): `DCM2_variable_g_node::get_d` (0x28b1c0) for a public variable, else
     /// `DCM2_g_node::get_d` (0x289020). A variable first gives the d node of its dimension (the v node of the cf
-    /// node +528, if slot 3 `a_d_node` is true and slot 129 `system(false)` is false), then the d node +544, which
-    /// the port does not make (its `DCM_add_dv` stops for a d node of a variable), then its origins. O(k) in the list.
+    /// node +528, if slot 3 `a_d_node` is true and slot 129 `system(false)` is false), then the d node +544, which only
+    /// a PGM loop d node writes (the port makes none), then its origins. The d node of `DCM_add_dv` is in the origins.
+    /// O(k) in the list.
     fn slot_157(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
         let dimension = (self.g_nodes[g].public_variable.as_ref()).and_then(|variable| match variable.dimension {
             Some(VNode::D(d)) => Some((Walked::D(d), self.d_nodes[d].app)),
@@ -955,15 +956,56 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idim_sys_manager::get_d_of_p` (0x697f30), `get_e_of_p` (0x697fa0), and `get_g_of_p` (0x697f70): the
-    /// walks from a p node. `function` is the name of the C function, and `address` its address.
+    /// `DCM2_idim_sys_manager::get_d_of_p(p, n, ...)` (0x697f30): the partition function (0x2790f0) calls
+    /// `DCM2_p_node::get_d` (0x28b620). O(k) in the EQUAL_PARAMETER d nodes of `p`.
+    ///
+    /// The first entry is the d node of the bond of the p node (+112, its +56), which the function writes with a
+    /// count n of 1 or more. Then each d node of the array +168 goes to the next index while the index is less than
+    /// n. The count is 1 plus the d nodes of the array. The application pointer of each d node is slot 47
+    /// (`my_frustum_pointer`): the pointer of its frustum data (+112, its +24).
     ///
     /// # Panics
     ///
-    /// Always: the walks from a p node (`DCM2_p_node::get_d`, `get_e`, and `get_g`) come with task B.2 (part p).
-    pub fn walk_of_p(&self, p: Id<PNode>, function: &str, address: u32) -> Walk {
-        let _ = p;
-        not_ported(function, address, P_NODES)
+    /// If `p` is stale.
+    #[must_use]
+    pub fn get_d_of_p(&self, p: Id<PNode>, n: i32) -> Walk {
+        let node = &self.p_nodes.nodes[p];
+        let first = self.bonds[node.bond].d_node;
+        let entries = core::iter::once(first)
+            .chain(node.equal_parameters.iter().copied())
+            .map(|d| (Walked::D(d), self.d_nodes[d].app))
+            .collect();
+        Walk::first(entries, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_e_of_p(p, n, ...)` (0x697fa0): the partition function (0x279110) calls
+    /// `DCM2_p_node::get_e` (0x28b850): the e node (+56) of each term of the pncf list +136, from the head. The
+    /// function writes the first n entries, and the count is the number of the terms. The application pointer of each
+    /// e node is slot 47 (`my_frustum_pointer`): the pointer of its equation (+264, its +32). O(t) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// If `p` is stale.
+    #[must_use]
+    pub fn get_e_of_p(&self, p: Id<PNode>, n: i32) -> Walk {
+        let entries = (self.p_nodes.nodes[p].terms.iter())
+            .map(|term| (Walked::E(term.equation), self.e_nodes[term.equation].app()))
+            .collect();
+        Walk::first(entries, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_g_of_p(p, ...)` (0x697f70): the partition function (0x279100) calls
+    /// `DCM2_p_node::get_g` (0x28b7d0): slot 62 of the g node of `DCM2_p_node::parametric` ([`Self::parametric`]), if
+    /// slot 55 (`system(false)`) is false and the type bit of its geometry has no bit of 0xA703800 (the test of
+    /// [`Self::get_g_of_r`]). The function has no count, thus it writes the one entry with no test. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `p` is stale.
+    #[must_use]
+    pub fn get_g_of_p(&self, p: Id<PNode>) -> Walk {
+        let g = self.parametric(p);
+        Walk::single(self.application_g(g).then(|| self.g_entry(g)))
     }
 }
 
@@ -1226,11 +1268,18 @@ mod tests {
         (s, g, d, p)
     }
 
+    /// The p node of the COINCIDENT on the ellipse gives the COINCIDENT, no e node, and the ellipse.
     #[test]
-    #[should_panic(expected = "DCM_get_d_of_p (0x39b1c0)")]
-    fn a_walk_from_a_p_node_stops() {
-        let (s, _, _, p) = system_with_p_node();
-        let _ = s.walk_of_p(p, "DCM_get_d_of_p", 0x39_b1c0);
+    fn the_walks_from_a_p_node_give_its_d_node_and_its_curve() {
+        let (s, g, d, p) = system_with_p_node();
+        let walk = s.get_d_of_p(p, 4);
+        assert_eq!(walk.count, 1);
+        assert_eq!(walk.written, vec![(0, Walked::D(d), AppPtr::from_addr(10))]);
+        assert_eq!(s.get_d_of_p(p, 0).written, Vec::new());
+        assert_eq!(s.get_e_of_p(p, 4), Walk::default());
+        let walk = s.get_g_of_p(p);
+        assert_eq!(walk.count, 1);
+        assert_eq!(walk.written, vec![(0, Walked::G(g[0]), AppPtr::from_addr(1))]);
     }
 
     #[test]

@@ -169,20 +169,16 @@ impl<F: Application> System<F> {
     /// [`Self::add_d`]. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None` after the merge and the
     /// callback `dimension_type`.
     ///
+    /// The d node goes into the application d list of the variable (`add_application_d_node`, 0x5e7110), as for a g
+    /// node. The d node field of the variable (+544), which slot 157 (`get_d`) also reads, stays null: only
+    /// `DCM2_pgm_loop_d_node::make_variable_dimension` (0x82a840) writes it, with the back link +400 of a PGM loop d
+    /// node.
+    ///
     /// # Panics
     ///
-    /// For a d node: the original also writes it into the variable (+544, which slot 157 `get_d` reads), and that
-    /// link comes with task B.2.
+    /// As [`Self::add_d`].
     pub fn add_dv(&mut self, ad: AppPtr, g: Id<GNode>, v: Id<GNode>) -> Option<Id<DNode>> {
-        let d = self.add_d(ad, g, v);
-        if d.is_some() {
-            not_ported(
-                "the d node of a variable of DCM_add_dv (the variable +544)",
-                0x39_a7b0,
-                "B.2 (part a)",
-            );
-        }
-        d
+        self.add_d(ad, g, v)
     }
 
     /// `DCM_add_g_to_e(ds, ac, e, g)` (0x39a880): add the geometry `g` to the equation `e`,
@@ -263,7 +259,7 @@ impl<F: Application> System<F> {
 
     /// Slot 21 of a public variable: `DCM2_variable_g_node::erase` (0xb7f840). O(t) in the terms of the variable.
     ///
-    /// The d node of `add_dv` (+544) and the ic node (+536) are null in the port. With no cf node of a v node (+528),
+    /// The d node +544 (of a PGM loop d node) and the ic node (+536) are null in the port. With no cf node of a v node (+528),
     /// the function is `DCM2_g_node::erase` (0x5fb5b0, `erase_variable_g_node`): `erased_node(4, v, av)`,
     /// and each e node of the cf list (+344) loses the term of the variable (`DCM2_e_node::remove_reference`, 0x458e00,
     /// which keeps the order of the other terms). With the cf node of the v node V:
