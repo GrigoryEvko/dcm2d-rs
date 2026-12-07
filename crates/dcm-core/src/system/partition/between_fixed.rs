@@ -529,7 +529,7 @@ impl<F: Application> System<F> {
     /// `DCM2_type_class::fixed_member(false, null, kind)` (0xb33e10): the first member of the class (the list +72,
     /// from the head) with the global fixed state 0 ([`Self::global_fixed_state`]) and, for `Some(kind)`, the
     /// geometry type `kind`. `None` gives the original `NOT_GEOMETRY`. O(m) in the members.
-    fn class_fixed_member(&self, class: Id<TypeClass>, kind: Option<GeometryKind>) -> Option<Id<GNode>> {
+    pub(crate) fn class_fixed_member(&self, class: Id<TypeClass>, kind: Option<GeometryKind>) -> Option<Id<GNode>> {
         self.type_classes
             .class(class)
             .members
