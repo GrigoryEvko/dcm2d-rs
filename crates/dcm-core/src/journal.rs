@@ -22,7 +22,7 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 75] = [
+pub const PORTED_API: [&str; 77] = [
     "DCM_add_e",
     "DCM_add_e_pointer_value",
     "DCM_add_e_value",
@@ -85,6 +85,8 @@ pub const PORTED_API: [&str; 75] = [
     "DCM_journal2",
     "DCM_journal_by_name",
     "DCM_journal_by_ptr",
+    "DCM_option_default",
+    "DCM_option_state",
     "DCM_re_evaluate",
     "DCM_register_frustum_functions",
     "DCM_reset",
@@ -966,6 +968,27 @@ pub fn set_option2<F>(s: &mut System<F>, key: i32, value: i32, work: impl FnOnce
         write(l);
         l.returning();
         enumeration(l, texts::DCM_set_option_return, result);
+    })
+}
+
+/// `dimension_system::option_state(int, int *)` (0x3b1320) with the entry `DCM_option_state`, and
+/// `dimension_system::option_default(int, int *)` (0x3b14e0) with the entry `DCM_option_default`: the first line
+/// `( key %out )` with the output pointer `out`, the work, and the second line `( key value ) :
+/// DCM_set_option_return`. The work gives the value that the call writes into the output and the
+/// `DCM_set_option_return` value.
+pub fn option_query<F>(
+    s: &mut System<F>,
+    name: &'static str,
+    key: i32,
+    out: usize,
+    work: impl FnOnce(&mut System<F>) -> (i32, i32),
+) -> (i32, i32) {
+    let first = |l: &mut Line<'_>| {
+        l.int(key).pointer(out);
+    };
+    api(s, name, first, work, |l, &(value, code)| {
+        l.int(key).int(value).returning();
+        enumeration(l, texts::DCM_set_option_return, code);
     })
 }
 
