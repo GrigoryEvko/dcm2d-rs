@@ -12,7 +12,8 @@
 //! a named panic ([`System::assert_backdoor_defaults`]), until the readers of the value have a port. The values that the
 //! port reads are fields of [`super::Globals`]: `allow_num_occ` (+233), `all_numerical` (+237),
 //! `decompose_before_numeric` (+239), `order_in_prepare` (+244), `singular_mode` (+251), `please_check_constraints`
-//! (+232), and `max_partition_size` (+256).
+//! (+232), and `max_partition_size` (+256). The byte +16 of `DCM2_set_use_t_nodes` stays in [`BackdoorGlobals`], and
+//! the port reads it in [`System::use_t_nodes`] and [`System::use_type_classes`] (refer to [`super::t_nodes`]).
 
 use std::ffi::CStr;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -139,15 +140,21 @@ impl BackdoorGlobals {
     ///
     /// The byte +388 (`DCM2_toggle_simplex_for_inequalities`) has its reader in the port: the constructor of the
     /// subdiagram copies it into +372 ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]).
+    ///
+    /// The byte +16 (`DCM2_set_use_t_nodes`) has its readers in the port: `use_t_nodes` and the gate of the type
+    /// classes (refer to [`super::t_nodes`]). No reader of the solver reads the byte +18 (measured with a watch point
+    /// of `gdb` in the session `feat` 456).
+    ///
+    /// The bytes +236 (`DCM2_set_verify_derivatives`) and +238 (`DCM2_set_curve_length_scaling`) have their readers in
+    /// the port. Watch points of `gdb` in the `feat` sessions 1940 and 4731 see these readers only: `resolve_more`
+    /// (0x64a0a0) and `seek_numerical` (0x648f90) read +236 together with +237 ([`System::numerical_backdoor`]),
+    /// `move_now_resolvable_to_unknown_list` (0x909200) reads +238, and
+    /// `DCM2_curve_length_solve_object::possibly_scalable` (0x2f50b0) reads +238 for a CURVE_LENGTH d node, which the
+    /// port does not make (`add_d` with one geometry is a named stop).
     #[must_use]
     pub fn first_changed(&self) -> Option<(&'static str, &'static str)> {
         let default = Self::default();
         let checks = [
-            (
-                self.create_t_nodes == default.create_t_nodes,
-                "DCM2_set_use_t_nodes",
-                "+16",
-            ),
             (
                 self.lapack_cutoff == default.lapack_cutoff,
                 "DCM2_set_lapack_cutoff",
@@ -163,16 +170,6 @@ impl BackdoorGlobals {
                 self.preprocess_rigid_dimensions == default.preprocess_rigid_dimensions,
                 "DCM2_preprocess_rigid_dimensions",
                 "+235",
-            ),
-            (
-                self.verify_derivatives == default.verify_derivatives,
-                "DCM2_set_verify_derivatives",
-                "+236",
-            ),
-            (
-                self.curve_length_scaling == default.curve_length_scaling,
-                "DCM2_set_curve_length_scaling",
-                "+238",
             ),
             (
                 self.compute_singular == default.compute_singular,
@@ -559,10 +556,36 @@ fn abort_text(value: i32) -> Option<&'static str> {
 }
 
 impl<F: Application> System<F> {
+    /// The test of `resolve_more` (0x64a0a0, decompiled lines 216 and 383) and of `seek_numerical` (0x648f90, lines
+    /// 206 and 379): the manager globals byte +237 (`DCM2_set_all_numerical`) or +236
+    /// (`DCM2_set_verify_derivatives`). O(1).
+    #[must_use]
+    pub const fn numerical_backdoor(&self) -> bool {
+        self.globals.all_numerical || self.globals.backdoor.verify_derivatives
+    }
+
+    /// The manager globals byte +238 (`DCM2_set_curve_length_scaling`). O(1).
+    #[must_use]
+    pub const fn curve_length_scaling(&self) -> bool {
+        self.globals.backdoor.curve_length_scaling
+    }
+
     /// The manager globals byte +388 (`DCM2_toggle_simplex_for_inequalities`): the constructor of each subdiagram
     /// (0xabd7d0) reads it ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With the manager globals byte +16 (the t nodes): the constructor writes `use_t_nodes` into the byte +376 of
+    /// the subdiagram, and the numeric solve reads it in many places. The port has no t node path of the numeric
+    /// solve (refer to [`super::t_nodes`]).
     #[must_use]
-    pub const fn simplex(&self) -> bool {
+    pub fn simplex(&self) -> bool {
+        if self.create_t_nodes() {
+            super::t_nodes::t_node_stop(
+                "DCM2_subdiagram::DCM2_subdiagram (the byte +376, use_t_nodes)",
+                0xab_d7d0,
+            );
+        }
         self.globals.backdoor.simplex_for_inequalities
     }
 
@@ -840,6 +863,8 @@ mod tests {
         globals.journal_replay = true;
         globals.linear_inequalities_analytical = false;
         globals.simplex_for_inequalities = true;
+        globals.create_t_nodes = true;
+        globals.t_nodes_used = true;
         assert_eq!(globals.first_changed(), None);
         globals.splines_450 = true;
         assert_eq!(globals.first_changed(), Some(("DCM2_set_splines_450", "+249")));

@@ -10,7 +10,10 @@ use d3u::geom::Vec2;
 
 use crate::branch::jbe;
 use crate::construct::bond::BondGlobals;
-use crate::construct::ellipse::plain_end_help_point;
+use crate::construct::ellipse::{
+    ellipse_circle_turning_point, help_parameter_of_vector, help_parameter_point, parameter_end_help_point,
+    plain_end_help_point,
+};
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::hp_ref_vector;
 use crate::measure::dimension_points::{
@@ -18,6 +21,7 @@ use crate::measure::dimension_points::{
 };
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::help_vector::VectorEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::compute::ln_projected_point;
@@ -432,6 +436,197 @@ pub fn measured_circle_root_with_help(
         return CircleRoot::minimum_distance((p1 - p2).length(), r1, r2, globals.linear);
     }
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
+}
+
+/// The measured root of a curve (an ellipse with no extension, a spline, or a parametric curve of the application) and
+/// a circle (the type 2 or 12), in the two orders: `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070). `data` is the dimension data,
+/// and `second` selects the end +40 for g1 (E1) and the end +32 for g2 (E2). O(k) in the iterations of the
+/// projections and of the near point.
+///
+/// The steps are the steps of [`measured_circle_root_with_help`], with a help parameter at the end of the curve:
+///
+/// 1. p1 and p2 are the values (slot 169). The help point of the curve end is `DCM2_help_point(curve, false)`, and
+///    `DCM2_dim_end::dm_help_point` (0x38c0c0) writes it. The alias of the two curves (slot 3) is 3, thus an end with
+///    a help object gets `new_parameter` of the dimension parameter of the end and the result 1 (the result 1 also
+///    for an end that is not locked): `parameter_end_help_point` for an ellipse, and `spline_end_help_point` in the
+///    limits of a spline or a parametric curve. With a help object, p of the
+///    curve is `vector(true)` of the help parameter. The circle end gets its help vector, and p of the circle is its
+///    centre, with the radius r. The curve has r = 0.
+/// 2. With a help object only at one end, the other end gets the projection (`DCM2_gm_projected_point`) of p of the
+///    end with the help object, into p and into its help point (the projection onto a spline fails and gives (0, 0)).
+///    With no help object, the near points (`DCM2_gm_near_point(g2, g1)`) go into the two help points. `new_vector` of
+///    the help parameter writes [`help_parameter_of_vector`], which does not change the help parameter of a spline.
+/// 3. `DCM2_gm_turning_point` with the same help points as the inputs and the outputs (`curve_circle_turning_point`).
+///    A circle first goes to `circle_turning_point` (0x5ce3b0), which reads the centre of the circle (slot 53) and
+///    then calls `DCM2_gm_turning_point` again with the curve first.
+/// 4. p of the curve becomes `vector(true)` of its help parameter. For a TANGENT, the curve end does not count as an
+///    end with a help object. With no end that counts: [`CircleRoot::minimum_distance`] of |p1 − p2|, r1, r2, and L.
+///    Else [`non_minimum_distance_root`]. The reference vector is `hp_ref_vector(t, t, p1, p2, L, Lg)` with t of the
+///    curve if the `nr_info` of the turning point of a spline hits a limit of the spline (`hit_maximum` or
+///    `hit_minimum`), else null (the `nr_info` of the solver 0 of an ellipse has no hit).
+///
+/// # Panics
+///
+/// If the pair is not one of these curves and a circle, for a curve end with a help vector (task G.7), and for the
+/// panics of the projections, of the near point, and of the turning points.
+#[must_use]
+pub fn measured_curve_circle_root(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    second: bool,
+    globals: &BondGlobals,
+) -> CircleRoot {
+    let is_curve = |g: &BondGeometry| {
+        matches!(
+            g.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+        )
+    };
+    let ellipse_first = is_curve(g1);
+    let (ellipse, circle) = if ellipse_first { (g1, g2) } else { (g2, g1) };
+    assert!(
+        is_curve(ellipse) && is_circle(circle) && has_radius(circle),
+        "measured_circle_root (0x2b7070) of the geometry types {} and {} is not the pair of a curve and a circle",
+        g1.kind.0,
+        g2.kind.0
+    );
+    let spline = ellipse.kind != GeometryKind::ELLIPSE;
+    let view = &globals.view;
+    let state = view.state;
+    let mut p1 = g1.value(view);
+    let mut p2 = g2.value(view);
+    let (e1, e2) = (usize::from(second), usize::from(!second));
+    let (ie, ic) = if ellipse_first { (e1, e2) } else { (e2, e1) };
+    let mut he = HelpParameter::new(false);
+    let mut hc = HelpVector::default();
+    let (mut help_e, mut help_c) = (false, false);
+    let (mut pe, mut pc, mut rc) = (Vec2::ZERO, Vec2::ZERO, 0.0);
+    for i in [e1, e2] {
+        if i == ie {
+            help_e = data.help_points[ie] || data.parameters[ie].is_some();
+            assert!(
+                data.vectors[ie].is_none(),
+                "dm_help_point (0x38c0c0) of a curve end with a help vector comes with task G.7"
+            );
+            if spline {
+                // The alias (slot 3) of a spline is also 3: an end with a help object gets the dimension parameter,
+                // and an end with no help object calls `new_vector`, which does not change a help parameter of a
+                // spline (0x61a140).
+                if help_e {
+                    let limits = ellipse.spline_limits();
+                    crate::construct::spline_root::spline_end_help_point(data, ie == 0, &mut he, limits, globals);
+                }
+            } else {
+                parameter_end_help_point(data, ie == 0, &mut he, globals);
+            }
+            pe = if help_e {
+                curve_help_point(ellipse, &he, view)
+            } else if ellipse_first {
+                p1
+            } else {
+                p2
+            };
+        } else {
+            (hc, help_c) = end_help_point(data, ic, circle, globals);
+            rc = circle.radius(view);
+            pc = circle.value(view);
+        }
+    }
+    match (help_e, help_c) {
+        (false, true) => {
+            pe = gm_projected_point(pc, ellipse, globals).0;
+            he.base = help_parameter_of_vector(ellipse, pe, globals).unwrap_or(he.base);
+        }
+        (true, false) => {
+            pc = gm_projected_point(pe, circle, globals).0;
+            hc.new_vector(pc);
+        }
+        (false, false) => {
+            let (on1, on2, _) = gm_near_point_with_globals(g2, g1, globals.linear, globals);
+            let (on_e, on_c) = if ellipse_first { (on1, on2) } else { (on2, on1) };
+            he.base = help_parameter_of_vector(ellipse, on_e, globals).unwrap_or(he.base);
+            hc.new_vector(on_c);
+        }
+        (true, true) => {}
+    }
+    if !ellipse_first {
+        let _ = circle.value(view);
+    }
+    let in_c = hc;
+    let nr = curve_circle_turning_point(ellipse, &mut he, circle, &in_c, &mut hc, globals);
+    let (te, tc) = (curve_help_point(ellipse, &he, view), hc.vector(state, true));
+    pe = te;
+    if data.kind == ConstraintKind::TANGENT {
+        help_e = false;
+    }
+    let (t1, t2, r1, r2) = if ellipse_first {
+        (p1, p2) = (pe, pc);
+        (te, tc, 0.0, rc)
+    } else {
+        (p1, p2) = (pc, pe);
+        (tc, te, rc, 0.0)
+    };
+    if !help_e && !help_c {
+        return CircleRoot::minimum_distance((p1 - p2).length(), r1, r2, globals.linear);
+    }
+    // `hit_maximum` and `hit_minimum` of g1, then of g2: only the curve can hit a limit, because a circle has none of
+    // the type bits 0xF0078 and is not the geometry +32 of the `nr_info`.
+    let hit = nr.is_some_and(|nr| {
+        let limits = ellipse.spline_limits();
+        // The parametric accuracy (slot 187) of a parametric curve of the application is the accuracy of the curve.
+        let accuracy = if ellipse.kind == GeometryKind::PARAMETRIC {
+            ellipse.parametric_curve().curve.accuracy
+        } else {
+            limits.accuracy(globals.epsilon)
+        };
+        nr.hit_maximum(limits, accuracy) || nr.hit_minimum(limits, accuracy)
+    });
+    let reference = hit.then(|| hp_ref_vector(te, te, p1, p2, globals.linear, globals.accuracy));
+    non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, reference)
+}
+
+/// `vector(true)` of the help parameter of a curve: [`help_parameter_point`] of an ellipse, or
+/// [`crate::construct::spline_root::help_parameter_point`] of a spline or a parametric curve. O(p²) in the degree of a
+/// spline.
+fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewContext) -> Vec2 {
+    if curve.kind != GeometryKind::ELLIPSE {
+        crate::construct::spline_root::help_parameter_point(curve, help, view)
+    } else {
+        help_parameter_point(curve, help, view)
+    }
+}
+
+/// `DCM2_gm_turning_point(curve, hc, circle, hk, hc, hk, nr)` (0x5cf0e0) of a curve and a circle, with the same help
+/// points as the inputs and the outputs. The result is the `nr_info` of the turning point of a spline or a parametric
+/// curve, or `None` for an ellipse (`DCM2_ellipse_turning_point` does not write the `nr_info`, which keeps the solver
+/// 0). O(k) in the iterations of the projection.
+///
+/// - An ellipse: [`ellipse_circle_turning_point`]. It reads the input help parameter before it writes it.
+/// - A spline or a parametric curve: `DCM2_parametric_turning_point` (0x781de0) with
+///   [`crate::construct::spline_root::parametric_circle_turning_point`] from `parameter(true)` of the help parameter.
+///   A success writes `new_parameter(t)` and the point of the circle. The `nr_info` of the projection goes into the
+///   `nr_info` of the caller, also for a failure.
+fn curve_circle_turning_point(
+    curve: &BondGeometry,
+    help: &mut HelpParameter,
+    circle: &BondGeometry,
+    hk: &HelpVector,
+    hk_out: &mut HelpVector,
+    globals: &BondGlobals,
+) -> Option<crate::numeric::fixed_hp::NrInfo> {
+    if curve.kind == GeometryKind::ELLIPSE {
+        let input = *help;
+        ellipse_circle_turning_point(curve, &input, circle, hk, help, hk_out, globals);
+        return None;
+    }
+    let t0 = help.parameter(globals.view.state, true);
+    let (out, info) = crate::construct::spline_root::parametric_circle_turning_point(curve, t0, circle, hk, globals, 0);
+    if let Some((t, q)) = out {
+        help.new_parameter(t, curve.spline_limits(), globals.epsilon);
+        hk_out.new_vector(q);
+    }
+    Some(crate::numeric::fixed_hp::NrInfo::of_solve(info))
 }
 
 /// The two paths of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle.

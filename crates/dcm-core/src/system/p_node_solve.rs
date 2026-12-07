@@ -98,12 +98,20 @@ impl<F: Application> System<F> {
     /// unknown list of the partition `p`: `DCM2_g_node::initialise_before_preprocess` (slot 196, 0x5e81e0) of each
     /// node, from the head. O(n + q) in the g nodes and the p nodes.
     ///
-    /// A g node with a p node list calls `DCM2_g_node::process_p_nodes` only if `use_t_nodes` is true (the manager
-    /// globals byte +16, which is 0 in the port). Then [`Self::p_node_before_preprocess`] runs on each p node of the
-    /// list, from the head.
+    /// A g node with a p node list calls `DCM2_g_node::process_p_nodes` (0xb13480) only if `use_t_nodes` is true.
+    /// Then [`Self::p_node_before_preprocess`] runs on each p node of the list, from the head.
+    ///
+    /// # Panics
+    ///
+    /// For a p node with t nodes: `process_p_nodes` makes a `DCM2_t_of_p_node` for it, or moves it through a second
+    /// list (refer to [`super::t_nodes`]).
     pub(crate) fn p_nodes_before_preprocess(&mut self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            for q in self.p_nodes_of_g(g) {
+            let p_nodes = self.p_nodes_of_g(g);
+            if !p_nodes.is_empty() {
+                self.stop_with_t_nodes(p, "DCM2_g_node::process_p_nodes", 0xb1_3480);
+            }
+            for q in p_nodes {
                 self.p_node_before_preprocess(q);
             }
         }
@@ -433,8 +441,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_h_node::make_fixed_parameter(end, false, false)` (0x85a5a0) of the bond `h`. `use_t_nodes` is false
-    /// (the manager globals byte +16 is 0), thus the steps are:
+    /// `DCM2_h_node::make_fixed_parameter(end, false, false)` (0x85a5a0) of the bond `h`. With `use_t_nodes` false
+    /// for the partition of the g node of `h`, the steps are:
     ///
     /// 1. `DCM2_g_node::make_parameter_node(d, &p, null)` (0x857540) on the g node of `h`, with the d node of `h`.
     /// 2. [`Self::fix_internal_p_node`], then [`Self::p_node_before_preprocess`], then `set_parametric_end(end)`.
@@ -443,9 +451,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `make_parameter_node` gives null: the original then calls `fix` on a null pointer.
+    /// With t nodes: the original makes a t node of the bond (`DCM2_h_node::make_t_node`, 0xafd100) in the place of
+    /// the p node (refer to [`super::t_nodes`]). Also if `make_parameter_node` gives null: the original then calls
+    /// `fix` on a null pointer.
     pub(crate) fn make_fixed_parameter(&mut self, h: Id<super::nodes::Bond>, end: i32) -> Id<PNode> {
         let (g, d) = (self.bonds[h].g_node, self.bonds[h].d_node);
+        self.stop_with_t_nodes(
+            self.partition_of(g),
+            "DCM2_h_node::make_fixed_parameter (the t node of DCM2_h_node::make_t_node, 0xafd100)",
+            0x85_a5a0,
+        );
         let Some((p, _)) = self.make_parameter_node(g, d) else {
             panic!(
                 "make_parameter_node (0x857540) gives null in make_fixed_parameter (0x85a5a0): the original calls \

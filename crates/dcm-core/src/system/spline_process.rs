@@ -215,10 +215,7 @@ impl<F: Application> System<F> {
         let (mask, dependence, limited) = (spline.mask, spline.dependence, spline.limits.limited);
         self.spline_mut(g).fast_solver = None;
         let cp_type = self.control_point_type(g);
-        assert!(
-            !self.use_t_nodes(p),
-            "process_spline (0x9a07a0) with t nodes comes with task B.3"
-        );
+        self.stop_with_t_nodes(p, "DCM2_spline_g_node_data::process_spline", 0x9a_07a0);
         assert!(
             limited,
             "process_spline (0x9a07a0) of a periodic spline comes with task B.3"

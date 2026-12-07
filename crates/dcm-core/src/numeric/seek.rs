@@ -137,9 +137,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::seek_numerical(params, single, a3, a4, a5)` (0x648f90, notes section 36.3). The
     /// result is `true` if a subdiagram becomes a plan node.
     ///
-    /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
-    /// the manager globals byte +16 is 0. A variable g node with an active cf node is a seed (slot 309), as each
-    /// other node.
+    /// With `use_t_nodes` (0xaf7ca0), a named stop (refer to the module `t_nodes`). A variable g node with an active cf
+    /// node is a seed (slot 309), as each other node.
     ///
     /// After `resolvable` and its abort test:
     ///
@@ -187,6 +186,13 @@ impl<F: Application> System<F> {
         if self.g_lists[unresolved].head().is_none() {
             return false;
         }
+        // Decompiled line 103: with `use_t_nodes`, `apply_necessary_move_transforms`, and at the end
+        // `reset_necessary_move_transforms` (line 398).
+        self.stop_with_t_nodes(
+            p,
+            "the move transforms of DCM2_idimension_system::seek_numerical",
+            0x64_8f90,
+        );
         // With `a5`, a stack keeps `unresolved_list` from the head to the tail (decompiled lines 112 to 190).
         let order = if a5 {
             nodes_of(&self.g_nodes, &self.g_lists, unresolved)
@@ -289,7 +295,7 @@ impl<F: Application> System<F> {
         }
         // LABEL_61, LABEL_46, and LABEL_94: the remaining seeds go to `unknown_list` if byte +236 or +237 is set,
         // else to `unresolved_list`.
-        let target = if self.globals.all_numerical {
+        let target = if self.numerical_backdoor() {
             self.partitions[p].unknown
         } else {
             unresolved

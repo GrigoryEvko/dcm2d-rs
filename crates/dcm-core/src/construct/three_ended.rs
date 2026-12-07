@@ -36,7 +36,7 @@ impl GeometrySolver<'_> {
     /// | Type (+92) | Root |
     /// |---|---|
     /// | 14 | [`r_p_midpoint`] |
-    /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives `DCM2_r_e_e_symmetry` (task B.3), 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
+    /// | 40 | the type of the geometry that moves (+140): 0, 2, and 12 give [`r_p_p_symmetry`], 1 gives [`r_l_l_symmetry`], 3 gives [`r_e_e_symmetry`], 4 to 6 and 18 to 21 give [`r_pa_pa_symmetry`] |
     /// | 41 | the type of the partner: 0, 2, and 12 give [`r_l_pp_symmetry`], 1 gives [`r_l_ll_symmetry`], 3 gives 0 |
     /// | 42 | [`root_of_pattern_star`] |
     /// | 64, 65 | [`super::relative_transform::root_of_ert_star`] |
@@ -54,7 +54,7 @@ impl GeometrySolver<'_> {
             40 => match b.moving_kind.0 {
                 0 | 2 | 12 => r_p_p_symmetry(b),
                 1 => r_l_l_symmetry(b),
-                3 => not_ported("DCM2_r_e_e_symmetry", 0xad_a6e0, "B.3"),
+                3 => r_e_e_symmetry(b),
                 4..=6 | 18..=21 => r_pa_pa_symmetry(b),
                 _ => -1,
             },
@@ -749,6 +749,23 @@ pub fn r_l_l_symmetry(b: &mut BondData) -> i32 {
     let dot = reflected.dot(b.gm_direction());
     let root = i32::from(b.globals.angular > dot) + 1;
     b.set_root(root);
+    0
+}
+
+/// `DCM2_r_e_e_symmetry(bond)` (0xada6e0): the root of two symmetric ellipses. O(1).
+///
+/// The direction of the partner (`gm_direction_f`, the major axis) reflects in the axis (`DCM2_gm_reflect_dir`,
+/// 0x5c87e0). Then the root is 2 if the scalar product of that reflection and the direction of the ellipse that moves
+/// is less than 0 (`v2 < 0.0`, thus 1 for a NaN). Else the root is 1. `set_root` writes it. The result is 0.
+///
+/// # Panics
+///
+/// If the bond has no third end.
+pub fn r_e_e_symmetry(b: &mut BondData) -> i32 {
+    let axis = b.third.expect("the symmetry root needs the axis (+48)");
+    let reflected = reflect_dir(b.gm_direction_f(), axis.line_direction(b.view(), true, true));
+    let dot = reflected.dot(b.gm_direction());
+    b.set_root(i32::from(dot < 0.0) + 1);
     0
 }
 

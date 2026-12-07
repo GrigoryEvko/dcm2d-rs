@@ -138,8 +138,9 @@ impl<F: Application> System<F> {
     /// 24. `preprocess_pp_aligned` (0x85b970): refer to [`Self::preprocess_pp_aligned`].
     /// 25. `process_arc_length_dimensions` (0x2871b0): it acts only on the type 31. Refer to
     ///     `System::process_arc_length_dimensions` (module `arc_length`).
-    /// 26. `DCM2_g_node_list::initialise_after_constraints` (0x726c70): only with manager globals byte +16 (the t
-    ///     nodes), which is 0.
+    /// 26. `DCM2_g_node_list::initialise_after_constraints` (0x726c70) on `unknown_list`: only with the manager globals
+    ///     byte +16 (the t nodes, [`Self::create_t_nodes`]). Refer to `initialise_after_constraints` of the module
+    ///     `patterns::value`.
     /// 27. `DCM2_box::reset` and `box_constraints` (0x72e4f0): only if slot 21 of the manager is not
     ///     `configuring_state` and gives a value that is not 0. The manager of the slice has `configuring_state`.
     ///
@@ -171,6 +172,9 @@ impl<F: Application> System<F> {
         self.process_copy_g_nodes(p);
         self.preprocess_pp_aligned(p);
         self.process_arc_length_dimensions(p);
+        if self.create_t_nodes() {
+            self.initialise_after_constraints(p);
+        }
     }
 
     /// `DCM2_idimension_system::process_degenerate_e_nodes()` (0x62d480) on the e node list (+184) of `p`. O(e + t) in
@@ -1089,8 +1093,9 @@ impl<F: Application> System<F> {
     /// 2. For `dimension_list`, then `system_dimension_list`: each d node with an active bond +120 and bit 2 of +296
     ///    becomes passive (`make_passive`, 0x4077b0) if it is a TANGENT, a COINCIDENT with no identity bit, an
     ///    EQUAL_RADIUS, or of the type 46.
-    /// 3. With no t node (`use_t_nodes` false): [`Self::passify_unusable_dimensions`] on `system_dimension_list`
-    ///    with `a3` true.
+    /// 3. With `use_t_nodes`: [`Self::passify_unusable_dimensions`] on `dimension_list` with `a3` true. Then in each
+    ///    case [`Self::passify_unusable_dimensions`] on `system_dimension_list` with `a3` true. The original selects
+    ///    the result with the flags of step 2 between the calls, but each path calls the two functions.
     /// 4. `passify_equal_dist_in_sets` (0x6431f0): it acts only on the equal distances of a set.
     ///
     /// # Panics
@@ -1121,7 +1126,8 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        changed | self.passify_unusable_dimensions(p, system, None, true)
+        let in_dimensions = self.use_t_nodes(p) && self.passify_unusable_dimensions(p, dimensions, None, true);
+        changed | in_dimensions | self.passify_unusable_dimensions(p, system, None, true)
     }
 }
 

@@ -43,6 +43,8 @@ use crate::system::{Partition, System};
 
 /// The type bits (+28) of the geometries that the rule does not read (0xA703800).
 const SKIPPED_TYPES: u32 = 0x0A70_3800;
+/// The d node type 71 (`T_VALUE`): the d nodes of a t star, which `remove_t_values` (0xa2b430) takes out of a stack.
+const T_VALUE: i32 = 71;
 /// The type bits of a set geometry (0x4000380): a node with a member list (slot 26).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The bit 0 of d +296: an identity bond.
@@ -203,17 +205,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a rigid DISTANCE pair,
+    /// With `use_t_nodes`, the two stacks lose their `T_VALUE` bonds ([`Self::identity_rule_bonds`]), and the tests
+    /// of the pairs of COINCIDENT and TANGENT bonds also call `DCM2_h_node::consistent_t_nodes(h, k, true)` (0x61df30),
+    /// which gives `true` for two bonds and two other bonds with no t node (+80). The port makes no t node (refer to
+    /// the module `t_nodes`), thus the test is `true`.
+    ///
+    /// For an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a rigid DISTANCE pair,
     /// for the stops of [`Self::identity_tangent_test`], for a root of the types 4 to 6
     /// (`n_external_bonds`), and for the panics of the called functions. These paths are not measured (task B.5).
     fn gn_prune_identical(&mut self, p: Id<Partition>, a1: Id<GNode>, offsets: bool, flags: &mut IdentityFlags) {
         if flags.g.contains(&a1) || self.geometry(a1).type_bit & SKIPPED_TYPES != 0 {
             return;
         }
-        assert!(
-            !self.use_t_nodes(p),
-            "remove_t_values in gn_prune_identical (0xa3f4e0) with t nodes comes with task B.5"
-        );
         let outer = self.identity_rule_bonds(a1, offsets);
         let counted = outer
             .iter()
@@ -346,6 +349,11 @@ impl<F: Application> System<F> {
             self.store_active_bonds_inc_offsets(g, None, &mut out);
         } else {
             self.store_active_bonds(g, None, &mut out);
+        }
+        // `remove_t_values` (0xa2b430) with `use_t_nodes` (decompiled lines 126 and 229): the bonds of the type 71
+        // (`T_VALUE`) leave the stack, and the others keep their order (two reversals through a second stack).
+        if self.use_t_nodes(self.partition_of(g)) {
+            out.retain(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 != T_VALUE);
         }
         out
     }

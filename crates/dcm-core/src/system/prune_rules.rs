@@ -429,9 +429,9 @@ use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
-use crate::options::keys::X2D_BEHAVIOUR;
 
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`).
+#[cfg(test)]
 const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// The internal type 42: a star d node of a pattern star.
 const PATTERN_STAR_D: i32 = 42;
@@ -454,13 +454,6 @@ impl<F: Application> System<F> {
             .into_iter()
             .flat_map(|list| nodes_of(&self.d_nodes, &self.d_lists, list))
             .collect()
-    }
-
-    /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 and its caller): the manager globals byte +16, option
-    /// 1038100, or option 10510 more than 0. The port has no backdoor for the byte +16, thus the byte is 0. O(1).
-    pub(crate) fn use_type_classes(&self) -> bool {
-        let options = &self.globals.options;
-        options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
     }
 
     /// `DCM2_prune_identical_parameter_equations(system)` (0xb0bb50, decompiled line 614 of `prune_overconstrained`).

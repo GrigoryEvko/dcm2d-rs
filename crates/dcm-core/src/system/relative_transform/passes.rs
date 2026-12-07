@@ -32,9 +32,8 @@ use crate::model::list::nodes_of;
 use crate::system::nodes::GNode;
 use crate::system::{Partition, System};
 
-/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
-const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default)
+#[cfg(test)]
 const EQUIVALENCE_PROCESSING: i32 = 10_510;
 /// The type bits of the point, the line, the circle, the ellipse, and the fixed-radius circle
 const PLAIN_GEOMETRY: u32 = 0x40F;
@@ -72,17 +71,15 @@ impl<F: Application> System<F> {
     }
 
     /// The common gate of `DCM2_ert_diamonds` (0x951a40) and `DCM2_prune_constraints_from_fixed_rt_nodes`
-    /// (0x9503f0): the count +164 is not 0, `unknown_list` is not empty, and the byte +16 of the manager globals,
-    /// option 1038100, or option 10510 above 0 is set. The port keeps no byte +16 (it is 0 in the measured models).
-    /// O(1).
+    /// (0x9503f0): the count +164 is not 0, `unknown_list` is not empty, and the type classes are in use
+    /// ([`Self::use_type_classes`]). O(1).
     #[must_use]
     pub fn relative_transform_type_classes(&self, p: Id<Partition>) -> bool {
         let partition = &self.partitions[p];
         if partition.global_data.relative_transforms == 0 || self.g_lists[partition.unknown].is_empty() {
             return false;
         }
-        let options = &self.globals.options;
-        options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+        self.use_type_classes()
     }
 
     /// `DCM2_ert_diamonds(unknown, sys_dims, count)` (0x951a40). O(n) in `unknown_list`.
