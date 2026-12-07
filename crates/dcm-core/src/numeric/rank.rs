@@ -280,7 +280,7 @@ impl<F: Application> System<F> {
             let row = match at {
                 super::solve::RowAt::Matrix(i) => &s.rows[i],
                 super::solve::RowAt::Equation(index) => {
-                    self.write_equation_derivative(s, index, j);
+                    self.write_equation_derivative(s, index, j, limits);
                     continue;
                 }
             };
@@ -354,7 +354,7 @@ impl<F: Application> System<F> {
             if row.linear {
                 let number = usize::try_from(row.number).expect("an inequality row in the matrix has a row number");
                 let mut entries = Vec::new();
-                self.linear_row_derivatives(s, row.e, number, &mut entries);
+                self.linear_row_derivatives(s, row.e, number, &mut entries, limits);
                 for (r, column, factor, d) in entries {
                     *j.get_mut(r, column).expect("the row and the column are in J") += factor * d;
                 }
