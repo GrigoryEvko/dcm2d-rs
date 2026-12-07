@@ -350,20 +350,62 @@ impl PortPlay {
     /// The step `maths_frustum`: `DCM_register_maths_frustum_functions` keeps a table whose three LAPACK fields are all
     /// null or all set (`CApp::register_maths` of dcm-capi, 0x3b18f0). The table with no function is the table of the
     /// constructor, thus each field of the enquiry is null after the two tables of the step.
+    ///
+    /// The journal lines: `register_maths_frustum_functions` (0x3b18f0) writes `contents` of the table (0x66aed0, the
+    /// fields `dgesv`, `dgesdd`, `dgels`, and `maths_get_version` in this order, 0x66adc0) in the two lines, and the
+    /// result as a Boolean. `enquire_maths_frustum_functions` (0x3b1cc0) writes the pointer of the output table, then
+    /// `contents` of the table that it gives.
     pub(super) fn maths_frustum(&mut self, empty: bool) -> StepOutcome {
+        const REGISTER: &str = "DCM_register_maths_frustum_functions";
+        const ENQUIRE: &str = "DCM_enquire_maths_frustum_functions";
+        /// The value behind the address of the `dgels` function of the C runner in the journal: the normal form writes
+        /// each pointer of a frustum table as `%FN`, thus only a value that is not null counts.
+        static DGELS: u8 = 0;
+        /// The value behind the address of the output table of the enquiry.
+        static TABLE: u8 = 0;
         let int = |value: bool| Value::Int(value.into());
         let args = vec![int(!empty), int(false), int(false), int(false)];
-        // Each of the two methods of `dimension_system` (0x3b18f0, 0x3b1cc0) takes one journal line number.
-        dcm_core::journal::api_line(&self.system, "DCM_register_maths_frustum_functions");
-        self.plain_call(
-            "DCM_register_maths_frustum_functions",
+        let dgels = if empty { 0 } else { (&raw const DGELS).addr() };
+        let table = move |l: &mut d3u::journal::Line<'_>, dgels: usize| {
+            l.contents("{");
+            for (name, pointer) in [("dgesv", 0), ("dgesdd", 0), ("dgels", dgels), ("maths_get_version", 0)] {
+                l.token("{").quoted(Some(name.as_bytes())).pointer(pointer).token("}");
+            }
+            l.token("}");
+        };
+        self.system.app.push(Entry::Call {
+            name: REGISTER.to_owned(),
             args,
-            Vec::new(),
-            Some(int(empty)),
+        });
+        // The original keeps a table whose three LAPACK fields are all null or all set: the result is `empty`.
+        journal::api_call(
+            &mut self.system,
+            REGISTER,
+            |l| table(l, dgels),
+            |_| (),
+            |l, ()| {
+                table(l, dgels);
+                l.returning().boolean(i32::from(empty));
+            },
         );
-        let fields = vec![int(false); 4];
-        dcm_core::journal::api_line(&self.system, "DCM_enquire_maths_frustum_functions");
-        self.plain_call("DCM_enquire_maths_frustum_functions", Vec::new(), fields, None);
+        self.system.app.push(Entry::Return {
+            name: REGISTER.to_owned(),
+            out: Vec::new(),
+            result: Some(int(empty)),
+        });
+        self.system.app.push(Entry::Call {
+            name: ENQUIRE.to_owned(),
+            args: Vec::new(),
+        });
+        let first = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer((&raw const TABLE).addr());
+        };
+        journal::api_call(&mut self.system, ENQUIRE, first, |_| (), |l, ()| table(l, 0));
+        self.system.app.push(Entry::Return {
+            name: ENQUIRE.to_owned(),
+            out: vec![int(false); 4],
+            result: None,
+        });
         Ok(())
     }
 

@@ -2622,9 +2622,11 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             not_ported("the normal alignment of write_constraint (0x33bde0)");
         }
         if self.s.imply_aligned_parallel(d) || matches!(kind, 4 | 5 | 9) {
-            // `DCM2_dimension_data::pp_alignment` (0x385d50): the frustum with no internal source (+136).
+            // `DCM2_dimension_data::pp_alignment` (0x385d50): the frustum wrapper with no internal source (+136). A
+            // SYMMETRIC asks `symmetry_alignment` (measured in the api sessions 1968 and 2780).
             let value = if self.asks() && data.has_app && data.internal_source.is_none() {
-                self.s.app.dimension_alignment(app).0
+                let v = crate::system::nodes::VNode::D(d);
+                self.s.frustum_pp_alignment(v, app, kind, data.flags)
             } else {
                 data.alignments[0]
             };

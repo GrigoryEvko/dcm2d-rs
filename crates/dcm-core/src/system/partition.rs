@@ -188,10 +188,14 @@ impl<F: Application> System<F> {
                         self.reset_partition(r, true);
                     }
                 }
-                None => array.push(self.new_partition()),
+                // The original inlines `next_idim_sys` (0x6ac520) at the two fills: a new partition gets
+                // `set_apply_transforms(0)` (`xor esi, esi` at 0x6aeb42 and 0x6af4a5). Measured with `gdb` in the ineq
+                // session 1030: after a drag, the new partition of the dragged point has the state 0 at the transmit
+                // `start_re_eval`.
+                None => array.push(self.next_idim_sys()),
             }
             for _ in 1..numbers.count {
-                array.push(self.new_partition());
+                array.push(self.next_idim_sys());
             }
             self.move_partitioned(&array);
             for &p in &array {
