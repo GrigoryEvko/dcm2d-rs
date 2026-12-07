@@ -21,7 +21,41 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 36] = [
+pub const PORTED_API: [&str; 70] = [
+    "DCM_add_e",
+    "DCM_add_e_pointer_value",
+    "DCM_add_e_value",
+    "DCM_application_d_pointer",
+    "DCM_application_e_pointer",
+    "DCM_application_g_pointer",
+    "DCM_application_p_pointer",
+    "DCM_application_r_pointer",
+    "DCM_application_v_pointer",
+    "DCM_change_d_pointer",
+    "DCM_change_e_pointer",
+    "DCM_change_g_pointer",
+    "DCM_change_p_pointer",
+    "DCM_change_r_pointer",
+    "DCM_change_v_pointer",
+    "DCM_erase_e",
+    "DCM_erase_p",
+    "DCM_erase_r",
+    "DCM_erase_v",
+    "DCM_last_evaluation_type",
+    "DCM_last_evaluation_type_d",
+    "DCM_last_evaluation_type_e",
+    "DCM_last_evaluation_type_g",
+    "DCM_last_evaluation_type_p",
+    "DCM_last_evaluation_type_r",
+    "DCM_last_evaluation_type_v",
+    "DCM_reset_d",
+    "DCM_reset_e",
+    "DCM_reset_g",
+    "DCM_reset_p",
+    "DCM_reset_r",
+    "DCM_reset_v",
+    "DCM_status_e",
+    "DCM_status_p",
     "DCM_add_offset_g",
     "DCM_evaluate",
     "DCM_evaluate_mode",
@@ -883,12 +917,139 @@ pub fn set_option2<F>(s: &mut System<F>, key: i32, value: i32, work: impl FnOnce
 
 /// `dimension_system::add_g(void *)` (0x39ca60). The work gives the C pointer of the new node, or null.
 pub fn add_g<F, T>(s: &mut System<F>, app: usize, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
-    let write = |l: &mut Line<'_>| {
-        l.pointer(app);
-    };
-    api(s, "DCM_add_g", write, work, |l, result| {
+    add_node(
+        s,
+        "DCM_add_g",
+        |l| {
+            l.pointer(app);
+        },
+        work,
+    )
+}
+
+/// `dimension_system::add_e(void *)` (0x3a0540): the entry `DCM_add_e`, with the lines of `add_g`. The work gives the
+/// C pointer of the new node, or null.
+pub fn add_e<F, T>(s: &mut System<F>, app: usize, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    add_node(
+        s,
+        "DCM_add_e",
+        |l| {
+            l.pointer(app);
+        },
+        work,
+    )
+}
+
+/// `dimension_system::add_e(double)` (0x3a06e0): the entry `DCM_add_e_value`. The two lines write the value with
+/// `operator<<(double)`, and the second line adds the result. The work gives the C pointer of the new node, or null.
+pub fn add_e_value<F, T>(s: &mut System<F>, value: f64, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    add_node(
+        s,
+        "DCM_add_e_value",
+        |l| {
+            l.double(value);
+        },
+        work,
+    )
+}
+
+/// `dimension_system::add_e(void *, double)` (0x3a0890): the entry `DCM_add_e_pointer_value`. The two lines write the
+/// application pointer and the value, and the second line adds the result. The work gives the C pointer of the new
+/// node, or null.
+pub fn add_e_pointer_value<F, T>(
+    s: &mut System<F>,
+    app: usize,
+    value: f64,
+    work: impl FnOnce(&mut System<F>) -> *mut T,
+) -> *mut T {
+    add_node(
+        s,
+        "DCM_add_e_pointer_value",
+        |l| {
+            l.pointer(app).double(value);
+        },
+        work,
+    )
+}
+
+/// The lines of an add with one result node: the arguments of `write`, then the arguments, `returning`, and the C
+/// pointer of the result.
+fn add_node<F, T>(
+    s: &mut System<F>,
+    name: &'static str,
+    write: impl Fn(&mut Line<'_>),
+    work: impl FnOnce(&mut System<F>) -> *mut T,
+) -> *mut T {
+    api(s, name, &write, work, |l, result| {
         write(l);
         l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::application_pointer(g_node *)` (0x3ace10) and the forms of the other node kinds (0x3acfb0 thru
+/// 0x3ad630): the journal names `DCM_application_pointer_g` thru `DCM_application_pointer_p` (not the C names). The
+/// first line writes the node, and the second line the node, `returning`, and the application pointer. The work gives
+/// the application pointer.
+pub fn application_pointer<F>(
+    s: &mut System<F>,
+    name: &'static str,
+    node: usize,
+    work: impl FnOnce(&mut System<F>) -> *mut std::ffi::c_void,
+) -> *mut std::ffi::c_void {
+    add_node(
+        s,
+        name,
+        |l| {
+            l.pointer(node);
+        },
+        work,
+    )
+}
+
+/// `dimension_system::change_pointer(g_node *, void *)` (0x3ab230) and the forms of the other node kinds (0x3ab3e0
+/// thru 0x3aba60): the entries `DCM_change_g_pointer` thru `DCM_change_p_pointer`. The two lines are the same: the node
+/// and the new application pointer.
+pub fn change_pointer<F>(
+    s: &mut System<F>,
+    name: &'static str,
+    node: usize,
+    app: usize,
+    work: impl FnOnce(&mut System<F>),
+) {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(node).pointer(app);
+    };
+    api(s, name, write, work, |l, ()| write(l));
+}
+
+/// `dimension_system::reset(g_node *)` (0x3a8a30) and the forms of the other node kinds (0x3a8bb0 thru 0x3a91b0): the
+/// entries `DCM_reset_g` thru `DCM_reset_p`. The two lines are the same: the node.
+pub fn reset_node<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>)) {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(node);
+    };
+    api(s, name, write, work, |l, ()| write(l));
+}
+
+/// `dimension_system::last_evaluation_type()` (0x3b67c0) with `node` `None`, and the forms with a node (0x3b6940 thru
+/// 0x3b7160) with `Some`: the entries `DCM_last_evaluation_type` and `DCM_last_evaluation_type_g` thru `_p`. The first
+/// line writes the node, and the second line the node, `returning`, and the `DCM_evaluation_type`. The work gives the
+/// evaluation type.
+pub fn last_evaluation_type<F>(
+    s: &mut System<F>,
+    name: &'static str,
+    node: Option<usize>,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    let write = |l: &mut Line<'_>| {
+        if let Some(node) = node {
+            l.pointer(node);
+        }
+    };
+    api(s, name, write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_evaluation_type, result);
     })
 }
 
@@ -971,16 +1132,19 @@ pub fn value<F>(s: &mut System<F>, v: usize, work: impl FnOnce(&mut System<F>) -
     })
 }
 
-/// `dimension_system::erase(g_node *)` (0x3a1fb0) and `erase(d_node *)` (0x3a2130): the entries `DCM_erase_g` and
-/// `DCM_erase_d`. The two lines are the same, and the call has no result. Measured in a COMSOL journal:
-/// `DCM_erase_g ( %g )`, then the `erased_node` callbacks, then `DCM_erase_g ( %g )`.
+/// `dimension_system::erase(g_node *)` (0x3a1fb0) and the forms of the other node kinds (0x3a2130 thru 0x3a2730): the
+/// entries `DCM_erase_g` thru `DCM_erase_p`. The two lines are the same, and the call has no result. Measured in a
+/// COMSOL journal: `DCM_erase_g ( %g )`, then the `erased_node` callbacks, then `DCM_erase_g ( %g )`.
 ///
 /// # Panics
 ///
-/// For an entry name that is not one of the two.
+/// For an entry name that is not one of the six.
 pub fn erase<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>)) {
     assert!(
-        matches!(name, "DCM_erase_g" | "DCM_erase_d"),
+        matches!(
+            name,
+            "DCM_erase_g" | "DCM_erase_d" | "DCM_erase_r" | "DCM_erase_v" | "DCM_erase_e" | "DCM_erase_p"
+        ),
         "the entry {name} is not an erase entry with a port of its journal lines"
     );
     let write = |l: &mut Line<'_>| {
@@ -1159,17 +1323,18 @@ pub fn constraint_balance<F>(
     })
 }
 
-/// `dimension_system::status(g_node *)`, `status(d_node *)`, `status(r_node *)`, and `status(v_node *)` (0x3a41a0):
-/// the entries `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, and `DCM_status_v`. The work gives the status value.
-/// A variable has a `g_node_status` (measured in a COMSOL journal: `DCM_status_v ( %v ) : G_WELL_DEFINED`).
+/// `dimension_system::status(g_node *)` (0x3a3b20) and the forms of the other node kinds (0x3a3cc0 thru 0x3a4340): the
+/// entries `DCM_status_g` thru `DCM_status_p`. The work gives the status value. A variable and a p node have a
+/// `g_node_status` (measured in a COMSOL journal: `DCM_status_v ( %v ) : G_WELL_DEFINED`), and an e node has a
+/// `d_node_status`.
 ///
 /// # Panics
 ///
-/// For an entry name that is not one of the four.
+/// For an entry name that is not one of the six.
 pub fn status<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
     let text: fn(i32) -> Option<&'static str> = match name {
-        "DCM_status_g" | "DCM_status_v" => texts::g_node_status,
-        "DCM_status_d" | "DCM_status_r" => texts::d_node_status,
+        "DCM_status_g" | "DCM_status_v" | "DCM_status_p" => texts::g_node_status,
+        "DCM_status_d" | "DCM_status_r" | "DCM_status_e" => texts::d_node_status,
         _ => panic!("the entry {name} is not a status entry"),
     };
     let write = |l: &mut Line<'_>| {
@@ -1414,8 +1579,9 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
         assert!((value(&mut s, 0x80, |_| 1.039_066_690_254_223_6) - 1.039_066_690_254_223_6).abs() < f64::EPSILON);
         erase(&mut s, "DCM_erase_d", 0x30, |_| ());
         erase(&mut s, "DCM_erase_g", 0, |_| ());
-        let stop = panic_text(|| erase(&mut s, "DCM_erase_r", 0x40, |_| ())).expect("a stop");
-        assert!(stop.contains("DCM_erase_r"), "{stop}");
+        erase(&mut s, "DCM_erase_r", 0x40, |_| ());
+        let stop = panic_text(|| erase(&mut s, "DCM_erase_x", 0x40, |_| ())).expect("a stop");
+        assert!(stop.contains("DCM_erase_x"), "{stop}");
         drop(s);
         let text = std::fs::read_to_string(&path).expect("read the journal");
         drop(directory);
@@ -1439,6 +1605,8 @@ NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_sat
                 "7 %0x10 -> DCM_erase_d ( %0x30 )",
                 "8 %0x10 -> DCM_erase_g ( NULL )",
                 "8 %0x10 -> DCM_erase_g ( NULL )",
+                "9 %0x10 -> DCM_erase_r ( %0x40 )",
+                "9 %0x10 -> DCM_erase_r ( %0x40 )",
             ]
         );
     }

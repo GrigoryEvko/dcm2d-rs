@@ -12,6 +12,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::autoconstrain::AutoconRequest;
 use dcm_core::system::autodim::MaskRequest;
+use dcm_core::system::delete::e_handle;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::manager::Move;
@@ -1238,14 +1239,26 @@ impl PortPlay {
             "DCM_add_e_value" => {
                 let value = typed.double(0)?;
                 Box::new(move |s| {
-                    let e = s.add_e_value(value);
+                    let mut added = None;
+                    journal::add_e_value(s, value, |s| {
+                        let e = s.add_e_value(value);
+                        added = Some(e);
+                        super::journal_pointer(s, e_handle(e))
+                    });
+                    let e = added.ok_or("DCM_add_e_value gave no e node")?;
                     Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
                 })
             }
             "DCM_add_e_pointer_value" => {
                 let (ae, value) = (typed.app(0)?, typed.double(1)?);
                 Box::new(move |s| {
-                    let e = s.add_e_pointer_value(ae, value);
+                    let mut added = None;
+                    journal::add_e_pointer_value(s, ae.addr(), value, |s| {
+                        let e = s.add_e_pointer_value(ae, value);
+                        added = Some(e);
+                        super::journal_pointer(s, e_handle(e))
+                    });
+                    let e = added.ok_or("DCM_add_e_pointer_value gave no e node")?;
                     Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
                 })
             }

@@ -1015,9 +1015,15 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_d_status", write, || self.app.d_status(old, new, d));
     }
 
+    /// The lines of `d_status` with the name `DCM_e_status` (0x54f2e0 has the operators of 0x54f0b0).
     pub(crate) fn e_status(&self, old: DNodeStatus, new: DNodeStatus, e: AppPtr) {
-        self.unported("DCM_e_status");
-        self.app.e_status(old, new, e);
+        let (a, b) = (ffi::d_node_status::from(old).0, ffi::d_node_status::from(new).0);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::d_node_status(a), a)
+                .enumeration(texts::d_node_status(b), b)
+                .pointer(e.addr());
+        };
+        self.same_lines("DCM_e_status", write, || self.app.e_status(old, new, e));
     }
 
     pub(crate) fn d_satisfied_status(&self, status: SatisfiedStatus, d: AppPtr) {
@@ -1151,9 +1157,15 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `variable_new_value` (0x54e850): the two lines are the same, the value with `operator<<(double)` and the
+    /// variable.
     pub(crate) fn variable_new_value(&self, value: f64, v: AppPtr) {
-        self.unported("DCM_variable_new_value");
-        self.app.variable_new_value(value, v);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(value).pointer(v.addr());
+        };
+        self.same_lines("DCM_variable_new_value", write, || {
+            self.app.variable_new_value(value, v)
+        });
     }
 
     pub(crate) fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {

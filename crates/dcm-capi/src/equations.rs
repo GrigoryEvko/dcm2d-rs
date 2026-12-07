@@ -135,8 +135,9 @@ pub unsafe extern "C" fn DCM_add_e(ds: *mut ffi::dimension_system, app_ptr: *mut
             .add_e(AppPtr::from_raw(app_ptr))
             .map_or(null_mut(), |e| system.app.pointer(NodeId::E(e)).cast())
     };
+    let journalled = |s: &mut System<CApp>| journal::add_e(s, app_ptr.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_v_to_e(ds, app_ptr, en, vn)` (0x39a860): add a variable to an equation. Refer to `System::add_v_to_e` of
@@ -175,8 +176,9 @@ pub unsafe extern "C" fn DCM_add_e_value(ds: *mut ffi::dimension_system, value: 
         let e = system.add_e_value(value);
         system.app.pointer(NodeId::E(e)).cast()
     };
+    let journalled = |s: &mut System<CApp>| journal::add_e_value(s, value, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_e_pointer_value(ds, app_ptr, value)` (0x39a850): an equation with the application pointer `app_ptr` and
@@ -196,8 +198,9 @@ pub unsafe extern "C" fn DCM_add_e_pointer_value(
         let e = system.add_e_pointer_value(AppPtr::from_raw(app_ptr), value);
         system.app.pointer(NodeId::E(e)).cast()
     };
+    let journalled = |s: &mut System<CApp>| journal::add_e_pointer_value(s, app_ptr.addr(), value, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// `DCM_add_v_to_e_value(ds, value, en, vn)` (0x39a870): add the variable `vn` to the equation `en` with the fixed
@@ -326,8 +329,9 @@ pub unsafe extern "C" fn DCM_erase_e(ds: *mut ffi::dimension_system, en: *mut ff
             system.erase_e(e);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, en.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_erase_v(ds, vn)` (0x39a940): erase a variable. Refer to `System::erase_v` of the core. The manager returns with
@@ -345,8 +349,9 @@ pub unsafe extern "C" fn DCM_erase_v(ds: *mut ffi::dimension_system, vn: *mut ff
             system.erase_v(v);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, vn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_erase_p(ds, pn)` (0x39a960): erase a p node. Refer to `System::erase_p` of the core, which makes no p node.
@@ -364,8 +369,9 @@ pub unsafe extern "C" fn DCM_erase_p(ds: *mut ffi::dimension_system, pn: *mut ff
             system.erase_p(p);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, pn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_status_e(ds, en)` (0x39aa60): the status of an equation. Refer to `System::status_e` of the core.
@@ -378,10 +384,11 @@ pub unsafe extern "C" fn DCM_status_e(ds: *mut ffi::dimension_system, en: *mut f
     const NAME: &str = "DCM_status_e";
     let work = |system: &mut System<CApp>| {
         let e = e_node(system, NAME, en);
-        ffi::d_node_status(system.status_e(e))
+        system.status_e(e)
     };
+    let journalled = |s: &mut System<CApp>| ffi::d_node_status(journal::status(s, NAME, en.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), journalled) }
 }
 
 /// `DCM_status_v(ds, vn)` (0x39aa50): the status of a variable. Refer to `System::status_v` of the core.
@@ -412,10 +419,11 @@ pub unsafe extern "C" fn DCM_status_p(ds: *mut ffi::dimension_system, pn: *mut f
     const NAME: &str = "DCM_status_p";
     let work = |system: &mut System<CApp>| {
         let p = p_node(system, NAME, pn);
-        ffi::g_node_status(system.status_p(p))
+        system.status_p(p)
     };
+    let journalled = |s: &mut System<CApp>| ffi::g_node_status(journal::status(s, NAME, pn.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), journalled) }
 }
 
 /// `DCM_value(ds, vn)` (0x39aae0): the value of a variable. Refer to `System::variable_value` of the core. The result
