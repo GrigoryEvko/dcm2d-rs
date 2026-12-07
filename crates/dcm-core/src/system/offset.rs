@@ -12,7 +12,10 @@
 //! | 5 (spline), 21 | 21 (`OFFSET_SPLINE`) | `DCM2_offset_spline` |
 //! | 6 (conic), 20 | 20 (`OFFSET_CONIC`) | `DCM2_offset_conic` |
 //!
-//! The port has the offset of an ellipse. The other three classes stop by name.
+//! The port makes the four classes at the add. Their update at the add (`update_specific`, 0x5d95b0 for an ellipse,
+//! 0x5d8160 for a parametric curve and a spline, 0x5d9cb0 for a conic) has the same steps: the callback
+//! `offset_orientation`, then the extensions and the bounds, which call no callback. The evaluators of the bond
+//! geometries of the offsets of a parametric curve, a spline, and a conic have no port.
 //!
 //! The geometry keeps the base curve (+392, `offset_base`, the first curve of the chain that is not an offset), the
 //! parent (+400, `offset_parent`), the side (+408), the signed distance (+416), and the application distance (+424).
@@ -93,10 +96,6 @@ impl<F: Application> System<F> {
     /// `allowed_to_add_g` (slot 6) is true in the port. The partition of the parent (slot 28) adds the node
     /// (`DCM2_idimension_system::add_offset_g`, 0x76a2d0). Then the manager deletes the two checkers, and the base
     /// `new_g_node` (slot 29) does nothing. O(n) in the nodes of the partition, for the reset.
-    ///
-    /// # Panics
-    ///
-    /// For the offset of a parametric curve, a spline, or a conic: the port has only `DCM2_offset_ellipse`.
     pub fn add_offset_g(&mut self, ap: AppPtr, parent: Id<GNode>) -> Option<Id<GNode>> {
         let p = self.partition_of(parent);
         let node = self.add_offset_to_partition(p, ap, parent);
@@ -124,15 +123,9 @@ impl<F: Application> System<F> {
     fn add_offset_to_partition(&mut self, p: Id<super::Partition>, ap: AppPtr, parent: Id<GNode>) -> Option<Id<GNode>> {
         let kind = match self.geometry(parent).kind {
             GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => GeometryKind::OFFSET_ELLIPSE,
-            GeometryKind::PARAMETRIC | GeometryKind::OFFSET_PARAMETRIC => {
-                panic!("DCM2_offset_parametric (0x5d9f00), the offset of a parametric curve, has no port (task C.1ew)")
-            }
-            GeometryKind::SPLINE | GeometryKind::OFFSET_SPLINE => {
-                panic!("DCM2_offset_spline (0x5da220), the offset of a spline, has no port (task C.1ew)")
-            }
-            GeometryKind::CONIC | GeometryKind::OFFSET_CONIC => {
-                panic!("DCM2_offset_conic (0x5d99b0), the offset of a conic, has no port (task C.1ew)")
-            }
+            GeometryKind::PARAMETRIC | GeometryKind::OFFSET_PARAMETRIC => GeometryKind::OFFSET_PARAMETRIC,
+            GeometryKind::SPLINE | GeometryKind::OFFSET_SPLINE => GeometryKind::OFFSET_SPLINE,
+            GeometryKind::CONIC | GeometryKind::OFFSET_CONIC => GeometryKind::OFFSET_CONIC,
             _ => return None,
         };
         let caching = self.globals.options.flag(CACHEING);

@@ -23,7 +23,7 @@ use super::newton::{NewtonParameters, SOLVED_LOOSE, SOLVED_TIGHT};
 use super::subdiagram::Subdiagram;
 use crate::branch::jbe;
 use crate::construct::circle_centre::then_offset_1;
-use crate::measure::correct_points::{PointTolerances, dm_distance};
+use crate::measure::correct_points::{PointTolerances, dm_distance_with_globals};
 use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
@@ -348,7 +348,8 @@ impl<F: Application> System<F> {
     ///    slot 95 gives the target (xmm0 of the call at 0x40a33c), then `DCM2_dm_distance(&m, g1, g2, data, root,
     ///    true, target, null, null, null, false)` (0x395570) with the root +244. The path of `DCM2_m_1d` reads the
     ///    argument `correct` only with two help points, thus it is the path of
-    ///    [`Self::d_measured_value_in_present_state`]. Else [`dm_distance`] with the correction of the points. With
+    ///    [`Self::d_measured_value_in_present_state`]. Else [`dm_distance_with_globals`] with the correction of the
+    ///    points (an ellipse end and a curve end read the globals of the projection). With
     ///    a3 = `false`, the signs of the roots do not change m. Last, m changes its sign if
     ///    `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) is false (two points) and the data has the bit 0 of
     ///    the byte +122.
@@ -365,7 +366,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an offset and for a directed DISTANCE (task N.7, part h), and for the panics of [`dm_distance`] and
+    /// For an offset and for a directed DISTANCE (task N.7, part h), and for the panics of [`dm_distance_with_globals`] and
     /// [`dm_distance_m_1d`].
     fn homotopy_measure_d(&self, d: Id<DNode>, m: f64) -> (bool, f64) {
         let node = &self.d_nodes[d];
@@ -397,7 +398,8 @@ impl<F: Application> System<F> {
                         prepare_undone: self.globals.prepare_undone,
                         circle_help_points: globals.circle_help_points,
                     };
-                    dm_distance(&a, &b, data, root, true, target, &globals.view, tol)
+                    // The correction of an ellipse end or a curve end reads the globals of the projection.
+                    dm_distance_with_globals(&a, &b, data, root, true, target, &globals, tol)
                 };
                 let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
                 let negate = points && data.flags & NEGATE_POINT_DISTANCE != 0;

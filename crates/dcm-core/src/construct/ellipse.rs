@@ -1889,9 +1889,13 @@ pub fn dm_like_minimum_distance(
         // point (the decompiled label 10).
         return false;
     }
-    let parametric = |k: GeometryKind| matches!(k, GeometryKind::PARAMETRIC | GeometryKind::SPLINE);
+    let parametric =
+        |k: GeometryKind| matches!(k, GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC);
     if parametric(g1.kind) || parametric(g2.kind) {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
+    }
+    if g1.kind == GeometryKind::ELLIPSE && g2.kind == GeometryKind::ELLIPSE {
+        return ellipses_like_minimum_distance(g1, g2, data, globals);
     }
     let offset = |k: GeometryKind| k == GeometryKind::OFFSET_ELLIPSE;
     if (offset(g1.kind) || offset(g2.kind)) && g1.kind != GeometryKind::ELLIPSE && g2.kind != GeometryKind::ELLIPSE {
@@ -1993,6 +1997,57 @@ fn ellipse_first_like_minimum_distance(
         let near = (p - q).length();
         let helped = on_curve - hp_other.vector(state, true);
         l > (near - helped.length()).abs()
+    }
+}
+
+/// The label 27 of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for two ellipses with no extension
+/// (g1 at end 0, g2 at end 1). The case value is 3 − 2 = 1, thus the label 10 goes to the label 27. O(k) in the
+/// iterations of the two 2-D solves.
+///
+/// 1. The help parameters h1 and h2 of the two ends (`dm_help_point`, with the byte "unmapped" clear).
+/// 2. `DCM2_gm_near_point(&q, g2, g1, &failed)` (0x5ccef0): p on g1 and q on g2 ([`super::ellipse_near::ellipses_near_point`]).
+///    A failure gives `false`.
+/// 3. `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, null)`: `DCM2_ellipse_turning_point` (0x446fb0) of two ellipses,
+///    `ellipse_ellipse_tp(g1, g2, t1, t2, null)` (0x446720), writes h1 and h2 with `new_parameter`. A failed solve
+///    gives `false`.
+/// 4. With c1 and c2 the values (slot 169, the centres) of g1 and g2: if L ≤ |c1 − c2| (`comisd` with `jbe` at
+///    0x391840, thus a NaN takes this branch), the result is `true` only if L > |p − H1| and not L ≤ |q − H2|
+///    (`ucomisd` with `cmovbe`), with H1 and H2 the points of the help parameters (`vector(true)`). Else the result is
+///    L > ||p − q| − |H1 − H2|| (`setnbe`).
+fn ellipses_like_minimum_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    let ctx = &globals.view;
+    let (l, state) = (globals.linear, ctx.state);
+    let mut h1 = HelpParameter::new(false);
+    parameter_end_help_point(data, true, &mut h1, globals);
+    let mut h2 = HelpParameter::new(false);
+    parameter_end_help_point(data, false, &mut h2, globals);
+    let (p, q, failed) = crate::measure::dimension_points::gm_near_point_with_globals(g2, g1, l, globals);
+    if failed {
+        return false;
+    }
+    let (ok, o1, o2) =
+        super::ellipse_near::ellipse_ellipse_tp(g1, g2, h1.parameter(state, true), h2.parameter(state, true), globals);
+    new_parameter(&mut h1, o1, globals);
+    new_parameter(&mut h2, o2, globals);
+    if !ok {
+        return false;
+    }
+    let (c1, c2) = (g1.ellipse_centre(ctx, true), g2.ellipse_centre(ctx, true));
+    let on1 = help_parameter_point(g1, &h1, ctx);
+    let on2 = help_parameter_point(g2, &h2, ctx);
+    if crate::branch::jbe(l, (c1 - c2).length()) {
+        if l > (p - on1).length() {
+            return !crate::branch::jbe(l, (q - on2).length());
+        }
+        false
+    } else {
+        let near = (p - q).length();
+        l > (near - (on1 - on2).length()).abs()
     }
 }
 

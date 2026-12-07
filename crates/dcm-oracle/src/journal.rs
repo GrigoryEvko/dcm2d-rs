@@ -14,8 +14,10 @@
 //!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence.
 //!
 //! After the second line of `DCM_erased_node`, the address of the erased node gets a new index at its next
-//! occurrence, because the allocator can give it to a new node. Thus two normal forms are equal only if the map from
-//! the addresses of one journal to the addresses of the other is one to one for each node life.
+//! occurrence, because the allocator can give it to a new node. The second line of the erase call (for example
+//! `DCM_erase_e`) writes the address again, thus the address gets a new index again after the second line of the
+//! call at the left margin. Thus two normal forms are equal only if the map from the addresses of one journal to the
+//! addresses of the other is one to one for each node life.
 //!
 //! A debug transmit file has its own normal form ([`transmit_normal_form`]), and [`first_file_difference`] compares the
 //! files of two runs in these forms.
@@ -40,6 +42,8 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_directed_distance", &[1, 2]),
     ("DCM_scaling_centre", &[1]),
     ("DCM_g_transform_bias", &[1]),
+    ("DCM_v_transform_bias", &[1]),
+    ("DCM_pattern_2d_multipliers", &[3, 4]),
     ("DCM_dimension_half_space", &[3, 4]),
     ("DCM_equal_distance_half_space", &[3, 4]),
     ("DCM_constraint_balance", &[0, 1, 2]),
@@ -54,6 +58,8 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_relative_transform_transform", &[0]),
     ("DCM_pattern_2d_start_value", &[0, 1]),
     ("DCM_measured_value", &[1]),
+    ("DCM_option_state", &[1]),
+    ("DCM_option_default", &[1]),
     ("DCM_enquire_winding_angle", &[1]),
     ("DCM_variable_angle_value", &[1]),
     ("DCM_inequality_minimum", &[0]),
@@ -109,6 +115,8 @@ struct Pointers {
     index: HashMap<u64, usize>,
     /// The next index
     next: usize,
+    /// The addresses of the erased nodes of the current entry at the left margin
+    erased: Vec<u64>,
 }
 
 impl Pointers {
@@ -123,8 +131,9 @@ impl Pointers {
     }
 }
 
-/// Return the normal form of one entry line, without its indent. O(n) in the tokens.
-fn normal_entry(body: &str, pointers: &mut Pointers) -> String {
+/// Return the normal form of one entry line, without its indent. `top` is true for a line at the left margin: the
+/// line of a call of the application, not of a callback. O(n) in the tokens.
+fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     let mut tokens: Vec<String> = tokens(body).into_iter().map(str::to_owned).collect();
     let mut name_at = 1;
     if tokens.len() > 3 && address(&tokens[1]).is_some() && tokens[2] == "->" {
@@ -191,6 +200,12 @@ fn normal_entry(body: &str, pointers: &mut Pointers) -> String {
     }
     if let Some(value) = erased {
         pointers.index.remove(&value);
+        pointers.erased.push(value);
+    }
+    if second && top {
+        for value in std::mem::take(&mut pointers.erased) {
+            pointers.index.remove(&value);
+        }
     }
     tokens.join(" ")
 }
@@ -217,7 +232,7 @@ pub fn normal_form(text: &str) -> String {
             out.push_str(&line);
         } else {
             out.push_str(indent);
-            out.push_str(&normal_entry(body, &mut pointers));
+            out.push_str(&normal_entry(body, indent.is_empty(), &mut pointers));
         }
         out.push('\n');
     }
@@ -377,6 +392,21 @@ mod tests {
             6 %P0 -> DCM_add_g ( %0xdc00020 ) : %P2 (T)\n\
             7 DCM_register_frustum_functions0 ( &{ { \"g_identify\" %FN } { \"point_point\" NULL } } )\n";
         assert_eq!(normal_form(text), expected);
+    }
+
+    #[test]
+    fn an_erased_address_gets_a_new_index_after_the_erase_call() {
+        let erase = |address: &str| {
+            format!(
+                "1 %0x10 -> DCM_add_e ( %0xdc00010 ) : %0x20 (0.1)\n2 %0x10 -> DCM_erase_e ( %0x20 )\n    \
+                 3 DCM_erased_node ( DCM_E_NODE %0x20 %0xdc00010 )\n    \
+                 3 DCM_erased_node ( DCM_E_NODE %0x20 %0xdc00010 ) (0.1)\n\
+                 2 %0x10 -> DCM_erase_e ( %0x20 ) (0.1)\n4 %0x10 -> DCM_add_e ( %0xdc00020 ) : {address} (0.1)\n"
+            )
+        };
+        let reused = normal_form(&erase("%0x20"));
+        assert_eq!(reused, normal_form(&erase("%0x30")));
+        assert!(reused.ends_with("DCM_add_e ( %0xdc00020 ) : %P3 (T)\n"));
     }
 
     #[test]

@@ -351,32 +351,105 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `move_circle_tangent(g, list, D, a4)` (0x9ab090) of the spline `g`. O(b) in the bonds of `g`.
+    /// `move_circle_tangent(g, list, D, a4)` (0x9ab090) of the spline `g`. O(b (b + k)) in the bonds of `g` and of
+    /// its circles, and the k knots.
     ///
-    /// With `a4`, or for a spline with no limits (slot 70), the result is `false`. Else `store_all_active(g,
-    /// TANGENT)`: only a bond to a circle (the types 2 and 12) can act. With no such bond, the result is `a4`, thus
-    /// `false`.
+    /// With `a4`, or for a spline with no limits (slot 70), the result is `false`. Else `store_all_active(g, TANGENT)`
+    /// gives the bonds, from the top of the stack. Each bond to a circle (the types 2 and 12) does these steps:
+    ///
+    /// 1. A d node with a specified alignment (the flag 0x40 of its dimension data, slot 40) does nothing.
+    /// 2. The end of the spline: with a fixed parameter (`has_fixed_parameter`), the parameter at the lower limit
+    ///    (`parameter_at`) gives the start, else at the upper limit the end. Else the COINCIDENT bonds of the circle
+    ///    (`store_all_active`, from the top of the stack): the first point that is the control point 0
+    ///    (`is_a_control_point(point, false, &i)`, 0x989ab0) gives the start, and the first point that is the last
+    ///    control point gives the end. With no end, the bond does nothing.
+    /// 3. The `order` knots at the end (from the knot 0 for the start, else from the knot n) must be equal (slot 85
+    ///    with the first of them). Else the bond does nothing.
+    /// 4. The two control points at the end (0 and 1, or n − 1 and n − 2). If the two are not null and the second is
+    ///    dragged directly (`being_dragged_directly(false)`), the original makes a line through the two points (or a new
+    ///    line with two COINCIDENT bonds), a TANGENT to the circle, and a COINCIDENT of the first point and the
+    ///    circle. Then the result is `true`.
+    ///
+    /// The result is `false` in each other case.
     ///
     /// # Panics
     ///
-    /// For an active TANGENT from the spline to a circle: the new line and its constraints come with task B.5.
+    /// For the new line and its constraints of step 4: task B.5.
     fn move_circle_tangent(&self, g: Id<GNode>, a4: bool) -> bool {
         if a4 || !self.spline(g).limits.limited {
             return false;
         }
         let mut tangents = Vec::new();
         self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
-        let circle = tangents.iter().any(|&h| {
-            matches!(
-                self.geometry(self.other_node(h)).kind,
+        for &h in tangents.iter().rev() {
+            let circle = self.other_node(h);
+            if !matches!(
+                self.geometry(circle).kind,
                 GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE
-            )
-        });
-        assert!(
-            !circle,
-            "move_circle_tangent (0x9ab090) of a spline with a TANGENT to a circle comes with task B.5"
-        );
+            ) {
+                continue;
+            }
+            if self.d_nodes[self.bonds[h].d_node].data.flags & crate::model::dimension::flags::ALIGNMENT_SPECIFIED != 0
+            {
+                continue;
+            }
+            let Some(start) = self.circle_tangent_end(g, h, circle) else {
+                continue;
+            };
+            let spline = self.spline(g);
+            let order = spline.curve.degree + 1;
+            let n = spline.control_nodes.len();
+            let first = if start { 0 } else { n };
+            let knots = &spline.curve.knots;
+            let t = knots[first];
+            if !(first + 1..first + order).all(|i| self.parameter_values_equal(g, t, knots[i])) {
+                continue;
+            }
+            let (p, q) = if start {
+                (self.control_point(g, 0), self.control_point(g, 1))
+            } else {
+                (self.control_point(g, n - 1), self.control_point(g, n - 2))
+            };
+            if let (Some(_), Some(q)) = (p, q) {
+                assert!(
+                    !self.being_dragged_directly(q, false),
+                    "the new TANGENT line of move_circle_tangent (0x9ab090) of a dragged control point comes with task \
+                     B.5"
+                );
+            }
+        }
         false
+    }
+
+    /// Step 2 of [`Self::move_circle_tangent`]: `Some(true)` for the start of the spline `g`, `Some(false)` for its
+    /// end, or `None`, for the TANGENT bond `h` of `g` to `circle`. O(b n) in the COINCIDENT bonds of the circle and the
+    /// n control points.
+    fn circle_tangent_end(&self, g: Id<GNode>, h: Id<Bond>, circle: Id<GNode>) -> Option<bool> {
+        let limits = self.spline(g).limits;
+        if self.has_fixed_parameter(h) {
+            if self.parameter_at(h, limits.lo) {
+                return Some(true);
+            }
+            if self.parameter_at(h, limits.hi) {
+                return Some(false);
+            }
+        }
+        let n = self.spline(g).control_nodes.len();
+        let mut coincidents = Vec::new();
+        self.store_active_bonds_of_kind(circle, ConstraintKind::COINCIDENT, None, &mut coincidents);
+        for &c in coincidents.iter().rev() {
+            let point = self.other_node(c);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            // `is_a_control_point(point, false, &i)` (0x989ab0): the first index of the point in the control points.
+            match (0..n).find(|&i| self.control_point(g, i) == Some(point)) {
+                Some(0) => return Some(true),
+                Some(i) if i + 1 == n => return Some(false),
+                _ => {}
+            }
+        }
+        None
     }
 
     /// `DCM2_h_node::fixed_parameter_at(t)` (0x85a250) of the bond `h` with no t node: `true` if the bond has a fixed

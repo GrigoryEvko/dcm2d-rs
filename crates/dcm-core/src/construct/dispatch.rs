@@ -512,7 +512,7 @@ impl<'a> GeometrySolver<'a> {
                     not_ported("DCM2_r_parametric_parametric", 0x78_c4c0, "B.3")
                 } else if b.effective_type() == ConstraintKind::DISTANCE {
                     self.clear_flag();
-                    not_ported("DCM2_r_pa_pa", 0x79_14b0, "G.7")
+                    super::curve_pair::r_pa_pa(&mut self.bonds[0])
                 } else {
                     0
                 }

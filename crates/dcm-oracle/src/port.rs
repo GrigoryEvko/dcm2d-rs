@@ -242,6 +242,43 @@ pub struct PortApp {
     state: Rc<RefCell<PortState>>,
     /// The names of the registered callbacks
     registered: HashSet<String>,
+    /// The journal pointers of the live nodes (refer to [`JournalPointers`])
+    journal: RefCell<JournalPointers>,
+}
+
+/// The pointer that the journal of the port writes for each live node.
+///
+/// The original writes the heap address of a node, and a new node does not get the address of an erased node while
+/// other allocations use that memory. The arena of the core gives the index of an erased node to the next new node,
+/// thus a pointer from the index alone makes the two nodes one pointer in the journal. Each node thus gets a new
+/// pointer at its first journal use, and loses it in `erased_node`. No pointer comes back in one session.
+#[derive(Debug, Default)]
+struct JournalPointers {
+    /// The pointer of each live node that has one
+    live: HashMap<AnyNode, usize>,
+    /// The number of pointers given for each node type, in the sequence of the bits of the default
+    given: [usize; 6],
+}
+
+impl JournalPointers {
+    /// Return the pointer of a node, and give a new pointer to a node that has none. The bits 36 thru 38 hold the
+    /// node type, the bits 4 thru 35 hold the number of the pointer in its node type, and the bits 41 thru 46 are
+    /// set, as in the default of `Control::journal_node_pointer`. O(1).
+    fn pointer(&mut self, node: AnyNode) -> usize {
+        let kind = match node {
+            AnyNode::G(_) => 0,
+            AnyNode::D(_) => 1,
+            AnyNode::R(_) => 2,
+            AnyNode::E(_) => 3,
+            AnyNode::V(_) => 4,
+            AnyNode::P(_) => 5,
+        };
+        let given = &mut self.given;
+        *self.live.entry(node).or_insert_with(|| {
+            given[kind] += 1;
+            0x7e00_0000_0000 | (kind << 36) | (given[kind] << 4)
+        })
+    }
 }
 
 impl PortApp {
@@ -258,6 +295,7 @@ impl PortApp {
                 conics: HashMap::new(),
             })),
             registered: registered.iter().cloned().collect(),
+            journal: RefCell::new(JournalPointers::default()),
         }
     }
 
@@ -1725,6 +1763,12 @@ impl Control for PortApp {
         usize::from(self.registered.contains(field))
     }
 
+    /// Return the pointer of the node in the journal pointers of the application: unique for the life of the session,
+    /// as the heap addresses of the original. O(1).
+    fn journal_node_pointer(&self, node: AnyNode) -> usize {
+        self.journal.borrow_mut().pointer(node)
+    }
+
     fn abort_dcm(&self, ds: AppPtr) -> bool {
         self.callback(
             "abort_dcm",
@@ -1747,6 +1791,8 @@ impl Control for PortApp {
     }
 
     fn erased_node(&self, kind: NodeType, node: AnyNode, app: AppPtr) {
+        // The adapter writes the journal lines with the pointer that it read before this call.
+        self.journal.borrow_mut().live.remove(&node);
         self.callback(
             "erased_node",
             || (),
@@ -2347,13 +2393,18 @@ impl PortPlay {
                     "DCM_option_state"
                 };
                 self.call(name, vec![Value::Int((*key).into())]);
-                let query = if *default {
-                    self.system.option_default(*key)
-                } else {
-                    self.system.option_state(*key)
+                // The output of the C runner: a local `int`, whose address the first journal line writes.
+                let out = 0_i32;
+                let ask = |s: &mut System<PortApp>| {
+                    let query = if *default {
+                        s.option_default(*key)
+                    } else {
+                        s.option_state(*key)
+                    };
+                    (query.value, query.code as i32)
                 };
-                let result = Some(Value::Int((query.code as i32).into()));
-                self.finish_with(name, ints(&[query.value]), result);
+                let (value, code) = journal::option_query(&mut self.system, name, *key, (&raw const out).addr(), ask);
+                self.finish_with(name, ints(&[value]), Some(Value::Int(code.into())));
                 Ok(())
             }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
