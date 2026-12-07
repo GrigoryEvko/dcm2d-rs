@@ -52,7 +52,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an intermediate node (+544): the values of slot 86 of the two intermediate nodes go into the two
-    /// offsets (task B.4). For the incremental byte (task K.5). If `g` is not a 2D pattern node.
+    /// offsets (task B.4). If `g` is not a 2D pattern node.
     pub fn pattern_2d_node_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         let data = self.g_nodes[g]
             .pattern_2d
@@ -80,10 +80,23 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        assert!(
-            !args.incremental,
-            "mark_incremental of DCM2_patt2d_g_node::compute (0x7a9080) comes with task K.5"
-        );
+        if args.incremental {
+            // The decompiled lines 85 thru 120: the transform of the node with an offset that is not zero to L (the
+            // manager globals +88), or a transform of a reference (+528, +536) that is not the identity to E and the
+            // incremental accuracy (the g2 globals +96), marks the node.
+            let linear = self.globals.resolutions.linear;
+            let (epsilon, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
+            let t = self.geometry_transform(g);
+            let moved = !t.am_i_zero_offset_1(linear)
+                || !t.am_i_zero_offset_2(linear)
+                || data
+                    .references
+                    .iter()
+                    .any(|&r| !self.geometry_transform(r).am_i_identity(epsilon, accuracy));
+            if moved {
+                self.mark_incremental(g);
+            }
+        }
         self.set_node_status(g, COMPUTED);
         true
     }
