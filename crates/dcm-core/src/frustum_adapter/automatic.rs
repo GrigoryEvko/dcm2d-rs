@@ -130,9 +130,36 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) -> f64 {
-        self.unported("DCM_autodim_dir_weight");
-        self.app
-            .autodim_dir_weight(kind, value, apps, direction, line, points, values)
+        // `DCM2_application_frustum::autodim_dir_weight` (0x54a0e0): `( TYPE value %a1 %a2 direction %line p1 p2 v1 v2
+        // )`, the comment of the default, then the same tokens and `: weight`.
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(dcm_types::texts::DCM_directed_type(kind.0), kind.0)
+                .double(value)
+                .pointer(apps[0].addr())
+                .pointer(apps[1].addr());
+            let vector = |l: &mut d3u::journal::Line<'_>, v: Vector| {
+                match v {
+                    Some(point) => l.vector(&point),
+                    None => l.pointer(0),
+                };
+            };
+            vector(l, direction);
+            l.pointer(line.addr());
+            vector(l, points[0]);
+            vector(l, points[1]);
+            l.double(values[0]).double(values[1]);
+        };
+        let mut call = self.frustum("DCM_autodim_dir_weight");
+        call.line(write);
+        self.default_comment(&call, "autodim_dir_weight");
+        let weight = self
+            .app
+            .autodim_dir_weight(kind, value, apps, direction, line, points, values);
+        call.line(|l| {
+            write(l);
+            l.returning().double(weight);
+        });
+        weight
     }
 
     pub(crate) fn automatic_dimension(

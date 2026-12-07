@@ -864,9 +864,15 @@ impl<F: Application> AppFrustum<F> {
         self.app.dimension_point_update(d, g, point);
     }
 
+    /// `DCM2_application_frustum::dimension_parameter_update(value, d, g)` (0x54e1c0): two equal lines
+    /// `( value %d %g )`. The field has no default.
     pub(crate) fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
-        self.unported("DCM_dimension_parameter_update");
-        self.app.dimension_parameter_update(value, d, g);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(value).pointer(d.addr()).pointer(g.addr());
+        };
+        self.same_lines("DCM_dimension_parameter_update", write, || {
+            self.app.dimension_parameter_update(value, d, g);
+        });
     }
 }
 
@@ -1002,9 +1008,13 @@ impl<F: Application> AppFrustum<F> {
         self.app.parametric_extension_evaluator(g, t, end, requested)
     }
 
+    /// `DCM2_application_frustum::parametric_regenerate(g)` (0x544440): two equal lines `( %g )`. The field has no
+    /// default.
     pub(crate) fn parametric_regenerate(&self, g: AppPtr) {
-        self.unported("DCM_parametric_regenerate");
-        self.app.parametric_regenerate(g);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(g.addr());
+        };
+        self.same_lines("DCM_parametric_regenerate", write, || self.app.parametric_regenerate(g));
     }
 
     pub(crate) fn parametric_undo_regenerate(&self, g: AppPtr) -> bool {
@@ -1101,9 +1111,15 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_v_status", write, || self.app.v_status(old, new, v));
     }
 
+    /// `DCM2_application_frustum::p_status` (0x54f510): the lines of [`Self::v_status`] with the name `DCM_p_status`.
     pub(crate) fn p_status(&self, old: GNodeStatus, new: GNodeStatus, p: AppPtr) {
-        self.unported("DCM_p_status");
-        self.app.p_status(old, new, p);
+        let (a, b) = (ffi::g_node_status::from(old).0, ffi::g_node_status::from(new).0);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::g_node_status(a), a)
+                .enumeration(texts::g_node_status(b), b)
+                .pointer(p.addr());
+        };
+        self.same_lines("DCM_p_status", write, || self.app.p_status(old, new, p));
     }
 
     pub(crate) fn d_status(&self, old: DNodeStatus, new: DNodeStatus, d: AppPtr) {
@@ -1277,9 +1293,15 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `DCM2_application_frustum::variable_new_value(value, v)` (0x54e850): two equal lines `( value %v )`. The field
+    /// has no default.
     pub(crate) fn variable_new_value(&self, value: f64, v: AppPtr) {
-        self.unported("DCM_variable_new_value");
-        self.app.variable_new_value(value, v);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(value).pointer(v.addr());
+        };
+        self.same_lines("DCM_variable_new_value", write, || {
+            self.app.variable_new_value(value, v)
+        });
     }
 
     pub(crate) fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
@@ -1488,9 +1510,15 @@ impl<F: Application> AppFrustum<F> {
         );
     }
 
+    /// `DCM2_application_frustum::pattern_2d_value_update(p, v1, v2)` (0x550540): two equal lines `( %p v1 v2 )`, with
+    /// the comment of the default between them.
     pub(crate) fn pattern_2d_value_update(&self, pattern: AppPtr, value1: f64, value2: f64) {
-        self.unported("DCM_pattern_2d_value_update");
-        self.app.pattern_2d_value_update(pattern, value1, value2);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(pattern.addr()).double(value1).double(value2);
+        };
+        self.same_lines("DCM_pattern_2d_value_update", write, || {
+            self.app.pattern_2d_value_update(pattern, value1, value2);
+        });
     }
 
     pub(crate) fn circular_pattern_alignment(&self, pattern: AppPtr) -> ffi::DCM_circ_patt_alignment {
