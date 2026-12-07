@@ -72,15 +72,12 @@ impl BondGeometry<'_> {
         }
     }
 
-    /// `DCM2_geometry::apply_tr_scale_to(&r)` (0x5b84e0): a scale of the kind 0 does not change r.
-    ///
-    /// # Panics
-    ///
-    /// For a scale of another kind (slot 26 of the scale, task B.3).
+    /// `DCM2_geometry::apply_tr_scale_to(&r)` (0x5b84e0): a scale of the kind 0 does not change r. Each other scale
+    /// gives λ·r with λ the slot 26 of the scale.
     fn apply_scale_to(&self, r: f64, ctx: &ViewContext) -> f64 {
         match self.transform(ctx).scale {
             Scale::Identity => r,
-            _ => not_ported("apply_tr_scale_to of a scale of an ellipse radius", 0x5b_84e0, "B.3"),
+            scale => scale.iso_scale() * r,
         }
     }
 

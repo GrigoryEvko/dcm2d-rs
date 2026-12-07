@@ -1655,8 +1655,8 @@ impl<F: Application> System<F> {
     pub(super) fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter, from the top of the stack: an internal equal parameter value (`an_internal_equal_parameter_value`,
         // 0x40caa0) goes onto the stack of e. A d node whose slot 78 (`var_para_d_node`) gives `true`, a
-        // `DCM2_var_para_d_node`, goes onto the stack of v. Slot 79 (`a_pgm_loop_spoke_d_node`) is the base function,
-        // which gives `false`. The types 66 (with this node as `dependent`) and 71 leave the stack.
+        // `DCM2_var_para_d_node`, goes onto the stack of v. A d node whose slot 79 (`a_pgm_loop_spoke_d_node`) gives
+        // `true`, a PGM spoke, leaves the stack. The types 66 (with this node as `dependent`) and 71 leave the stack.
         let mut values = Vec::new();
         let mut vars = Vec::new();
         let mut ends = Vec::new();
@@ -1667,7 +1667,7 @@ impl<F: Application> System<F> {
                 values.push(d);
             } else if self.var_para_pnode(d).is_some() {
                 vars.push(d);
-            } else if !matches!(node.kind.0, 66 | 71) {
+            } else if !self.is_pgm_spoke(d) && !matches!(node.kind.0, 66 | 71) {
                 ends.push(End {
                     d,
                     other: self.other_node(h),
@@ -3167,8 +3167,7 @@ impl<F: Application> System<F> {
     /// The code 6 gives the external bonds of the set of the kind +292 ([`Self::find_external_bonds`]). For each
     /// other code, the code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a
     /// bond whose d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and
-    /// the bonds for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain
-    /// d node. The other bonds go on the stack in the order of the list. At the end, a node with the dangling flag
+    /// the bonds for which slot 79 (`a_pgm_loop_spoke_d_node`) is true: the PGM spokes. The other bonds go on the stack in the order of the list. At the end, a node with the dangling flag
     /// (the mask 1 of +491) gets `remove_dangling` (0x9056c0, of the module `dangling`).
     ///
     /// # Panics
@@ -3204,6 +3203,9 @@ impl<F: Application> System<F> {
                 if equal_radius != 1 {
                     continue;
                 }
+            }
+            if self.is_pgm_spoke(self.bonds[h].d_node) {
+                continue;
             }
             stack.push(h);
         }

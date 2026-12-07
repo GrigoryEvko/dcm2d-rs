@@ -77,6 +77,11 @@ pub struct HighLevelD {
     pub flag_344: bool,
     /// The rigidity bit (v node +232 bit 0): `set_rigidity` (slot 12 of the interface). The constructor writes 0
     pub rigid: bool,
+    /// The public status (`DCM2_v_node` +216), a `d_node_status`. The constructor writes 0, and the port has no
+    /// writer
+    pub status: i32,
+    /// The two previous public statuses (+220, +224). `output_status` (0x80de10) reads +224
+    pub previous_status: [i32; 2],
     /// The loop is closed (+392): the first flag of slot 18
     pub closed: bool,
     /// The byte +393: the second flag of slot 18
@@ -106,6 +111,8 @@ impl HighLevelD {
             value: 0.0,
             flag_344: false,
             rigid: false,
+            status: 0,
+            previous_status: [0, 0],
             closed: false,
             flag_393: false,
             flag_394: false,

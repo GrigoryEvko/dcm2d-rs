@@ -45,11 +45,14 @@
 //! - The copies, the d nodes, and the resolve use the functions of the main resolve with the ds system as the
 //!   partition: the g node constructor, slot 194, `make_constraint`, `prune(14)`, `passify`, and `resolve_common`.
 //!   Thus the copies take handles and creation numbers as in the original.
-//! - Only `DCM2_g_node::initialise_dependee_solver` of a hub reaches the solver. A regenerated parametric needs the
+//! - Only a hub reaches the solver: `DCM2_g_node::initialise_dependee_solver` (+368), and the solvers of the
+//!   computing g nodes and of the edge chains of its `resolvable` (`initialise(supporting, computing)`, 0x35a270,
+//!   with `copy_graph(supporting, computing)`, 0x359620). A regenerated parametric needs the
 //!   byte +247 of the manager globals (`initialise_dependee_solvers`, 0x727000, from `prepare_for_resolve`), which
 //!   is 0 in the port.
 //! - The paths with no port stop with their address: the copies of the curve types other than a point, a line, and
-//!   a circle, a COINCIDENT with a help point, a subdiagram of the resolve, and the compute.
+//!   a circle, a COINCIDENT with a help point, and a subdiagram of the resolve. The compute is in
+//!   [`super::dependee_compute`].
 
 use std::collections::{HashMap, HashSet};
 
@@ -66,7 +69,7 @@ use crate::model::list::{NodeList, move_to_list, move_to_tail, nodes_of};
 use crate::model::status::NodeStatus;
 
 /// The task of the open paths of the module.
-const TASK: &str = "C.1ma";
+const TASK: &str = "C.1mc";
 
 /// The geometry types of the curves that `copy_graph` (0x3591a0) copies: the bits of 0x3C107E (the types 1 thru 6,
 /// 12, and 18 thru 21).
@@ -312,6 +315,88 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_dependee_solver::initialise(supporting, computing)` (0x35a270) of the solver `id`, which a hub makes at
+    /// +672 for its computing g nodes. O(n log n) in the copies.
+    ///
+    /// 1. [`Self::ds_copy_graph_stacks`]. A `false` result gives `false`.
+    /// 2. Each supporting node from the top of the stack: its substitute (`find_substitute(g, true)`, the first copy
+    ///    of the unknown list of the ds system with the split original of `g`, else `g`) that is not fixed (+140)
+    ///    gets slot 86 (`fix`). A system node (slot 55) is not fixed if slot 140 (`interp_var_g`) gives `true`, or if
+    ///    it is a line that a spline depends on through an interpolation condition of the duration 1 (the original
+    ///    searches the ic list of the spline).
+    /// 3. `prune_graph` (always `true`) and `resolve_graph`, then the moves of the lists as in `initialise()`.
+    ///
+    /// # Panics
+    ///
+    /// For a line copy with a dependence d node (the types 15 and 24) from a spline: the search of the ic list of the
+    /// spline has no port. For the stops of [`Self::fix_g_node`], [`Self::ds_prune_graph`], and
+    /// [`Self::ds_resolve_graph`].
+    pub(crate) fn dependee_solver_initialise_stacks(
+        &mut self,
+        id: Id<DependeeSolver>,
+        supporting: &[Id<GNode>],
+        computing: &[Id<GNode>],
+    ) -> bool {
+        if !self.ds_copy_graph_stacks(id, supporting, computing) {
+            return false;
+        }
+        let ds = self.ds_system(id);
+        let unknown = self.partitions[ds].unknown;
+        for &g in supporting.iter().rev() {
+            let substitute = self.ds_find_substitute_in(unknown, g);
+            if self.g_nodes[substitute].fixed == FixedState::FIXED {
+                continue;
+            }
+            // Slot 140 of each g node class of the port is the base `interp_var_g`, thus the test passes.
+            if self.system_node(substitute) && self.geometry(substitute).kind == GeometryKind::LINE {
+                for h in self.active_bonds(substitute) {
+                    let d = self.bonds[h].d_node;
+                    if matches!(self.d_nodes[d].kind.0, 15 | 24)
+                        && self.geometry(self.other_node(h)).kind == GeometryKind::SPLINE
+                    {
+                        not_ported(
+                            "the search of the ic list of a spline for a line in DCM2_dependee_solver::initialise(stack, \
+                             stack)",
+                            0x35_a270,
+                        );
+                    }
+                }
+            }
+            self.fix_g_node(substitute);
+        }
+        self.ds_prune_graph(id);
+        if !self.ds_resolve_graph(id) {
+            return false;
+        }
+        self.ds_take_lists(id);
+        true
+    }
+
+    /// `DCM2_g_node::fix()` (slot 86, 0x5f74f0) of a node in the initialise of a dependee solver. O(b).
+    ///
+    /// A system node (slot 55), a node of a lock (`fixing_by_lock`), or a part child takes the short path: a fixed
+    /// node becomes free (2), each other node fixed (0), with slot 93 (`update_unmovable_status`). `now_fixed`
+    /// changes only the deduce tables (task B.6).
+    ///
+    /// # Panics
+    ///
+    /// For an application node: the long path of `fix` in a resolve has no port.
+    fn fix_g_node(&mut self, g: Id<GNode>) {
+        if !self.system_node(g) && !self.fixing_by_lock(g) {
+            not_ported(
+                "DCM2_g_node::fix of an application node that is a supporting node of a hub (the long path) in \
+                 DCM2_dependee_solver::initialise(stack, stack)",
+                0x5f_74f0,
+            );
+        }
+        let state = if self.g_nodes[g].fixed == FixedState::FIXED {
+            FixedState::FREE
+        } else {
+            FixedState::FIXED
+        };
+        self.set_fixed_state(g, state, 0);
+    }
+
     /// The end of the two `initialise` functions (0x35a580, 0x35a270): the moves of the resolved list and of the
     /// system dimension list of the ds system into the lists of the solver. O(n).
     fn ds_take_lists(&mut self, id: Id<DependeeSolver>) {
@@ -345,6 +430,40 @@ impl<F: Application> System<F> {
             return false;
         }
         let dependees = self.stack_dependees(owner);
+        self.ds_copy_dependees(id, &dependees)
+    }
+
+    /// `DCM2_dependee_solver::copy_graph(supporting, computing)` (0x359620) of the solver `id`: the result is `true`
+    /// if one `add_dependee` gives `true`. O(c·b) in the curves and their bonds.
+    ///
+    /// The stack of the dependees gets each node of `supporting`, then of `computing` (each from the top) that it
+    /// does not hold. A parametric, a spline, or a conic (the types 4 thru 6) also pushes its dependees
+    /// (`set_flag_on_dependees`). Then the walk of [`Self::ds_copy_graph`] over that stack. Different from
+    /// `copy_graph()`, this function has no test of a dependence loop.
+    fn ds_copy_graph_stacks(
+        &mut self,
+        id: Id<DependeeSolver>,
+        supporting: &[Id<GNode>],
+        computing: &[Id<GNode>],
+    ) -> bool {
+        let mut dependees: Vec<Id<GNode>> = Vec::new();
+        for &g in supporting.iter().rev().chain(computing.iter().rev()) {
+            if dependees.contains(&g) {
+                continue;
+            }
+            dependees.push(g);
+            if matches!(self.geometry(g).kind.0, 4..=6) {
+                self.push_dependees(g, &mut dependees);
+            }
+        }
+        self.ds_copy_dependees(id, &dependees)
+    }
+
+    /// The walk of the two `copy_graph` functions (0x3591a0, 0x359620) over the stack `dependees` from the top: each
+    /// curve of the types of 0x3C107E with no copy in the unknown list of the ds system and with two or more
+    /// coincident points of the stack ([`Self::coincident_dependee_bonds`]) gets `add_dependee`. The result is `true`
+    /// if one `add_dependee` gives `true`. The flag of `add_dependee` is one flag for the full walk. O(c·b).
+    fn ds_copy_dependees(&mut self, id: Id<DependeeSolver>, dependees: &[Id<GNode>]) -> bool {
         let mut flag: HashSet<Id<GNode>> = HashSet::new();
         let mut added = 0;
         for &g in dependees.iter().rev() {
@@ -353,7 +472,7 @@ impl<F: Application> System<F> {
             if !copied || self.ds_find_copy(id, g).is_some() {
                 continue;
             }
-            let bonds = self.coincident_dependee_bonds(g, &dependees);
+            let bonds = self.coincident_dependee_bonds(g, dependees);
             if bonds.len() > 1 && self.ds_add_dependee(id, g, &bonds, &mut flag) {
                 added += 1;
             }
@@ -506,7 +625,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy` that is not a regenerated parametric:
     /// `DCM2_gm_make_identical(copy, original, true, false)`, and for a line `then_translate(q − p, false)` with p
     /// and q the base points of the copy and of the original (slot 51). O(1).
-    fn ds_update(&mut self, copy: Id<GNode>) {
+    pub(super) fn ds_update(&mut self, copy: Id<GNode>) {
         let master = self.g_nodes[copy].ds_master.expect("a copy has its original");
         self.gm_make_identical(copy, master);
         if self.geometry(copy).kind == GeometryKind::LINE {
@@ -602,7 +721,7 @@ impl<F: Application> System<F> {
 
     /// `enquire_help_point(g)` (slot 16 of the dimension data, 0x382d00) of the d node `d` is not null: the type of
     /// `g` is in the mask 0x3C107C, and the end of `d` on `g` has a help parameter or a help vector. O(1).
-    fn d_help_point_on(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
+    pub(super) fn d_help_point_on(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         let in_mask = u32::try_from(kind).is_ok_and(|k| k <= 21 && 0x3C_107C >> k & 1 != 0);
         if !in_mask {
@@ -878,8 +997,14 @@ impl<F: Application> System<F> {
     /// copies.
     #[must_use]
     pub fn ds_find_substitute(&self, id: Id<DependeeSolver>, g: Id<GNode>) -> Id<GNode> {
+        self.ds_find_substitute_in(self.dependee_solvers[id].nodes, g)
+    }
+
+    /// The search of `find_substitute` (0x356340) in the list `list`: the g node list of the solver (+16) for the
+    /// argument `false`, the unknown list of the ds system for `true`. O(n) in the copies.
+    fn ds_find_substitute_in(&self, list: Id<NodeList<GNode>>, g: Id<GNode>) -> Id<GNode> {
         let wanted = self.split_original(g);
-        nodes_of(&self.g_nodes, &self.g_lists, self.dependee_solvers[id].nodes)
+        nodes_of(&self.g_nodes, &self.g_lists, list)
             .into_iter()
             .find(|&c| {
                 self.g_nodes[c]

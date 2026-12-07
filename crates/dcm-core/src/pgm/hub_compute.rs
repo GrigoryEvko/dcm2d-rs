@@ -1,0 +1,692 @@
+//! The compute of a loop hub: slot 185 (`DCM2_pgm_loop_hub_g_node::compute`, 0x840fb0), the isotropic compute
+//! (`isotropic_compute`, 0x83e800), and the value of the loop (`calculate_current_value`, 0x838a20).
+//!
+//! # The original
+//!
+//! The isotropic compute scales the rim about the centre that `isotropically_resolvable` (0x834000) found, by the
+//! factor that gives the loop its value: the ratio of the value and the present value for a length, and its square
+//! root for an area. First it moves the rim with the transform of the centre point (if that point moved), and the
+//! dependee solver of the computing g nodes (+672) puts the end points onto their curves. It tries three times,
+//! and the satisfied tests of the d nodes between the computing g nodes (+664) decide.
+//!
+//! # The port
+//!
+//! The edges are the internal edges of the hub (+560). A chain is a pair of edge indices, as in
+//! [`super::hub_aniso`]. The paths with no port stop with their addresses: the jiggle of a singular rim, the centre
+//! of a rim with no centre point and less than two centre lines (`get_point_gnode_to_move_least`, 0x834ac0), the
+//! anisotropic and the translation computes, the variable of a loop, and the edges of the ellipses, the parametric
+//! curves, and the offset curves.
+
+use std::collections::HashSet;
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+
+use super::hub_aniso::EdgeChain;
+use super::loops::{Edge, LoopKind};
+use super::not_ported;
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::nodes_of;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::system::System;
+use crate::system::nodes::GNode;
+
+/// The internal status 13 (`UNDER_DEF`) of slot 29.
+const UNDER_DEF: i32 = 13;
+
+/// The g node `g` of an edge that the original reads with no null test.
+///
+/// # Panics
+///
+/// For `None`: the original reads a null g node.
+fn need(g: Option<Id<GNode>>, function: &str, address: u32) -> Id<GNode> {
+    g.unwrap_or_else(|| {
+        not_ported(
+            &format!("{function} of an edge with no start or end point (the original reads a null g node)"),
+            address,
+        )
+    })
+}
+
+impl<F: Application> System<F> {
+    /// Slot 185 (`compute`) of a hub: `DCM2_pgm_loop_hub_g_node::compute(args)` (0x840fb0). O(e·b).
+    ///
+    /// - The case 1 gives the status 13 (slot 29) and `true`, and the case 4 gives `true`.
+    /// - The case 2: [`Self::isotropic_compute`]. A `false` result gives the worst t status 0 to the hub and to the
+    ///   computed rim nodes ([`Self::computed_rim_gnodes`]), and `false`. Else, with the value v of the loop (+336),
+    ///   the present value w, d = |v − w|, and Lg (g2 globals +88): for a length, t = |v|·Lg and s = 0; for an area,
+    ///   t = √|v|·Lg and s = |√|v| − √|w||. t > d gives the worst t status 2. Else L > d, or an area with L > s,
+    ///   gives 1, and each other result the t status 0 and `false`. Then slot 186 (`restore_graph`) of the hub and of
+    ///   each computed rim node, and `true`.
+    /// - Each other case gives the worst t status 0 to the hub and to the computed rim nodes, and `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the cases 3 (`anisotropic_compute` 0x8409b0) and 5 (`translation_compute` 0x83eed0), for the variable of a
+    /// loop, and for the stops of [`Self::isotropic_compute`].
+    pub(crate) fn hub_compute(&mut self, hub: Id<GNode>) -> bool {
+        let value = match self.hub_data(hub).case {
+            1 => {
+                self.set_g_status(hub, UNDER_DEF);
+                return true;
+            }
+            4 => return true,
+            2 => self.isotropic_compute(hub, 1),
+            3 => not_ported("DCM2_pgm_loop_hub_g_node::anisotropic_compute", 0x84_09b0),
+            5 => not_ported("DCM2_pgm_centroid_hub_g_node::translation_compute", 0x83_eed0),
+            _ => None,
+        };
+        let Some(current) = value else {
+            self.set_worst_t_status_on_hub(hub, TStatus::Failed);
+            return false;
+        };
+        let target = self.loop_target(hub);
+        let diff = (target - current).abs();
+        let magnitude = target.abs();
+        let lg = self.globals.linear_accuracy;
+        let area = self.hub_is_area(hub);
+        let (threshold, root_diff) = if area {
+            let root = d3u::maths::sqrt(magnitude);
+            let other = d3u::maths::sqrt(current.abs());
+            ((d3u::maths::sqrt(magnitude) * lg), (root - other).abs())
+        } else {
+            (magnitude * lg, 0.0)
+        };
+        let status = if threshold > diff {
+            TStatus::Exact
+        } else {
+            let l = self.globals.resolutions.linear;
+            if l <= diff && (!area || l <= root_diff) {
+                self.set_worst_t_status_on_hub(hub, TStatus::Failed);
+                return false;
+            }
+            TStatus::Resolution
+        };
+        self.set_worst_t_status_on_hub(hub, status);
+        self.restore_graph(hub);
+        for g in self.computed_rim_gnodes(hub) {
+            self.restore_graph(g);
+        }
+        true
+    }
+
+    /// `set_worst_t_status(t)` of the hub and `set_worst_t_status_on_computed_nodes(t)` (0x838640). O(e).
+    fn set_worst_t_status_on_hub(&mut self, hub: Id<GNode>, t: TStatus) {
+        self.set_worst_t_status(hub, t);
+        for g in self.computed_rim_gnodes(hub) {
+            self.set_worst_t_status(g, t);
+        }
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::stack_computed_rim_gnodes(stack)` (0x838980) and the pops of its two callers: the
+    /// unique rim g nodes ([`Self::unique_rim_gnodes`]) in the sequence of their pushes, with each node whose
+    /// computing object (+304, else the node) is the computing object H of the hub (else the hub), or has a plan
+    /// sequence number (+320) not more than the one of H. A node with a numeric record (+296) also goes; no node has
+    /// one in the compute. Empty if the sequence number of H is 0 or less. O(e).
+    pub(crate) fn computed_rim_gnodes(&self, hub: Id<GNode>) -> Vec<Id<GNode>> {
+        let h = self.g_nodes[hub].computing_object.unwrap_or(hub);
+        let sequence = self.g_nodes[h].sequence;
+        if sequence <= 0 {
+            return Vec::new();
+        }
+        self.unique_rim_gnodes(hub)
+            .into_iter()
+            .filter(|&g| {
+                let o = self.g_nodes[g].computing_object.unwrap_or(g);
+                o == h || sequence >= self.g_nodes[o].sequence
+            })
+            .collect()
+    }
+
+    /// The value of the loop of the hub: the variable (`DCM2_variable_g_node::value` of the r node at the head of
+    /// +176, if it is active), else +336 of the loop node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an active r bond: the variable of a loop dimension has no port.
+    fn loop_target(&self, hub: Id<GNode>) -> f64 {
+        let active = self.g_nodes[hub]
+            .radius_bonds
+            .and_then(|list| self.radius_bond_lists[list].head())
+            .is_some_and(|h| !self.radius_bonds[h].passive);
+        if active {
+            not_ported(
+                "the value of the variable of a loop dimension in DCM2_pgm_loop_hub_g_node::compute",
+                0x84_0fb0,
+            );
+        }
+        self.pgm.nodes[self.hub_data(hub).loop_node].value
+    }
+
+    /// Slot 336 of the loop node (`a_pgm_loop_area_d_node`): `true` for an area. O(1).
+    fn hub_is_area(&self, hub: Id<GNode>) -> bool {
+        matches!(self.pgm.nodes[self.hub_data(hub).loop_node].kind, LoopKind::Area)
+    }
+
+    /// Slot 335 of the loop node (`a_pgm_loop_length_d_node`): `true` for a length. O(1).
+    fn hub_is_length(&self, hub: Id<GNode>) -> bool {
+        matches!(self.pgm.nodes[self.hub_data(hub).loop_node].kind, LoopKind::Length)
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::isotropic_compute(level, &value)` (0x83e800) of the hub `hub`: the present value of
+    /// the loop after the scale, or `None`. O(e·b) for each level.
+    ///
+    /// 1. The level 1 only: the chain of all internal edges gets the transform of the centre point
+    ///    ([`Self::transform_propagate_onto_isotropic_edge_chain`]). A singular chain stops.
+    /// 2. `compute_dependees` and `update_originals_from_copies` of the solver +672.
+    /// 3. w = `calculate_current_value(1, 0, 0)`. Lg > w gives `None`. A negative value v of the loop gives `None` if
+    ///    −Lg > v, else v becomes −v. The factor is v / w for a length, and √(v / w) for an area.
+    /// 4. The rim scales about the centre ([`Self::isotropic_scaling_centre`], [`Self::isotropically_scale_rim`]).
+    /// 5. w' = `calculate_current_value(1, 0, 0)`. If L > |w' − v| and each d node of +664 (from the top) is satisfied
+    ///    (slot 107), the result is w'. Else the levels 1 and 2 try the next level. At the level 3, an area with L >
+    ///    |√|w'| − √|v||, and each d node satisfied, gives w'. Else `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a singular chain (`jiggle_from_singular_isotropic_edge_chain`, 0x82d120), with no solver +672, and for the
+    /// stops of the called functions.
+    fn isotropic_compute(&mut self, hub: Id<GNode>, level: i32) -> Option<f64> {
+        if level == 1 {
+            let n = self.hub_data(hub).internal_edges.len();
+            let chain = (0, n.saturating_sub(1));
+            let centre = self.hub_data(hub).centre_point;
+            self.transform_propagate_onto_isotropic_edge_chain(hub, chain, centre);
+            if self.is_singular_isotropic_edge_chain(hub, chain) {
+                not_ported(
+                    "DCM2_pgm_loop_hub_g_node::jiggle_from_singular_isotropic_edge_chain",
+                    0x82_d120,
+                );
+            }
+        }
+        let solver = self
+            .hub_data(hub)
+            .solver
+            .unwrap_or_else(|| not_ported("isotropic_compute with no dependee solver (+672)", 0x83_e800));
+        self.compute_dependees(solver);
+        self.update_originals_from_copies(solver);
+        let current = self.calculate_current_value(hub);
+        let mut target = self.loop_target(hub);
+        let lg = self.globals.linear_accuracy;
+        if lg > current {
+            return None;
+        }
+        if target < 0.0 {
+            if -lg > target {
+                return None;
+            }
+            target = -target;
+        }
+        let mut factor = target / current;
+        if !self.hub_is_length(hub) {
+            factor = d3u::maths::sqrt(factor);
+        }
+        let centre = self.isotropic_scaling_centre(hub);
+        self.isotropically_scale_rim(hub, centre, factor);
+        let after = self.calculate_current_value(hub);
+        let l = self.globals.resolutions.linear;
+        if l > (after - target).abs() && self.computing_d_satisfied(hub) {
+            return Some(after);
+        }
+        if level <= 2 {
+            return self.isotropic_compute(hub, level + 1);
+        }
+        if self.hub_is_area(hub) {
+            let a = d3u::maths::sqrt(after.abs());
+            let b = d3u::maths::sqrt(target.abs());
+            if l > (a - b).abs() && self.computing_d_satisfied(hub) {
+                return Some(after);
+            }
+        }
+        None
+    }
+
+    /// Slot 107 (`satisfied(0, 0, 0)`) of each d node of the stack +664, from the top: `true` if each one is
+    /// satisfied. O(d).
+    fn computing_d_satisfied(&self, hub: Id<GNode>) -> bool {
+        self.hub_data(hub)
+            .computing_d
+            .iter()
+            .rev()
+            .all(|&d| self.d_node_satisfied(d))
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::transform_propagate_onto_isotropic_edge_chain(chain, centre)` (0x83e5d0): with a
+    /// centre point, its transform T in the present state (`DCM2_geometry::transform`) moves the chain rigidly
+    /// ([`Self::rigidly_transform_edge_chain`]), and the centre point has the flag first. O(e).
+    fn transform_propagate_onto_isotropic_edge_chain(
+        &mut self,
+        hub: Id<GNode>,
+        chain: EdgeChain,
+        centre: Option<Id<GNode>>,
+    ) {
+        let Some(centre) = centre else {
+            return;
+        };
+        let t = self.geometry_transform(centre);
+        let mut flag: HashSet<Id<GNode>> = HashSet::new();
+        flag.insert(centre);
+        self.rigidly_transform_edge_chain(hub, chain, &t, &mut flag);
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::rigidly_transform_edge_chain(chain, T, F)` (0x83ec60): the supporting g nodes
+    /// (+656) get a second flag S. Then for each edge of the chain: the start, the curve, and the end that do not
+    /// have F get it. Each one with no S moves by T (slot 38 of its geometry, `apply_transform(T, false)`; for the
+    /// curve `rigidly_transform_gnode`, 0x8312f0). O(e).
+    ///
+    /// # Panics
+    ///
+    /// For an edge with no start or end point, and for a regenerated parametric curve with no S
+    /// (`stack_all_dependees` and `regenerate_during_compute`).
+    fn rigidly_transform_edge_chain(
+        &mut self,
+        hub: Id<GNode>,
+        chain: EdgeChain,
+        t: &Transform2d,
+        flag: &mut HashSet<Id<GNode>>,
+    ) {
+        const NAME: &str = "rigidly_transform_edge_chain";
+        let supporting: HashSet<Id<GNode>> = self.hub_data(hub).supporting.iter().copied().collect();
+        let edges = self.hub_data(hub).internal_edges.clone();
+        for i in self.chain_edges(hub, chain) {
+            let e = edges[i];
+            let start = need(e.start, NAME, 0x83_ec60);
+            let curve = need(e.curve, NAME, 0x83_ec60);
+            let end = need(e.end, NAME, 0x83_ec60);
+            for (g, is_curve) in [(start, false), (curve, true), (end, false)] {
+                if !flag.insert(g) || supporting.contains(&g) {
+                    continue;
+                }
+                if is_curve && self.a_regenerated_parametric(g, false) {
+                    not_ported(
+                        "rigidly_transform_gnode of a regenerated parametric curve (stack_all_dependees)",
+                        0x83_12f0,
+                    );
+                }
+                self.gm_transform(g, t);
+            }
+        }
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::is_singular_isotropic_edge_chain(chain)` (0x82cfb0): `true` if each start and end
+    /// of the chain is within 10·Lg of the start p of the first edge (`length` of the difference, slot 50 of each
+    /// geometry). `false` with no start of the first edge. O(e).
+    fn is_singular_isotropic_edge_chain(&self, hub: Id<GNode>, chain: EdgeChain) -> bool {
+        let edges = &self.hub_data(hub).internal_edges;
+        let Some(first) = edges[chain.0].start else {
+            return false;
+        };
+        let view = self.bond_globals().view;
+        let tol = self.globals.linear_accuracy * 10.0;
+        let p = self.bond_geometry(first).value(&view);
+        for i in self.chain_edges(hub, chain) {
+            let e = edges[i];
+            for g in [e.start, e.end] {
+                let g = need(g, "is_singular_isotropic_edge_chain", 0x82_cfb0);
+                if (self.bond_geometry(g).value(&view) - p).length() > tol {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::get_isotropic_scaling_centre_position()` (0x839500). O(e).
+    ///
+    /// The position of the centre point (+584). Else with a first centre line (+592): the intersection of the two
+    /// centre lines (`DCM2_lines_intersect`), else the projection (`DCM2_gm_projected_point`) onto the first line of
+    /// the point that moves least ([`Self::point_gnode_to_move_least`]). With no centre line: the position of the
+    /// point that moves least, else the average position of the rim ([`Self::calculate_average_position`]). Only a
+    /// second centre line gives (0, 0).
+    ///
+    /// # Panics
+    ///
+    /// For one centre line and no point that moves least: the original reads a null g node.
+    fn isotropic_scaling_centre(&self, hub: Id<GNode>) -> Vec2 {
+        let data = self.hub_data(hub);
+        let globals = self.bond_globals();
+        let view = globals.view;
+        if let Some(p) = data.centre_point {
+            return self.bond_geometry(p).value(&view);
+        }
+        match data.centre_lines {
+            [Some(a), second] => {
+                let ga = self.bond_geometry(a);
+                if let Some(b) = second
+                    && let Some(x) = crate::construct::midstar::lines_intersect(&ga, &self.bond_geometry(b), &view)
+                {
+                    return x;
+                }
+                let Some(p) = self.point_gnode_to_move_least(hub) else {
+                    not_ported(
+                        "get_isotropic_scaling_centre_position of one centre line and no point that moves least (the \
+                         original reads a null g node)",
+                        0x83_9500,
+                    );
+                };
+                let q = self.bond_geometry(p).value(&view);
+                crate::measure::dimension_points::gm_projected_point(q, &ga, &globals).0
+            }
+            [None, Some(_)] => Vec2::ZERO,
+            [None, None] => match self.point_gnode_to_move_least(hub) {
+                Some(p) => self.bond_geometry(p).value(&view),
+                None => self.calculate_average_position(hub),
+            },
+        }
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::get_point_gnode_to_move_least()` (0x834ac0): the rim point that the resolving
+    /// biases prefer to keep, or `None`. O(e).
+    ///
+    /// The walk keeps the best node B, its edge, and its bias (the start is the kind 0 with the weight 9e99). For
+    /// each internal edge, the start, the curve, and the end that are not null and not done get the compare
+    /// (`resolving_bias_compare(B, node, L)`, [`crate::resolve::bias::ResolveBias::compare`]) of their bias
+    /// (`resolving_bias`, the record +520, else the kind 1 and the weight 0). The result 1 takes the node. A tie takes
+    /// the start or the end unless B is a point, and the curve only with no B.
+    ///
+    /// Then a B that is not a point becomes the start of its edge, unless the next edge (a different edge with a
+    /// curve and a start) exists: then the start of the next edge if the compare of the bias of its curve with the
+    /// bias of B is a tie, else the start of the edge of B. The result is B only if it is a point.
+    fn point_gnode_to_move_least(&self, hub: Id<GNode>) -> Option<Id<GNode>> {
+        let edges = &self.hub_data(hub).internal_edges;
+        let l = self.globals.resolutions.linear;
+        let bias = |g: Id<GNode>| {
+            let (kind, weight) = self.g_nodes[g].active_bias.unwrap_or((1, 0.0));
+            crate::resolve::bias::ResolveBias {
+                kind: crate::resolve::bias::BiasKind(kind),
+                weight,
+            }
+        };
+        let is_point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+        let mut done: HashSet<Id<GNode>> = HashSet::new();
+        let mut best: Option<(Id<GNode>, usize)> = None;
+        let mut best_bias = crate::resolve::bias::ResolveBias {
+            kind: crate::resolve::bias::BiasKind(0),
+            weight: 9.0e99,
+        };
+        for (i, e) in edges.iter().enumerate() {
+            for (g, curve) in [(e.start, false), (e.curve, true), (e.end, false)] {
+                let Some(g) = g else {
+                    continue;
+                };
+                if !done.insert(g) {
+                    continue;
+                }
+                let b = bias(g);
+                let take = match best_bias.compare(&b, l) {
+                    1 => true,
+                    0 if curve => best.is_none(),
+                    0 => best.is_none_or(|(x, _)| !is_point(x)),
+                    _ => false,
+                };
+                if take {
+                    best = Some((g, i));
+                    best_bias = b;
+                }
+            }
+        }
+        let (mut node, i) = best?;
+        if !is_point(node) {
+            let next = self.hub_edge_next(hub, i).filter(|&j| j != i);
+            match next.map(|j| edges[j]) {
+                Some(n) if n.curve.is_some() && n.start.is_some() => {
+                    let curve = n.curve.expect("the test above");
+                    node = if bias(curve).compare(&bias(node), l) != 0 {
+                        edges[i].start?
+                    } else {
+                        n.start.expect("the test above")
+                    };
+                }
+                _ => {
+                    if let Some(s) = edges[i].start {
+                        node = s;
+                    }
+                }
+            }
+        }
+        is_point(node).then_some(node)
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::isotropically_scale_rim_geometries(centre, factor)` (0x831df0) with
+    /// `isotropically_scale_edge_chain` (0x8314a0): T is the identity scaled by `factor` about `centre`
+    /// (`then_scale`). The centre point and the centre lines are excluded. Then for each internal edge: the start
+    /// (if not null), the curve, and the end (if not null) that are not excluded or done get
+    /// `DCM2_geometry::apply_scale_transform(T, false)`. O(e).
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric curve: `stack_all_dependees` and `regenerate_during_compute`.
+    fn isotropically_scale_rim(&mut self, hub: Id<GNode>, centre: Vec2, factor: f64) {
+        let mut t = Transform2d::IDENTITY;
+        t.then_scale_about(centre, factor);
+        let data = self.hub_data(hub);
+        let mut done: HashSet<Id<GNode>> = [data.centre_point, data.centre_lines[0], data.centre_lines[1]]
+            .into_iter()
+            .flatten()
+            .collect();
+        let edges = data.internal_edges.clone();
+        for e in edges {
+            let curve = need(e.curve, "isotropically_scale_edge_chain", 0x83_14a0);
+            for (g, is_curve) in [(e.start, false), (Some(curve), true), (e.end, false)] {
+                let Some(g) = g else {
+                    continue;
+                };
+                if !done.insert(g) {
+                    continue;
+                }
+                if is_curve && self.a_regenerated_parametric(g, false) {
+                    not_ported(
+                        "isotropically_scale_edge_chain of a regenerated parametric curve (stack_all_dependees)",
+                        0x83_14a0,
+                    );
+                }
+                self.scale_transform_geometry(g, &t);
+            }
+        }
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value(1, 0, null)` (slot 368, 0x838a20) of the hub `hub`: the sum
+    /// of [`Self::calculate_current_value_for_edge`] over the internal edges, from the first. An area first writes
+    /// the average position of the rim (+536, [`Self::calculate_average_position`]). O(e).
+    pub(crate) fn calculate_current_value(&mut self, hub: Id<GNode>) -> f64 {
+        if self.hub_is_area(hub) {
+            let average = self.calculate_average_position(hub);
+            self.hub_data_mut(hub).average = average;
+        }
+        let edges = self.hub_data(hub).internal_edges.clone();
+        let mut sum = 0.0;
+        for e in &edges {
+            sum += self.calculate_current_value_for_edge(hub, e);
+        }
+        sum
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::calculate_average_position()` (0x838890): the mean of the positions (slot 169,
+    /// `value(true)`) of the rim points: the other g node of each bond of the hub, from the head, whose d node is a
+    /// spoke (slot 79) of a type other than 81, and whose geometry is a point. With no point, the mean of each such
+    /// geometry. (0, 0) with none. O(b).
+    fn calculate_average_position(&self, hub: Id<GNode>) -> Vec2 {
+        let view = self.bond_globals().view;
+        let rims: Vec<Id<GNode>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[hub].bonds)
+            .into_iter()
+            .filter(|&h| {
+                let d = self.bonds[h].d_node;
+                self.is_pgm_spoke(d) && self.d_nodes[d].kind.0 != 81
+            })
+            .map(|h| self.other_node(h))
+            .filter(|&g| !self.geometry(g).is_not_geometry())
+            .collect();
+        for points_only in [true, false] {
+            let mut sum = Vec2::ZERO;
+            let mut n = 0_i32;
+            for &g in &rims {
+                if points_only && self.geometry(g).kind != GeometryKind::POINT {
+                    continue;
+                }
+                n += 1;
+                let v = self.bond_geometry(g).value(&view);
+                sum = Vec2::new(sum.x + v.x, sum.y + v.y);
+            }
+            if n > 0 {
+                let k = f64::from(n);
+                return Vec2::new(sum.x / k, sum.y / k);
+            }
+        }
+        Vec2::ZERO
+    }
+
+    /// `ellipse_start_and_end_parameters(edge, &s, &e)` (0x836c10) of the ellipse `curve` of `edge`. O(k) in the
+    /// iterations of the projections.
+    ///
+    /// s is the help parameter of the start coincidence (+40) on the ellipse, else the projected parameter of the
+    /// start point (`DCM2_ellipse_projected_parameter`), else 0. e is the same for the end (+48), else 2π. With the
+    /// parametric accuracy P (slot 187): with the sense (+8), e gets 2π more if s > P + e. Else s gets 2π more if
+    /// e − P > s, and then the two change places.
+    ///
+    /// # Panics
+    ///
+    /// For a help vector of a coincidence on the ellipse.
+    fn ellipse_start_and_end_parameters(&self, edge: &Edge, curve: Id<GNode>) -> (f64, f64) {
+        let globals = self.bond_globals();
+        let ellipse = self.bond_geometry(curve);
+        let projected = |p: Id<GNode>| {
+            let q = self.bond_geometry(p).value(&globals.view);
+            let v = q - ellipse.ellipse_centre(&globals.view, true);
+            let t0 = crate::construct::ellipse::ellipse_parameter(&ellipse, v, &globals);
+            crate::construct::ellipse::ellipse_projected_point(q, t0, &ellipse, false, &globals).0
+        };
+        let s = match edge.start_coincidence.and_then(|d| self.help_parameter_on(d, curve)) {
+            Some(t) => t,
+            None => edge.start.map_or(0.0, projected),
+        };
+        let e = match edge.end_coincidence.and_then(|d| self.help_parameter_on(d, curve)) {
+            Some(t) => t,
+            None => edge.end.map_or(std::f64::consts::TAU, projected),
+        };
+        let accuracy = crate::construct::turning_bounds::parametric_accuracy(&ellipse, &globals);
+        if edge.sense {
+            let e = if s > accuracy + e { e + std::f64::consts::TAU } else { e };
+            (s, e)
+        } else {
+            let s = if e - accuracy > s { s + std::f64::consts::TAU } else { s };
+            (e, s)
+        }
+    }
+
+    /// `enquire_help_point(g)` (slot 16 of the dimension data) of the d node `d` and `parameter(true)` (slot 4) of the
+    /// help parameter of the end on `g`, or `None` with no help object. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a help vector on `g`.
+    fn help_parameter_on(&self, d: Id<crate::system::nodes::DNode>, g: Id<GNode>) -> Option<f64> {
+        let node = &self.d_nodes[d];
+        let end = node.bonds.iter().position(|&b| self.bonds[b].g_node == g)?;
+        if node.data.vectors[end].is_some() {
+            not_ported(
+                "the help vector of a coincidence on an ellipse in ellipse_start_and_end_parameters",
+                0x83_6c10,
+            );
+        }
+        let state = self.globals.apply_state;
+        node.data.parameters[end].map(|p| p.help.parameter(state, true))
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_for_edge(edge)` (0x8373e0). O(1).
+    ///
+    /// - A line: the length or the area (about +536) from the start to the end.
+    /// - A circle with a start point: the arc from the end to the start (from the start to the end with the sense
+    ///   +8); an area becomes negative without the sense. With no start point: 2π·r, or π·r·r for an area.
+    ///
+    /// Then an area becomes negative if the byte +393 of the loop node is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the ellipses, the parametric curves, and the offset curves, and for a line edge with no start or end.
+    fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge) -> f64 {
+        const NAME: &str = "calculate_current_value_for_edge";
+        let view = self.bond_globals().view;
+        let curve = need(edge.curve, NAME, 0x83_73e0);
+        let length = self.hub_is_length(hub);
+        let area = self.hub_is_area(hub);
+        let average = self.hub_data(hub).average;
+        let value = match self.geometry(curve).kind.0 {
+            1 => {
+                let a = self.bond_geometry(need(edge.start, NAME, 0x83_73e0)).value(&view);
+                let b = self.bond_geometry(need(edge.end, NAME, 0x83_73e0)).value(&view);
+                if length {
+                    super::integrals::line_length(a, b)
+                } else {
+                    super::integrals::line_area(a, b, average)
+                }
+            }
+            2 => {
+                let circle = self.bond_geometry(curve);
+                let (c, r) = (circle.value(&view), circle.radius(&view));
+                match edge.start {
+                    Some(start) => {
+                        let end = need(edge.end, NAME, 0x83_73e0);
+                        let (first, second) = if edge.sense { (start, end) } else { (end, start) };
+                        let a = self.bond_geometry(first).value(&view);
+                        let b = self.bond_geometry(second).value(&view);
+                        let v = if length {
+                            super::integrals::arc_length(c, r, a, b)
+                        } else {
+                            super::integrals::arc_area(c, r, a, b, average, self.globals.resolutions.linear)
+                        };
+                        if area && !edge.sense { -v } else { v }
+                    }
+                    None => {
+                        if length {
+                            r * std::f64::consts::TAU
+                        } else {
+                            std::f64::consts::PI * r * r
+                        }
+                    }
+                }
+            }
+            3 => {
+                let (s, e) = self.ellipse_start_and_end_parameters(edge, curve);
+                let lg = self.globals.linear_accuracy;
+                let ellipse = self.bond_geometry(curve);
+                let table = super::integrals::gl_table();
+                if length {
+                    // `compute_parametric_length` (0x67e4f0): 0 if E + s > e, else the order 3 and the tolerance Lg.
+                    if self.globals.resolutions.relative + s > e {
+                        0.0
+                    } else {
+                        let mut computer = super::integrals::LineIntegral::new(table, 3, lg);
+                        let mut f = |t: f64, _: bool| {
+                            super::integrals::length_integrand(ellipse.slot_61_ellipse(&view, t, true, lg).first)
+                        };
+                        computer.pieces(&mut f, s, e, &[], true).1
+                    }
+                } else {
+                    // `compute_parametric_area` (0x67f5a0): the order 6 and the tolerance Lg about +536.
+                    let mut computer = super::integrals::LineIntegral::new(table, 6, lg);
+                    let mut f = |t: f64, _: bool| {
+                        let d = ellipse.slot_61_ellipse(&view, t, true, lg);
+                        super::integrals::area_integrand(d.point, d.first, average)
+                    };
+                    let v = computer.pieces(&mut f, s, e, &[], true).1;
+                    if edge.sense { v } else { -v }
+                }
+            }
+            4..=6 => not_ported(
+                "calculate_current_value_for_edge of a parametric, a spline, or a conic (compute_parametric_length \
+                 or _area)",
+                0x83_73e0,
+            ),
+            _ => not_ported(
+                "calculate_current_value_for_edge of an offset curve (slot 97 of the profile manager)",
+                0x83_73e0,
+            ),
+        };
+        if area && !self.pgm.nodes[self.hub_data(hub).loop_node].flag_393 {
+            -value
+        } else {
+            value
+        }
+    }
+}

@@ -2218,7 +2218,7 @@ impl<F: Application> System<F> {
     }
 
     /// The transform of the geometry of a node in the present state: `DCM2_geometry::transform` (0x5b4480).
-    fn geometry_transform(&self, g: Id<GNode>) -> Transform2d {
+    pub(crate) fn geometry_transform(&self, g: Id<GNode>) -> Transform2d {
         let r = &self.globals.resolutions;
         self.geometry(g)
             .slots
