@@ -862,14 +862,21 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `DCM2_application_frustum::set_major_radius(radius, g)` (0x54c990): two equal lines `( radius %g )`, as
+    /// [`Self::set_radius`].
     pub(crate) fn set_major_radius(&self, g: AppPtr, radius: f64) {
-        self.unported("DCM_set_major_radius");
-        self.app.set_major_radius(g, radius);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(radius).pointer(g.addr());
+        };
+        self.same_lines("DCM_set_major_radius", write, || self.app.set_major_radius(g, radius));
     }
 
+    /// `DCM2_application_frustum::set_minor_radius(radius, g)` (0x54cb60): the lines of [`Self::set_major_radius`].
     pub(crate) fn set_minor_radius(&self, g: AppPtr, radius: f64) {
-        self.unported("DCM_set_minor_radius");
-        self.app.set_minor_radius(g, radius);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(radius).pointer(g.addr());
+        };
+        self.same_lines("DCM_set_minor_radius", write, || self.app.set_minor_radius(g, radius));
     }
 }
 
