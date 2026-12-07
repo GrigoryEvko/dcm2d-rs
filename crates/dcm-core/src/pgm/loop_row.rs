@@ -94,6 +94,25 @@ impl<F: Application> System<F> {
         self.pgm.nodes[self.hub_data(hub).loop_node].flag_394
     }
 
+    /// `DCM2_pgm_loop_hub_g_node::calculate_trimmed_current_value_from_pgm(k)` (0x8383a0), and the same call inside
+    /// 0x8382a0 and 0x8393d0: slot 96 of the profile manager with the application pointer of the loop node (+312) and
+    /// the component `k`. The original sets the byte +552 of the hub around the call, and no path of the port reads
+    /// it. O(1) in the port.
+    ///
+    /// # Panics
+    ///
+    /// With no profile manager (the original reads a null pointer).
+    pub(crate) fn trimmed_loop_value(&self, hub: Id<GNode>, k: i32) -> f64 {
+        let app = self.pgm.nodes[self.hub_data(hub).loop_node].app;
+        match self.pgm.manager() {
+            Some(manager) => manager.trimmed_loop_value(app, k),
+            None => not_ported(
+                "calculate_trimmed_current_value_from_pgm with no profile manager (the original reads a null pointer)",
+                0x83_83a0,
+            ),
+        }
+    }
+
     /// Slot 370 of the hub `hub` (`is_centroid`: 0x841350 gives 0, and 0x841380 of a `DCM2_pgm_centroid_hub_g_node`
     /// gives 1). O(1).
     #[must_use]
@@ -199,43 +218,38 @@ impl<F: Application> System<F> {
         groups
     }
 
-    /// The stop of the value of an offset loop (`calculate_current_value_with_dependee_solve_and_trim`, 0x8382a0,
-    /// which asks slot 96 of the profile manager). O(1).
-    fn offset_loop_stop(&self, hub: Id<GNode>) {
-        if self.hub_constrains_offset(hub) {
-            not_ported(
-                "DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve_and_trim (slot 96 of the \
-                 profile manager)",
-                0x83_82a0,
-            );
-        }
-    }
-
-    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve(k)` (0x8381c0) of the hub `hub`: the
-    /// present value of the loop. O(e + n·b) in the edges and the copies of the solver.
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve(k)` (0x8381c0) of the hub `hub`, or
+    /// `calculate_current_value_with_dependee_solve_and_trim(k)` (0x8382a0) for a loop that constrains an offset
+    /// (`constrains_offset`, 0x8385b0): the present value of the component `k` of the loop. O(e + n·b) in the edges
+    /// and the copies of the solver.
     ///
     /// With a dependee solver (+368), `compute_dependees` moves its copies first, and `reset(true)` follows. The
     /// original does not compute the solver if the field +2864 of the partition is not null or if the byte +373 of
     /// the manager globals is set. `compute_dependees` sets +2864, and `reset`, `isotropic_compute`, and the other
     /// computes of a hub clear it again before they return. The byte +373 is set only in
     /// `place_geometries_in_initial_positions` (0x821b80) and `place_geometries_in_previous_positions` (0x821f50),
-    /// around their regenerates. Thus the two are clear in a solve. The value is the slot 368 of the hub
+    /// around their regenerates. Thus the two are clear in a solve. The value of an offset loop is the answer of slot
+    /// 96 of the profile manager ([`Self::trimmed_loop_value`]). Else it is the slot 368 of the hub
     /// (`calculate_current_value(2, k, null)`): the sum over the external edges (+568). An area writes the average
     /// position of the rim into +536.
     ///
     /// # Panics
     ///
-    /// For an offset loop, and for the stops of the dependee solver.
-    fn loop_current_value(&mut self, hub: Id<GNode>) -> f64 {
-        self.offset_loop_stop(hub);
+    /// For the stops of the dependee solver.
+    fn loop_current_value(&mut self, hub: Id<GNode>, k: i32) -> f64 {
         let solver = self.g_nodes[hub].dependee_solver;
         if let Some(id) = solver {
             let _ = self.compute_dependees(id);
         }
-        let (value, average) = self.current_value_of_edges(hub, true);
-        if let Some(average) = average {
-            self.hub_data_mut(hub).average = average;
-        }
+        let value = if self.hub_constrains_offset(hub) {
+            self.trimmed_loop_value(hub, k)
+        } else {
+            let (value, average) = self.current_value_of_edges(hub, true);
+            if let Some(average) = average {
+                self.hub_data_mut(hub).average = average;
+            }
+            value
+        };
         if let Some(id) = solver {
             self.ds_reset(id);
         }
@@ -282,12 +296,12 @@ impl<F: Application> System<F> {
     /// For the stops of [`Self::loop_write_residual`] and of the dependee solver.
     pub fn loop_write_residual_with_solver(&mut self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let hub = row.loop_row.as_deref().expect("a loop row has its fields").hub;
-        for &number in &row.numbers {
+        for (k, &number) in (0_i32..).zip(&row.numbers) {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
             self.loop_residual_regenerate(hub);
-            let value = self.loop_current_value(hub);
+            let value = self.loop_current_value(hub, k);
             r[number] = self.loop_residual(s, hub, value);
         }
     }
@@ -304,16 +318,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric internal curve (`regenerate_during_compute`), for an offset loop, and for a hub
+    /// For a regenerated parametric internal curve (`regenerate_during_compute`), and for a hub
     /// with a dependee solver.
     pub fn loop_write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let hub = row.loop_row.as_deref().expect("a loop row has its fields").hub;
-        for &number in &row.numbers {
+        for (k, &number) in (0_i32..).zip(&row.numbers) {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
             self.loop_residual_regenerate(hub);
-            self.offset_loop_stop(hub);
             if self.g_nodes[hub].dependee_solver.is_some() {
                 not_ported(
                     "the residual of a DCM2_pgm_loop_dimension_row with the dependee solver of its hub outside \
@@ -321,7 +334,11 @@ impl<F: Application> System<F> {
                     0x71_e600,
                 );
             }
-            let value = self.current_value_of_edges(hub, true).0;
+            let value = if self.hub_constrains_offset(hub) {
+                self.trimmed_loop_value(hub, k)
+            } else {
+                self.current_value_of_edges(hub, true).0
+            };
             r[number] = self.loop_residual(s, hub, value);
         }
     }
@@ -370,16 +387,17 @@ impl<F: Application> System<F> {
         let lr = row.loop_row.as_deref().expect("a loop row has its fields");
         let hub = lr.hub;
         let first = usize::try_from(row.numbers[0]).unwrap_or(usize::MAX);
-        for &number in &row.numbers {
+        for (component, &number) in (0_i32..).zip(&row.numbers) {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
             let _ = self.loop_target(hub);
-            let value = self.loop_current_value(hub);
+            let value = self.loop_current_value(hub, component);
             let mut x = LoopDerivative {
                 lr,
                 value,
                 number,
+                component,
                 first,
                 fresh: true,
                 j: &mut *j,
@@ -617,7 +635,7 @@ impl<F: Application> System<F> {
             for record in &records {
                 self.canonical_modify(record, &increments);
             }
-            values[c] = self.loop_current_value(lr.hub);
+            values[c] = self.loop_current_value(lr.hub, x.component);
             increments[c] = -increments[c];
             for record in &records {
                 self.canonical_modify(record, &increments);
@@ -767,6 +785,8 @@ struct LoopDerivative<'a> {
     value: f64,
     /// The row number of the component
     number: usize,
+    /// The component (the argument of `write_derivative_at_component`)
+    component: i32,
     /// The first row number of the row (+56)
     first: usize,
     /// The flag of the caller (`v131`): 1 at the start, 0 after a numerical derivative, and 1 again after the solve

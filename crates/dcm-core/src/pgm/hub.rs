@@ -495,6 +495,12 @@ pub(crate) mod tests {
         fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
             app
         }
+        fn iteration_query(&self) -> i32 {
+            0
+        }
+        fn trimmed_loop_value(&self, _: AppPtr, _: i32) -> f64 {
+            unreachable!("the loops of the test do not constrain an offset")
+        }
     }
 
     /// A system with the geometries `shapes`, the coincidents `pairs` (indices into `shapes`), and a loop length of

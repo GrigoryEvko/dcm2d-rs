@@ -20,6 +20,8 @@
 //!   88, and 89 are notifications or the defaults of the library.
 //! - Slot 98 gives the frustum pointer of a high-level d node from its application pointer: the identity. Thus the
 //!   library asks the callbacks of the application for the value of a loop dimension.
+//! - Slot 96 gives the value of a loop with the flag "constrains offset": the value of its dimension, or 0 for each
+//!   coordinate of the offset of a centroid from its point (refer to [`crate::model::Model::pgm_loop_value`]).
 //! - Slot 110 starts the PGM part of a debug transmit: the profile manager asks the transmit tags (slots 205 thru 207)
 //!   of the loop d nodes and the g nodes of the run, which the library permits only here.
 //! - The other known slots are notifications with no answer, or queries whose answer is 0 or `false`.
@@ -390,8 +392,8 @@ static VTABLE: [Raw; MOCK_SLOTS] = {
         unsafe extern "C" fn(*mut c_void, c_int, c_int, *mut c_void)
     );
     table[96] = raw!(
-        slot96 as unsafe extern "C" fn(*mut c_void, *mut c_void, c_int),
-        unsafe extern "C" fn(*mut c_void, *mut c_void, c_int)
+        slot96 as unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> f64,
+        unsafe extern "C" fn(*mut c_void, *mut c_void, c_int) -> f64
     );
     table[97] = raw!(
         slot97 as unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> f64,
@@ -1130,12 +1132,17 @@ unsafe extern "C" fn slot50(_this: *mut c_void, old: c_int, new: c_int, frustum:
     });
 }
 
-/// Slot 96 (`calculate_trimmed_current_value_from_pgm`, 0x8383a0): the trim of a loop value, with the frustum pointer
-/// of the loop and an index. The profile manager does no trim.
-unsafe extern "C" fn slot96(_this: *mut c_void, frustum: *mut c_void, index: c_int) {
-    callback(NAMES[96], (), |session| {
-        Ok((Record::args(vec![pointer(session, frustum), int(index)]), ()))
-    });
+/// Slot 96 (`calculate_trimmed_current_value_from_pgm`, 0x8383a0): the double value (in xmm0) of a loop with the flag
+/// "constrains offset", with the frustum pointer of the loop and the component. The library calls it for the residual
+/// and the numerical derivatives of a loop dimension row (0x8382a0) and for the coordinates of a centroid (0x8393d0).
+/// The answer is [`crate::model::Model::pgm_loop_value`]: the value of the loop dimension, or 0 for a coordinate of
+/// the offset of a centroid from its point.
+unsafe extern "C" fn slot96(_this: *mut c_void, frustum: *mut c_void, index: c_int) -> f64 {
+    callback(NAMES[96], 0.0, |session| {
+        let value = session.model.pgm_loop_value(app_of(frustum)?, index)?;
+        let args = vec![pointer(session, frustum), int(index)];
+        Ok((Record::args(args).result(Value::F64(value.into())), value))
+    })
 }
 
 /// Slot 97 (`calculate_current_value_for_edge`, 0x8373e0): the value of an edge from the PGM. The answer is 0.

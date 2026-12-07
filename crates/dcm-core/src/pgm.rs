@@ -31,6 +31,7 @@
 //!   own arena ([`Pgm::nodes`]). They are not d nodes of a partition with a type number: the kind is an enum, and the
 //!   list of the original is [`Pgm::order`].
 
+pub mod evaluate;
 pub mod hub;
 pub mod hub_aniso;
 pub mod hub_compute;
@@ -329,6 +330,66 @@ pub fn not_ported(what: &str, address: u32) -> ! {
     panic!("{what} ({address:#x}) of the PGM layer has no port (task {TASK})")
 }
 
+/// One entry of the temporary nodes info cache (`DCM2_node_info_cache` and its classes): the node, its internal status
+/// in the apply state of its partition (+24 of the entry), and its public status.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NodeInfo {
+    /// A g node (`DCM2_g_node_info_cache`): the public status (+496) and the under-defined bit set (+508)
+    G {
+        /// The g node
+        g: Id<crate::system::nodes::GNode>,
+        /// The internal status
+        status: i32,
+        /// The public status (+496)
+        public: i32,
+        /// The under-defined bit set (+508)
+        underdefined: i32,
+    },
+    /// A d node (`DCM2_v_node_info_cache`): the public status (+216)
+    D {
+        /// The d node
+        d: Id<crate::system::nodes::DNode>,
+        /// The internal status
+        status: i32,
+        /// The public status (+216)
+        public: i32,
+    },
+    /// An r node (`DCM2_v_node_info_cache`): the public status (+216)
+    R {
+        /// The r node
+        r: Id<crate::system::nodes::RNode>,
+        /// The internal status
+        status: i32,
+        /// The public status (+216)
+        public: i32,
+    },
+    /// An e node (`DCM2_v_node_info_cache`): the public status (+216)
+    E {
+        /// The e node
+        e: Id<crate::system::e_node::ENode>,
+        /// The internal status
+        status: i32,
+        /// The public status (+216)
+        public: i32,
+    },
+    /// A p node (`DCM2_p_node_info_cache`): the public status (+256)
+    P {
+        /// The p node
+        p: Id<crate::system::p_node::PNode>,
+        /// The internal status
+        status: i32,
+        /// The public status (+256)
+        public: i32,
+    },
+    /// A high-level PGM d node (`DCM2_v_node_info_cache`): the public status (+216)
+    HighLevel {
+        /// The high-level node
+        h: Id<HighLevelD>,
+        /// The public status (+216)
+        public: i32,
+    },
+}
+
 /// The PGM state of the manager: the profile manager of the application and the high-level PGM d nodes.
 #[derive(Default)]
 pub struct Pgm {
@@ -351,9 +412,9 @@ pub struct Pgm {
     pub positions: Option<positions::Caches>,
     /// The manager globals byte +24: an internal evaluate of the PGM (slot 70) is in progress
     pub internal_evaluate: bool,
-    /// The temporary nodes info cache (manager +2472) exists: slot 109 (`store_temporary_node_statuses`, 0x811480)
-    /// makes it, and slot 110 (`restore_temporary_node_statuses`, 0x8114d0, no port) reads and deletes it
-    pub temporary_cache: bool,
+    /// The entries of the temporary nodes info cache (manager +2472): slot 109 (`store_temporary_node_statuses`,
+    /// 0x811480) makes it, and slot 110 (`restore_temporary_node_statuses`, 0x8114d0) reads and deletes it
+    pub temporary_cache: Option<Vec<NodeInfo>>,
     /// The manager globals byte +33 (`set_in_pgm_internal_evaluate`, 0x5a69f0): `DCM2_internal_evaluate_manager`
     /// (0x553080) sets it during the PGM work with the positions caches, and its destructor writes the old value back
     pub in_pgm_internal_evaluate: bool,

@@ -112,6 +112,71 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// The CENTROID path (the d node type 81) of `DCM2_rigid_set_g_compute(h, root, prop, b4, T, null)` (0x2fa020,
+    /// `LABEL_28`). O(1) plus the value of the centroid.
+    ///
+    /// The partner g node of the bond `h` must be a centroid hub (slot 148, `cast_pgm_centroid_hub_g_node`), and the
+    /// geometry of the g node of `h` must be a point. Then `calculate_current_value(1, k, &ok)` of the hub
+    /// ([`Self::centroid_current_value`]) gives x (k = 0) and y (k = 1). With the two values, T gets
+    /// `then_translate((x, y))` and the t status is 2. Each other case gives the t status 0.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::centroid_current_value`].
+    pub(crate) fn centroid_rigid_set_g_compute(
+        &mut self,
+        h: Id<crate::system::nodes::Bond>,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let partner = self.other_node(h);
+        let centroid = self.g_nodes[partner].pgm_hub.as_deref().is_some_and(|d| d.centroid);
+        let point = self.geometry(self.bonds[h].g_node).kind == GeometryKind::POINT;
+        if !(centroid && point) {
+            return TStatus::Failed;
+        }
+        let Some(x) = self.centroid_current_value(partner, 0) else {
+            return TStatus::Failed;
+        };
+        let Some(y) = self.centroid_current_value(partner, 1) else {
+            return TStatus::Failed;
+        };
+        t.then_translate(Vec2::new(x, y));
+        TStatus::Exact
+    }
+
+    /// `DCM2_pgm_centroid_hub_g_node::calculate_current_value(1, k, &ok)` (0x8393d0) of the centroid hub `hub`: the
+    /// coordinate k of the centroid, or `None` for `ok` = 0. O(1).
+    ///
+    /// With the byte +394 of the loop node (the third flag of slot 18), the value is the double result of slot 96 of
+    /// the profile manager (`calculate_current_value(frustum, k)`), after `compute_dependees` of the dependee solver
+    /// of the hub. Else the centroid comes from the line integrals of the internal edges (0x838c00).
+    ///
+    /// The conditions of the compute of the dependee solver (the field +2864 of the partition and the byte +373 of the
+    /// manager globals) are clear in a compute, as for the value of a loop (0x8381c0).
+    ///
+    /// # Panics
+    ///
+    /// Without the byte +394: the integrals of the centroid (0x838c00) have no port. Also for the stops of the
+    /// dependee solver.
+    fn centroid_current_value(&mut self, hub: Id<GNode>, k: i32) -> Option<f64> {
+        let node = self.hub_data(hub).loop_node;
+        if self.pgm.nodes[node].flag_394 {
+            let solver = self.g_nodes[hub].dependee_solver;
+            if let Some(id) = solver {
+                let _ = self.compute_dependees(id);
+            }
+            let value = self.trimmed_loop_value(hub, k);
+            if let Some(id) = solver {
+                self.ds_reset(id);
+            }
+            return Some(value);
+        }
+        not_ported(
+            "DCM2_pgm_centroid_hub_g_node::calculate_current_value with the line integrals of the edges",
+            0x83_8c00,
+        )
+    }
+
     /// `set_worst_t_status(t)` of the hub and `set_worst_t_status_on_computed_nodes(t)` (0x838640). O(e).
     fn set_worst_t_status_on_hub(&mut self, hub: Id<GNode>, t: TStatus) {
         self.set_worst_t_status(hub, t);

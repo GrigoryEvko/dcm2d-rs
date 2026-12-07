@@ -70,6 +70,11 @@ pub(crate) fn only_circles(kind: GeometryKind) -> bool {
     kind == GeometryKind::CIRCLE || kind == GeometryKind::FIXED_RADIUS_CIRCLE
 }
 
+/// `points_and_lines(g)` (0x7c1170): the geometry types 0 and 1 (an unsigned compare with 1). O(1).
+pub(crate) fn points_and_lines(kind: GeometryKind) -> bool {
+    u32::try_from(kind.0).is_ok_and(|k| k <= 1)
+}
+
 /// `points_and_circles(g)` (0x7c11c0): the geometry types 0, 2, and 12 (`(t & ~2) == 0 || t == 12`). O(1).
 pub(crate) fn points_and_circles(kind: GeometryKind) -> bool {
     kind.0 & !2 == 0 || kind == GeometryKind::FIXED_RADIUS_CIRCLE
