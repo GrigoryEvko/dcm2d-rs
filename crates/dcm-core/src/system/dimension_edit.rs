@@ -106,18 +106,23 @@ impl<F: Application> System<F> {
     /// Then `merge` (0x6a6ed0) puts the partitions of the two nodes together (notes section 111.3). The merge
     /// occurs also for a null `ad` and for a refused pair. Then the callbacks: `dimension_type`, then
     /// `dimension_point` for each curve end of a type that can have a help point, then the full refresh of
-    /// `update_d_cache`. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None`.
+    /// `update_d_cache`. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None`. One geometry (`g1 == g2`)
+    /// goes to [`Self::add_d_one`].
     ///
     /// # Panics
     ///
-    /// For each path that the slice does not reach, with the task that ports it: one geometry (`g1 == g2`), the
-    /// replay commands, the types 19 to 22 and 36 with t nodes, and the directed distances with a line.
+    /// For each path that the slice does not reach, with the task that ports it: the replay commands, the types 19 to
+    /// 22 and 36 with t nodes, the directed distances with a line, and the stops of [`Self::add_d_one`].
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
-        assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
         let [g1, g2] = self.part_replacements([g1, g2]);
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
         let target = self.merge(p1, p2);
-        let d = self.add_d_to_partition(target, ad, g1, g2);
+        // The partition `add_d` (0x6506a0) goes to the `add_d` of one geometry (0x631200) for g1 = g2.
+        let d = if g1 == g2 {
+            self.add_d_one(target, ad, g1)
+        } else {
+            self.add_d_to_partition(target, ad, g1, g2)
+        };
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -189,6 +194,60 @@ impl<F: Application> System<F> {
             "a directed distance with a reference line comes with task B.4"
         );
         Some(d)
+    }
+
+    /// `DCM2_idimension_system::add_d(ad, g, false)` (0x631200): a constraint on one geometry, which the partition
+    /// `add_d` (0x6506a0) calls for g1 = g2. The manager `add_d` merged the partition before, and the function does not
+    /// reset the partition. O(1) plus the callbacks.
+    ///
+    /// 1. A null `ad` gives `None`. The callback `dimension_type`, then `DCM2_dm_allowed(type, g, null)` (0x38b500,
+    ///    [`crate::measure::allowed::allowed_one`]): a refused type gives `None`.
+    /// 2. A CURVE_LENGTH (25) makes a `DCM2_curve_length_d_node` (0x2f4b70): the d node constructor with the two bonds
+    ///    on g, a `DCM2_single_geometry_dimension_data` (0x383ff0) with the help points of the type 25 at the two
+    ///    ends (no callback), and a null solve object (+312). Then slot 39 (`just_constructed`), slot 52
+    ///    (`activate(true)`), and slot 50 (`update_d_cache(true)`), whose refresh of the help parameters asks the
+    ///    callback `dimension_parameters` (`update_my_hp_cache`, 0x386c40).
+    /// 3. +2428 (`balance_valid`) becomes 0, and g gets the d node in its list of application d nodes. The positioner
+    ///    (manager globals +400) is null in the port.
+    ///
+    /// # Panics
+    ///
+    /// For a CURVE_LENGTH: the port has no single geometry dimension data and no curve length d node (task B.3). For
+    /// a partition with t nodes (`DCM2_make_t_curve_length_d_node` and `DCM2_make_t_equal_derivative_d_node`, task
+    /// C.1ml), for an equal derivative of one geometry (the types 19 thru 22 and 36, `DCM2_equal_derivative_d_node`,
+    /// task B.3), and for the other types (`BUG()` in the original).
+    pub fn add_d_one(&mut self, p: Id<Partition>, ad: AppPtr, g: Id<GNode>) -> Option<Id<DNode>> {
+        if ad.is_null() {
+            return None;
+        }
+        let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
+        let facts = Facts {
+            geometry: self.geometry(g),
+            node: g,
+        };
+        if !crate::measure::allowed::allowed_one(kind, &facts) {
+            return None;
+        }
+        assert!(
+            !self.use_t_nodes(p),
+            "DCM2_make_t_curve_length_d_node and DCM2_make_t_equal_derivative_d_node of add_d with one geometry \
+             (0x631200) come with task C.1ml"
+        );
+        match kind.0 {
+            // Measured in `feat_4920_12` (step 14): with the d node of the port and its plain dimension data, the
+            // full refresh of `update_d_cache` asks `ellipse_dimension_parameter` where the original asks
+            // `dimension_parameters` (the help parameters of the two ends, `update_my_hp_cache`, 0x386c40).
+            25 => panic!(
+                "the DCM2_curve_length_d_node (0x2f4b70) of add_d with one geometry (0x631200): its \
+                 DCM2_single_geometry_dimension_data (0x383ff0, update_my_hp_cache 0x386c40 with the callback \
+                 dimension_parameters) and its solve object (initialise, 0x2f4dc0) come with task B.3"
+            ),
+            19..=22 | 36 => panic!(
+                "the equal derivative d node of one geometry (DCM2_equal_derivative_d_node in add_d, 0x631200) comes \
+                 with task B.3"
+            ),
+            t => panic!("add_d with one geometry (0x631200) of the type {t} is BUG() in the original"),
+        }
     }
 
     /// The d node constructor (0x405980) with its two bonds (0x61dae0) and `make_dimension_data` (0x405700).
@@ -313,7 +372,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a curve end of the types 49 to 59 and 25 (tasks B.3 and B.4).
+    /// For a curve end of the types 49 to 59 (tasks B.3 and B.4).
     pub(super) fn encode_help_points(&mut self, ad: AppPtr, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> u8 {
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         if !is_curve(k1) && !is_curve(k2) {
@@ -328,7 +387,9 @@ impl<F: Application> System<F> {
                 return parametric(c1, g1) + 2 * parametric(c2, g2);
             }
             13 => return self.encode_equal_distance_help_points(ad, [g1, g2], [c1, c2]),
-            25 | 49..=59 => {
+            // The case 25 (`LABEL_47`): the two ends get a help point, with no callback.
+            25 => return 3,
+            49..=59 => {
                 panic!("the help points of type {} come with tasks B.3 and B.4", kind.0)
             }
             _ => return 0,
