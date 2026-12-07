@@ -300,6 +300,10 @@ pub struct Globals {
     /// during `degree_of_singularity_after_evaluate` (0x97c3a0), and the backdoor `DCM2_prevent_low_s_index_resolves`
     /// (0x2b1590) writes it. The constructor writes 0. Refer to `system/singular.rs` for its readers.
     pub singular_mode: bool,
+    /// The byte +145 of the manager globals: `open_journal_file` (0x698840) writes the bit `DCM_JOU_OPT_MATHS_FRU_ON`
+    /// of the journal options into it. The maths frustum functions write their journal lines only with it (refer to
+    /// [`System::stop_at_maths_frustum_lines`]).
+    pub maths_journal: bool,
     /// The values that only the backdoors change (refer to [`backdoors`])
     pub backdoor: backdoors::BackdoorGlobals,
     /// The random generator (+312): the constructor gives the seed 1, and `DCM2_seed_randomiser` (0x2adcb0) sets a
@@ -346,6 +350,7 @@ impl Globals {
             please_check_constraints: false,
             spline_scale: [1.0, 1.0],
             singular_mode: false,
+            maths_journal: false,
             backdoor: backdoors::BackdoorGlobals::default(),
             handle_counter: 1,
             random: d3u::random::Ran::new(d3u::random::MANAGER_SEED),

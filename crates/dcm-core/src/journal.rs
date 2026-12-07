@@ -502,16 +502,16 @@ const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
 ///
 /// # Panics
 ///
-/// For an option with no known place in the option table and for `DCM_JOU_OPT_MATHS_FRU_ON`: these parts have no
-/// port (task B.7). With `DCM_JOU_OPT_XMIT_START` and a model with nodes, where the transmit section `start_journal`
-/// panics ([`System::xmit_into_journal`]).
+/// For an option with no known place in the option table: this part has no port (task B.7). With
+/// `DCM_JOU_OPT_XMIT_START` and a model with nodes, where the transmit section `start_journal` panics
+/// ([`System::xmit_into_journal`]).
+///
+/// `open_journal_file` writes `DCM_JOU_OPT_MATHS_FRU_ON` into the manager globals byte +145 first
+/// ([`crate::system::Globals::maths_journal`]).
 fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
     let text = String::from_utf8_lossy(name).into_owned();
     let journaller = s.app.journaller().clone();
-    assert!(
-        options & MATHS_FRU_ON == 0,
-        "the journal of the maths frustum has no port (task B.7, part a)"
-    );
+    s.globals.maths_journal = options & MATHS_FRU_ON != 0;
     if let Some(call) = journaller.guessed() {
         panic!(
             "the line numbers of the journal are not known: the call {call} took a line number before the open, and its \
@@ -720,7 +720,7 @@ fn already_opened(journaller: &Journaller, name: &[u8]) -> bool {
 ///
 /// # Panics
 ///
-/// For the option `DCM_JOU_OPT_MATHS_FRU_ON` (refer to the open).
+/// Where the open panics.
 pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, options: u32, n: i32) -> bool {
     let mut options = if options & XMIT_INC != 0 {
         options | XMIT
@@ -1421,13 +1421,14 @@ mod tests {
 
     #[test]
     fn the_open_stops_at_each_part_with_no_port() {
-        // Each stop comes before the file opens, thus the test makes no file.
+        // Each stop comes before the file opens, thus the test makes no file. `DCM_JOU_OPT_MATHS_FRU_ON` only sets the
+        // manager globals byte +145, and the lines of an external solution stop where the maths frustum writes them.
         let name = c"/nonexistent-directory/a.jou";
         let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
-        let text = panic_text(|| {
-            let _ = journal_by_name(&mut s, Some(name), 33, 0);
-        })
-        .expect("a stop for MATHS_FRU_ON");
+        let _ = journal_by_name(&mut s, Some(name), 33, 0);
+        assert!(s.globals.maths_journal);
+        s.stop_at_maths_frustum_lines(100, 200);
+        let text = panic_text(|| s.stop_at_maths_frustum_lines(101, 200)).expect("a stop for an external solution");
         assert!(text.contains("maths frustum"), "{text}");
 
         // An API call with no port of its lines takes one number with no guess. A frustum default with no port of its
