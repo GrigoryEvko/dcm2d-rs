@@ -188,10 +188,10 @@ impl<F: Application> System<F> {
                         self.reset_partition(r, true);
                     }
                 }
-                None => array.push(self.new_partition()),
+                None => array.push(self.new_partitioned()),
             }
             for _ in 1..numbers.count {
-                array.push(self.new_partition());
+                array.push(self.new_partitioned());
             }
             self.move_partitioned(&array);
             for &p in &array {
@@ -981,6 +981,18 @@ impl<F: Application> System<F> {
             .position(|&x| x == self.main)
             .expect("the main partition is in the manager list");
         self.partition_list.insert(at, p);
+        p
+    }
+
+    /// A new partition of the array of `partition()` (0x6ac5a0, decompiled lines 1933 thru 1943 and 1960 thru 1970):
+    /// [`Self::new_partition`], then `DCM2_idimension_system::set_apply_transforms(0)` (the argument is `xor esi,
+    /// esi` at 0x6aeb42 and 0x6af4a5). The constructor writes the state 1 into the g2 globals, and this call writes
+    /// the state 0, with no change of the last state 0. `gdb` measured the two writes in the `api` session of the seed
+    /// 4385: the transmit section `start_re_eval` then reads each variable in the state 0, with no transform. O(1)
+    /// amortized.
+    fn new_partitioned(&mut self) -> Id<Partition> {
+        let p = self.new_partition();
+        self.set_partition_apply_state(p, crate::model::view::ApplyState(0));
         p
     }
 
