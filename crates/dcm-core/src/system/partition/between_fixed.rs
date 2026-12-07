@@ -908,6 +908,7 @@ impl<F: Application> System<F> {
                         | GeometryKind::ELLIPSE
                         | GeometryKind::SPLINE
                         | GeometryKind::PARAMETRIC
+                        | GeometryKind::CONIC
                         | GeometryKind::NUMBER
                 ),
                 "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",

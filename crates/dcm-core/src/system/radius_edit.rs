@@ -8,7 +8,6 @@ use dcm_types::AppPtr;
 
 use dcm_frustum::app::Application;
 
-use super::dimension_edit::Facts;
 use super::nodes::{GNode, LockData, RNode, RadiusBond, VNode};
 use super::{Partition, System};
 use crate::measure::allowed::allowed_one;
@@ -66,10 +65,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let kind = ConstraintKind(self.app.dimension_type(ar) as i32);
-        let facts = Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = self.facts(g);
         if !allowed_one(kind, &facts) {
             return None;
         }

@@ -31,13 +31,31 @@ const RIGID_TYPES_HIGH: u64 = 0x0100_000F_BF04_445D;
 /// tangent alignment.
 const FIXED_TANGENT_TYPES: u32 = 0x000F_047E;
 
-/// The facts of one geometry of a g node for the permitted-pair rules. A geometry of the slice is no copy and no
-/// offset, thus it is its own base and parent.
+/// The facts of one geometry of a g node for the permitted-pair rules. A geometry of the slice is no copy, thus it is
+/// its own copy base.
 pub(super) struct Facts<'a> {
     /// The geometry of the node
     pub(super) geometry: &'a Geometry,
     /// The node
     pub(super) node: Id<GNode>,
+    /// The base curve of an offset curve (slot 114 of its geometry, the field +392: the root of its offset tree,
+    /// [`System::offset_root`]), or the node itself
+    pub(super) parent: Id<GNode>,
+}
+
+impl<F> System<F> {
+    /// The facts of the geometry of `g` for the permitted-pair rules. O(k) in the depth of its offset tree.
+    pub(super) fn facts(&self, g: Id<GNode>) -> Facts<'_> {
+        let mut parent = g;
+        while let Some(p) = self.g_nodes[parent].offset_parent {
+            parent = p;
+        }
+        Facts {
+            geometry: self.geometry(g),
+            node: g,
+            parent,
+        }
+    }
 }
 
 impl GeometryFacts for Facts<'_> {
@@ -52,7 +70,7 @@ impl GeometryFacts for Facts<'_> {
         self.node
     }
     fn offset_parent(&self) -> Id<GNode> {
-        self.node
+        self.parent
     }
 }
 
@@ -137,17 +155,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
-        let allowed = allowed_two(
-            kind,
-            &Facts {
-                geometry: self.geometry(g1),
-                node: g1,
-            },
-            &Facts {
-                geometry: self.geometry(g2),
-                node: g2,
-            },
-        );
+        let allowed = allowed_two(kind, &self.facts(g1), &self.facts(g2));
         if !allowed {
             return None;
         }
@@ -221,10 +229,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
-        let facts = Facts {
-            geometry: self.geometry(g),
-            node: g,
-        };
+        let facts = self.facts(g);
         if !crate::measure::allowed::allowed_one(kind, &facts) {
             return None;
         }
@@ -547,17 +552,7 @@ impl<F: Application> System<F> {
     pub(crate) fn set_n_constraints(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let rows = n_constraints(
-            self.d_nodes[d].kind,
-            &Facts {
-                geometry: self.geometry(g1),
-                node: g1,
-            },
-            &Facts {
-                geometry: self.geometry(g2),
-                node: g2,
-            },
-        );
+        let rows = n_constraints(self.d_nodes[d].kind, &self.facts(g1), &self.facts(g2));
         if matches!(
             self.d_nodes[d].equal,
             Some(super::equal_distance::EqualLink::Derivative { .. })

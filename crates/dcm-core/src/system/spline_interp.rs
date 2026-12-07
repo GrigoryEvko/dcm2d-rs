@@ -1249,10 +1249,15 @@ fn interp_conditions(data: &SplineInput<'_>, params: &[f64]) -> Vec<InterpCondit
 /// and each later parameter is t1. The parameters before the first index are t0. A total length less than `accuracy`
 /// gives `false` and the parameters of the data.
 ///
+/// The conditions between two indices get the values of `gap_chord_parameters` (0x9a50b0 thru 0x9a517c): the line of
+/// the chord length over the parameters, limited by the neighbours. Each condition after the last index
+/// must have a parameter in `accuracy` of t1 (else `false` and the parameters of the data), and t1 becomes the
+/// `maxsd` of the two.
+///
 /// # Panics
 ///
-/// For the branches that the measured adds do not reach (task B.3): fewer than two conditions, no parameters, a
-/// condition between two indices, a decreasing parameter, and a condition after the last index.
+/// For the branches that the measured adds do not reach (task B.3): fewer than two conditions, no parameters, and a
+/// decreasing parameter.
 #[must_use]
 pub fn chord_length_parameters(
     points: &[[f64; 2]],
@@ -1269,32 +1274,46 @@ pub fn chord_length_parameters(
     let k0 = indices[0];
     let first = params[k0];
     let mut last = first;
-    let mut at = k0;
     let mut prev = points[k0];
     let mut prev_index = k0;
+    // The cumulative length at the last index (`rbp`, 0x9a500c): 0.0 before the second index.
+    let mut prev_sum = 0.0;
     for &i in &indices[1..] {
         let [x, y] = points[i];
         let d = d3u::geom::Vec2::new(x - prev[0], y - prev[1]).length();
-        let sum = out[at] + d;
+        let sum = out[prev_index] + d;
+        let span = params[i] - last;
         assert!(
-            params[i] - last >= 0.0,
+            jbe(0.0, span),
             "calculate_parameters (0x9a4e80) with a decreasing parameter comes with task B.3"
         );
-        assert!(
-            prev_index + 1 == i,
-            "calculate_parameters (0x9a4e80) with a condition between two chord points comes with task B.3"
-        );
-        out[at + 1] = sum;
-        at += 1;
+        if prev_index + 1 != i {
+            gap_chord_parameters(
+                &mut out,
+                params,
+                (prev_index, i),
+                (last, params[i]),
+                (d, span, sum),
+                prev_sum,
+                accuracy,
+            );
+        }
+        out[i] = sum;
         prev = points[i];
         prev_index = i;
         last = params[i];
+        prev_sum = sum;
     }
-    assert!(
-        n <= prev_index + 1,
-        "calculate_parameters (0x9a4e80) with a condition after the last chord point comes with task B.3"
-    );
-    let total = out[at];
+    let total = out[prev_index];
+    // The conditions after the last index (0x9a51d0 thru 0x9a5207): each parameter must be in `accuracy` of the last
+    // parameter (`comisd` with `jbe`, thus a NaN continues), which becomes `maxsd(t, last)`. Each gets the total length.
+    for k in prev_index + 1..n {
+        if !jbe((params[k] - last).abs(), accuracy) {
+            return (false, params.to_vec());
+        }
+        last = maxsd(params[k], last);
+        out[k] = total;
+    }
     let length = total - out[0];
     if !jbe(accuracy, length) {
         return (false, params.to_vec());
@@ -1317,6 +1336,43 @@ pub fn chord_length_parameters(
         *value = last;
     }
     (true, out)
+}
+
+/// The conditions between two chord points of [`chord_length_parameters`] (0x9a50b0 thru 0x9a517c): the entries
+/// `a + 1` thru `b − 1` of `out` for the indices `(a, b)` with the parameters `(ta, tb)`, the chord length `d` from a to b,
+/// the parameter span `span` = tb − ta, the cumulative length `sum` at b, and the cumulative length `prev_sum` at the
+/// index before b (0.0 for the first pair). O(b − a).
+///
+/// The slope s is d/span if span > `accuracy` (`comisd` with `jbe`), else 0.0, and c₀ = out[a] − ta·s. For each
+/// condition k in order, with t its parameter and the entry before it e = out[k − 1]:
+///
+/// - If `accuracy` > |t − tb| (`comisd` with `ja`): out[k] = `minsd(e, sum)` if e > sum, else `sum`.
+/// - Else v = `prev_sum` if `accuracy` > |t − ta|, else t·s + c₀. Then out[k] = `minsd(maxsd(e, v), sum)`.
+fn gap_chord_parameters(
+    out: &mut [f64],
+    params: &[f64],
+    (a, b): (usize, usize),
+    (ta, tb): (f64, f64),
+    (d, span, sum): (f64, f64, f64),
+    prev_sum: f64,
+    accuracy: f64,
+) {
+    let slope = if jbe(span, accuracy) { 0.0 } else { d / span };
+    let offset = out[a] - ta * slope;
+    for k in a + 1..b {
+        let t = params[k];
+        let before = out[k - 1];
+        out[k] = if accuracy > (t - tb).abs() {
+            if before > sum { minsd(before, sum) } else { sum }
+        } else {
+            let v = if accuracy > (t - ta).abs() {
+                prev_sum
+            } else {
+                t * slope + offset
+            };
+            minsd(maxsd(before, v), sum)
+        };
+    }
 }
 
 /// `DCM2_spline_g_node_data::find_interpolating_knot_vector(false, order, knots)` (0x98a7f0) for a spline that is
