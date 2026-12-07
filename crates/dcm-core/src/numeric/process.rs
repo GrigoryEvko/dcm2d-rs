@@ -1232,8 +1232,9 @@ impl<F: Application> System<F> {
         // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83,
         // `DCM2_variable_g_node::angular_freedoms` 0xb7c2b0, is 1 for the kind 1) gets the angle scale (+400 of the
         // subdiagram), also the winding angle g node of an arc length (its vtable 0xda0bf0 has the base slots 83 and
-        // 311). Slot 311 (`a_rho_variable`) is the base function, which gives 0. A variable of the type 46 has a
-        // parameter scale. For an equal size (`DCM2_equal_size`, vtable 0xdc4ea0, and `DCM2_equal_dist`, vtable
+        // 311). Slot 311 (`a_rho_variable`) is the base function, which gives 0. A dimension variable of the type 46
+        // (the kind 2) also goes to LABEL_9 with no change: its d node is not a var_para d node, and slot 83 gives 0
+        // for a d node that is not an angle. For an equal size (`DCM2_equal_size`, vtable 0xdc4ea0, and `DCM2_equal_dist`, vtable
         // 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283, and 287 are the base functions, which
         // give 0. Thus the case goes to its end (LABEL_9) with no change. A size of the application (the type 11, the
         // same case 0xB, vtable 0xdce8e0) has the same base functions. A `DCM2_equal_dir` has the angle scale (refer to
@@ -1265,7 +1266,7 @@ impl<F: Application> System<F> {
             kind != 13
                 || equal_size
                 || chain_variable.is_some()
-                || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 1 | 3)),
+                || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0..=3)),
             "init_numeric_g (0xab7f00) of a variable of the type 46 comes with task N.3"
         );
         if matches!(kind, 1 | 16) {
