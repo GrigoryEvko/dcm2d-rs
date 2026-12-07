@@ -179,10 +179,12 @@ impl<F: Application> System<F> {
         s.state = 0;
         self.move_help_points(s, true);
         let always = self.always_solve(s);
-        assert!(
-            always || params.0[1],
-            "the path of resolvable (0xaca400) without process_for_resolve comes with task N.3"
-        );
+        if !always && !params.0[1] {
+            // The decompiled lines 135 thru 230: with no `always_solve` and the parameter byte 1 clear, v21 is 0 and
+            // the code goes to LABEL_26 (with members) or to LABEL_31 (with no member) with no `process_for_resolve`.
+            // The steps are those of `resolvable_end` without `reset_flags` (LABEL_33), and the state stays 0.
+            return self.resolvable_end_with(s, false);
+        }
         assert!(
             self.process_for_resolve(s, params.0[6]),
             "the end of resolvable (0xaca400, LABEL_26) after a failed process_for_resolve comes with task N.3"
@@ -479,6 +481,16 @@ impl<F: Application> System<F> {
     /// For a member that reads the byte +372 in `reset_transform(false)` (a state of the bit set 0x2130 with the
     /// g2 byte +136 clear), and for the panics of [`Self::safe_regenerate`].
     pub fn resolvable_end(&mut self, s: &mut Subdiagram) -> i32 {
+        self.resolvable_end_with(s, true)
+    }
+
+    /// [`Self::resolvable_end`] with v21 = `reset`: v21 = 0 (no `process_for_resolve`) skips `reset_flags` (step 3,
+    /// LABEL_33). O(n + m).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::resolvable_end`].
+    pub fn resolvable_end_with(&mut self, s: &mut Subdiagram, reset: bool) -> i32 {
         let state = self.globals.apply_state;
         assert!(
             !state.composes_with_slot_1() || self.globals.prepare_undone,
@@ -500,8 +512,10 @@ impl<F: Application> System<F> {
             }
         }
         // `reset_flags` (0xabb690): the pointers +136 of the v nodes become null, and the member records go.
-        s.numerics = false;
-        s.set_members.clear();
+        if reset {
+            s.numerics = false;
+            s.set_members.clear();
+        }
         // A new `DCM2_auto_reset_flag` (the decompiled lines 189 to 232), and `safe_regenerate(g, true, flag, null)`
         // of each member with active dependees, in the order of the records.
         let members: Vec<_> =

@@ -846,10 +846,19 @@ impl<'a> BondData<'a> {
     /// [`super::dispatch::GeometrySolver::support_relationships`], and no caller of this function sees that list.
     #[must_use]
     pub fn support_relationship(&self, other: &Self, kind: ConstraintKind) -> bool {
-        let Some(key) = other.support_key else {
-            return false;
-        };
-        self.support.iter().flatten().any(|e| e.other == key && e.kind == kind)
+        self.support_relationship_value(other, kind).is_some()
+    }
+
+    /// The value (+16) of the first entry of [`Self::support_relationship`]: `support_relationship(other, kind, R)`
+    /// (0x2beff0) copies the entry into R. `None` if the list has no such entry. O(n) in the entries.
+    #[must_use]
+    pub fn support_relationship_value(&self, other: &Self, kind: ConstraintKind) -> Option<f64> {
+        let key = other.support_key?;
+        self.support
+            .iter()
+            .flatten()
+            .find(|e| e.other == key && e.kind == kind)
+            .map(|e| e.value)
     }
 
     /// `DCM2_bond_data::add_support_relationship(other, kind, value)` (0x2bed50 with the value 0.0, and 0x2bee90): an

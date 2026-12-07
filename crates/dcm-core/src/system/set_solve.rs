@@ -290,16 +290,16 @@ impl<F: Application> System<F> {
     /// 3. The code 2: `get_transform` of the set, then `set_transforms_on_geometry` (0x275a90). That function walks
     ///    the members, then calls slot 226 (`regenerate_parametrics`, 0x95ccd0), which also walks the members. The
     ///    result is `true`.
-    /// 4. The code 1: the set gets the identity transform (`set_transform_on_geometry(I, false)`, 0x591720), and the
-    ///    result is `false`. The code 0 changes nothing, and the result is `false`.
+    /// 4. The code 1: the set gets the identity transform (`set_transform_on_geometry(I, false)`, 0x591720), the
+    ///    members get the identity with `set_transforms_on_geometry` (0x275a90), and the result is `false`. The code
+    ///    0 changes nothing, and the result is `false`.
     ///
     /// Measured with `gdb` in the wide models 17773, 16998, 9143, 13845, and others: each compute of a fixed set with
     /// no member and no radius bond gives n = 0, m = 0, and the result 3.
     ///
     /// # Panics
     ///
-    /// For the code 1 (`DCM2_geometry::set_transform`, 0x5b5ce0, task C.1fg), and for the panics of
-    /// [`Self::collect_scalable_set_members`] and of the numeric compute.
+    /// For the panics of [`Self::collect_scalable_set_members`] and of the numeric compute.
     pub(super) fn compute_ani_scalable_set_numerically(
         &mut self,
         g: Id<GNode>,
@@ -336,24 +336,29 @@ impl<F: Application> System<F> {
         if code == 0 {
             return false;
         }
-        assert!(
-            code == 2,
-            "the identity transform of a bi-scalable set after the compute result {result} \
-             (compute_ani_scalable_set_numerically, 0x275b50, DCM2_geometry::set_transform 0x5b5ce0) comes with task \
-             C.1fg"
-        );
-        // The code 2: `get_transform` of the set, then `set_transforms_on_geometry(T, false)` (0x275a90): each member
-        // that is not fixed (+140) and is not a regenerated parametric gets `set_scale_transform_on_geometry`, then
-        // slot 226 (`regenerate_parametrics`).
-        let view = self.bond_globals().view;
-        let t = self.geometry(g).slots.read(view.state, view.angular, view.epsilon);
+        // The code 1: T is the identity (`set_identity`), `set_transform_on_geometry(T, false)` (0x591720) of the set
+        // (`DCM2_geometry::set_transform`, 0x5b5ce0, for a type with no bit of 0xA703800), then the member walk below
+        // with T, and the result `false`. The code 2: `get_transform` of the set, the member walk, and `true`. The
+        // member walk is `set_transforms_on_geometry(T, false)` (0x275a90): each member that is not fixed (+140) and
+        // is not a regenerated parametric gets `set_scale_transform_on_geometry`, then slot 226
+        // (`regenerate_parametrics`).
+        let t = if code == 1 {
+            let identity = crate::model::transform::Transform2d::IDENTITY;
+            if self.geometry(g).type_bit & 0xA70_3800 == 0 {
+                self.geometry_set_transform(g, &identity);
+            }
+            identity
+        } else {
+            let view = self.bond_globals().view;
+            self.geometry(g).slots.read(view.state, view.angular, view.epsilon)
+        };
         for m in members {
             if self.g_nodes[m].fixed != FixedState::FIXED && !self.a_regenerated_parametric(m, false) {
                 self.set_scale_transform_on_geometry(m, &t);
             }
         }
         self.set_regenerate_parametrics(g);
-        true
+        code == 2
     }
 
     /// `DCM2_idimension_system::process_non_rigid_sets(list)` (0x63c990) on the unknown list (+56) of `p`, step 18 of
