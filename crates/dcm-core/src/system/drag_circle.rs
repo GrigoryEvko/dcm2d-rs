@@ -312,12 +312,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::min_dist_ineq_resolvable()` (0x6f0f40): 31 for a point whose active bonds are one minimum d node
-    /// and inequality variables, else 0. O(b) in the active bonds.
+    /// and inequality variables, else 0. O(b·t) in the active bonds and the cf nodes of their variables.
     ///
     /// The loop goes from the head of the bonds through the active count (+16 of the list +168). A second minimum d
-    /// node gives 0. A d node that is not a minimum must be a DISTANCE (+236 = 0) with a variable g node (the v node
-    /// +128) that is an inequality variable with two active coefficients or less. The d nodes of the port have no
-    /// variable g node, thus each d node that is not a minimum gives 0.
+    /// node gives 0. A d node that is not a minimum must be a DISTANCE (+236 = 0) with a variable g node
+    /// (`DCM2_v_node::variable_g`, [`Self::v_variable_g`]) that is an inequality variable
+    /// ([`Self::inequality_variable`]) with two active coefficients or less
+    /// ([`Self::n_active_coefficients_for_resolving`]). No minimum d node gives 0.
     #[must_use]
     pub fn min_dist_ineq_resolvable(&self, g: Id<GNode>) -> i32 {
         if self.geometry(g).kind != GeometryKind::POINT {
@@ -332,10 +333,23 @@ impl<F: Application> System<F> {
             .into_iter()
             .take(active)
         {
-            if !self.is_a_minimum(self.bonds[h].d_node) || minimum {
+            let d = self.bonds[h].d_node;
+            if self.is_a_minimum(d) {
+                if minimum {
+                    return 0;
+                }
+                minimum = true;
+                continue;
+            }
+            if self.d_nodes[d].kind != ConstraintKind::DISTANCE {
                 return 0;
             }
-            minimum = true;
+            let variable = self.v_variable_g(super::nodes::VNode::D(d));
+            if !variable
+                .is_some_and(|v| self.inequality_variable(v) && self.n_active_coefficients_for_resolving(v) <= 2)
+            {
+                return 0;
+            }
         }
         if minimum { MIN_DIST_INEQ_RESOLVABLE } else { 0 }
     }

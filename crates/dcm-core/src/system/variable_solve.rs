@@ -155,16 +155,23 @@ impl<F: Application> System<F> {
             self.g_nodes[v].bond_counts.0[0] == 0,
             "a public variable with a bond (resolvable_within_spline_set, 0xb7c6c0) comes with task B.3"
         );
-        let collapse = self.linear_inequalities_analytical();
-        let active = if collapse {
-            self.n_active_collapsing_inequalities(v)
-        } else {
-            self.active_cfs(v).len()
-        };
+        let active = self.n_active_coefficients_for_resolving(v);
         if active > 1 || (self.g_nodes[v].fixed == FixedState::FIXED && active > 0) {
             return 0;
         }
         4
+    }
+
+    /// `DCM2_variable_g_node::n_active_coefficients_for_resolving()` (0xb7c7b0) of the public variable `v`: with the
+    /// manager globals byte +252 and option 10420, [`Self::n_active_collapsing_inequalities`] (0xb7c610), else the
+    /// count +16 of the cf list (+344). O(t).
+    #[must_use]
+    pub fn n_active_coefficients_for_resolving(&self, v: Id<GNode>) -> usize {
+        if self.linear_inequalities_analytical() {
+            self.n_active_collapsing_inequalities(v)
+        } else {
+            self.active_cfs(v).len()
+        }
     }
 
     /// `DCM2_variable_g_node::mark_resolved(alt, want, prune)` (slot 178, 0xb7c840). The result is the level. O(t).

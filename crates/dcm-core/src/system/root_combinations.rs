@@ -10,6 +10,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
 use crate::system::variable_solve::Cf;
@@ -126,9 +127,9 @@ impl<F: Application> System<F> {
                 .all(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].class.inequality()))
     }
 
-    /// `DCM2_computer::support::update_value(a1, T)` (0x2fd9e0, read in the disassembly) of the support bond `h` of
-    /// a node that is not a resolved set (`a_resolved_set`, slot 120, is false, thus no transform). The result is 0
-    /// (the support must become active), 1 (satisfied to the resolution), or 2 (satisfied). O(t).
+    /// `DCM2_computer::support::update_value(a1, T)` (0x2fd9e0, read in the disassembly) of the support bond `h`.
+    /// `set` is T for a resolved set (`a_resolved_set`, slot 120, is true), and `None` for each other node. The result
+    /// is 0 (the support must become active), 1 (satisfied to the resolution), or 2 (satisfied). O(t).
     ///
     /// With the variable v of the d node of `h`: a passive cf node of the d node (+128) and a v that is not computed
     /// from its inequalities ([`Self::computed_based_on_ineq`]) give 0. Else the bounds of v
@@ -142,16 +143,28 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a measure that fails: the original reads a value that the measure does not write.
-    pub fn computer_update_value(&mut self, h: Id<Bond>) -> i32 {
+    pub fn computer_update_value(&mut self, h: Id<Bond>, set: Option<&Transform2d>) -> i32 {
         let d = self.bonds[h].d_node;
         let v = self.dimension_variables[&d];
         if self.public_variable(v).dimension_passive && !self.computed_based_on_ineq(v) {
             return 0;
         }
         let bounds = self.variable_bounds_data(v);
-        let measured = self
-            .variable_measure(v)
-            .expect("DCM2_variable_g_node::measure (0xb7cf50) in update_value (0x2fd9e0) gives a value");
+        // A resolved set (slot 120 is true): `take_snapshot_transform` (`DCM2_geometry::transform`, 0x5b4480) of the
+        // geometry of the member of the support, `apply_transfrom` (geometry slot 38 with T, 0x2fde20), the measure,
+        // and `restore_snapshot_transfrom` (`DCM2_geometry::set_transform(snapshot, false)`, 0x5b5ce0).
+        let member = self.bonds[h].g_node;
+        let snapshot = set.map(|t| {
+            let snapshot = self.geometry_transform(member);
+            self.gm_transform(member, t);
+            snapshot
+        });
+        let measured = self.variable_measure(v);
+        if let Some(snapshot) = snapshot {
+            self.geometry_set_transform(member, &snapshot);
+        }
+        let measured =
+            measured.expect("DCM2_variable_g_node::measure (0xb7cf50) in update_value (0x2fd9e0) gives a value");
         let value = match (bounds.minimum, bounds.maximum) {
             (Some(min), _) if !crate::branch::jbe(min, measured) => min,
             (_, Some(max)) => crate::branch::minsd(max, measured),
@@ -185,6 +198,29 @@ impl<F: Application> System<F> {
     /// support first (the computer fills its array from its end), gets [`Self::computer_update_value`]. The result 0
     /// makes the support active, and 1 makes the accuracy 1. With no new active support, the loop ends.
     pub fn computer_loop(&mut self, g: Id<GNode>, supports: &[Id<Bond>], prop: bool) -> TStatus {
+        self.computer_loop_with(g, supports, prop, None)
+    }
+
+    /// [`Self::computer_loop`] with the transform T of `the_internal_compute_method(prop, T)` (0x8fdcb0). With T (a
+    /// resolved set, `DCM2_resolved_set::compute`, 0x913370), slot 40 is [`Self::set_compute_root`], which writes T,
+    /// and [`Self::computer_update_value`] measures each variable with the member of its support moved by T. O(i·(c +
+    /// s)) for i passes of the loop.
+    ///
+    /// Measured with `gdb` in the ineq model of the seed 1617 (the fifth `DCM_evaluate`): the resolved set of a
+    /// support with an inequality variable calls `the_internal_compute_method` one time, and its slot 40 one time
+    /// with the result 2.
+    ///
+    /// # Panics
+    ///
+    /// For a resolved set whose loop activates an inequality support: the original then resolves and computes the
+    /// set again in the same evaluate (task C.1lu).
+    pub fn computer_loop_with(
+        &mut self,
+        g: Id<GNode>,
+        supports: &[Id<Bond>],
+        prop: bool,
+        mut set: Option<&mut Transform2d>,
+    ) -> TStatus {
         let mut active: Vec<bool> = supports
             .iter()
             .map(|&h| !self.bond_has_associated_inequality(h))
@@ -196,7 +232,10 @@ impl<F: Application> System<F> {
                 .filter_map(|(&h, &a)| a.then_some(h))
                 .collect();
             self.roots_set_current(g, &list);
-            let mut accuracy = self.compute_root(g, &list, prop);
+            let mut accuracy = match set.as_deref_mut() {
+                Some(t) => self.set_compute_root(g, &list, prop, t),
+                None => self.compute_root(g, &list, prop),
+            };
             if accuracy == TStatus::Failed {
                 return accuracy;
             }
@@ -205,7 +244,7 @@ impl<F: Application> System<F> {
                 if active[i] {
                     continue;
                 }
-                match self.computer_update_value(supports[i]) {
+                match self.computer_update_value(supports[i], set.as_deref()) {
                     0 => {
                         active[i] = true;
                         activated = true;
@@ -217,6 +256,15 @@ impl<F: Application> System<F> {
             if !activated {
                 return accuracy;
             }
+            // Measured with `gdb` in the ineq model of the seed 2075 (the step 107, a `DCM_evaluate`): after the second
+            // pass of the loop of a resolved set, the original calls `DCM2_roots::calculate_for_all_combinations`
+            // (0x948290) and `DCM2_resolved_set::compute` (0x913370) of the set again, two times. The port computes
+            // the set one time.
+            assert!(
+                set.is_none(),
+                "the new resolve and compute of a resolved set after the DCM2_computer loop activates an inequality \
+                 support (the_internal_compute_method, 0x8fdcb0) comes with task C.1lu"
+            );
         }
     }
 }

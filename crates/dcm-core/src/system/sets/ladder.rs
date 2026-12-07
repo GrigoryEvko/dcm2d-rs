@@ -293,13 +293,22 @@ impl<F: Application> System<F> {
     ///    partner of each such bond goes on the stack of the walk, in the opposite sequence.
     #[must_use]
     pub fn get_ladder_resolved_set_nodes(&self, g: Id<GNode>, max: i32, along: u32) -> Option<Vec<Id<GNode>>> {
+        let (complete, nodes) = self.ladder_resolved_set_walk(g, max, along);
+        complete.then_some(nodes)
+    }
+
+    /// The walk of [`Self::get_ladder_resolved_set_nodes`]: the result `true` with all the nodes, or `false` with the
+    /// nodes that the walk pushed onto the stack of the caller before the failure. A node that fails the test of step
+    /// 1 is not pushed, and a node that fails at the count of its bonds is pushed. O(n · (n + b)).
+    #[must_use]
+    pub fn ladder_resolved_set_walk(&self, g: Id<GNode>, max: i32, along: u32) -> (bool, Vec<Id<GNode>>) {
         let mut flagged = HashSet::new();
         let mut stars = HashSet::new();
         let mut nodes = Vec::new();
         let mut work = vec![g];
         while let Some(n) = work.pop() {
             if flagged.contains(&n) || self.fixed_set_along(n, along).is_some() || self.my_set(n).is_some() {
-                return None;
+                return (false, nodes);
             }
             nodes.push(n);
             flagged.insert(n);
@@ -312,7 +321,7 @@ impl<F: Application> System<F> {
                 }
                 count += 1;
                 if count >= max {
-                    return None;
+                    return (false, nodes);
                 }
                 partners.push(partner);
             }
@@ -320,7 +329,7 @@ impl<F: Application> System<F> {
                 work.push(partner);
             }
         }
-        Some(nodes)
+        (true, nodes)
     }
 
     /// `set_flag_on_res_set(g, flag, kind, skip)` (0x91db30): flag `g` and the nodes that the set bonds of the kind
