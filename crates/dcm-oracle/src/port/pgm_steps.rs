@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dcm_core::model::arena::Id;
+use dcm_core::pgm::evaluate::InternalEvaluate;
 use dcm_core::pgm::interface::DArg;
 use dcm_core::pgm::loops::{EdgeInput, HighLevelD, LoopKind};
 use dcm_core::pgm::{Interface, ProfileManager};
@@ -111,7 +112,35 @@ impl ProfileManager for PortManager {
         for index in [69, 67, 68, 89, 112, 114, 109] {
             self.itf_simple(index, &[], || itf.plain_slot(index));
         }
-        itf.slot_without_port(70)
+        // Slot 70 with the `DCM2_PGM_solving_mode` of the mock (`pgm_mode`: 0 stays 0, each other mode is 1), and the
+        // arguments 1, 0, 0, 0, 0 after it.
+        let pgm_mode = i32::from(mode != 0);
+        let mut inputs = vec![Value::Int(i64::try_from(nodes.len()).unwrap_or(i64::MAX))];
+        if nodes.is_empty() {
+            inputs.push(Value::Null);
+        } else {
+            let mut state = self.state.borrow_mut();
+            inputs.extend(nodes.iter().map(|g| state.number(PortPointer::G(*g))));
+        }
+        inputs.extend([pgm_mode, 1, 0, 0, 0, 0].map(|v| Value::Int(v.into())));
+        self.state.borrow_mut().entries.push(Entry::Call {
+            name: pgm::call_name(&pgm::SLOTS[70]),
+            args: inputs,
+        });
+        let args = InternalEvaluate {
+            help_points: true,
+            ..InternalEvaluate::default()
+        };
+        let (status, evaluation) = itf.internal_evaluate(nodes, pgm_mode, args);
+        self.itf_return(70, vec![Value::Int(evaluation.into())], status);
+        self.itf_simple(110, &[], || itf.plain_slot(110));
+        itf.slot_without_port(73)
+    }
+
+    /// Slot 20: the mock answers 0 (`query::<20>`).
+    fn iteration_query(&self) -> i32 {
+        self.record(20, Vec::new(), Some(Value::Int(0)));
+        0
     }
 
     fn is_active(&self) -> bool {

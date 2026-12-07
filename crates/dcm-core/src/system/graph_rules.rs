@@ -111,6 +111,7 @@ mod prune_identical;
 mod pseudo_fixed_lines;
 mod self_pattern_triangles;
 mod self_symmetry_triangle;
+mod singular_rewrite;
 mod spline_controls;
 mod spline_tangents;
 mod sym_top_diamond;

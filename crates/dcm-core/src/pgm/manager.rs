@@ -36,4 +36,8 @@ pub trait ProfileManager {
     /// Slot 98: the frustum pointer of a high-level PGM d node from its application pointer. The constructor of
     /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr;
+
+    /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
+    /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
+    fn iteration_query(&self) -> i32;
 }
