@@ -418,7 +418,7 @@ impl<F: Application> System<F> {
             // Measured with `gdb` in the CAD model 1168: the x of each degenerate solve (7 solves of two last chances,
             // 24 and 16 values) agrees in bits with the original.
             let solved = (!s.flag_359 && {
-                self.solve_general_linear_line();
+                self.solve_general_linear_line(k.rows(), k.cols());
                 let outcome = maths_frustum_solve_general_linear(&k, &rhs, &mut x, None, None);
                 self.note_maths_frustum(s, outcome.used_lapack);
                 outcome.solved

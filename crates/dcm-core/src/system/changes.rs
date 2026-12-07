@@ -251,7 +251,7 @@ impl<F: Application> System<F> {
             4 => return,
             _ => {}
         }
-        self.changed_counter = true;
+        self.changed_counter.get_or_insert(0);
     }
 
     /// `DCM2_v_node::changed_has_no_effect()` (slot 111, 0xb85b40) of a d node: `true` if the `e_status` of its

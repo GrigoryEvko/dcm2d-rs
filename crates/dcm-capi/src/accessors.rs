@@ -8,6 +8,7 @@
 use core::ffi::c_void;
 use core::ptr::null_mut;
 
+use dcm_core::journal;
 use dcm_core::system::System;
 use dcm_types::AppPtr;
 use dcm_types::enums::EvaluationType;
@@ -102,13 +103,14 @@ pub(crate) const fn is_v(id: NodeId) -> bool {
 /// `ds` must be a live system of this library, and `node` a live node of it.
 unsafe fn application_pointer(
     ds: *mut ffi::dimension_system,
-    name: &str,
+    (name, entry): (&'static str, &'static str),
     node: *mut c_void,
     kinds: &[fn(NodeId) -> bool],
 ) -> *mut c_void {
     let work = |system: &mut System<CApp>| pointer_of(system, node_of(system, name, node, kinds));
+    let journalled = |s: &mut System<CApp>| journal::application_pointer(s, entry, node.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, name, null_mut(), work) }
+    unsafe { with_system(ds, name, null_mut(), journalled) }
 }
 
 /// `DCM_application_g_pointer(ds, gn)` (0x39b050): `dimension_system::application_pointer(g_node *)` (0x3ace10) calls
@@ -122,8 +124,9 @@ pub unsafe extern "C" fn DCM_application_g_pointer(
     ds: *mut ffi::dimension_system,
     gn: *mut ffi::g_node,
 ) -> *mut c_void {
+    let names = ("DCM_application_g_pointer", "DCM_application_pointer_g");
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { application_pointer(ds, "DCM_application_g_pointer", gn.cast(), &[is_g, is_v]) }
+    unsafe { application_pointer(ds, names, gn.cast(), &[is_g, is_v]) }
 }
 
 /// `DCM_application_d_pointer(ds, dn)` (0x39b060): `dimension_system::application_pointer(d_node *)` (0x3acfb0) calls
@@ -137,8 +140,9 @@ pub unsafe extern "C" fn DCM_application_d_pointer(
     ds: *mut ffi::dimension_system,
     dn: *mut ffi::d_node,
 ) -> *mut c_void {
+    let names = ("DCM_application_d_pointer", "DCM_application_pointer_d");
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { application_pointer(ds, "DCM_application_d_pointer", dn.cast(), &[is_d, is_r]) }
+    unsafe { application_pointer(ds, names, dn.cast(), &[is_d, is_r]) }
 }
 
 /// `DCM_application_r_pointer(ds, rn)` (0x39b070): `dimension_system::application_pointer(r_node *)` (0x3ad150) calls
@@ -152,8 +156,9 @@ pub unsafe extern "C" fn DCM_application_r_pointer(
     ds: *mut ffi::dimension_system,
     rn: *mut ffi::r_node,
 ) -> *mut c_void {
+    let names = ("DCM_application_r_pointer", "DCM_application_pointer_r");
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { application_pointer(ds, "DCM_application_r_pointer", rn.cast(), &[is_r]) }
+    unsafe { application_pointer(ds, names, rn.cast(), &[is_r]) }
 }
 
 /// `DCM_application_e_pointer(ds, en)` (0x39b080): `dimension_system::application_pointer(e_node *)` (0x3ad2f0) calls
@@ -167,8 +172,9 @@ pub unsafe extern "C" fn DCM_application_e_pointer(
     ds: *mut ffi::dimension_system,
     en: *mut ffi::e_node,
 ) -> *mut c_void {
+    let names = ("DCM_application_e_pointer", "DCM_application_pointer_e");
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { application_pointer(ds, "DCM_application_e_pointer", en.cast(), &[is_e]) }
+    unsafe { application_pointer(ds, names, en.cast(), &[is_e]) }
 }
 
 /// `DCM_application_v_pointer(ds, vn)` (0x39b090): `dimension_system::application_pointer(v_node *)` (0x3ad490) calls
@@ -182,8 +188,9 @@ pub unsafe extern "C" fn DCM_application_v_pointer(
     ds: *mut ffi::dimension_system,
     vn: *mut ffi::v_node,
 ) -> *mut c_void {
+    let names = ("DCM_application_v_pointer", "DCM_application_pointer_v");
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { application_pointer(ds, "DCM_application_v_pointer", vn.cast(), &[is_v, is_g]) }
+    unsafe { application_pointer(ds, names, vn.cast(), &[is_v, is_g]) }
 }
 
 /// `DCM_application_p_pointer(ds, pn)` (0x39b0a0): `dimension_system::application_pointer(p_node *)` (0x3ad630) calls
@@ -199,8 +206,10 @@ pub unsafe extern "C" fn DCM_application_p_pointer(
 ) -> *mut c_void {
     const NAME: &str = "DCM_application_p_pointer";
     let work = |system: &mut System<CApp>| system.application_pointer_p(p_node(system, NAME, pn)).as_raw();
+    let journalled =
+        |s: &mut System<CApp>| journal::application_pointer(s, "DCM_application_pointer_p", pn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, null_mut(), work) }
+    unsafe { with_system(ds, NAME, null_mut(), journalled) }
 }
 
 /// The work of `DCM_change_*_pointer` for the kinds other than p. The manager returns with no other step for a null
@@ -211,7 +220,7 @@ pub unsafe extern "C" fn DCM_application_p_pointer(
 /// `ds` must be a live system of this library, and `node` null or a live node of it.
 unsafe fn change_pointer(
     ds: *mut ffi::dimension_system,
-    name: &str,
+    name: &'static str,
     node: *mut c_void,
     kinds: &[fn(NodeId) -> bool],
     app_ptr: *mut c_void,
@@ -222,8 +231,9 @@ unsafe fn change_pointer(
             change_of(system, id, app_ptr);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::change_pointer(s, name, node.addr(), app_ptr.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, name, (), work) }
+    unsafe { with_system(ds, name, (), journalled) }
 }
 
 /// `DCM_change_g_pointer(ds, gn, app_ptr)` (0x39af80): `dimension_system::change_pointer(g_node *, void *)` calls the
@@ -330,8 +340,9 @@ pub unsafe extern "C" fn DCM_change_p_pointer(
             system.change_pointer_p(p, AppPtr::from_raw(app_ptr));
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::change_pointer(s, NAME, pn.addr(), app_ptr.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_last_evaluation_type(ds)` (0x39ae00): `dimension_system::last_evaluation_type()` (0x3b67c0) calls the manager
@@ -342,9 +353,12 @@ pub unsafe extern "C" fn DCM_change_p_pointer(
 /// `ds` must be a live system of this library.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_last_evaluation_type(ds: *mut ffi::dimension_system) -> ffi::DCM_evaluation_type {
-    let work = |system: &mut System<CApp>| system.last_evaluation_type().into();
+    const NAME: &str = "DCM_last_evaluation_type";
+    let work = |system: &mut System<CApp>| ffi::DCM_evaluation_type::from(system.last_evaluation_type()).0;
+    let journalled =
+        |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::last_evaluation_type(s, NAME, None, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_last_evaluation_type", ABORTED, work) }
+    unsafe { with_system(ds, NAME, ABORTED, journalled) }
 }
 
 /// The work of `DCM_last_evaluation_type_*` for the kinds other than p. For a null node, the manager gives the
@@ -355,18 +369,21 @@ pub unsafe extern "C" fn DCM_last_evaluation_type(ds: *mut ffi::dimension_system
 /// `ds` must be a live system of this library, and `node` null or a live node of it.
 unsafe fn evaluation_type(
     ds: *mut ffi::dimension_system,
-    name: &str,
+    name: &'static str,
     node: *mut c_void,
     kinds: &[fn(NodeId) -> bool],
 ) -> ffi::DCM_evaluation_type {
     let work = |system: &mut System<CApp>| {
         if node.is_null() {
-            return system.last_evaluation_type().into();
+            return ffi::DCM_evaluation_type::from(system.last_evaluation_type()).0;
         }
-        evaluation_type_of(system, node_of(system, name, node, kinds))
+        evaluation_type_of(system, node_of(system, name, node, kinds)).0
+    };
+    let journalled = |s: &mut System<CApp>| {
+        ffi::DCM_evaluation_type(journal::last_evaluation_type(s, name, Some(node.addr()), work))
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, name, ABORTED, work) }
+    unsafe { with_system(ds, name, ABORTED, journalled) }
 }
 
 /// `DCM_last_evaluation_type_g(ds, gn)` (0x39ae20): the manager (0x696fd0). Refer to `System::last_evaluation_type_g`.
@@ -455,10 +472,12 @@ pub unsafe extern "C" fn DCM_last_evaluation_type_p(
     const NAME: &str = "DCM_last_evaluation_type_p";
     let work = |system: &mut System<CApp>| {
         if pn.is_null() {
-            return system.last_evaluation_type().into();
+            return ffi::DCM_evaluation_type::from(system.last_evaluation_type()).0;
         }
-        ffi::DCM_evaluation_type(system.last_evaluation_type_p_api(p_node(system, NAME, pn)))
+        system.last_evaluation_type_p_api(p_node(system, NAME, pn))
     };
+    let journalled =
+        |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::last_evaluation_type(s, NAME, Some(pn.addr()), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ABORTED, work) }
+    unsafe { with_system(ds, NAME, ABORTED, journalled) }
 }

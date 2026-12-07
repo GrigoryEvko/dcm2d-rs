@@ -379,7 +379,7 @@ impl<F: Application> System<F> {
             "DCM2_simplex_solve (0xad4b10) of solve_overconstrained (0x7644d0) comes with the simplex (task C.1le, \
              step 4)"
         );
-        self.solve_general_linear_line();
+        self.solve_general_linear_line(jmn.rows(), jmn.cols());
         let outcome = maths_frustum_solve_general_linear(&jmn, &nr.r[..m], &mut nr.delta, None, None);
         self.note_maths_frustum(s, outcome.used_lapack);
         outcome.solved

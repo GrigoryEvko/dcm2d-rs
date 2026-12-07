@@ -1015,24 +1015,47 @@ impl<F: Application> AppFrustum<F> {
         self.same_lines("DCM_d_status", write, || self.app.d_status(old, new, d));
     }
 
+    /// The lines of `d_status` with the name `DCM_e_status` (0x54f2e0 has the operators of 0x54f0b0).
     pub(crate) fn e_status(&self, old: DNodeStatus, new: DNodeStatus, e: AppPtr) {
-        self.unported("DCM_e_status");
-        self.app.e_status(old, new, e);
+        let (a, b) = (ffi::d_node_status::from(old).0, ffi::d_node_status::from(new).0);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::d_node_status(a), a)
+                .enumeration(texts::d_node_status(b), b)
+                .pointer(e.addr());
+        };
+        self.same_lines("DCM_e_status", write, || self.app.e_status(old, new, e));
     }
 
+    /// `d_satisfied_status` (0x54f740): the two lines are the same, the `DCM_satisfied_status` and the node.
     pub(crate) fn d_satisfied_status(&self, status: SatisfiedStatus, d: AppPtr) {
-        self.unported("DCM_d_satisfied_status");
-        self.app.d_satisfied_status(status, d);
+        self.satisfied_lines("DCM_d_satisfied_status", status, d, || {
+            self.app.d_satisfied_status(status, d);
+        });
     }
 
+    /// The lines of `d_satisfied_status` with the name `DCM_r_satisfied_status`.
     pub(crate) fn r_satisfied_status(&self, status: SatisfiedStatus, r: AppPtr) {
-        self.unported("DCM_r_satisfied_status");
-        self.app.r_satisfied_status(status, r);
+        self.satisfied_lines("DCM_r_satisfied_status", status, r, || {
+            self.app.r_satisfied_status(status, r);
+        });
     }
 
+    /// The lines of `d_satisfied_status` with the name `DCM_e_satisfied_status` (0x54fb60 has the operators of
+    /// 0x54f740).
     pub(crate) fn e_satisfied_status(&self, status: SatisfiedStatus, e: AppPtr) {
-        self.unported("DCM_e_satisfied_status");
-        self.app.e_satisfied_status(status, e);
+        self.satisfied_lines("DCM_e_satisfied_status", status, e, || {
+            self.app.e_satisfied_status(status, e);
+        });
+    }
+
+    /// The two same lines of a satisfied status callback around `run`: the status and the node.
+    fn satisfied_lines(&self, name: &'static str, status: SatisfiedStatus, node: AppPtr, run: impl FnOnce()) {
+        let value = ffi::DCM_satisfied_status::from(status).0;
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(texts::DCM_satisfied_status(value), value)
+                .pointer(node.addr());
+        };
+        self.same_lines(name, write, run);
     }
 
     pub(crate) fn circle_inverted(&self, g: AppPtr) {
@@ -1151,14 +1174,27 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// `variable_new_value` (0x54e850): the two lines are the same, the value with `operator<<(double)` and the
+    /// variable.
     pub(crate) fn variable_new_value(&self, value: f64, v: AppPtr) {
-        self.unported("DCM_variable_new_value");
-        self.app.variable_new_value(value, v);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.double(value).pointer(v.addr());
+        };
+        self.same_lines("DCM_variable_new_value", write, || {
+            self.app.variable_new_value(value, v)
+        });
     }
 
+    /// `equation_type` (0x5469b0): `DCM_equation_type ( %e )`, then `DCM_equation_type ( %e ) : DCM_e_type`.
     pub(crate) fn equation_type(&self, e: AppPtr) -> ffi::DCM_e_type {
-        self.unported("DCM_equation_type");
-        self.app.equation_type(e)
+        self.one_pointer(
+            "DCM_equation_type",
+            e,
+            || self.app.equation_type(e),
+            |l, t| {
+                l.enumeration(texts::DCM_e_type(t.0), t.0);
+            },
+        )
     }
 
     /// Measured in the journals of the API profile: `DCM_equation_constant_value ( %e )`, then
