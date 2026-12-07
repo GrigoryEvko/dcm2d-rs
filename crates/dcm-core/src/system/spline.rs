@@ -243,6 +243,11 @@ pub struct SplineGeometry {
     /// The scalability of `DCM2_spline::set_scalability` (0x5dd440): 0 for `RIGID` and `FLEXIBLE`, 1, 2, and 3 for
     /// `SCALABLE`, `UNI_SCALABLE`, and `BI_SCALABLE`
     pub scalability: i32,
+    /// The code of the scaling centre (node data +64) that `update_scaling_centre_cache` (slot 38, 0x989660) writes
+    /// for a scalable spline: the result of `get_scaling_centre` (0x560ed0), 0 before the first write
+    pub scaling_centre: i32,
+    /// The geometry of the scaling centre (node data +56): the answer of the application for the code 2, else null
+    pub scaling_centre_geometry: AppPtr,
     /// The control g nodes: the g node of each control point info (node data +320, 24 bytes each, +0), `None` for a
     /// control vector. `update_spline` also links each node and the spline with slot 154 (+1232) of the two g nodes:
     /// the solve of a spline with control g nodes reads this list (task B.3).
@@ -291,6 +296,8 @@ impl SplineGeometry {
             solving_mode: 0,
             parameterisation: 1,
             scalability: 0,
+            scaling_centre: 0,
+            scaling_centre_geometry: AppPtr::NULL,
             control_nodes: Vec::new(),
             previous: BsCurve::new(0, Vec::new(), Vec::new()),
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
@@ -399,13 +406,12 @@ impl<F: Application> System<F> {
     /// `is_spline` with the manager globals +104 decides if the data is a spline: if not, the status is `BAD_DATA`.
     /// Else the status is `OK`, and the partition makes a g node of the type 5 (`DCM2_g_node`, 0x210 bytes) in the list
     /// of the unknown nodes, and its node data. Then slot 45 (`update_cache(1, 1, 1, 0)`, no callback for a spline),
-    /// slot 47 (`update_scaling_centre_cache`), and `reset(0, 0, 1, 0)`. Slot 320 and the positioner have no effect in
-    /// the port, as in `add_g`.
+    /// slot 47 (`update_scaling_centre_cache`, [`Self::update_spline_scaling_centre_cache`]), and `reset(0, 0, 1, 0)`.
+    /// Slot 320 and the positioner have no effect in the port, as in `add_g`.
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::is_spline`] and [`Self::copy_spline_data`], and for a scalable spline: slot 47
-    /// (0x989660) asks the application for the scaling centre (`get_scaling_centre`, task B.3).
+    /// For the stops of [`Self::is_spline`] and [`Self::copy_spline_data`].
     fn add_spline_to_partition(&mut self, p: Id<Partition>, ap: AppPtr, data: &SplineInput<'_>) -> SplineAdd {
         let mut bad = 0;
         if !self.is_spline(data, &mut bad) {
@@ -421,11 +427,7 @@ impl<F: Application> System<F> {
         self.set_creation_number(node);
         self.copy_spline_data(node, data);
         self.update_g_cache(node, true, 0);
-        let rigidity = self.spline(node).rigidity;
-        assert!(
-            !matches!(rigidity, 1 | 2 | 4),
-            "update_scaling_centre_cache (0x989660) of a scalable spline asks for the scaling centre: task B.3"
-        );
+        self.update_spline_scaling_centre_cache(node);
         self.reset(p, true);
         SplineAdd {
             node: Some(node),
@@ -433,6 +435,24 @@ impl<F: Application> System<F> {
             status_checked: true,
             bad_mask: bad,
         }
+    }
+
+    /// `DCM2_spline_g_node_data::update_scaling_centre_cache()` (slot 38, 0x989660) of the spline g node `g`. O(1).
+    ///
+    /// Only a scalable spline acts: the rigidity (+36) 1 (`scalable`, slot 26), 2, or 4 (`bi_scalable`, slot 27).
+    /// Then `DCM2_frustum_wrapper::get_scaling_centre` (0x560ed0) asks the application (`DCM_scaling_centre`, because
+    /// slot 55, `system(false)`, of an application node is `false`). +64 gets the code, and +56 the geometry for the
+    /// code 2, else null.
+    pub(crate) fn update_spline_scaling_centre_cache(&mut self, g: Id<GNode>) {
+        if !matches!(self.spline(g).rigidity, 1 | 2 | 4) {
+            return;
+        }
+        let ag = self.geometry(g).app;
+        let (code, centre) = self.app.scaling_centre(ag);
+        let code = code.0;
+        let spline = self.spline_mut(g);
+        spline.scaling_centre = code;
+        spline.scaling_centre_geometry = if code == 2 { centre } else { AppPtr::NULL };
     }
 
     /// Return the spline data of the g node `g`.

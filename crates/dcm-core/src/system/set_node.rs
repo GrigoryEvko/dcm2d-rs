@@ -279,13 +279,16 @@ impl<F: Application> System<F> {
     ///   null.
     /// - A `DCM2_set_g_node` (0x95bfb0): nothing.
     /// - Each other node (`DCM2_g_node::update_scaling_centre_cache`, 0x2835a0): slot 38 of its node data. Only the
-    ///   data of a scalable spline (0x989660) and of a conic (0x3085c0) act, and the port stops at the add of a
-    ///   scalable spline and has no conic.
+    ///   data of a scalable spline (0x989660, [`Self::update_spline_scaling_centre_cache`]) and of a conic (0x3085c0)
+    ///   act, and the port stops at the add of a scalable conic.
     ///
     /// `get_scaling_centre` gives 0 with no callback if slot 55 (`system(false)`) of the node is `true`, which an
     /// application node is not.
     pub(crate) fn update_scaling_centre_cache(&mut self, g: Id<GNode>) {
         let Some(data) = self.g_nodes[g].app_set.as_deref() else {
+            if self.geometry(g).spline.is_some() {
+                self.update_spline_scaling_centre_cache(g);
+            }
             return;
         };
         if data.kind == SetKind::Rigid {
