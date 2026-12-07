@@ -11,7 +11,7 @@
 //! parameters back with `System::store_bond_help_parameters`.
 //!
 //! The bond does not keep these fields of the original, because the slice does not read them: +24 (the
-//! dimension end), +132 (3), +224, +232 and +264 (the line and the data of a MIDSTAR_CEN conversion), +248
+//! dimension end), the bits of +132 other than bit 0, +224, +232 and +264 (the line and the data of a MIDSTAR_CEN conversion), +248
 //! (the partner before a MIDSTAR_END conversion), +272 thru +311 (a small container), and +312 thru +327.
 
 use d3u::geom::Vec2;
@@ -117,6 +117,10 @@ pub struct BondData<'a> {
     pub distance_part: bool,
     /// The angle part (+122). A star loader writes d node slot 303.
     pub angle_part: bool,
+    /// Bit 0 of the dword +132: the constructor writes 3. The loader of a pattern d node (0x682e60) writes 0 for a
+    /// d node whose first bond is on a closed circular pattern (+540 not 0). The root of a bond of a circular
+    /// pattern then uses the `DCM2_r_oc_*` functions.
+    pub open_pattern: bool,
     /// The count of constraints (+124): `n_constraints` of the d node
     pub n_constraints: i32,
     /// The minimum flag (+128): d node slot 122, `is_a_minimum`
@@ -208,6 +212,7 @@ impl<'a> BondData<'a> {
             positive: true,
             distance_part: true,
             angle_part: true,
+            open_pattern: true,
             n_constraints: 1,
             minimum: false,
             to_centre: true,
@@ -890,6 +895,7 @@ impl<'a> BondData<'a> {
             positive: self.positive,
             distance_part: self.distance_part,
             angle_part: self.angle_part,
+            open_pattern: self.open_pattern,
             n_constraints: self.n_constraints,
             minimum: self.minimum,
             to_centre: self.to_centre,

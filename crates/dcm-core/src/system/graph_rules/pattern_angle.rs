@@ -31,7 +31,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a circular pattern node with a count (the port writes no count): task C.1lz. As
+    /// For a circular pattern node with a count: task C.1md. As
     /// [`Self::pattern_implies_parallel`].
     pub(crate) fn pattern_implies_angle(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.patterned == 0 {
@@ -59,13 +59,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a count that is not 0: `imply_angles_from_closed_circular` comes with task C.1lz. The port writes no count
-    /// (`DCM2_determine_closed_circular_patterns` has no port), thus no model gets here.
+    /// For a count that is not 0, which `DCM2_determine_closed_circular_patterns` (line 867) writes:
+    /// `imply_angles_from_closed_circular` (0x7d6e40) comes with task C.1md. No measured model of the port gets here.
     fn guard_circular_pattern_angles(&self, g: Id<GNode>) {
         let count = self.g_nodes[g].pattern.as_ref().map_or(0, |data| data.int_540);
         assert!(
             count == 0,
-            "imply_angles_from_closed_circular (0x7d6e40) of DCM2_pattern_implies_angle (0x7e5ba0) comes with task C.1lz"
+            "imply_angles_from_closed_circular (0x7d6e40) of DCM2_pattern_implies_angle (0x7e5ba0) comes with task C.1md"
         );
     }
 

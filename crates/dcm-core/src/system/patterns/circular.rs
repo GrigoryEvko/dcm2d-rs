@@ -343,7 +343,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_circular_pattern::sense_determined_negative()` (slot 103, 0x5d1a50): the byte +429. O(1).
     #[must_use]
-    fn sense_determined_negative(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn sense_determined_negative(&self, g: Id<GNode>) -> bool {
         self.geometry(g).pattern.is_some_and(|data| data.word_428 >> 8 != 0)
     }
 
@@ -377,8 +377,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `pattern_sense_general` (0x7a0d80), `pattern_sense_from_two` (0x7a1530), and
-    /// `pattern_sense_closed_circular` (0x7a1850): task B.4.
+    /// As [`Self::pattern_sense_closed_circular`].
     pub(crate) fn determine_sense(&mut self, g: Id<GNode>) {
         let all = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
         let aligned = all.iter().any(|&h| {
@@ -398,6 +397,7 @@ impl<F: Application> System<F> {
             return;
         }
         let mut flagged = HashSet::new();
+        let mut found = false;
         for h in all {
             let bond = &self.bonds[h];
             if bond.passive && bond.pair.is_some_and(|pair| self.bonds[pair].passive) {
@@ -416,24 +416,245 @@ impl<F: Application> System<F> {
             }
             let mut stack = Vec::new();
             self.mark_offsets(g, start, &mut stack, &mut flagged, 0, !aligned);
-            assert!(
-                stack.len() <= 2,
-                "DCM2_circular_pattern_node::pattern_sense_general (0x7a0d80) comes with task B.4"
-            );
-            assert!(
-                !(stack.len() == 2 && closed != 0),
-                "DCM2_circular_pattern_node::pattern_sense_from_two (0x7a1530) comes with task B.4"
-            );
+            let sense = if stack.len() > 2 {
+                self.pattern_sense_general(g, &stack)
+            } else if stack.len() == 2 && closed != 0 {
+                self.pattern_sense_from_two(g, &stack)
+            } else {
+                0
+            };
+            if sense != 0 {
+                self.init_sense(g, sense, false);
+                found = true;
+                break;
+            }
         }
-        assert!(
-            closed == 0,
-            "DCM2_circular_pattern_node::pattern_sense_closed_circular (0x7a1850) comes with task B.4"
-        );
+        if !found && closed != 0 {
+            let sense = self.pattern_sense_closed_circular(g);
+            if sense != 0 {
+                self.init_sense(g, sense, false);
+            }
+        }
         if let Some(list) = self.g_nodes[g].links.list() {
             self.reset_int(list);
         }
         let resolved = self.partitions[self.partition_of(g)].resolved;
         self.reset_int(resolved);
+    }
+
+    /// The vectors from the centre c of the circular pattern `g` (`pattern_centre(true)`, slot 95) to the positions of
+    /// `nodes` (slot 169 with `true`). If the first node is a line, each position is the projection of c onto its node
+    /// (`DCM2_gm_projected_point`). O(k) for k nodes.
+    fn sense_vectors(&self, g: Id<GNode>, nodes: &[Id<GNode>]) -> (Vec<Vec2>, Vec<Vec2>) {
+        let globals = self.bond_globals();
+        let centre = self.pattern_centre(g);
+        let line = self.geometry(nodes[0]).kind == GeometryKind::LINE;
+        let positions: Vec<Vec2> = nodes
+            .iter()
+            .map(|&x| {
+                let geometry = self.bond_geometry(x);
+                if line {
+                    crate::measure::dimension_points::gm_projected_point(centre, &geometry, &globals).0
+                } else {
+                    geometry.value(&globals.view)
+                }
+            })
+            .collect();
+        let radii = positions.iter().map(|&p| p - centre).collect();
+        (positions, radii)
+    }
+
+    /// `DCM2_circular_pattern_node::pattern_sense_from_two(S)` (0x7a1530) for the stack S of [`Self::mark_offsets`]
+    /// with two nodes: the sense 1 or −1, or 0. O(1).
+    ///
+    /// N1 is the top of S and N2 the node below it, with the offsets o1 and o2 (+48). k = `relative_multiplier(o2,
+    /// o1)` (slot 368: o2 − o1 in the range of the count n, +540). k = 0, or k = n / 2 for an even n, gives 0. The
+    /// vectors r1 and r2 of [`Self::sense_vectors`]: L > |r1|, L > |r2|, or L > |p1 − p2| (L the linear resolution)
+    /// gives 0, and A > |unit(r1) − unit(r2)| (A the angular resolution) gives 0. Else t = `atan2(r2 × r1, r2 · r1)`
+    /// in [0, 2π), and the sense is 1 if (2k ≥ n) differs from (t ≥ π), else −1.
+    fn pattern_sense_from_two(&self, g: Id<GNode>, stack: &[Id<GNode>]) -> i32 {
+        let n = stack.len();
+        let (first, second) = (stack[n - 1], stack[n - 2]);
+        let count = self.g_nodes[g].pattern.as_ref().map_or(0, |node| node.int_540);
+        let mut k = self.g_nodes[second].number.wrapping_sub(self.g_nodes[first].number);
+        if count != 0 {
+            while k < 0 {
+                k = k.wrapping_add(count);
+            }
+            k %= count;
+            if k == 0 || (count & 1 == 0 && count / 2 == k) {
+                return 0;
+            }
+        } else if k == 0 {
+            return 0;
+        }
+        let (positions, radii) = self.sense_vectors(g, &[first, second]);
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        if linear > radii[0].length() || linear > radii[1].length() || linear > (positions[0] - positions[1]).length() {
+            return 0;
+        }
+        if angular > (radii[0].normalised() - radii[1].normalised()).length() {
+            return 0;
+        }
+        let mut t = d3u::maths::atan2(radii[1].cross(radii[0]), radii[1].dot(radii[0]));
+        if t < 0.0 {
+            t += TWO_PI;
+        }
+        if (k.wrapping_mul(2) >= count) != (t >= PI) {
+            1
+        } else {
+            -1
+        }
+    }
+
+    /// `DCM2_circular_pattern_node::pattern_sense_general(S)` (0x7a0d80) for the stack S of [`Self::mark_offsets`]
+    /// with more than two nodes: the sense 1 or −1, or 0. O(k log k) for k nodes.
+    ///
+    /// 1. `D3U_heapsort` with `sort_stack_order_fn` (0x7c1180) orders the nodes of S (from its top) by their offsets
+    ///    (+48), the largest first. The first node and each node with an offset less than the offset of the node
+    ///    before it go onto a new stack T: T from its top has the offsets in increasing sequence, each one time.
+    /// 2. With two nodes or less on T, the sense is 0.
+    /// 3. With three nodes, N1, N2, N3 are T[0], T[1], T[2]. Else j is the index from 3 whose step T[j] − T[j−1] is
+    ///    the last step less than the smallest step before it (the first compare is with T[2] − T[0]), and N1, N2, N3
+    ///    are T[j − 2], T[j − 1], T[j].
+    /// 4. The vectors r1, r2, r3 of [`Self::sense_vectors`]. L > |ri| gives 0. If |p1 − p2| and |p1 − p3| are both
+    ///    less than L, or |unit(r1) − unit(r2)| and |unit(r1) − unit(r3)| are both less than A, the sense is 0.
+    /// 5. t2 = `atan2(r1 × r2, r1 · r2)` and t3 = `atan2(r1 × r3, r1 · r3)`, each in [0, 2π). The sense is 1 if
+    ///    t3 > t2, else −1.
+    fn pattern_sense_general(&self, g: Id<GNode>, stack: &[Id<GNode>]) -> i32 {
+        let number = |x: Id<GNode>| self.g_nodes[x].number;
+        let mut sorted: Vec<Id<GNode>> = stack.iter().rev().copied().collect();
+        d3u::sort::heapsort(&mut sorted, |a, b| match number(*a).cmp(&number(*b)) {
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Greater => -1,
+        });
+        // The pushes of the new stack: the first node, then each node with a smaller offset than the node before.
+        let mut pushes = vec![sorted[0]];
+        for pair in sorted.windows(2) {
+            if number(pair[0]) > number(pair[1]) {
+                pushes.push(pair[1]);
+            }
+        }
+        let t: Vec<Id<GNode>> = pushes.into_iter().rev().collect();
+        let n = t.len();
+        if n <= 2 {
+            return 0;
+        }
+        let (mut best, mut step) = (2, number(t[2]).wrapping_sub(number(t[0])));
+        for j in 3..n {
+            let gap = number(t[j]).wrapping_sub(number(t[j - 1]));
+            if step > gap {
+                best = j;
+                step = gap;
+            }
+        }
+        let nodes = [t[best - 2], t[best - 1], t[best]];
+        let (positions, radii) = self.sense_vectors(g, &nodes);
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        if radii.iter().any(|r| linear > r.length()) {
+            return 0;
+        }
+        let apart = |a: Vec2, b: Vec2, tolerance: f64| jbe(tolerance, (a - b).length());
+        if !apart(positions[0], positions[1], linear) && !apart(positions[0], positions[2], linear) {
+            return 0;
+        }
+        let units: Vec<Vec2> = radii.iter().map(|r| r.normalised()).collect();
+        if !apart(units[0], units[1], angular) && !apart(units[0], units[2], angular) {
+            return 0;
+        }
+        let angle = |r: Vec2| {
+            let t = d3u::maths::atan2(radii[0].cross(r), radii[0].dot(r));
+            if t < 0.0 { t + TWO_PI } else { t }
+        };
+        if angle(radii[2]) > angle(radii[1]) { 1 } else { -1 }
+    }
+
+    /// `DCM2_circular_pattern_node::pattern_sense_closed_circular()` (0x7a1850) of the closed circular pattern `g`
+    /// with the count n (+540): the sense 1 or −1, or 0. O(b) in the bonds.
+    ///
+    /// The geometry +432 becomes n (a double), s is the sense of the pattern (slot 96), and the step is 2π / n. For
+    /// each active bond (+16) with a d node of the type 42 whose star gact (slot 282) is a line, with the PATTERNED
+    /// dimension data D of the star (slot 300) and its root r of chirality 1, four values come from
+    /// `determine_value_from_bond`, each as |v − step| moved into [−π, π] with one step of 2π:
+    ///
+    /// 1. e0 with `init_sense(−1, false)`, and e1 with `init_sense(1, false)`.
+    /// 2. e2 and e3 the same, with the root `circular_pattern_flipped_root(r)` (the table {0, 2, 1, 4, 3} at
+    ///    0xba24c0) on D (`set_root(.., g2 globals byte +138, 1)`) for the read, and the root r again after it.
+    ///
+    /// After each read, `init_sense(s, false)`. With A the angular resolution, a = min(e0, e2) and b = min(e1, e3)
+    /// (`fmin`): b − A > a counts for c4, else a − A > b counts for c5. A > a counts for c1, and A > b for c2. The
+    /// sense is −1 if c1 > c2, 1 if c1 < c2, else −1 if c4 > c5, 1 if c4 < c5, else 0.
+    ///
+    /// # Panics
+    ///
+    /// For a pattern star d node with no PATTERNED d node.
+    fn pattern_sense_closed_circular(&mut self, g: Id<GNode>) -> i32 {
+        /// `circular_pattern_flipped_root(int)::root_data` (0xba24c0)
+        const FLIPPED_ROOT: [i32; 5] = [0, 2, 1, 4, 3];
+        let count = self.g_nodes[g].pattern.as_ref().map_or(0, |node| node.int_540);
+        let n = f64::from(count);
+        self.circular_data_mut(g).qword_432 = n.to_bits();
+        let step = TWO_PI / n;
+        let sense = self.circular_sense(g);
+        let tolerance = self.globals.resolutions.angular;
+        let apply = self.globals.root_writes;
+        let (mut c1, mut c2, mut c4, mut c5) = (0, 0, 0, 0);
+        // The value of the last read: `determine_value_from_bond` writes it only on some paths.
+        let mut value = 0.0;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind != PATTERN_STAR_D
+                || self.geometry(self.star_orig_gact(d)).kind != GeometryKind::LINE
+            {
+                continue;
+            }
+            let origin = self
+                .pattern_star_origin(d)
+                .expect("pattern_sense_closed_circular (0x7a1850): a pattern star has its PATTERNED d node");
+            let root = self.d_nodes[origin].data.root(1);
+            let mut errors = [0.0; 4];
+            for (k, error) in errors.iter_mut().enumerate() {
+                let flipped = k >= 2;
+                self.init_sense(g, if k % 2 == 0 { -1 } else { 1 }, false);
+                if flipped {
+                    let index = usize::try_from(root).expect("a root of a PATTERNED d node is 0 thru 4");
+                    self.d_nodes[origin].data.set_root(FLIPPED_ROOT[index], apply, 1);
+                }
+                self.determine_value_from_bond(d, g, &mut value);
+                let mut e = value - step;
+                if e >= -PI {
+                    if e > PI {
+                        e -= TWO_PI;
+                    }
+                } else {
+                    e += TWO_PI;
+                }
+                *error = e.abs();
+                if flipped {
+                    self.d_nodes[origin].data.set_root(root, apply, 1);
+                }
+                self.init_sense(g, sense, false);
+            }
+            let b = errors[1].min(errors[3]);
+            let a = errors[0].min(errors[2]);
+            if jbe(b - tolerance, a) {
+                c5 += i32::from(a - tolerance > b);
+            } else {
+                c4 += 1;
+            }
+            c1 += i32::from(tolerance > a);
+            c2 += i32::from(tolerance > b);
+        }
+        match c1.cmp(&c2) {
+            std::cmp::Ordering::Greater => -1,
+            std::cmp::Ordering::Less => 1,
+            std::cmp::Ordering::Equal => match c4.cmp(&c5) {
+                std::cmp::Ordering::Greater => -1,
+                std::cmp::Ordering::Less => 1,
+                std::cmp::Ordering::Equal => 0,
+            },
+        }
     }
 
     /// `DCM2_g_node_list::reset_int()` (0x725570): the integer +48 ([`GNode::number`]) of each node of the list
