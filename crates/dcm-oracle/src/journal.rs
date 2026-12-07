@@ -11,13 +11,18 @@
 //! 5. An application pointer of the scenario (refer to [`crate::model::app_pointer`]) stays. A pointer in a frustum
 //!    table `&{ ... }` becomes `%FN`. An output pointer becomes `%OUT`: [`OUTPUTS`] gives the arguments that are output
 //!    pointers. The original gives them stack addresses, and it uses one stack slot for different calls, thus they
-//!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence.
+//!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence. The
+//!    contents of an output pointer to a pointer (`&%0x...`, `contents`, 0xb6e610) keep the `&` before the normal
+//!    form of the pointer.
 //!
 //! After the second line of `DCM_erased_node`, the address of the erased node gets a new index at its next
 //! occurrence, because the allocator can give it to a new node. The second line of the erase call (for example
 //! `DCM_erase_e`) writes the address again, thus the address gets a new index again after the second line of the
-//! call at the left margin. Thus two normal forms are equal only if the map from the addresses of one journal to the
-//! addresses of the other is one to one for each node life.
+//! call at the left margin. The node of the erase call (the first argument) also gets a new index after the second
+//! line of the call, because a journal with the frustum lines off has no line `DCM_erased_node`. Measured in the ineq
+//! session 3843: `DCM_add_e` gives the address of the e node of an earlier `DCM_erase_e`. After the second line of
+//! `DCM_erase_all`, each address but the system pointer gets a new index. Thus two normal forms are equal only if the
+//! map from the addresses of one journal to the addresses of the other is one to one for each node life.
 //!
 //! A debug transmit file has its own normal form ([`transmit_normal_form`]), and [`first_file_difference`] compares the
 //! files of two runs in these forms.
@@ -50,6 +55,39 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_add_spline_g", &[2]),
     ("DCM_spline_evaluator", &[4]),
     ("DCM_dynamic_evaluateg", &[5]),
+    ("DCM_dynamic_evaluate_partitionsg", &[7]),
+    ("DCM_old_transform_and_evaluate_mode", &[5]),
+    ("DCM_old_transform_and_evaluate2", &[5]),
+    ("DCM_old_transform_and_evaluate3", &[6]),
+    ("DCM_list_g_nodes", &[1, 2]),
+    ("DCM_list_e_nodes", &[1, 2]),
+    ("DCM_list_v_nodes", &[1, 2]),
+    ("DCM_list_d_nodes", &[1, 2, 3]),
+    ("DCM_list_r_nodes", &[1, 2, 3]),
+    ("DCM_list_singular_d_nodes", &[0, 2, 3]),
+    ("DCM_list_singular_r_nodes", &[0, 2, 3]),
+    ("DCM_list_singular_e_nodes", &[0, 2, 3]),
+    ("DCM_get_d_of_g", &[2, 3]),
+    ("DCM_get_d_of_v", &[2, 3]),
+    ("DCM_get_e_of_g", &[2, 3]),
+    ("DCM_get_e_of_v", &[2, 3]),
+    ("DCM_get_g_of_d", &[2, 3]),
+    ("DCM_get_g_of_e", &[2, 3]),
+    ("DCM_get_g_of_g", &[2, 3]),
+    ("DCM_get_r_of_g", &[2, 3]),
+    ("DCM_get_v_of_e", &[2, 3]),
+    ("DCM_get_r_of_v", &[1, 2]),
+    ("DCM_get_v_of_d", &[1, 2]),
+    ("DCM_get_v_of_r", &[1, 2]),
+    ("DCM_help_point", &[2]),
+    ("DCM_enquire_maths_frustum_functions", &[0]),
+    ("DCM_get_version", &[0]),
+    ("DCM_get_behaviour_version", &[0]),
+    ("DCM_get_all_behaviour_versions", &[1]),
+    ("DCM_enquire_transform", &[1, 2, 3, 4, 5]),
+    ("DCM_enquire_transform_from_initial", &[1, 2, 3]),
+    ("DCM_get_g_of_r", &[1, 2]),
+    ("DCM_get_s_of_g", &[1, 2]),
     ("DCM_parametric_direction", &[0]),
     ("DCM_parametric_limits", &[0, 1]),
     ("DCM_parametric_evaluator", &[0, 1, 2]),
@@ -66,6 +104,16 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_inequality_maximum", &[0]),
     ("DCM_equation_residual", &[1]),
     ("DCM_equation_derivative_value", &[3]),
+];
+
+/// The erase calls of the API: the first argument is the erased node.
+const ERASE_ENTRIES: [&str; 6] = [
+    "DCM_erase_g",
+    "DCM_erase_d",
+    "DCM_erase_r",
+    "DCM_erase_e",
+    "DCM_erase_v",
+    "DCM_erase_p",
 ];
 
 /// The entries whose first quoted text is a file name.
@@ -140,6 +188,8 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
         name_at = 3;
     }
     let name = tokens.get(name_at).cloned().unwrap_or_default();
+    // The system pointer of an entry at the left margin (`%0x... -> NAME`).
+    let system = if name_at == 3 { address(&tokens[1]) } else { None };
     let outputs = OUTPUTS
         .iter()
         .find(|(entry, _)| *entry == name)
@@ -167,8 +217,21 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
                 if name == "DCM_erased_node" && argument == 1 && second {
                     erased = Some(value);
                 }
+                // The node of an erase call at the left margin is dead after the second line of the call, also in a
+                // journal with the frustum lines off (`DCM_JOU_OPT_FRU_OFF`), which has no line `DCM_erased_node`.
+                if top && second && argument == 0 && ERASE_ENTRIES.contains(&name.as_str()) {
+                    erased = Some(value);
+                }
                 pointers.name(value)
             };
+        } else if let Some(value) = token.strip_prefix('&').and_then(address) {
+            // The contents of an output pointer to a pointer (`contents(void **)`, 0xb6e610): `&` and the pointer.
+            let named = if app_id(std::ptr::without_provenance(value as usize)).is_some() {
+                format!("%{value:#x}")
+            } else {
+                pointers.name(value)
+            };
+            *token = format!("&{named}");
         } else if quoted_file && token.starts_with('"') {
             *token = "\"PATH\"".to_owned();
             quoted_file = false;
@@ -205,6 +268,11 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
     if second && top {
         for value in std::mem::take(&mut pointers.erased) {
             pointers.index.remove(&value);
+        }
+        // `DCM_erase_all` erases each node of the system, thus only the system pointer stays alive. Measured in the
+        // api session 1885: the next `DCM_add_g` gives the address of a node of the system before the call.
+        if name == "DCM_erase_all" {
+            pointers.index.retain(|&value, _| Some(value) == system);
         }
     }
     tokens.join(" ")

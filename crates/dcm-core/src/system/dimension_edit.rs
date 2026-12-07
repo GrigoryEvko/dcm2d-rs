@@ -747,6 +747,46 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_frustum_wrapper::dimension_alignment(data, globals)` (0x55d590) of the dimension data of `v` with the
+    /// application pointer `ad`, the d type `t`, and the dimension flags `f` (+120). O(1).
+    ///
+    /// - A SYMMETRIC (the type 9) asks `symmetry_alignment` ([`Self::symmetry_alignment_of`]).
+    /// - A circular pattern (slot 5 of the data, `is_circular_pattern`, 0x388f20: the byte +148 of a
+    ///   `DCM2_patterned_dimension_data`, and 0 in the base 0x3124e0) asks slot 95 of the frustum (+760,
+    ///   `circular_pattern_alignment`). A result that is not 1 thru 3 gives 0. Measured in the record of
+    ///   `x2_comsol_pattern`: the d nodes of the linear patterns ask `dimension_alignment`, and the d node 143 of a
+    ///   circular pattern asks no callback.
+    /// - Each other type asks `dimension_alignment`: a PERPENDICULAR (5) gives 0 for the answers 2 and 3, and the
+    ///   other types give 0 for the answers 4 and 5.
+    ///
+    /// `DCM2_dimension_data::pp_alignment` (0x385d50) of the debug transmit calls the same wrapper.
+    ///
+    /// # Panics
+    ///
+    /// For the object at the manager globals +344 (bit 0x20 of the flags): task B.4.
+    pub(crate) fn frustum_pp_alignment(&self, v: VNode, ad: dcm_types::AppPtr, t: i32, f: u32) -> i32 {
+        let circular = matches!(v, VNode::D(d) if self.patterned_d(d).is_some_and(|x| x.circular));
+        if t == 9 {
+            return self.symmetry_alignment_of(ad, f);
+        }
+        if circular {
+            assert!(
+                f & flags::VALUE_ARGUMENT == 0,
+                "the alignment of a patterned dimension from the object at manager globals +344 (slot 87, 0x55d590) \
+                 comes with task B.4"
+            );
+            let a = self.app.circular_pattern_alignment(ad).0;
+            return if (1..=3).contains(&a) { a } else { 0 };
+        }
+        let a = self.app.dimension_alignment(ad).0;
+        match t {
+            5 if matches!(a, 2 | 3) => 0,
+            5 => a,
+            _ if matches!(a, 4 | 5) => 0,
+            _ => a,
+        }
+    }
+
     /// `DCM2_dimension_data::update_cache(full)` (dd slot 12, 0x385740): the refresh of the dimension data of a d node
     /// or an r node, with its callbacks (notes section 111.9).
     ///
@@ -775,32 +815,7 @@ impl<F: Application> System<F> {
                 );
                 self.data_mut(v).alignments[0] = 0;
             } else if f & flags::READ_PP_ALIGNMENT != 0 {
-                let circular = matches!(v, VNode::D(d) if self.patterned_d(d).is_some_and(|x| x.circular));
-                let filtered = if t == 9 {
-                    self.symmetry_alignment_of(ad, f)
-                } else if circular {
-                    // `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): slot 5 of the data is
-                    // `is_circular_pattern` (0x388f20, the byte +148 of a `DCM2_patterned_dimension_data`, and 0 in the
-                    // base 0x3124e0). For a circular pattern the wrapper asks slot 95 of the frustum (+760,
-                    // `circular_pattern_alignment`) with the dimension. A result that is not 1 thru 3 gives 0.
-                    // Measured in the record of `x2_comsol_pattern`: the d nodes of the linear patterns ask
-                    // `dimension_alignment`, and the d node 143 of a circular pattern asks no callback.
-                    assert!(
-                        f & flags::VALUE_ARGUMENT == 0,
-                        "the alignment of a patterned dimension from the object at manager globals +344 (slot 87, \
-                         0x55d590) comes with task B.4"
-                    );
-                    let a = self.app.circular_pattern_alignment(ad).0;
-                    if (1..=3).contains(&a) { a } else { 0 }
-                } else {
-                    let a = self.app.dimension_alignment(ad).0;
-                    match t {
-                        5 if matches!(a, 2 | 3) => 0,
-                        5 => a,
-                        _ if matches!(a, 4 | 5) => 0,
-                        _ => a,
-                    }
-                };
+                let filtered = self.frustum_pp_alignment(v, ad, t, f);
                 self.data_mut(v).alignments[0] = filtered;
             }
             if f & flags::READ_ED_ALIGNMENT != 0 && !ad.is_null() {

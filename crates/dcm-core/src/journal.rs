@@ -1288,26 +1288,41 @@ pub fn reset<F>(s: &mut System<F>, n: i32, work: impl FnOnce(&mut System<F>)) {
     api(s, "DCM_reset", write, work, |l, ()| write(l));
 }
 
-/// `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0). The work gives the
-/// `DCM_evaluation_type` value.
-///
-/// # Panics
-///
-/// For a list of g nodes: the array writer of the nodes has no port (task B.7).
+/// Write the count `n` and the array of the g nodes of a method of `dimension_system` (`g_node **`): `[`, the C
+/// pointer of each node, and `]` for an array (`gns`), else `ERROR-> NULL` (`pointer_error`, 0xb6e4c0) if `n` is not 0,
+/// or `NULL`. O(n).
+fn counted_nodes(l: &mut Line<'_>, n: i32, gns: Option<&[usize]>) {
+    l.int(n);
+    match gns {
+        Some(pointers) => {
+            l.token("[");
+            for &pointer in pointers {
+                l.pointer(pointer);
+            }
+            l.token("]");
+        }
+        None if n != 0 => {
+            l.token("ERROR->").token("NULL");
+        }
+        None => {
+            l.pointer(0);
+        }
+    }
+}
+
+/// `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0). `gns` gives the C pointers of
+/// the `n` g nodes, or `None` for a null array. The work gives the `DCM_evaluation_type` value. O(n).
 pub fn re_evaluate<F>(
     s: &mut System<F>,
     n: i32,
-    gns: usize,
+    gns: Option<&[usize]>,
     flag: i32,
     mode: i32,
     work: impl FnOnce(&mut System<F>) -> i32,
 ) -> i32 {
-    assert!(
-        n == 0 || !s.app.journaller().is_open(),
-        "the journal of re_evaluate with a node list has no port (task B.7)"
-    );
     let write = |l: &mut Line<'_>| {
-        l.int(n).pointer(gns).boolean(flag);
+        counted_nodes(l, n, gns);
+        l.boolean(flag);
         enumeration(l, texts::DCM_solving_mode, mode);
     };
     api(s, "DCM_re_evaluate", write, work, |l, &result| {
@@ -1319,19 +1334,18 @@ pub fn re_evaluate<F>(
 
 /// `dimension_system::evaluate(int, g_node **, DCM_solving_mode)` (0x3a9350), the method of `DCM_evaluate`,
 /// `DCM_evaluate_mode`, and `DCM_evaluate_sr`: the entry `DCM_evaluate` with the count, the pointer of the node array,
-/// and the solving mode. The work gives the `DCM_evaluation_type` value. Measured in a journal of the original:
-/// `DCM_evaluate ( 0 NULL DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL`.
-///
-/// # Panics
-///
-/// For a list of g nodes: the array writer of the nodes has no port (task B.7).
-pub fn evaluate<F>(s: &mut System<F>, n: i32, gns: usize, mode: i32, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
-    assert!(
-        n == 0 || !s.app.journaller().is_open(),
-        "the journal of evaluate with a node list has no port (task B.7)"
-    );
+/// and the solving mode. `gns` gives the C pointers of the `n` g nodes, or `None` for a null array. The work gives the
+/// `DCM_evaluation_type` value. Measured in a journal of the original:
+/// `DCM_evaluate ( 0 NULL DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL`. O(n).
+pub fn evaluate<F>(
+    s: &mut System<F>,
+    n: i32,
+    gns: Option<&[usize]>,
+    mode: i32,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
     let write = |l: &mut Line<'_>| {
-        l.int(n).pointer(gns);
+        counted_nodes(l, n, gns);
         enumeration(l, texts::DCM_solving_mode, mode);
     };
     api(s, "DCM_evaluate", write, work, |l, &result| {

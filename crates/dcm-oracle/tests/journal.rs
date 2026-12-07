@@ -443,15 +443,15 @@ fn a_call_with_no_port_of_its_lines_in_an_open_journal_is_a_stop() {
             "name": "a_guard_in_an_open_journal",
             "description": "A journal step, then a call with no port of its journal lines.",
             "geometry": [{ "id": 1, "point": [0.0, 0.0] }],
-            "steps": [{ "op": "journal", "options": 1 }, { "op": "add_all" }, { "op": "get_version" }]
+            "steps": [{ "op": "journal", "options": 1 }, { "op": "add_all" }, { "op": "is_evaluated" }]
         }"#,
     )
     .expect("read the scenario");
     let run = PortRunner.run(&scenario).expect("run the scenario on the port");
     let stop = run.stop.expect("the port stops at the call");
-    assert_eq!((stop.index, stop.op), (2, "get_version"));
+    assert_eq!((stop.index, stop.op), (2, "is_evaluated"));
     assert!(
-        stop.cause.contains("DCM_get_version") && stop.cause.contains("have no port"),
+        stop.cause.contains("DCM_is_evaluated") && stop.cause.contains("have no port"),
         "the cause gives the named panic of the guard: {}",
         stop.cause
     );

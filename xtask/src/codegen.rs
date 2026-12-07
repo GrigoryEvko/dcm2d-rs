@@ -79,8 +79,11 @@ pub fn all(spec: &Spec, root: &Path) -> Result<Vec<Output>, String> {
 /// Make `dcm-types/src/generated/texts.rs`: for each named C enum, a function that gives the text of
 /// `DCM2_enum_to_string` for a value (0x652020 thru 0x654cb0). The journal writes these texts.
 ///
-/// A member that the specification added from the code, or a placeholder name (`unknown`, or the enum name and a
-/// suffix), has no text. O(n) in the members.
+/// A member of an internal enum (`DCM2_*`) that the specification added from the code, or a placeholder name
+/// (`unknown`, or the enum name and a suffix), has no text. The members of the public enums (`DCM_*`) that the
+/// specification added from the code have their texts in `DCM2_enum_to_string`: `DCM_ANGLE` (0x6535f0), the six
+/// statuses of `DCM_underdefined_g_status` (0x652a00), and the eleven bits of `DCM_bs_data_mask` (0x653e50). O(n) in
+/// the members.
 fn texts(spec: &Spec) -> Result<String, String> {
     let mut out = String::new();
     line!(
@@ -102,11 +105,13 @@ fn texts(spec: &Spec) -> Result<String, String> {
             continue;
         }
         let placeholder = format!("{}_", e.name);
+        let internal = e.name.starts_with("DCM2_");
         let mut seen = BTreeSet::new();
         let mut arms = String::new();
         for m in &e.members {
             let value = to_i32(m.value, &e.name)?;
-            if e.added_from_code.contains(&m.value) || m.name == "unknown" || m.name.starts_with(&placeholder) {
+            let added = internal && e.added_from_code.contains(&m.value);
+            if added || m.name == "unknown" || m.name.starts_with(&placeholder) {
                 continue;
             }
             if seen.insert(value) {

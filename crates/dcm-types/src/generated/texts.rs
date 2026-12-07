@@ -276,7 +276,18 @@ pub const fn DCM_bs_data_mask(value: i32) -> Option<&'static str> {
         1024 => Some("DCM_BS_CP_VECTORS"),
         2048 => Some("DCM_BS_CP_WEIGHTS"),
         4096 => Some("DCM_BS_CP_FREEDOMS"),
+        8192 => Some("DCM_BS_INTERP_N"),
+        16384 => Some("DCM_BS_INTERP_G_NODES"),
+        32768 => Some("DCM_BS_INTERP_V_NODES"),
+        65536 => Some("DCM_BS_INTERP_VECTORS"),
+        131072 => Some("DCM_BS_INTERP_PARAMETERS"),
+        262144 => Some("DCM_BS_INTERP_TYPES"),
         524288 => Some("DCM_BS_INTERP_WEIGHTS"),
+        1048576 => Some("DCM_BS_INTERP_DURATIONS"),
+        2097152 => Some("DCM_BS_INTERP_STATUSES"),
+        4194304 => Some("DCM_BS_INTERP_CON_BAL"),
+        8388608 => Some("DCM_BS_INTERP_D_STATUSES"),
+        16777216 => Some("DCM_BS_SCALE_DIRECTION"),
         _ => None,
     }
 }
@@ -524,6 +535,7 @@ pub const fn DCM_d_rigidity(value: i32) -> Option<&'static str> {
 pub const fn DCM_d_type(value: i32) -> Option<&'static str> {
     match value {
         0 => Some("DCM_DISTANCE"),
+        1 => Some("DCM_ANGLE"),
         2 => Some("DCM_CONCENTRIC"),
         3 => Some("DCM_RADIUS"),
         4 => Some("DCM_PARALLEL"),
@@ -1149,7 +1161,13 @@ pub const fn DCM_underdefined_g_status(value: i32) -> Option<&'static str> {
         8192 => Some("DCM_G_SUPPORTS_UNDERDEFINED"),
         16384 => Some("DCM_V_SUPPORTS_UNDERDEFINED"),
         32768 => Some("DCM_G_SUPPORTS_RIGID_ANGLE_UNDERDEFINED"),
+        65536 => Some("DCM_G_SUPPORTS_RIGID_POSITION_UNDERDEFINED"),
         131072 => Some("DCM_G_SUPPORTS_SCALABLE_SCALE_UNDERDEFINED"),
+        262144 => Some("DCM_G_SUPPORTS_SCALABLE_ANGLE_UNDERDEFINED"),
+        524288 => Some("DCM_G_SUPPORTS_SCALABLE_POSITION_UNDERDEFINED"),
+        1048576 => Some("DCM_SCALE2_UNDERDEFINED"),
+        2097152 => Some("DCM_G_SUPPORTS_SCALABLE_SCALE2_UNDERDEFINED"),
+        4194304 => Some("DCM_VALUE_UNDERDEFINED"),
         _ => None,
     }
 }

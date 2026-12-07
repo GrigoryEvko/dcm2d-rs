@@ -47,6 +47,20 @@ unsafe fn listed(system: &System<CApp>, name: &str, n: c_int, gns: *mut *mut ffi
     pointers.iter().map(|&pointer| g_node(system, name, pointer)).collect()
 }
 
+/// Return the addresses of a C array of `n` g nodes for the journal lines, or `None` for a null array. O(n).
+///
+/// # Safety
+///
+/// If `n` is more than 0, `gns` must be null or point to `n` readable pointers.
+unsafe fn journal_nodes(name: &str, n: c_int, gns: *mut *mut ffi::g_node) -> Option<Vec<usize>> {
+    if gns.is_null() {
+        return None;
+    }
+    // SAFETY: the caller guarantees `n` readable pointers at `gns`, and the pointer is not null.
+    let pointers = unsafe { elements(name, "g nodes", gns, n) };
+    Some(pointers.iter().map(|pointer| pointer.addr()).collect())
+}
+
 /// Return the core nodes of a C array of `n` partition nodes (`DCM2_node **`). `get_active_partitions` (0x6892f0)
 /// skips a null entry, and it asks each other entry for its partition (slot 224). The port takes only g nodes. O(n).
 ///
@@ -81,7 +95,11 @@ pub unsafe fn evaluate_listed(
         let nodes = unsafe { listed(system, name, n, gns) };
         ffi::DCM_evaluation_type::from(system.evaluate_nodes(&nodes, solving_mode(name, mode))).0
     };
-    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::evaluate(s, n, gns.addr(), mode.0, work));
+    let journalled = |s: &mut System<CApp>| {
+        // SAFETY: the caller guarantees `n` readable pointers at `gns`.
+        let pointers = unsafe { journal_nodes(name, n, gns) };
+        ffi::DCM_evaluation_type(journal::evaluate(s, n, pointers.as_deref(), mode.0, work))
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, ABORTED, journalled) }
 }
@@ -170,8 +188,11 @@ pub unsafe fn re_evaluate_listed(
         let nodes = unsafe { listed(system, name, n1, gns) };
         ffi::DCM_evaluation_type::from(system.re_evaluate_nodes(&nodes, n2 != 0, solving_mode(name, mode))).0
     };
-    let journalled =
-        |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::re_evaluate(s, n1, gns.addr(), n2, mode.0, work));
+    let journalled = |s: &mut System<CApp>| {
+        // SAFETY: the caller guarantees `n1` readable pointers at `gns`.
+        let pointers = unsafe { journal_nodes(name, n1, gns) };
+        ffi::DCM_evaluation_type(journal::re_evaluate(s, n1, pointers.as_deref(), n2, mode.0, work))
+    };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, ABORTED, journalled) }
 }
