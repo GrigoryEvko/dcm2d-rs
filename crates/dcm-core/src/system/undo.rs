@@ -125,12 +125,12 @@ impl<F: Application> System<F> {
     /// measured the CAD model of the seed 58: in
     /// `DCM_undo_evaluation`, `regenerate_all_splines_and_conics` gives `DCM_spline_changed` through
     /// `apply_external_shape_change` and `output_changed_spline`. The undo of the shape changes needs the last command
-    /// 4 or 7. Last, the byte +2785 becomes 0.
+    /// 4 or 7 and option 1000520 (`FM_AND_E_RESHAPE_UNDO`, off by default). Last, the byte +2785 becomes 0.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants), which the port does not have, and
-    /// for the stops of the regenerate of a spline and of a parametric curve.
+    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants) with option 1000520, which the
+    /// port does not have, and for the stops of the regenerate of a spline and of a parametric curve.
     pub fn undo_partition(&mut self, p: Id<Partition>, mode: UndoMode, regenerate: bool) {
         match mode {
             UndoMode::Previous => {
@@ -165,10 +165,13 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        // Decompiled lines 58 thru 68: the shape changes go back only with option 1000520, which is off by default.
+        let reshape_undo = self.globals.options.flag(keys::M_AND_E_RESHAPE_UNDO);
         let q = &mut self.partitions[p];
         assert!(
-            !matches!(q.last_command, 4 | 7),
-            "the undo of the shape changes of the last command {} (0x641a40) is not in the port",
+            !(matches!(q.last_command, 4 | 7) && reshape_undo),
+            "the undo of the shape changes of the last command {} (undo_spline_and_conic_shape_changes, 0x62e7a0, in \
+             0x641a40) is not in the port",
             q.last_command
         );
         q.solved_statuses_set = false;

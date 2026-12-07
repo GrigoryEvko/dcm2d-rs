@@ -2757,7 +2757,8 @@ impl<F: Application> System<F> {
         unknown: Id<NodeList<GNode>>,
     ) -> Option<Id<GNode>> {
         // `DCM2_pgm_loop_hub_g_node::move_now_resolvable_to_unknown_list` (slot 177, 0x82bb70) gives 0.
-        if self.g_nodes[node].pgm_hub.is_some() || self.g_status(node) == RESOLVED {
+        // `DCM2_s_node::resolved` (0x9d6ff0): the statuses 6 thru 15.
+        if self.g_nodes[node].pgm_hub.is_some() || self.g_resolved(node) {
             return None;
         }
         // The alt is the node itself, the head of a set for the code 6, or the end of a chain of a ladder.
@@ -2781,6 +2782,16 @@ impl<F: Application> System<F> {
         }
         self.move_to_unknown_list(p, alt, unknown);
         self.g_nodes[alt].flags &= !S_INDEX_SET;
+        // Decompiled lines 54 thru 65: in a localised mode, the alternative resolve of the node also goes to U. Measured
+        // with `gdb` in the ineq session 759: after the resolve of the point app#3, `move_supports` moves the point
+        // app#2 and then the circle app#8 (0x9095c8), the alternative resolve of app#2 through its CONCENTRIC. Thus the
+        // circle resolves before the point app#7.
+        if self.a_localised_solving_mode(node)
+            && let Some(other) = self.find_alternative_resolve(node)
+        {
+            self.move_to_unknown_list(p, other, unknown);
+            self.g_nodes[other].flags &= !S_INDEX_SET;
+        }
         // `LABEL_5` (decompiled lines 139 thru 176): with `use_t_nodes`, `stack_dependents` (0x796ac0) of the node and
         // slot 202 of each dependent that `locally_numerical_resolvable(0)` accepts.
         self.stop_with_t_nodes(
@@ -2827,6 +2838,87 @@ impl<F: Application> System<F> {
                 self.g_nodes[size].resolvable_type = 0;
             }
         }
+    }
+
+    /// `DCM2_idimension_system::a_localised_solving_mode()` of the partition of `g` (slot 28, `idim_sys`): the mode
+    /// is 4 or 5. O(1).
+    fn a_localised_solving_mode(&self, g: Id<GNode>) -> bool {
+        matches!(self.partitions[self.idim_sys(g)].mode, 4 | 5)
+    }
+
+    /// `DCM2_g_node::find_alternative_resolve()` (0x903600): a different node whose resolve can replace the resolve
+    /// of `g` in a localised mode, or `None`. O(b + m·n) in the active bonds, the members of the class, and the
+    /// bonds of their `resolvable` calls.
+    ///
+    /// 1. Outside a localised mode, or with no active bond (the list +168 from the head, to the first passive
+    ///    bond), the result is `None`.
+    /// 2. Each active bond must have an equivalence d node (`DCM2_d_node::equivalence`, 0x405fd0) and the same
+    ///    partner P, which is not in a set (`my_set`). Else the result is `None`. The components of
+    ///    `equivalence_constraining(false)` (0x27b420) of the d nodes make the component C.
+    /// 3. With the type class of `g` for C (slot 334, `type_class(C)`) and its members (+80): the member M that is not
+    ///    `g`, not in a set, not resolved (`DCM2_s_node::resolved`), and whose code of `resolvable(null, null, true,
+    ///    null)` (slot 165) is not 0 and not its code +288, with the least depth (+272), then the least key (+264).
+    ///    With no such member, the result is `None`.
+    /// 4. With no class or a class with no member: P, if its code of slot 165 is not 0 and not its code +288.
+    ///
+    /// The `DCM2_flagged_nodes` object of the original flags no node.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::resolvable_code`].
+    fn find_alternative_resolve(&mut self, g: Id<GNode>) -> Option<Id<GNode>> {
+        let bonds = self.active_bonds(g);
+        if !self.a_localised_solving_mode(g) || bonds.is_empty() {
+            return None;
+        }
+        let mut partner: Option<Id<GNode>> = None;
+        let mut comp = 0;
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            if !self.equivalence(d) {
+                return None;
+            }
+            comp |= self.equivalence_constraining(d, false).map_or(0, |c| c.0);
+            let other = self.other_node(h);
+            match partner {
+                Some(q) if q != other => return None,
+                Some(_) => {}
+                None => {
+                    if self.my_set(other).is_some() {
+                        return None;
+                    }
+                    partner = Some(other);
+                }
+            }
+        }
+        let partner = partner?;
+        let tt = self.active_tt(self.partition_of(g));
+        let members = self
+            .type_classes
+            .type_class(g, super::type_classes::GComp(comp), tt)
+            .map(|c| self.type_classes.class(c).members.clone())
+            .unwrap_or_default();
+        if members.is_empty() {
+            let code = self.resolvable_code(partner);
+            return (code != 0 && code != self.g_nodes[partner].resolvable_type).then_some(partner);
+        }
+        let mut best: Option<(Id<GNode>, i32, f64)> = None;
+        for m in members {
+            if m == g || self.my_set(m).is_some() || self.g_resolved(m) {
+                continue;
+            }
+            let code = self.resolvable_code(m);
+            if code == 0 || code == self.g_nodes[m].resolvable_type {
+                continue;
+            }
+            let (depth, key) = (self.g_nodes[m].depth, self.g_nodes[m].heap_key);
+            // `comisd` of v17 > key: a NaN key does not replace the best node.
+            let better = best.is_none_or(|(_, d, k)| depth < d || (depth == d && k > key));
+            if better {
+                best = Some((m, depth, key));
+            }
+        }
+        best.map(|(m, _, _)| m)
     }
 
     /// `DCM2_g_node::move_to_unknown_list(U, b)` (slot 202, 0x5fae90): no move for a node of `resolved_list`. Else
@@ -3378,16 +3470,17 @@ impl<F: Application> System<F> {
         // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
         // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
         // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position.
-        let mut mapped = false;
+        // `mapped` is the index of the bond that holds the copies of `map_set_resolve_bond`.
+        let mut mapped = None;
         if correct && node.resolvable_type == 6 {
             let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
             let [b1, b2] = &mut bonds;
             if position(h2) {
                 self.map_set_resolve_bond(b1, b2);
-                mapped = true;
+                mapped = Some(1);
             } else if position(h1) {
                 self.map_set_resolve_bond(b2, b1);
-                mapped = true;
+                mapped = Some(0);
             }
         }
         // `add_support_relationships(h1, h2, b1, b2)` (0x904cf0): b1 gets the entry for b2, then b2 for b1. The keys
@@ -3441,9 +3534,16 @@ impl<F: Application> System<F> {
             && s.value.partial_cmp(&crate::resolve::s_index::BAD_BUT_ALLOWED) != Some(std::cmp::Ordering::Less)
             && let Some(shallow) = self.disconnector_shallow_supports(g, &[h1, h2])
         {
-            let mut solver = solver.detached("DCM2_g_node::disconnector_s_index", 0x90_ab70, "B.3");
-            let owners = [writes[0].owner, writes[1].owner];
-            if let Some(v) = self.disconnector_s_index(g, &[h1, h2], &shallow, &owners, mapped, &mut solver) {
+            // A result with no construction needs no copy of the solver, which a spline geometry does not permit.
+            let v = match self.disconnector_without_solver(g, &shallow, solver.apply) {
+                Some(v) => v,
+                None => {
+                    let mut solver = solver.detached("DCM2_g_node::disconnector_s_index", 0x90_ab70, "B.3");
+                    let owners = [writes[0].owner, writes[1].owner];
+                    self.disconnector_s_index(g, &[h1, h2], &shallow, &owners, mapped, &mut solver)
+                }
+            };
+            if let Some(v) = v {
                 s.value = v;
                 s.set_case_from_value();
                 s.set_case_from_value();

@@ -596,12 +596,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. With option 10050 off: 0 if [`Self::implied_zero_radius`] (0x9171f0) is true.
     /// 2. With an active count of 0 or less: 1.
-    /// 3. With the manager globals byte +19 clear: the first active bond with the type `COINCIDENT`, or 1 if none.
+    /// 3. With the manager globals byte +19 ("use best code") set: the first active bond that does not go to the
+    ///    centre of the circle (`DCM2_h_node::to_circle_centre`, 0x61dce0), or 1 if each bond goes to the centre.
+    ///    With the byte clear: the first active bond with the type `COINCIDENT`, or 1 if none.
     /// 4. 3 if `resolvable` (slot 165) of the node at the other end of that bond gives a code that is not 0, else 1.
-    ///
-    /// # Panics
-    ///
-    /// For the byte +19 set (the `to_circle_centre` loop): an open item of task G.7.
     pub(super) fn circle_resolve_level(&mut self, g: Id<GNode>) -> i32 {
         if !self.globals.options.flag(ALLOW_ZERO_RADIUS) && self.implied_zero_radius(g) {
             return 0;
@@ -610,14 +608,14 @@ impl<F: Application> System<F> {
         if bonds.is_empty() {
             return 1;
         }
-        assert!(
-            !self.globals.use_best_code,
-            "the to_circle_centre loop of the circle rule (0x908a00) comes with task G.7"
-        );
-        let Some(&h) = bonds
-            .iter()
-            .find(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == COINCIDENT)
-        else {
+        let found = if self.globals.use_best_code {
+            bonds.iter().find(|&&h| !self.to_circle_centre(h))
+        } else {
+            bonds
+                .iter()
+                .find(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == COINCIDENT)
+        };
+        let Some(&h) = found else {
             return 1;
         };
         let partner = self.other_node(h);

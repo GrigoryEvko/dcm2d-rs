@@ -655,14 +655,20 @@ impl<'a> GeometrySolver<'a> {
         {
             return self.s_index_row(c0, c1, far);
         }
-        // `LABEL_70`: an ANGLE support relationship of two line partners of a point. Else the code goes to
-        // `LABEL_64`.
+        // `LABEL_70` (0x58bb9a thru 0x58bc22): an ANGLE support relationship of two line partners of a point. Its value
+        // goes into [−π/2, π/2) (`DCM2_map_into_range`, 0x5c9470). If A (manager globals +96) > |value| (`comisd`
+        // with `jbe`: a NaN goes on), the two lines are parallel, and the result is the case 2 (0.0) of the row of the
+        // two classes. Else the code goes to `LABEL_64`.
         if point
             && b0.gm_type_f() == GeometryKind::LINE
             && b1.gm_type_f() == GeometryKind::LINE
-            && b0.support_relationship(b1, ConstraintKind::ANGLE)
+            && let Some(value) = b0.support_relationship_value(b1, ConstraintKind::ANGLE)
         {
-            not_ported("DCM2_map_into_range of an ANGLE support relationship", 0x58_bbac, "K.5");
+            let half_pi = std::f64::consts::FRAC_PI_2;
+            let mapped = crate::system::patterns::map_into_range(value, -half_pi, half_pi);
+            if !branch::jbe(b0.globals.angular, mapped.abs()) {
+                return self.s_index_row(c0, c1, SIndex::new(SIndexCase(2)));
+            }
         }
         let v = singular_index(b0, b1);
         self.s_index_row(c0, c1, v)

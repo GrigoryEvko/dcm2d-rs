@@ -1103,21 +1103,24 @@ impl<F: Application> System<F> {
     /// `DCM2_spline::undo` (0x5ddf80) on each spline that is its own original, and `DCM2_conic::undo` (0x307310,
     /// [`Self::conic_undo`]) on each such conic, from the head. O(n) in the nodes.
     ///
-    /// From reading: `undo` swaps the curve "app-spl" (+520) and the curve "previous" (+2816), then
-    /// `update_dcm_spline_geometry(false)` (0x5db6f0) writes the limits, the discontinuities, the cached value (slot
-    /// 175), and the length cache of the new curve. `gdb` measured no call in `x2_comsol_spline`, `b3_comsol_spline`,
-    /// and the CAD model of the seed 11651: only an undone partition (`e_status` 2) calls it.
+    /// `DCM2_spline::undo` exchanges the curve "app-spl" (+520) and the curve "previous" (+2816), then
+    /// `update_dcm_spline_geometry(false)` (0x5db6f0) writes the limits of the new curve, as in
+    /// [`Self::spline_invert_transform`]. `gdb` measured no call in `x2_comsol_spline`, `b3_comsol_spline`, and the
+    /// CAD model of the seed 11651: only an undone partition (`e_status` 2) calls it.
     ///
     /// # Panics
     ///
-    /// For a spline (`DCM2_spline::undo`, task B.3), and for the stops of [`Self::incremental_spline`].
+    /// For the stops of [`Self::incremental_spline`].
     pub(crate) fn splines_undo_control_points(&mut self, list: Id<NodeList<GNode>>) {
         for g in self.incremental_splines_of(list, "splines_and_conics_undo_control_points") {
-            assert!(
-                self.geometry(g).kind == GeometryKind::CONIC,
-                "DCM2_spline::undo (0x5ddf80) in splines_and_conics_undo_control_points (0x72cc20) comes with task B.3"
-            );
-            self.conic_undo(g, super::conic::PREVIOUS);
+            if self.geometry(g).kind == GeometryKind::CONIC {
+                self.conic_undo(g, super::conic::PREVIOUS);
+                continue;
+            }
+            let spline = self.spline_mut(g);
+            std::mem::swap(&mut spline.curve, &mut spline.previous);
+            spline.update_limits();
+            self.copy_curve_to_split_family(g);
         }
     }
 
@@ -1727,10 +1730,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_spline::undo (0x5ddf80) in splines_and_conics_undo_control_points (0x72cc20)")]
-    fn the_undo_of_a_spline_stops() {
-        let (mut s, _, list) = listed();
+    fn the_undo_of_a_spline_exchanges_the_curve_and_the_previous_curve() {
+        let (mut s, g, list) = listed();
+        s.spline_mut(g).previous.points[1] = [5.0, 6.0, 1.0];
+        let (curve, previous) = (s.spline(g).curve.clone(), s.spline(g).previous.clone());
         s.splines_undo_control_points(list);
+        assert_eq!(s.spline(g).curve, previous);
+        assert_eq!(s.spline(g).previous, curve);
     }
 
     #[test]
