@@ -423,8 +423,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::p_node_on_geometry`].
+    /// As [`Self::p_node_on_geometry`]. Also with the manager globals byte +16: then `dimension_system::parameter_node`
+    /// (0x3a5ba0) calls `DCM2_idim_sys_manager::t_parameter_node` (0xaf7f50), which makes a t node (refer to
+    /// [`super::t_nodes`]).
     pub fn parameter_node(&mut self, ap: AppPtr, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
+        if self.create_t_nodes() {
+            super::t_nodes::t_node_stop("DCM2_idim_sys_manager::t_parameter_node", 0xaf_7f50);
+        }
         self.p_node_on_geometry(ap, g, d)
     }
 
@@ -434,8 +439,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::p_node_at_end`].
+    /// As [`Self::p_node_at_end`]. Also with the manager globals byte +16: then `dimension_system::parameter_node`
+    /// (0x3a5db0) calls `DCM2_idim_sys_manager::t_parameter_node` (0xaf8030), which makes a t node (refer to
+    /// [`super::t_nodes`]).
     pub fn parameter_node_at_end(&mut self, ap: AppPtr, d: Id<DNode>, end: i32) -> Option<Id<PNode>> {
+        if self.create_t_nodes() {
+            super::t_nodes::t_node_stop("DCM2_idim_sys_manager::t_parameter_node", 0xaf_8030);
+        }
         self.p_node_at_end(ap, d, end)
     }
 }

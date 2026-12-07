@@ -186,7 +186,7 @@ impl<F: Application> System<F> {
     ///
     /// The prune does not call this function: the make of the classes ([`Self::initialise_type_classes`]) sends the
     /// reads, from `set_fixed_excitation` (0xb3d360) of each class of a part child ([`Self::fixed_excitation_reads`]).
-    /// This function sends the same reads with the same gate: [`Self::type_class_gate`], then for each part child of
+    /// This function sends the same reads with the same gate: [`Self::use_type_classes`], then for each part child of
     /// the unknown list from the head, the reads of its direction class (1) and of its line class (1025). The probe
     /// measures these 9 reads for a part child. The other nodes have a cache, thus their reads send no callback.
     ///
@@ -194,7 +194,7 @@ impl<F: Application> System<F> {
     ///
     /// For a part child that is not a fixed line: the type classes of that shape are not measured (task K.3).
     pub fn type_class_reads(&self, p: Id<Partition>) {
-        if !self.type_class_gate() {
+        if !self.use_type_classes() {
             return;
         }
         for g in self.no_cache_nodes(p) {
