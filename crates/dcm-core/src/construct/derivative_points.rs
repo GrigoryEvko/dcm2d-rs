@@ -263,16 +263,18 @@ impl Nr2Interface for CurvPointsData<'_> {
     }
 }
 
-/// Slot 199 (`bounds_handler`) of a curve: `None` for an ellipse (the handler +456 is null), the limits of a spline.
-/// O(1).
+/// Slot 199 (`bounds_handler`) of a curve: `None` for an ellipse (the handler +456 is null), else the limit handler
+/// of a curve of `DCM2_parametric` (0x76d300): a spline, a conic, or a parametric curve of the application. O(1).
+///
+/// The handler of a curve with limits is a `DCM2_para_limits` with the first output of slot 66 as the upper bound
+/// (`BH_bracket_parameter`, 0x2b9b00). Thus an application curve that gives its limits in the order (−1, 1) has the
+/// upper bound −1, and a start value of 1 fails the bracket of `DCM2_newtraph_2D::initialise` (0x7469d0).
 pub(crate) fn curve_bounds(curve: &BondGeometry) -> Option<Nr1Limits> {
-    (curve.kind == GeometryKind::SPLINE).then(|| {
-        let limits = curve.spline_limits();
-        Nr1Limits::Curve {
-            lo: limits.lo.to_bits(),
-            hi: limits.hi.to_bits(),
-        }
-    })
+    matches!(
+        curve.kind,
+        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+    )
+    .then(|| curve.nr1_curve_limits())
 }
 
 /// The geometry of a variable of the solve: the type and the parametric accuracy (slot 187). O(1).

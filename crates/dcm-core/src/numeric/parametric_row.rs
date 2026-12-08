@@ -503,11 +503,16 @@ impl<F: Application> System<F> {
             return;
         }
         // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
-        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
+        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A
+        // parametric curve of the application snaps the value with its map.
+        let kind = self.geometry(p.g).kind;
         assert!(
-            matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
-            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
-             dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+            matches!(
+                kind,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+            ),
+            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, or a parametric \
+             curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
         let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
             panic!(
@@ -515,7 +520,12 @@ impl<F: Application> System<F> {
                  task N.3"
             )
         };
-        p.numeric.value = e.help.parameter(self.globals.apply_state, true);
+        let value = e.help.parameter(self.globals.apply_state, true);
+        p.numeric.value = if kind == GeometryKind::PARAMETRIC {
+            self.parametric_curve(p.g).discontinuities.snapped_parameter(value)
+        } else {
+            value
+        };
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the

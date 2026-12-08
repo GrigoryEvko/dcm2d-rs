@@ -14,7 +14,8 @@ use d3u::geom::Vec2;
 
 use super::bond::{BondData, BondGlobals};
 use super::geometry::{BondGeometry, ViewContext};
-use crate::measure::dimension_points::HelpVector;
+use crate::measure::correct_points::{PointTolerances, find_help_points};
+use crate::measure::dimension_points::{HelpVector, dm_help_point_with_byte};
 use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
@@ -1351,8 +1352,13 @@ pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
-/// Return the end of the ellipse of a constraint between an ellipse (or an offset of an ellipse) and a point or a
-/// line: 1 if g2 is the ellipse, else 0. O(1).
+/// Return `true` for the two circle types (2 and 12): the type bits 0x404 of a geometry with a radius. O(1).
+fn is_circle(g: &BondGeometry) -> bool {
+    matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
+}
+
+/// Return the end of the ellipse of a constraint between an ellipse (or an offset of an ellipse) and a point, a line,
+/// or a circle: 1 if g2 is the ellipse, else 0. O(1).
 ///
 /// # Panics
 ///
@@ -1360,7 +1366,7 @@ pub fn t_pa_p(b: &mut BondData, t: &mut Transform2d) -> TStatus {
 #[must_use]
 pub fn ellipse_end(g1: &BondGeometry, g2: &BondGeometry) -> usize {
     let ellipse = |g: &BondGeometry| matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE);
-    let plain = |g: &BondGeometry| matches!(g.kind, GeometryKind::POINT | GeometryKind::LINE);
+    let plain = |g: &BondGeometry| matches!(g.kind, GeometryKind::POINT | GeometryKind::LINE) || is_circle(g);
     if plain(g1) && ellipse(g2) {
         return 1;
     }
@@ -1419,8 +1425,39 @@ pub fn point_ellipse_dimension_points(
     ctx: &ViewContext,
     globals: Option<&BondGlobals>,
 ) -> (i32, Vec2, Vec2, HelpParameter) {
+    point_ellipse_dimension_points_at(g1, g2, data, ctx, globals, None)
+}
+
+/// [`point_ellipse_dimension_points`] with the circle root and the tolerances of `find_help_points` (0x38a0b0) for a
+/// circle with a help point at the other end ([`circle_ellipse_dimension_points`]), or `None` for a caller that does
+/// not know them. O(k) in the iterations of the projection.
+///
+/// # Panics
+///
+/// As [`point_ellipse_dimension_points`].
+fn point_ellipse_dimension_points_at(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    ctx: &ViewContext,
+    globals: Option<&BondGlobals>,
+    circle_help: Option<(i32, PointTolerances)>,
+) -> (i32, Vec2, Vec2, HelpParameter) {
     let end = ellipse_end(g1, g2);
     let (ellipse, other) = if end == 1 { (g2, g1) } else { (g1, g2) };
+    if is_circle(other) {
+        let globals = globals.unwrap_or_else(|| {
+            panic!("DCM2_get_dimension_points (0x38dea0) of an ellipse and a circle with no globals of the bonds")
+        });
+        let (result, on_circle, help) =
+            circle_ellipse_dimension_points(ellipse, other, data, end, globals, circle_help);
+        let on_ellipse = help_parameter_point(ellipse, &help, &globals.view);
+        return if end == 1 {
+            (result, on_circle, on_ellipse, help)
+        } else {
+            (result, on_ellipse, on_circle, help)
+        };
+    }
     let solved = data.parameters[end].is_some_and(|e| e.mask & 1 != 0);
     let needs_globals = !solved || other.kind == GeometryKind::LINE;
     assert!(
@@ -1494,6 +1531,185 @@ fn ellipse_label_42(
     (he_out, ho_out.vector(ctx.state, true))
 }
 
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for an ellipse with a help parameter at the end
+/// `end` and a circle (the type bits 0x404) at the other end. The result is the result of the original, the point of
+/// the help vector of the circle, and the help parameter of the ellipse. O(k) in the iterations of the projection.
+///
+/// The circle has no help point (its type is not in the mask 0x3C107C), thus the steps of the label 17 run:
+///
+/// - Bit 0 of the end set (a solve wrote the parameter): the type bits of a circle are in the mask 0x405, thus the
+///   byte `best_code` has no effect. The ellipse end gets the help parameter of the end (`new_value`), and the circle
+///   gets `DCM2_gm_projected_point` (0x5c4bb0) of P(t) onto the circle: c + r·`normalise(P − c)`. The projection
+///   onto a circle does not fail, thus the result is 3. The type bits of a circle skip the tangent directions.
+/// - Bit 0 clear: the type bits 0x404 of the circle skip the label 42. `DCM2_dm_help_point` (0x38c5c0) of the ellipse
+///   end ([`parameter_end_help_point`]), and the help vector of the circle gets the projection of P(t) onto the circle.
+///   Then `DCM2_gm_turning_point` (0x5cf0e0): with the circle first, `circle_turning_point` (0x5ce3b0) gives the
+///   ellipse to `DCM2_gm_turning_point` with the ends exchanged. `DCM2_ellipse_turning_point` (0x446fb0) takes the case
+///   of a circle ([`ellipse_circle_turning_point`]), whose result is 1. The result is 3 for a turning point, else 0.
+///   An offset of an ellipse with no extension (`DCM2_offset_ellipse_turning_point`, 0x5dab60) uses the turning point
+///   of its base (slot 114). The original does not call `find_help_points` on this path.
+///
+/// A circle with a help point (its type bit 0x4 is in the mask 0x3C107C) takes the label 42, or the label 56 for an
+/// ellipse end with bit 0: the help parameter of the ellipse (of the solve, or of `DCM2_dm_help_point`), and the help
+/// vector of the circle of `DCM2_dm_help_point` ([`dm_help_point_with_byte`]). Each end has a help object, thus no
+/// projection occurs. Then the turning point, and `find_help_points` (0x38a0b0) with the case 0 of the two points
+/// (`circle_help`, the circle root and the tolerances of the caller), which gives the result.
+///
+/// # Panics
+///
+/// If the ellipse end has no help parameter (task G.7), for a circle with a help point with no `circle_help`, for the
+/// results 1 and 2 of `find_help_points` (the cases 1 thru 7 of `DCM2_get_improved_dimension_points` and the label 37
+/// of `DCM2_dm_distance`, task B.3), and for the panics of the projection.
+fn circle_ellipse_dimension_points(
+    ellipse: &BondGeometry,
+    circle: &BondGeometry,
+    data: &DimensionData,
+    end: usize,
+    globals: &BondGlobals,
+    circle_help: Option<(i32, PointTolerances)>,
+) -> (i32, Vec2, HelpParameter) {
+    let ctx = &globals.view;
+    let curve = if ellipse.kind == GeometryKind::OFFSET_ELLIPSE {
+        ellipse.offset_base()
+    } else {
+        *ellipse
+    };
+    let solved = data.parameters[end].is_some_and(|e| e.mask & 1 != 0);
+    if help_point_available_at(data, end == 1, circle.kind) {
+        let Some((root, tol)) = circle_help else {
+            panic!(
+                "DCM2_get_dimension_points (0x38dea0) of an ellipse and a circle with a help point needs the root of \
+                 find_help_points: task B.3"
+            )
+        };
+        let he = if solved {
+            point_ellipse_help_parameter(data, end, ctx)
+        } else {
+            let mut he = HelpParameter::new(false);
+            parameter_end_help_point(data, end == 0, &mut he, globals);
+            he
+        };
+        let mut hc = HelpVector::default();
+        let _ = dm_help_point_with_byte(
+            circle,
+            data,
+            end == 1,
+            &mut hc,
+            ctx,
+            globals.accuracy,
+            globals.prepare_undone,
+        );
+        let mut he_out = HelpParameter::new(false);
+        let mut hc_out = HelpVector::default();
+        ellipse_circle_turning_point(&curve, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
+        let mut hv = HelpVector::default();
+        hv.new_vector(help_parameter_point(ellipse, &he_out, ctx));
+        let result = if end == 0 {
+            find_help_points(ellipse, circle, root, &mut hv, &mut hc_out, 0, ctx, tol)
+        } else {
+            find_help_points(circle, ellipse, root, &mut hc_out, &mut hv, 0, ctx, tol)
+        };
+        assert!(
+            result != 1,
+            "the result 1 of find_help_points (0x38a0b0) of an ellipse and a circle with a help point (the cases 1 \
+             thru 7 of DCM2_get_improved_dimension_points, and the label 37 of DCM2_dm_distance) comes with task B.3"
+        );
+        return (result, hc_out.vector(ctx.state, true), he_out);
+    }
+    let project = |help: &HelpParameter| {
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(ellipse, help, ctx), circle, globals)
+    };
+    if solved {
+        let help = point_ellipse_help_parameter(data, end, ctx);
+        let (on_circle, failed) = project(&help);
+        return (if failed { 0 } else { 3 }, on_circle, help);
+    }
+    let mut he = HelpParameter::new(false);
+    parameter_end_help_point(data, end == 0, &mut he, globals);
+    let mut hc = HelpVector::default();
+    hc.new_vector(project(&he).0);
+    let mut he_out = HelpParameter::new(false);
+    let mut hc_out = HelpVector::default();
+    let found = ellipse_circle_turning_point(&curve, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
+    (if found { 3 } else { 0 }, hc_out.vector(ctx.state, true), he_out)
+}
+
+/// Return `true` for two ellipses with no offset: the pair of [`ellipses_dimension_points`]. O(1).
+fn two_ellipses(g1: &BondGeometry, g2: &BondGeometry) -> bool {
+    g1.kind == GeometryKind::ELLIPSE && g2.kind == GeometryKind::ELLIPSE
+}
+
+/// `DCM2_get_dimension_points(e1, e2, data, root, h1, h2)` (0x38dea0) for two ellipses, each with a help parameter at
+/// its end. The result is the result of the original and the points of the help parameters h1 and h2. O(k) in the
+/// iterations of the solve.
+///
+/// The two ends have a help point. The help parameter of an end with bit 0 set (a solve wrote the parameter) gets
+/// `new_parameter` of `parameter(true)` of the help object of the end ([`point_ellipse_help_parameter`]), the first
+/// end first. Then the label 17:
+///
+/// - Two ends with bit 0: with the byte `use_best_code` clear, `DCM2_gm_turning_point` with a `DCM2_nr_info`. The
+///   result is 3 for a turning point, else 0.
+/// - One end with bit 0: `DCM2_dm_help_point` (0x38c5c0) of the other end ([`parameter_end_help_point`]), then
+///   `DCM2_gm_turning_point` with no `nr_info`. A turning point goes to `find_help_points` (0x38a0b0) with the case 0,
+///   which gives 3 for two ends with no radius. Else the result is 0.
+/// - No end with bit 0: the label 42. `DCM2_dm_help_point` of the first end, then of the second end. Each end has a
+///   help object, thus each gives 1, and no projection occurs. A turning point goes to `find_help_points`, which gives
+///   3. Else h1 and h2 get `new_value` of the help points, and the result is 0.
+///
+/// `DCM2_gm_turning_point` (0x5cf0e0) goes to the case 3 of `DCM2_ellipse_turning_point` (0x446fb0): `ellipse_ellipse_tp`
+/// ([`super::ellipse_near::ellipse_ellipse_tp`]) from `parameter(true)` of the two help points gives (o1, o2), and h1
+/// and h2 get `new_parameter` of o1 and o2. The `nr_info` only receives a copy of the info of the solve.
+///
+/// # Panics
+///
+/// For an end with no help parameter (task G.7), for two ends with bit 0 and the byte `use_best_code` (the parallel
+/// tangent directions of the help points, task B.3), and for the panics of the solve.
+fn ellipses_dimension_points(
+    e1: &BondGeometry,
+    e2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, Vec2, Vec2) {
+    assert!(
+        data.parameters.iter().all(Option::is_some),
+        "DCM2_get_dimension_points (0x38dea0) of two ellipses with an end with no help parameter comes with task G.7"
+    );
+    let ctx = &globals.view;
+    let solved = |end: usize| data.parameters[end].is_some_and(|e| e.mask & 1 != 0);
+    assert!(
+        !(solved(0) && solved(1) && globals.best_code),
+        "DCM2_get_dimension_points (0x38dea0) of two solved ellipses with use_best_code comes with task B.3"
+    );
+    let mut help = [HelpParameter::new(false); 2];
+    for (end, h) in help.iter_mut().enumerate() {
+        if solved(end) {
+            *h = point_ellipse_help_parameter(data, end, ctx);
+        }
+    }
+    for (end, h) in help.iter_mut().enumerate() {
+        if !solved(end) {
+            parameter_end_help_point(data, end == 0, h, globals);
+        }
+    }
+    let [t1, t2] = help.map(|h| h.parameter(ctx.state, true));
+    let (found, o1, o2) = super::ellipse_near::ellipse_ellipse_tp(e1, e2, t1, t2, globals);
+    if !found {
+        return (
+            0,
+            help_parameter_point(e1, &help[0], ctx),
+            help_parameter_point(e2, &help[1], ctx),
+        );
+    }
+    let (mut h1, mut h2) = (HelpParameter::new(false), HelpParameter::new(false));
+    new_parameter(&mut h1, o1, globals);
+    new_parameter(&mut h2, o2, globals);
+    (
+        3,
+        help_parameter_point(e1, &h1, ctx),
+        help_parameter_point(e2, &h2, ctx),
+    )
+}
+
 /// The help point of the ellipse end `end` in [`point_ellipse_dimension_points`]: a new help parameter
 /// (`DCM2_new_help_point`, 0x61c610, +72 = 3) with `new_parameter(parameter(true))` of the help object of the end.
 /// O(1).
@@ -1556,7 +1772,17 @@ pub fn point_ellipse_correct_dimension_points(
 ) -> (i32, HelpParameter) {
     let ctx = &globals.view;
     let linear = globals.linear;
+    assert!(
+        !two_ellipses(g1, g2),
+        "DCM2_correct_dimension_points (0x38f3c0) of two ellipses (DCM2_gm_near_point of two ellipses) comes with \
+         task B.3"
+    );
     let end = ellipse_end(g1, g2);
+    assert!(
+        !is_circle(g1) && !is_circle(g2),
+        "DCM2_correct_dimension_points (0x38f3c0) of an ellipse and a circle (find_help_points with the cases 1 thru \
+         7, and DCM2_gm_near_point) comes with task B.3"
+    );
     let (_, w1, w2, points) = point_ellipse_dimension_points(g1, g2, data, ctx, Some(globals));
     let agrees = |e: f64| !crate::branch::jbe(linear, (e - target).abs());
     let e = (w1 - w2).length();
@@ -1596,8 +1822,13 @@ pub fn point_ellipse_correct_dimension_points(
 /// The measure of `DCM2_dm_distance` (0x395570) for an ellipse with a help parameter at its end and a point or a line
 /// at the other end ([`ellipse_end`]), after the correction: a DISTANCE gives `DCM2_get_improved_dimension_points`
 /// (0x38ed50), which is [`point_ellipse_dimension_points`] for ends with no radius. A COINCIDENT and a TANGENT give
-/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|. The result is the flag and m. `globals` is
-/// `None` for a caller that does not know the globals of the bonds. O(1), plus the turning point.
+/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|, the result 2 gives −|w2 − w1|, and the result 0
+/// gives `false` and 0.0. The
+/// result is the flag and m. `globals` is `None` for a caller that does not know the globals of the bonds. O(1), plus
+/// the turning point.
+///
+/// A circle at the other end gives the result 3 or 0 in `DCM2_get_improved_dimension_points` (0x38ed50, the type bits
+/// 0x404): only the result 2 or 1 goes to `find_help_points`. Two ellipses take `ellipses_dimension_points`.
 ///
 /// # Panics
 ///
@@ -1611,12 +1842,42 @@ pub fn point_ellipse_measured_distance(
     ctx: &ViewContext,
     globals: Option<&BondGlobals>,
 ) -> (bool, f64) {
+    measured_distance_at(g1, g2, data, ctx, globals, None)
+}
+
+/// [`point_ellipse_measured_distance`] with the circle root and the tolerances of `find_help_points` for a circle with
+/// a help point ([`circle_ellipse_dimension_points`]). O(k) in the iterations of the projection.
+///
+/// # Panics
+///
+/// As [`point_ellipse_measured_distance`].
+fn measured_distance_at(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    ctx: &ViewContext,
+    globals: Option<&BondGlobals>,
+    circle_help: Option<(i32, PointTolerances)>,
+) -> (bool, f64) {
     assert!(
         data.flags & DATA_HELP_POINTS == 0,
         "the help points of the data in DCM2_dm_distance (0x395570) of an ellipse come with task G.7"
     );
-    let (_, w1, w2, _) = point_ellipse_dimension_points(g1, g2, data, ctx, globals);
-    (true, (w2 - w1).length())
+    let (result, w1, w2) = if two_ellipses(g1, g2) {
+        let globals = globals.unwrap_or_else(|| {
+            panic!("DCM2_get_dimension_points (0x38dea0) of two ellipses with no globals of the bonds")
+        });
+        ellipses_dimension_points(g1, g2, data, globals)
+    } else {
+        let (result, w1, w2, _) = point_ellipse_dimension_points_at(g1, g2, data, ctx, globals, circle_help);
+        (result, w1, w2)
+    };
+    if result == 0 {
+        return (false, 0.0);
+    }
+    // The result 2 (the case 2 of `DCM2_dm_distance`, decompiled lines 205 thru 214) gives −w.
+    let w = (w2 - w1).length();
+    (true, if result == 2 { -w } else { w })
 }
 
 /// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for an ellipse with a
@@ -1641,6 +1902,26 @@ pub fn point_ellipse_dm_distance(
     target: f64,
     globals: &BondGlobals,
 ) -> (bool, f64) {
+    point_ellipse_dm_distance_at(g1, g2, data, correct, target, globals, None)
+}
+
+/// [`point_ellipse_dm_distance`] with `circle_help`, the circle root and the tolerances of the caller, which
+/// `find_help_points` (0x38a0b0) reads for a circle with a help point at the other end of the ellipse. O(k) in the
+/// iterations of the projection.
+///
+/// # Panics
+///
+/// As [`point_ellipse_dm_distance`].
+#[must_use]
+pub fn point_ellipse_dm_distance_at(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    correct: bool,
+    target: f64,
+    globals: &BondGlobals,
+    circle_help: Option<(i32, PointTolerances)>,
+) -> (bool, f64) {
     assert!(
         data.flags & DATA_HELP_POINTS == 0,
         "the help points of the data in DCM2_dm_distance (0x395570) of an ellipse come with task G.7"
@@ -1648,7 +1929,7 @@ pub fn point_ellipse_dm_distance(
     if correct && point_ellipse_correct_dimension_points(g1, g2, data, target, globals).0 != 0 {
         return (true, target);
     }
-    point_ellipse_measured_distance(g1, g2, data, &globals.view, Some(globals))
+    measured_distance_at(g1, g2, data, &globals.view, Some(globals), circle_help)
 }
 
 /// `DCM2_ellipse_parameter(g, v)` (0x4402e0) of an ellipse with no extension: the parameter of the direction v from

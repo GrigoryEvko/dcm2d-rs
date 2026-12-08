@@ -314,7 +314,11 @@ impl<F: Application> System<F> {
 
     /// `DCM2_e_node::scale_invariant()` (slot 108, 0x458d50). O(t) in the terms of `e`.
     ///
-    /// 1. An equation that is not linear (`DCM2_equation::linear_equation`, 0x45d760) is not scale invariant.
+    /// 1. An equation that is not linear (`DCM2_equation::linear_equation`, 0x45d760) is not scale invariant. Only
+    ///    `DCM2_linear_equation` (0x45d870) gives `true`: a non-linear equation and the `DCM2_linear_inequality` of a
+    ///    `DCM_RIGID_LINEAR_INEQUALITY` (the type 4) give `false`. `gdb` measured the type 4 in the `ineq` session of
+    ///    the seed 3502: `correct_fix_scaling_freedom` (0xab0e50) reads the linear inequality e record first, and
+    ///    returns 1 with no scalable freedom.
     /// 2. An angle equation (slot 153, 0x458c70) is scale invariant: an e node with terms, whose equation is a linear
     ///    expression (slot 7, which is `linear_equation`), and with a term of an angle freedom
     ///    (`DCM2_cf_node::angle_freedom`, 0x2d3ec0: the variable of the term has an angular freedom).
@@ -338,7 +342,7 @@ impl<F: Application> System<F> {
             return false;
         }
         let equation = node.equation;
-        if equation.kind == EType::NON_LINEAR {
+        if matches!(equation.kind, EType::NON_LINEAR | EType::RIGID_LINEAR_INEQUALITY) {
             return false;
         }
         if self.e_angle_equation(e) {

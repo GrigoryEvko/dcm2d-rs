@@ -42,18 +42,53 @@ impl<F: Application> System<F> {
     ///
     /// For a spline that is not limited (a periodic spline, the period of slot 71), and for the panics of the
     /// evaluator: task B.3.
+    ///
+    /// A parametric curve of the application (the type 4, `DCM2_parametric`) takes the same steps with its limits (slot
+    /// 66, [`crate::system::parametric::ParametricGeometry::limits`]), the snapped parameter of its discontinuity map
+    /// (slot 227), and its evaluator (slot 61, the point only). With no limits, hi is the period (slot 71) plus lo.
     #[must_use]
     pub fn spline_parameter_scale(&self, g: Id<GNode>, flagged: &[Id<DNode>], size: f64) -> f64 {
-        let limits = self.spline(g).limits;
-        assert!(
-            limits.limited,
-            "set_parameter_scale (0xaad050) of a periodic spline comes with task B.3"
-        );
+        let parametric = self.geometry(g).kind == crate::model::kinds::GeometryKind::PARAMETRIC;
+        let limits = if parametric {
+            self.parametric_curve(g).limits()
+        } else {
+            self.spline(g).limits
+        };
+        if !limits.limited {
+            assert!(
+                parametric,
+                "set_parameter_scale (0xaad050) of a periodic spline comes with task B.3"
+            );
+            // Slot 568 (`parametric_period`) plus the second output of slot 66.
+            let range = (self.parametric_curve(g).period + limits.lo) - limits.lo;
+            return if jbe(range, self.globals.resolutions.relative) {
+                size * 10.0
+            } else {
+                size / range
+            };
+        }
         // Slot 48 (`parent`): the loop reads the bonds and the geometry of the parent of a split child.
         let base = self.split_parent(g).unwrap_or(g);
         let (mut lo, mut hi) = (limits.lo, limits.hi);
         let geometry = self.bond_geometry(base);
         let view = self.bond_globals().view;
+        let evaluate = |t: f64| {
+            if parametric {
+                let wanted = crate::construct::parametric::POINT_ONLY;
+                geometry
+                    .parametric_app_evaluator(&view, t, true, PN_DEFAULT, wanted)
+                    .point
+            } else {
+                geometry.spline_evaluator(&view, t, true, PN_DEFAULT).point
+            }
+        };
+        let snapped = |t: f64| {
+            if parametric {
+                self.parametric_curve(base).discontinuities.snapped_parameter(t)
+            } else {
+                t
+            }
+        };
         let mut count = 0;
         let (mut min, mut max) = (0.0, 0.0);
         let mut bounds = Box2::UNSET;
@@ -62,7 +97,7 @@ impl<F: Application> System<F> {
             if !flagged.contains(&d) || !self.d_help_point_available(d, h) {
                 continue;
             }
-            let t = self.enquire_help_parameter(d, base);
+            let t = snapped(self.enquire_help_parameter(d, base));
             let v = if lo > t { lo } else { minsd(hi, t) };
             count += 1;
             if count == 1 {
@@ -72,7 +107,7 @@ impl<F: Application> System<F> {
             } else {
                 max = maxsd(v, max);
             }
-            bounds.add(geometry.spline_evaluator(&view, v, true, PN_DEFAULT).point);
+            bounds.add(evaluate(v));
         }
         if count > 1 && bounds.max_side() > BOX_FACTOR * size {
             let spread = max - min;

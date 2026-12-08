@@ -1208,7 +1208,7 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 5 | 7..=16 | 24),
+            matches!(kind, 0..=5 | 7..=16 | 24),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
         if matches!(kind, 7 | 10) {
@@ -1235,8 +1235,9 @@ impl<F: Application> System<F> {
             self.init_numeric_ellipse(r, scales.size);
             return;
         }
-        if kind == 5 {
-            // The case 5: `set_parameter_scale`, `set_curvature_scale`, and the angle scale (+400 of the subdiagram).
+        if matches!(kind, 4 | 5) {
+            // The cases 4 and 5 (a parametric curve of the application and a spline): `set_parameter_scale`,
+            // `set_curvature_scale`, and the angle scale (+400 of the subdiagram).
             r.reference = Vec2 { x: 0.0, y: 0.0 };
             r.parameter_scale = self.spline_parameter_scale(r.node, flagged, scales.size);
             set_curvature_scale(r);
@@ -1410,7 +1411,7 @@ impl<F: Application> System<F> {
     fn curve_parameter_scale(&self, curve: Id<GNode>, flagged: &[Id<DNode>], size: f64) -> f64 {
         match self.geometry(curve).kind {
             GeometryKind::ELLIPSE => self.ellipse_parameter_scale(size),
-            GeometryKind::SPLINE => self.spline_parameter_scale(curve, flagged, size),
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC => self.spline_parameter_scale(curve, flagged, size),
             kind => panic!(
                 "set_parameter_scale (0xaad050) of a curve of the type {} comes with task B.3",
                 kind.0
@@ -1553,8 +1554,8 @@ impl<F: Application> System<F> {
     /// (1.75, 2.45), the centre of the ellipse, at `dm_parametric_derivatives` (0x3e3cc0). The reference point is the
     /// centre of the turn of the angle component (`modify_geometries`).
     ///
-    /// A spline (the type 5) gets the point of `spline_rigid_centre`: the middle of P(lo) and P(0.69827 × hi), in a
-    /// maximum distance of 5S from the box centre.
+    /// A spline (the type 5) and a parametric curve of the application (the type 4) get the point of
+    /// `spline_rigid_centre`: the middle of P(lo) and P(0.69827 × hi), in a maximum distance of 5S from the box centre.
     ///
     /// A set (the cases 7 to 10) gets `DCM2_set_g_node::average_value(true)` (0x960bd0) of slot 228 (the set itself):
     /// the mean of the members with no projection of the lines, which the function also writes into +584. The byte
@@ -1563,7 +1564,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the types 4, 6, 18 to 21, and 26 (the evaluators of the other parametrics and the relative
+    /// For a member of the types 6, 18 to 21, and 26 (the evaluators of the other parametrics and the relative
     /// transform), and for an offset ellipse (type 19).
     pub fn initialise_rigid_centres(&mut self, s: &mut Subdiagram) {
         let view = self.bond_globals().view;
@@ -1572,12 +1573,12 @@ impl<F: Application> System<F> {
         for r in &mut s.g {
             let kind = self.geometry(r.node).kind.0;
             assert!(
-                !matches!(kind, 4 | 6 | 18..=21 | 26),
+                !matches!(kind, 6 | 18..=21 | 26),
                 "initialise_rigid_centre (0xaaf3e0) of the type {kind} comes with task N.3"
             );
             match kind {
                 3 => r.reference = self.bond_geometry(r.node).ellipse_centre(&view, true),
-                5 => {
+                4 | 5 => {
                     let (size, centre) = size.expect("estimate_size runs before initialise_rigid_centres");
                     r.reference = self.spline_rigid_centre(r.node, size, centre);
                 }
@@ -1626,9 +1627,25 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         let limits = geometry.spline_limits();
+        let parametric = geometry.kind == GeometryKind::PARAMETRIC;
         let t = f64::from_bits(RIGID_CENTRE_FACTOR) * limits.hi;
-        let first = geometry.spline_evaluator(&view, limits.lo, true, PN_DEFAULT).point;
-        let second = geometry.spline_evaluator(&view, t, true, PN_DEFAULT).point;
+        let evaluate = |t: f64| {
+            if parametric {
+                let wanted = crate::construct::parametric::POINT_ONLY;
+                geometry
+                    .parametric_app_evaluator(&view, t, true, PN_DEFAULT, wanted)
+                    .point
+            } else {
+                geometry.spline_evaluator(&view, t, true, PN_DEFAULT).point
+            }
+        };
+        let t = if parametric {
+            self.parametric_curve(g).discontinuities.snapped_parameter(t)
+        } else {
+            t
+        };
+        let first = evaluate(limits.lo);
+        let second = evaluate(t);
         let sum = first + second;
         let mut reference = Vec2::new(0.5 * sum.x, 0.5 * sum.y);
         let limit = 5.0 * size;
