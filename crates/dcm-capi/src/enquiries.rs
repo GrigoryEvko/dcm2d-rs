@@ -29,6 +29,7 @@ const fn node_id(walked: Walked) -> NodeId {
         Walked::D(d) => NodeId::D(d),
         Walked::R(r) => NodeId::R(r),
         Walked::E(e) => NodeId::E(e),
+        Walked::P(p) => NodeId::P(p),
     }
 }
 

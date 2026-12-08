@@ -923,7 +923,7 @@ impl<F: Application> System<F> {
                     self.app.e_satisfied_status(status_value, equation.app);
                 }
             }
-            Walked::G(_) | Walked::V(_) => {}
+            Walked::G(_) | Walked::V(_) | Walked::P(_) => {}
         }
     }
 }

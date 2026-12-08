@@ -137,6 +137,7 @@ impl<F: Application> System<F> {
             Walked::D(d) => d_handle(d),
             Walked::R(r) => r_handle(r),
             Walked::E(e) => e_handle(e),
+            Walked::P(p) => super::delete::p_handle(p),
         };
         let pointer = self.app.journal_node_pointer(handle);
         let text = super::backdoors::enum_text(super::backdoors::EnumKind::NodeType, node_type)

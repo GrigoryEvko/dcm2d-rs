@@ -156,12 +156,54 @@ fn two_circles_measure_as_a_minimum_distance_if_the_help_points_are_at_the_near_
 }
 
 #[test]
-#[should_panic(expected = "the larger type that is not 2 (the label 10) of DCM2_dm_like_minimum_distance")]
-fn a_fixed_radius_circle_stops_at_the_label_10_of_the_like_minimum_distance_test() {
+fn a_fixed_radius_circle_gives_false_at_the_label_10_of_the_like_minimum_distance_test() {
     let mut fixed = circle(3.0, 0.0, 1.0);
     fixed.kind = GeometryKind::FIXED_RADIUS_CIRCLE;
     let data = two_circle_data(Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0));
-    let _ = circle_like_minimum_distance_with_help(&circle(0.0, 0.0, 1.0), &fixed, CircleRoot(70), &data, &globals());
+    let g = globals();
+    assert!(!circle_like_minimum_distance_with_help(
+        &circle(0.0, 0.0, 1.0),
+        &fixed,
+        CircleRoot(70),
+        &data,
+        &g
+    ));
+    // A minimum-distance root gives true before the label 10.
+    assert!(circle_like_minimum_distance_with_help(
+        &circle(0.0, 0.0, 1.0),
+        &fixed,
+        CircleRoot(1),
+        &data,
+        &g
+    ));
+}
+
+#[test]
+fn concentric_circles_compare_the_distances_of_the_near_points_and_the_help_points() {
+    // n1 − n2 and h1 − h2 have the same length: the difference is less than L.
+    let n = [Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0)];
+    let c = [Vec2::new(0.0, 0.0), Vec2::new(0.0, 0.0)];
+    assert!(like_minimum_distance_compare(
+        1.0e-8,
+        c,
+        n,
+        [Vec2::new(0.0, 1.0), Vec2::new(0.0, 2.0)]
+    ));
+    assert!(!like_minimum_distance_compare(
+        1.0e-8,
+        c,
+        n,
+        [Vec2::new(0.0, 1.0), Vec2::new(0.0, 3.0)]
+    ));
+    // Two different centres: the help points must be at the near points.
+    let apart = [Vec2::new(0.0, 0.0), Vec2::new(3.0, 0.0)];
+    assert!(like_minimum_distance_compare(1.0e-8, apart, n, n));
+    assert!(!like_minimum_distance_compare(
+        1.0e-8,
+        apart,
+        n,
+        [n[0], Vec2::new(2.5, 0.0)]
+    ));
 }
 
 #[test]
