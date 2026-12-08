@@ -1635,8 +1635,9 @@ impl<F: Application> System<F> {
     ///    empty in each call of the four ellipse scenarios. Then `update_help_points` (`system/ellipse.rs`). A line of
     ///    the resolved list for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
-    ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches and the temporary t nodes have no
-    ///    state in the port. The watermark and the byte "eqd resolution issues" become 0, and +2796 becomes 1.
+    ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches of the parametric curves go off, and
+    ///    `switch_off_temp_t_nodes` clears the temporary t nodes. The watermark and the byte "eqd resolution issues"
+    ///    become 0, and +2796 becomes 1.
     pub fn tidy_up(&mut self, p: Id<Partition>, last: bool) -> bool {
         self.tidy_up_with_output(p, last);
         true
@@ -1697,6 +1698,7 @@ impl<F: Application> System<F> {
         // `DCM2_g_node_list::disable_cacheing` (0x72c1e0) on the lists +56, +72, and +80 (decompiled lines 152 thru
         // 154).
         self.disable_parametric_cacheing(p);
+        self.switch_off_temp_t_nodes();
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.eqd_resolution_issues = false;

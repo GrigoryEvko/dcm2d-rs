@@ -67,13 +67,23 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
 
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";
+
+/// The d node types that `model_supported_for_foa` (0x535ae0) accepts: the mask 0x2F7 for the types 0 thru 9, and
+/// the mask 0x10000000000C4FFF for the types 12 thru 72. O(1).
+const fn foa_supported_d_type(kind: i32) -> bool {
+    match kind {
+        0..=9 => (0x2F7_u64 >> kind) & 1 != 0,
+        12..=72 => (0x1000_0000_000C_4FFF_u64 >> (kind - 12)) & 1 != 0,
+        _ => false,
+    }
+}
 
 /// Stop with the name and the address of a function of the original that makes or reads t nodes, which the port does
 /// not have yet.
@@ -102,7 +112,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::consider_t_nodes()` (0xaf7ba0) of the partition `p` in `initialise_nodes` (0x640540),
-    /// after the initialise of the lists. O(1).
+    /// after the initialise of the lists. O(1), plus [`Self::model_supported_for_foa`].
     ///
     /// With no t node in the global data (+148 + +152 is 0 or less) and the manager globals byte +16 clear: if the
     /// object +3280 (null in the port) exists or option 1038100 is on, `model_supported_for_foa(true)` (0x535ae0)
@@ -111,20 +121,137 @@ impl<F: Application> System<F> {
     /// seed 2444 (option 1038100): 63 calls of `model_supported_for_foa`, and 49 calls of
     /// `set_temp_create_t_nodes(1)` from this function.
     ///
-    /// # Panics
-    ///
-    /// With option 1038100 and no t node: `model_supported_for_foa` and the temporary t nodes have no port. The port
-    /// stops here, before the first function of the solve that the t nodes change.
-    pub(crate) fn consider_t_nodes(&self, p: Id<Partition>) {
+    /// Thus a model that [`Self::model_supported_for_foa`] refuses keeps the path with no t node, and the other models
+    /// go to the t node path for this solve.
+    pub(crate) fn consider_t_nodes(&mut self, p: Id<Partition>) {
         if self.partitions[p].global_data.t_nodes > 0 || self.create_t_nodes() {
             return;
         }
-        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) {
+        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) && self.model_supported_for_foa(p) {
+            let flags = &mut self.globals.backdoor;
+            flags.create_t_nodes = true;
+            flags.t_nodes_used = true;
+            flags.temp_create_t_nodes = true;
+        }
+    }
+
+    /// Stop at `apply_necessary_move_transforms` (0x702060) or `reset_necessary_move_transforms` (0x7025b0) of the
+    /// partition `p`, which the t node paths of `seek_numerical` and `disconnector_s_index` call. The two functions act
+    /// only with the last command (+2800) 4 or 7 (a move) and model changes (+2664) with a count (+24) more than 0.
+    /// Else they do nothing (the apply gives `true`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the two functions act: `stack_necessary_moves` (0x6fef70) and the move transforms of its flagged nodes have
+    /// no port.
+    #[track_caller]
+    pub(crate) fn necessary_move_transforms_gate(&self, p: Id<Partition>, what: &str, address: u32) {
+        let partition = &self.partitions[p];
+        let moving = matches!(partition.last_command, 4 | 7);
+        if moving && partition.model_changes.as_ref().is_some_and(|c| !c.nodes.is_empty()) {
             t_node_stop(
-                "DCM2_idimension_system::consider_t_nodes with option 1038100 (model_supported_for_foa, 0x535ae0, \
-                 and the temporary t nodes of set_temp_create_t_nodes)",
-                0xaf_7ba0,
+                &format!("the necessary move transforms (0x702060, stack_necessary_moves) of {what}"),
+                address,
             );
+        }
+    }
+
+    /// `DCM2_idimension_system::switch_off_temp_t_nodes()` (0xaf7c60) of `tidy_up`, `internal_tidy_up`, and
+    /// `clean_up_abort`: with the manager globals byte +17, `set_create_t_nodes(0)` and `set_temp_create_t_nodes(0)`.
+    /// O(1).
+    pub(crate) fn switch_off_temp_t_nodes(&mut self) {
+        let flags = &mut self.globals.backdoor;
+        if flags.temp_create_t_nodes {
+            flags.create_t_nodes = false;
+            flags.temp_create_t_nodes = false;
+        }
+    }
+
+    /// `DCM2_idimension_system::model_supported_for_foa(true)` (0x535ae0) of the partition `p`: `true` if the first
+    /// order analysis (and thus the temporary t nodes) supports each node of the partition. O(n + m + e) in the g
+    /// nodes with the members of their sets, the d nodes, and the e nodes.
+    ///
+    /// 1. Each node of `unknown_list` (+56), from the head: a copy node (slot 304, `a_copy_g_node`) or a node that
+    ///    `supported_gnode` (0x535610, refer to `supported_g_node`) refuses gives `false`. A set (the type bits 0x4000380 at +28) gets the same test
+    ///    on each node of its member list (slot 228, then `glist`, +536).
+    /// 2. Each d node of `dimension_list` (+104), from the head, that is an equal derivative d node (slot 242), or
+    ///    that is not of the type 17 and not between rigid nodes (slot 147, `between_rigid(false)`), must have one of
+    ///    the types 0 thru 2, 4 thru 7, 9, 12 thru 23, 26, 30, 31, or 72 (the masks 0x2F7 and 0x10000000000C4FFF).
+    /// 3. An inequality e node of the e node list (+184, slot 160) gives `false`.
+    ///
+    /// The `DCM2_apply_transforms` object of the original (the state 0) changes no value that the tests read.
+    #[must_use]
+    pub fn model_supported_for_foa(&self, p: Id<Partition>) -> bool {
+        const SET_BITS: u32 = 0x400_0380;
+        let unknown = self.partitions[p].unknown;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if self.g_nodes[g].copy_of.is_some() || !self.supported_g_node(g) {
+                return false;
+            }
+            if self.geometry(g).type_bit & SET_BITS != 0 {
+                let members = self.set_members_list(g);
+                for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
+                    if self.g_nodes[m].copy_of.is_some() || !self.supported_g_node(m) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            let kind = self.d_nodes[d].kind.0;
+            let tested = self.d_nodes[d].equal_derivative.is_some() || (kind != 17 && !self.foa_between_rigid(d));
+            if tested && !foa_supported_d_type(kind) {
+                return false;
+            }
+        }
+        if let Some(equations) = self.partitions[p].equations {
+            if nodes_of(&self.e_nodes, &self.e_lists, equations)
+                .into_iter()
+                .any(|e| self.e_nodes[e].class.inequality())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Slot 147 of a d node with the argument `false`: `DCM2_star_d_node::between_rigid` (0x9cbfe0) for a star d node
+    /// (the three nodes of the star are `unmovable(false)`, or the three are in one rigid set), else the base function
+    /// ([`Self::d_between_rigid`]). O(1).
+    fn foa_between_rigid(&self, d: Id<DNode>) -> bool {
+        if self.star_of_d(d).is_none() {
+            return self.d_between_rigid(d, false);
+        }
+        let (a, b) = self.star_other_two_nodes(d);
+        let own = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        if self.unmovable(own) && self.unmovable(a) && self.unmovable(b) {
+            return true;
+        }
+        let rigid_set = |g: Id<GNode>| self.my_set(g).filter(|&set| self.geometry(set).kind.0 == 10);
+        rigid_set(own).is_some_and(|set| rigid_set(a) == Some(set) && rigid_set(b) == Some(set))
+    }
+
+    /// The static `supported_gnode(g, false, true)` (0x535610) of `model_supported_for_foa`. O(1).
+    ///
+    /// - An ellipse (the type 3) needs L ≤ the major radius and L ≤ the minor radius (slots 57 and 58 with `true`),
+    ///   with L the linear resolution (manager globals +88). Each compare is `comisd` with `jbe`.
+    /// - The types 22, 23, and 24 give `false` (the argument a2 is `false`).
+    /// - A t node (the type 27) gives `true` (slot 279, `t_node`, is not null).
+    /// - Each other type gives `true`. The paths of the types 4 thru 6 test the regenerated curves, but with the
+    ///   argument a3 `true` each path gives `true`, and the tests have no side effect.
+    fn supported_g_node(&self, g: Id<GNode>) -> bool {
+        match self.geometry(g).kind.0 {
+            3 => {
+                let view = self.bond_globals().view;
+                let geometry = self.quiet_geometry(g);
+                let linear = self.globals.resolutions.linear;
+                // `comisd L, a` with `ja` to the result 0, then `comisd L, b` with `setbe`.
+                crate::branch::jbe(linear, geometry.ellipse_major_radius(&view, true))
+                    && crate::branch::jbe(linear, geometry.ellipse_minor_radius(&view, true))
+            }
+            22..=24 => false,
+            _ => true,
         }
     }
 
@@ -259,6 +386,62 @@ mod tests {
         s.globals.backdoor.create_t_nodes = false;
         s.partitions[p].global_data.t_nodes = 1;
         assert!(s.use_t_nodes(p));
+    }
+
+    #[test]
+    fn the_first_order_analysis_supports_the_types_of_the_two_masks() {
+        let supported: Vec<i32> = (-1..80).filter(|&k| foa_supported_d_type(k)).collect();
+        let mut expected = vec![0, 1, 2, 4, 5, 6, 7, 9];
+        expected.extend(12..=23);
+        expected.extend([26, 30, 31, 72]);
+        assert_eq!(supported, expected);
+    }
+
+    #[test]
+    fn option_1038100_switches_on_the_temporary_t_nodes_until_the_switch_off() {
+        let (mut s, p) = system_with_partition();
+        s.consider_t_nodes(p);
+        assert!(!s.create_t_nodes());
+        let _ = s
+            .globals
+            .options
+            .set_key(crate::options::keys::X2D_BEHAVIOUR, 1, || false);
+        assert!(s.model_supported_for_foa(p));
+        s.consider_t_nodes(p);
+        let flags = &s.globals.backdoor;
+        assert!(flags.create_t_nodes && flags.temp_create_t_nodes && flags.t_nodes_used);
+        s.switch_off_temp_t_nodes();
+        let flags = &s.globals.backdoor;
+        assert!(!flags.create_t_nodes && !flags.temp_create_t_nodes && flags.t_nodes_used);
+    }
+
+    #[test]
+    fn the_switch_off_keeps_the_t_nodes_of_the_backdoor() {
+        let (mut s, _) = system_with_partition();
+        s.globals.backdoor.create_t_nodes = true;
+        s.switch_off_temp_t_nodes();
+        assert!(s.create_t_nodes());
+    }
+
+    #[test]
+    fn an_ellipse_with_a_minor_radius_less_than_the_resolution_is_not_supported() {
+        // A new geometry goes into the main partition, thus each ellipse gets its own system.
+        let supported = |minor: f64| {
+            let mut app = TestApp::default();
+            app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, minor));
+            let mut s = System::new(app, 1.0e-8, 1000.0);
+            let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+            s.model_supported_for_foa(s.partition_of(g))
+        };
+        assert!(!supported(1.0e-12));
+        assert!(supported(2.0));
+    }
+
+    #[test]
+    fn a_node_with_no_type_class_has_no_dependents() {
+        let (s, p) = system_with_partition();
+        let g = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[p].unknown)[0];
+        assert!(s.stack_dependents(g).is_empty());
     }
 
     #[test]

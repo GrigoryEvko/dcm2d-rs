@@ -824,8 +824,9 @@ impl<F: Application> System<F> {
     ///   it holds the candidate of the auto-dimension (`DCM2_autodim_applier::add_dimension`). The radius list (+160) gets
     ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
     ///   gets `initialise_value` after the base of the g node.
-    /// - `consider_t_nodes` (0xaf7ba0) after the initialise of the lists: with option 1038100 and no t node, a named
-    ///   stop (the temporary t nodes, task C.1ml). Refer to `consider_t_nodes` in the module `t_nodes`.
+    /// - `consider_t_nodes` (0xaf7ba0) after the initialise of the lists: with option 1038100, no t node, and a model
+    ///   that `model_supported_for_foa` accepts, the temporary t nodes for this solve. Refer to `consider_t_nodes` in
+    ///   the module `t_nodes`.
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0) acts only on the p nodes: refer to
     ///   `p_nodes_before_preprocess` (module `p_node_solve`).
     /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
