@@ -54,8 +54,27 @@ pub trait Interface {
     /// Slot 62 `set_starting_positions(type, a3)` (0x8103b0).
     fn set_starting_positions(&mut self, kind: i32, a3: bool) -> u8;
 
-    /// A slot with no argument and a status: 67 `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
-    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 85 `regenerate_parametrics_and_splines` (0x810cf0), 89
+    /// Slot 73 `are_external_constraints_satisfied(&satisfied, type)` (0x8108e0): the status (always 0) and the
+    /// satisfied flag of the output.
+    fn are_external_constraints_satisfied(&mut self, kind: i32) -> (u8, bool);
+
+    /// Slot 74 `check_constraints_satisfied(type)` (0x810940): the status is always 0.
+    fn check_constraints_satisfied(&mut self, kind: i32) -> u8;
+
+    /// A slot with two flags and a status: 78 `update_geom_transforms_from_internal_cache(a1, a2)` (0x810a90) and 79
+    /// `update_hp_transforms_from_internal_cache(a1, a2)` (0x810af0).
+    ///
+    /// # Panics
+    ///
+    /// For another slot, with the text of [`super::slot_stop_text`].
+    fn cache_transforms_slot(&mut self, index: usize, a1: bool, a2: bool) -> u8;
+
+    /// A slot with no argument and a status: 58 `fix_inverted_roots` (0x810020), 59 `output_inversions` (0x8102f0), 67
+    /// `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
+    /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 75 `set_not_solved_cache_flags` (0x8109a0), 76
+    /// `toggle_status_caches` (0x8109f0), 77 `update_node_undo_statuses_from_internal_cache` (0x810a40), 81
+    /// `set_statuses` (0x810bb0), 85
+    /// `regenerate_parametrics_and_splines` (0x810cf0), 89
     /// `activate_lock_bonds` (0x810e10), 109
     /// `store_temporary_node_statuses` (0x811480), 110 `restore_temporary_node_statuses` (0x8114d0), 112
     /// `dynamically_update_roots` (0x811590), and 114 `set_all_bond_roots` (0x811640).
@@ -309,6 +328,8 @@ impl<F: Application> System<F> {
             self.drop_positions_caches(&old);
         }
         let mut caches = super::positions::Caches::default();
+        let mut info = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         for &p in &stack {
             self.use_g2(p);
             let partition = &self.partitions[p];
@@ -319,8 +340,10 @@ impl<F: Application> System<F> {
             self.initialise_help_point_transforms(p);
             self.cache_geometry_positions_of(p, &mut caches);
             self.cache_help_point_positions_of(p, &mut caches);
+            self.cache_node_statuses(p, &mut seen, &mut info);
         }
         self.pgm.positions = Some(caches);
+        self.pgm.info_cache = Some(info);
         true
     }
 
@@ -363,28 +386,7 @@ impl<F: Application> System<F> {
         let saved = std::mem::replace(&mut self.pgm.in_pgm_internal_evaluate, true);
         let mut ok = self.set_geometry_starting_positions(&mut caches, mode);
         let partitions = self.partition_list.clone();
-        for &p in &partitions {
-            let partition = &self.partitions[p];
-            let lists = [partition.resolved, partition.unknown, partition.unresolved];
-            for list in lists {
-                for g in self.g_list_tree(list) {
-                    let geometry = self.geometry(g);
-                    if geometry.type_bit & 0x0A70_3800 != 0 {
-                        continue;
-                    }
-                    if geometry.kind == crate::model::kinds::GeometryKind::SPLINE {
-                        self.update_spline_internal_geometries_from_spline(g);
-                    }
-                    if geometry.original.is_some() {
-                        not_ported(
-                            "update_copy_geometry_transforms_from_originals of a copy geometry in \
-                             set_starting_positions (slot 360 of the copy)",
-                            0x82_09f0,
-                        );
-                    }
-                }
-            }
-        }
+        self.update_internals_and_copies(&partitions);
         ok &= self.set_help_starting_positions(&caches, mode);
         if a3 {
             let patterns = partitions.iter().any(|&p| {
@@ -508,11 +510,43 @@ impl<F: Application> Interface for System<F> {
         status(self.set_starting_positions_of_manager(kind, None, a3))
     }
 
+    /// The `DCM2_app_ptr_handler` of the slot keeps the application pointer of the manager, which the port does not
+    /// change. The manager function always gives 1, thus the status is 0.
+    fn are_external_constraints_satisfied(&mut self, kind: i32) -> (u8, bool) {
+        (0, self.external_constraints_satisfied(kind))
+    }
+
+    fn check_constraints_satisfied(&mut self, kind: i32) -> u8 {
+        self.check_constraints_satisfied_of_manager(kind);
+        0
+    }
+
+    fn cache_transforms_slot(&mut self, index: usize, a1: bool, a2: bool) -> u8 {
+        let ok = match index {
+            78 => self.update_geom_transforms_from_internal_cache(a1, a2),
+            79 => self.update_hp_transforms_from_internal_cache(a1, a2),
+            _ => slot_not_ported(index),
+        };
+        status(ok)
+    }
+
     fn plain_slot(&mut self, index: usize) -> u8 {
         let ok = match index {
+            58 => {
+                self.fix_inverted_roots_of_manager();
+                true
+            }
+            59 => {
+                self.output_inversions_of_manager();
+                true
+            }
             67 => self.reset_geometry_transforms(),
             68 => self.reset_output_statuses(),
             69 => self.ensure_dcm_internal_bonds(),
+            75 => self.set_not_solved_cache_flags(),
+            76 => self.toggle_status_caches(),
+            77 => self.update_node_undo_statuses_from_internal_cache(),
+            81 => self.set_statuses_of_manager(),
             85 => self.regenerate_parametrics_and_splines(),
             89 => self.activate_lock_bonds(),
             112 => self.dynamically_update_roots(),
