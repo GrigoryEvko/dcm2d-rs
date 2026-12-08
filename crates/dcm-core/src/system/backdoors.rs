@@ -40,6 +40,9 @@ pub struct BackdoorGlobals {
     /// The byte +16: `set_create_t_nodes` (0x5a6800) of `DCM2_set_use_t_nodes`. The constructor writes 0 when the
     /// environment variable of the t nodes is not set.
     pub create_t_nodes: bool,
+    /// The byte +17: `set_temp_create_t_nodes` (0x5a6810). `consider_t_nodes` (0xaf7ba0) sets it with the byte +16, and
+    /// `switch_off_temp_t_nodes` (0xaf7c60) clears the two bytes. The constructor writes 0.
+    pub temp_create_t_nodes: bool,
     /// The byte +18: `set_create_t_nodes(true)` writes 1
     pub t_nodes_used: bool,
     /// The dword +36: the level of the graph pictures. The constructor writes 0.
@@ -98,6 +101,7 @@ impl Default for BackdoorGlobals {
     fn default() -> Self {
         Self {
             create_t_nodes: false,
+            temp_create_t_nodes: false,
             t_nodes_used: false,
             graph_pictures_level: 0,
             lapack_cutoff: -1,

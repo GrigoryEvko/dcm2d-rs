@@ -483,6 +483,7 @@ impl<F: Application> System<F> {
             self.globals.cache_status = 3;
         }
         self.disable_parametric_cacheing(p);
+        self.switch_off_temp_t_nodes();
         let partition = &mut self.partitions[p];
         partition.unambiguous_watermark = false;
         partition.undo_position = 1;

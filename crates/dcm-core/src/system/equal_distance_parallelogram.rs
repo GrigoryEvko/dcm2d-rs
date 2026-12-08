@@ -103,7 +103,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::type_class()` (0xb39120): the class of `g` for the component of its geometry type
     /// (`DCM2_g_node::g_comp`, 0x27b2a0) in the active types table of its partition. O(1).
-    fn own_type_class(&self, g: Id<GNode>) -> Option<Id<TypeClass>> {
+    pub(in crate::system) fn own_type_class(&self, g: Id<GNode>) -> Option<Id<TypeClass>> {
         self.node_class(g, GComp::of_kind(self.geometry(g).kind))
     }
 

@@ -321,6 +321,15 @@ pub fn calc_max_min(
 /// (`dm_get_parameters` or `DCM2_ellipse_near_point`, task B.3). The near point of
 /// [`crate::construct::ellipse_near::dimension_point_without_help`] at this stop moved 264 of the 733 feat sessions
 /// of this stop to a difference (the callbacks `line_direction` and `transform`), thus it stays a stop.
+///
+/// All 733 sessions come here from `DCM2_t_pp_lpa` (0x78ee10) of a circle that is tangent to a fixed line and has a
+/// DISTANCE with no help object to an ellipse. Measured with `gdb` in the feat session of the seed 337 (task C.1ni):
+/// with the near point, the start values t (3.0452556054423439 and 3.1074978576907824), the moves of the two calls of
+/// `t_pp_lpa` (two compute rounds), and their statuses (2) agree with the original bit for bit. Then
+/// `post_solve_satisfied` (0x63b640) of the port finds the DISTANCE, the COINCIDENT of the point on the ellipse, and
+/// the TANGENT of the circle not satisfied, because the geometries in the apply state 4 do not have all the moves of
+/// the second round (the ellipse is moved for the DISTANCE but not for the COINCIDENT). The original finds all
+/// satisfied and sends the four transforms. The cause is after the second compute round, not in this function.
 pub(super) fn parametric_dimension_point_f(b: &BondData, state: ApplyState) -> f64 {
     let data = b
         .dimension

@@ -302,18 +302,16 @@ impl<F: Application> System<F> {
     }
 
     /// `apply_necessary_move_transforms` (0x702060) and `reset_necessary_move_transforms` (0x7025b0) of the partition
-    /// `p` in `disconnector_s_index`, if the byte +2537 is clear: only a partition with t nodes (+2664) has moves.
+    /// `p` in `disconnector_s_index`, if the byte +2537 is clear. The two functions act only in a move with model
+    /// changes (refer to `necessary_move_transforms` of the module `t_nodes`). The port keeps the path with no t node
+    /// as before (no move transform), and tests the gate for a partition with t nodes.
     ///
     /// # Panics
     ///
-    /// For a partition with t nodes.
+    /// For a partition with t nodes in a move with model changes.
     fn necessary_move_transforms(&self, p: Id<super::Partition>, applied: bool) {
-        if !applied {
-            self.stop_with_t_nodes(
-                p,
-                "the necessary move transforms of DCM2_g_node::disconnector_s_index",
-                ADDRESS,
-            );
+        if !applied && self.use_t_nodes(p) {
+            self.necessary_move_transforms_gate(p, "DCM2_g_node::disconnector_s_index", ADDRESS);
         }
     }
 
