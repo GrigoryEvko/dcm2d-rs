@@ -522,13 +522,14 @@ fn dragging_result_token(l: &mut JournalLine<'_>, output: &Output) {
 
 /// The journal pointer of a node of the port: `Control::journal_node_pointer` of its handle.
 fn node_pointer(s: &System<PortApp>, node: Walked) -> usize {
-    use dcm_core::system::delete::{d_handle, e_handle, g_handle, r_handle, v_handle};
+    use dcm_core::system::delete::{d_handle, e_handle, g_handle, p_handle, r_handle, v_handle};
     let handle = match node {
         Walked::G(g) => g_handle(g),
         Walked::V(v) => v_handle(v),
         Walked::D(d) => d_handle(d),
         Walked::R(r) => r_handle(r),
         Walked::E(e) => e_handle(e),
+        Walked::P(p) => p_handle(p),
     };
     super::journal_pointer(s, handle).addr()
 }

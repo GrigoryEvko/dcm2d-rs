@@ -93,6 +93,21 @@ impl<F: Application> System<F> {
     ///
     /// For an end with a help parameter (task T.4).
     pub(crate) fn dimension_vector(&self, d: Id<DNode>, g: Id<GNode>, ends: [Id<GNode>; 2]) -> Option<Vec2> {
+        self.data_dimension_vector(&self.d_nodes[d].data, g, ends)
+    }
+
+    /// [`Self::dimension_vector`] of the dimension data `data`, whose ends have the geometries of the g nodes `ends`.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help parameter (task T.4).
+    pub(crate) fn data_dimension_vector(
+        &self,
+        data: &crate::model::dimension::DimensionData,
+        g: Id<GNode>,
+        ends: [Id<GNode>; 2],
+    ) -> Option<Vec2> {
         let kind = self.geometry(g).kind;
         let in_mask = u32::try_from(kind.0)
             .ok()
@@ -105,7 +120,6 @@ impl<F: Application> System<F> {
         let end = ends
             .iter()
             .position(|&e| self.matches_fp(self.g_nodes[e].geometry, geometry))?;
-        let data = &self.d_nodes[d].data;
         if !data.help_points[end] {
             return None;
         }

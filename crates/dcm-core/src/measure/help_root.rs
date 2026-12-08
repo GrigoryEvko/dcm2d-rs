@@ -629,12 +629,14 @@ fn curve_circle_turning_point(
     Some(crate::numeric::fixed_hp::NrInfo::of_solve(info))
 }
 
-/// The two paths of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle.
+/// The paths of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle.
 enum LikePath {
     /// The result, without the help points
     Result(bool),
     /// Two circles (the types 2 and 2): the help points and the turning point (the decompiled label 27)
     HelpPoints,
+    /// An ellipse and a circle of the type 2, in the two orders: the label 27 with a help parameter on the ellipse
+    EllipseHelpPoints,
 }
 
 /// The tests of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) before the help points, for a pair with
@@ -647,30 +649,31 @@ enum LikePath {
 ///    g1 that is not a circle gives s2 = s3.
 /// 3. Else the larger type 2 (thus two circles of the type 2) goes to the help points.
 ///
-/// # Panics
+/// An ellipse at an end has no extension (slots 108 and 109, `parametric_lower_extension` and
+/// `parametric_upper_extension`, are null in the port), thus it keeps the type 3. An ellipse and a circle of the type 2
+/// go to the label 27 in the two orders ([`LikePath::EllipseHelpPoints`]). An ellipse and a fixed-radius circle (12)
+/// give the type 12 − 2 = 10 at the label 10, which gives `false`.
 ///
-/// For an ellipse at an end (slots 108 and 109, task B.3), and for a larger type that is not 2 (for example a
-/// fixed-radius circle, the decompiled label 10, task G.7).
+/// The label 10 (a larger type that is not 2 or 3, after the subtraction of 2 more than 1) gives `false` for each
+/// pair with a circle: the other type must be 1 or less, thus the larger type is 12, and the type bit of 12 (0x400)
+/// has no bit of 0xD0070. Thus the help points and the turning point of that label do not run.
 fn circle_like_path(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> LikePath {
     if root.is_minimum_distance() {
         return LikePath::Result(true);
     }
     let (t1, t2) = (g1.kind.0, g2.kind.0);
     if t1 == 3 || t2 == 3 {
-        not_ported(
-            "DCM2_dm_like_minimum_distance of an ellipse and a circle",
-            0x39_1440,
-            "B.3",
-        );
+        let circle = if t1 == 3 { t2 } else { t1 };
+        return if circle == 2 {
+            LikePath::EllipseHelpPoints
+        } else {
+            LikePath::Result(false)
+        };
     }
     let low = |t: i32| u32::try_from(t).is_ok_and(|t| t <= 1);
     let (larger, other_low) = if t2 > t1 { (t2, low(t1)) } else { (t1, low(t2)) };
     if larger != 2 {
-        not_ported(
-            "the larger type that is not 2 (the label 10) of DCM2_dm_like_minimum_distance with a circle",
-            0x39_1510,
-            "G.7",
-        );
+        return LikePath::Result(false);
     }
     if !other_low {
         return LikePath::HelpPoints;
@@ -689,7 +692,7 @@ fn circle_like_path(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> L
 pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> bool {
     match circle_like_path(g1, g2, root) {
         LikePath::Result(like) => like,
-        LikePath::HelpPoints => not_ported(
+        LikePath::HelpPoints | LikePath::EllipseHelpPoints => not_ported(
             "the help points of DCM2_dm_like_minimum_distance with a circle",
             0x39_1440,
             "G.7",
@@ -716,15 +719,17 @@ pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: 
 /// 3. The turning point of g1 and g2 (`DCM2_gm_turning_point`) reads h1 and h2 and writes them again.
 /// 4. If L ≤ |c1 − c2| (the values of slot 169, `comisd` with `jbe`): the result is `true` if L > |n1 − h1| and
 ///    L > |n2 − h2|, thus if the two help points are at the near points. A NaN gives `false`.
+/// 5. Else (concentric, 0x391846): the result is `true` if L > ||n1 − n2| − |h1 − h2||.
+///
+/// An ellipse and a circle of the type 2 take the same label with a help parameter on the ellipse
+/// (`ellipse_circle_like_minimum_distance`).
 ///
 /// Measured with `gdb` in `x2_comsol_circles`: each of the nine calls of two circles (the root 70) takes the step 4,
 /// with |n2 − h2| = 0, and gives `true`.
 ///
 /// # Panics
 ///
-/// For an ellipse at an end (task B.3), for a larger type that is not 2 (for example a fixed-radius circle, the
-/// decompiled label 10, task G.7), for two concentric circles (L > |c1 − c2|, 0x391846, task G.7), and for the panics
-/// of [`vector_end_help_point`], [`gm_near_point`], and the turning point.
+/// For the panics of [`vector_end_help_point`], [`gm_near_point`], and the turning points.
 #[must_use]
 pub fn circle_like_minimum_distance_with_help(
     g1: &BondGeometry,
@@ -736,7 +741,78 @@ pub fn circle_like_minimum_distance_with_help(
     match circle_like_path(g1, g2, root) {
         LikePath::Result(like) => like,
         LikePath::HelpPoints => two_circles_like_minimum_distance(g1, g2, data, globals),
+        LikePath::EllipseHelpPoints => ellipse_circle_like_minimum_distance(g1, g2, data, globals),
     }
+}
+
+/// The compares of the decompiled label 27 of `DCM2_dm_like_minimum_distance` (0x391440) after a turning point with
+/// the result 1: c1 and c2 are the values of g1 and g2 (slot 169, `true`), n1 and n2 the near points, and h1 and h2
+/// the vectors (`vector(true)`) of the help points after the turning point. O(1).
+///
+/// - L ≤ |c1 − c2| (`comisd` with `jbe`): `true` if L > |n1 − h1| and L > |n2 − h2|.
+/// - Else (concentric geometries, 0x391846): `true` if L > ||n1 − n2| − |h1 − h2|| (`fabs`, a NaN gives `false`).
+fn like_minimum_distance_compare(linear: f64, c: [Vec2; 2], n: [Vec2; 2], h: [Vec2; 2]) -> bool {
+    if !jbe(linear, (c[0] - c[1]).length()) {
+        return linear > ((n[0] - n[1]).length() - (h[0] - h[1]).length()).abs();
+    }
+    if jbe(linear, (n[0] - h[0]).length()) {
+        return false;
+    }
+    !jbe(linear, (n[1] - h[1]).length())
+}
+
+/// The decompiled label 27 of `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for an ellipse with no
+/// extension and a circle of the type 2, in the two orders. O(k) in the iterations of the projections and of the near
+/// point.
+///
+/// 1. `DCM2_help_point(g, false)` of each end, then `DCM2_dim_end::dm_help_point` of the end +32 on g1 and of the
+///    end +40 on g2: `parameter_end_help_point` for the ellipse, the help vector of the circle.
+/// 2. The near points `DCM2_gm_near_point(&n2, g2, g1, &failed)`. A failure gives `false`.
+/// 3. `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, null)`: a circle g1 first reads its centre
+///    (`circle_turning_point`, 0x5ce3b0), and then the ellipse goes first (`DCM2_ellipse_turning_point`, 0x446fb0,
+///    with the result 1).
+/// 4. The compares of [`like_minimum_distance_compare`], with the values read in the order g2, g1.
+///
+/// # Panics
+///
+/// For an ellipse end with a help vector (task G.7), and for the panics of the near point and the turning point.
+fn ellipse_circle_like_minimum_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> bool {
+    let view = &globals.view;
+    let ellipse_first = g1.kind == GeometryKind::ELLIPSE;
+    let (ellipse, circle) = if ellipse_first { (g1, g2) } else { (g2, g1) };
+    let ie = usize::from(!ellipse_first);
+    let mut he = HelpParameter::new(false);
+    let mut hc = HelpVector::default();
+    for i in [0, 1] {
+        if i == ie {
+            assert!(
+                data.vectors[ie].is_none(),
+                "dm_help_point (0x38c0c0) of an ellipse end with a help vector comes with task G.7"
+            );
+            let _ = parameter_end_help_point(data, i == 0, &mut he, globals);
+        } else {
+            hc = end_help_point(data, i, circle, globals).0;
+        }
+    }
+    let (n1, n2, failed) = gm_near_point_with_globals(g2, g1, globals.linear, globals);
+    if failed {
+        return false;
+    }
+    if !ellipse_first {
+        let _ = circle.value(view);
+    }
+    let in_c = hc;
+    let _ = curve_circle_turning_point(ellipse, &mut he, circle, &in_c, &mut hc, globals);
+    let c2 = g2.value(view);
+    let c1 = g1.value(view);
+    let (pe, pc) = (curve_help_point(ellipse, &he, view), hc.vector(view.state, true));
+    let h = if ellipse_first { [pe, pc] } else { [pc, pe] };
+    like_minimum_distance_compare(globals.linear, [c1, c2], [n1, n2], h)
 }
 
 /// The decompiled label 27 of `DCM2_dm_like_minimum_distance` (0x3916f0 thru 0x391a91) for two circles: refer to
@@ -766,17 +842,10 @@ fn two_circles_like_minimum_distance(
         linear,
         globals.circle_help_points,
     );
-    if !jbe(linear, (g1.value(view) - g2.value(view)).length()) {
-        not_ported(
-            "the concentric circles of DCM2_dm_like_minimum_distance",
-            0x39_1846,
-            "G.7",
-        );
-    }
-    if jbe(linear, (n1 - h1.vector(view.state, true)).length()) {
-        return false;
-    }
-    !jbe(linear, (n2 - h2.vector(view.state, true)).length())
+    let c2 = g2.value(view);
+    let c1 = g1.value(view);
+    let h = [h1.vector(view.state, true), h2.vector(view.state, true)];
+    like_minimum_distance_compare(linear, [c1, c2], [n1, n2], h)
 }
 
 #[cfg(test)]

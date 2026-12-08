@@ -87,8 +87,8 @@ impl<F: Application> System<F> {
     /// The steps of `DCM2_g_node::disconnector_s_index(stack, solver, &v)` (0x90ab70) after the depth test
     /// ([`Self::disconnector_shallow_supports`]): the new value v, or `None` (the result 0). `stack` holds the
     /// supports of the solver bonds in their order, `owners` the d nodes of the dimension data of the bonds, and
-    /// `mapped` tells that `map_set_resolve_bond` gave a bond a copy of its partner. O(n) in the supports and the
-    /// items of the classes, plus the constructions.
+    /// `mapped` is the index of the bond to which `map_set_resolve_bond` gave a copy of its partner. O(n) in the
+    /// supports and the items of the classes, plus the constructions.
     ///
     /// 1. For each shallow support h: C is the type class of the partner bond (h +64, `DCM2_h_node::type_class`,
     ///    0x61ef70). No class gives `None`. A class with the state 2, 3, or 4 counts as fixed, and its first fixed
@@ -113,10 +113,13 @@ impl<F: Application> System<F> {
     /// The partition byte +2537 tells that the move transforms are applied; else the original applies the necessary
     /// move transforms before the moves, which only a partition with t nodes has.
     ///
+    /// A bond of the solver points to the geometry of its partner, thus the construction reads a moved partner. The
+    /// mapped bond points to the `DCM2_copy_geometry` of `map_set_resolve_bond` (0x90f7b0), which keeps the slots
+    /// that it copied, thus the move (in the slot of the present state) of its partner does not change it.
+    ///
     /// # Panics
     ///
-    /// For a moved partner that the solver holds as a mapped copy (`map_set_resolve_bond`), for a partition with t
-    /// nodes, for the components of [`Self::make_geometry_equivalent`] that have no port, and for the errors of
+    /// For a partition with t nodes, for the components of [`Self::make_geometry_equivalent`] that have no port, and for the errors of
     /// `relative_alignment_root` and `DCM2_save_transforms`.
     pub(crate) fn disconnector_s_index(
         &mut self,
@@ -124,7 +127,7 @@ impl<F: Application> System<F> {
         stack: &[Id<Bond>],
         shallow: &[Id<Bond>],
         owners: &[Id<super::nodes::DNode>],
-        mapped: bool,
+        mapped: Option<usize>,
         solver: &mut GeometrySolver<'static>,
     ) -> Option<f64> {
         let mut coincide = Vec::new();
@@ -157,7 +160,6 @@ impl<F: Application> System<F> {
         let applied = self.partitions[p].move_transforms_applied;
         match coincide.len() {
             1 => {
-                assert!(!mapped, "{}", mapped_stop());
                 let Coincide { class, moved, target } = coincide.remove(0);
                 let saved = (self.geometry(moved).type_bit & SAVED_TRANSFORM_TYPES != 0)
                     .then(|| self.keep_transforms(&[moved]));
@@ -166,12 +168,12 @@ impl<F: Application> System<F> {
                     self.coincide_onto(class, moved, target);
                 }
                 let failed = if solver.apply {
-                    self.reload_partners(solver, stack);
+                    self.reload_partners(solver, stack, mapped);
                     let mut t = Transform2d::IDENTITY;
                     let status = self.disconnector_compute(solver, stack, &mut t, g);
                     status == TStatus::Failed
                 } else {
-                    self.reload_partners(solver, stack);
+                    self.reload_partners(solver, stack, mapped);
                     self.compute_with_inversion(g, stack, owners, solver)
                 };
                 if let Some(saved) = saved {
@@ -180,7 +182,6 @@ impl<F: Application> System<F> {
                 failed.then_some(DISCONNECTED)
             }
             2 => {
-                assert!(!mapped, "{}", mapped_stop());
                 let saved = self.keep_transforms(&[coincide[0].moved, coincide[1].moved]);
                 self.necessary_move_transforms(p, applied);
                 for c in &coincide {
@@ -188,7 +189,7 @@ impl<F: Application> System<F> {
                         self.coincide_onto(c.class, c.moved, c.target);
                     }
                 }
-                self.reload_partners(solver, stack);
+                self.reload_partners(solver, stack, mapped);
                 let failed = self.compute_with_inversion(g, stack, owners, solver);
                 self.give_back_transforms(&saved);
                 failed.then_some(DISCONNECTED)
@@ -359,9 +360,12 @@ impl<F: Application> System<F> {
 
     /// The partners of the bonds of the solver after the moves: the original bonds point to the geometries of the
     /// partners, thus the construction reads the moved geometries. The port loads the partner of each support again
-    /// (`load_geom_f`). O(n) in the bonds.
-    fn reload_partners(&self, solver: &mut GeometrySolver<'static>, stack: &[Id<Bond>]) {
-        for (b, &h) in solver.bonds.iter_mut().zip(stack) {
+    /// (`load_geom_f`). The bond `mapped` keeps the copy of `map_set_resolve_bond`. O(n) in the bonds.
+    fn reload_partners(&self, solver: &mut GeometrySolver<'static>, stack: &[Id<Bond>], mapped: Option<usize>) {
+        for (i, (b, &h)) in solver.bonds.iter_mut().zip(stack).enumerate() {
+            if mapped == Some(i) {
+                continue;
+            }
             let partner = self.bond_geometry(self.other_node(h)).detached(
                 "the partner of a bond of disconnector_s_index",
                 ADDRESS,
@@ -445,11 +449,4 @@ impl<F: Application> System<F> {
             b.dimension = Some(self.d_nodes[owner].data);
         }
     }
-}
-
-/// The stop of a moved partner that the solver holds as a mapped copy.
-fn mapped_stop() -> String {
-    "the move of a partner of disconnector_s_index (0x90ab70) whose bond holds a copy of map_set_resolve_bond \
-     (0x90f7b0) comes with task K.5"
-        .to_owned()
 }
