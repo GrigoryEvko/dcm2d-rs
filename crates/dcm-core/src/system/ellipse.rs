@@ -115,7 +115,8 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// 1. Slot 17 of the dimension data (+136, `reset_help_points(false, a1)`, 0x37fe20, read from the relocations of
-    ///    the vtable 0xDB6468): [`Self::reset_end_help_points`] on end 0, then end 1.
+    ///    the vtable 0xDB6468): [`Self::reset_help_points`], which calls [`Self::reset_end_help_points`] on end 0,
+    ///    then end 1, for the base class.
     /// 2. If `a1` is `false` and [`Self::use_t_nodes`] is `false`: slot 20 (+160, `reset_all_locked_help`, 0x37ffc0),
     ///    [`Self::reset_all_locked_help`].
     ///
@@ -129,9 +130,7 @@ impl<F: Application> System<F> {
     /// For the stops of [`Self::reset_end_help_points`] and [`Self::reset_all_locked_help`].
     pub(crate) fn reset_dimension_help_points(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         let v = VNode::D(d);
-        for i in 0..2 {
-            self.reset_end_help_points(v, i, false, a1);
-        }
+        self.reset_help_points(v, false, a1);
         if !a1 && !self.use_t_nodes(p) {
             self.reset_all_locked_help(v);
         }

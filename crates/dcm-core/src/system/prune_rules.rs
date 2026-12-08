@@ -378,7 +378,7 @@
 //! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | 0 | 0 | port of `prune_symmetry_fans` (`graph_rules::symmetry_fans`, slot 267 in CAD 12848 and 23573), none for the others |
 //! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 1: 39645 (line 1915) | 0 | 0 | port |
 //! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | 0 | 0 | none |
-//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | 0 | 0 | none |
+//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | 0 | 0 | port of the walk of `prune_hotdogs` (module `rigid_hotdogs`: its measures read the geometries with no cache), with a named stop where it acts; none for the others |
 //! | 1971, 1995, 2036 | `prune_equivalent` after a `true` of the line 1965, 1989, or 2030 | 0 | 0 | 0 | none |
 //! | 1981 | `DCM2_prune_spline_and_conic_coi` (0xa07620) | 0 | 0 | 0 | none |
 //! | 1989, 2005, 2009, 2013, 2030 | `process_non_rigid_sets` (0x738130), `prune_non_rigid_sets` (0x73ba80), `prune_conic_constraint_cases` (0x30f300), `process_scalable_sets(.., 0)` (0x93d270), `process_rigid_sets` (0x9383d0) | 0 | 0 | 0 | none |

@@ -308,6 +308,8 @@ impl<F: Application> System<F> {
     ) -> bool {
         let members = self.set_members(g);
         let mut s = Subdiagram::new(g, true).with_simplex(self.simplex());
+        // The base constructor (0xabd7d0) sets the byte +156 of the global data.
+        self.note_subdiagram();
         s.scalable_set = true;
         s.scaling_centre_fixed = centre_fixed;
         self.collect_scalable_set_members(&mut s);

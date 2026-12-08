@@ -489,9 +489,13 @@ impl<F: Application> System<F> {
             return false;
         }
         let _ = self.prune_part_pins(p);
-        // `DCM2_process_scalable_sets(system, false)` (line 2013) after the tenth of the 12 tests. The caller does not
-        // read its result.
-        if self.abort_tests(10) {
+        // `DCM2_prune_hotdogs` (line 1957, the module `rigid_hotdogs`) after the third of the 12 tests, and
+        // `DCM2_process_scalable_sets(system, false)` (line 2013) after the tenth. The caller reads neither result.
+        if self.abort_tests(3) {
+            return false;
+        }
+        self.prune_hotdogs(p);
+        if self.abort_tests(7) {
             return false;
         }
         let _ = self.process_scalable_sets(p, false);

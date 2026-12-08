@@ -101,6 +101,33 @@ impl<F: Application> System<F> {
         self.create_t_nodes() || self.partitions[p].global_data.t_nodes > 0
     }
 
+    /// `DCM2_idimension_system::consider_t_nodes()` (0xaf7ba0) of the partition `p` in `initialise_nodes` (0x640540),
+    /// after the initialise of the lists. O(1).
+    ///
+    /// With no t node in the global data (+148 + +152 is 0 or less) and the manager globals byte +16 clear: if the
+    /// object +3280 (null in the port) exists or option 1038100 is on, `model_supported_for_foa(true)` (0x535ae0)
+    /// decides. With the result `true`, `set_create_t_nodes(1)` and `set_temp_create_t_nodes(1)` switch on the t
+    /// nodes for this solve, and `tidy_up` switches them off again. Measured with `gdb` in the feat session of the
+    /// seed 2444 (option 1038100): 63 calls of `model_supported_for_foa`, and 49 calls of
+    /// `set_temp_create_t_nodes(1)` from this function.
+    ///
+    /// # Panics
+    ///
+    /// With option 1038100 and no t node: `model_supported_for_foa` and the temporary t nodes have no port. The port
+    /// stops here, before the first function of the solve that the t nodes change.
+    pub(crate) fn consider_t_nodes(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.t_nodes > 0 || self.create_t_nodes() {
+            return;
+        }
+        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) {
+            t_node_stop(
+                "DCM2_idimension_system::consider_t_nodes with option 1038100 (model_supported_for_foa, 0x535ae0, \
+                 and the temporary t nodes of set_temp_create_t_nodes)",
+                0xaf_7ba0,
+            );
+        }
+    }
+
     /// Stop if the partition `p` uses t nodes: the t node path of the function `what` (at `address`) has no port.
     ///
     /// # Panics

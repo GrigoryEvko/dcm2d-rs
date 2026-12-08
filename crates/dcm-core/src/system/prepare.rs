@@ -617,6 +617,11 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
+        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+            // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first: a g node of the
+            // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition.
+            super::curve_length::not_ported("DCM2_curve_length_d_node::initialise (the solve object)", 0x2f_4dc0);
+        }
         // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte
         // and no root lock, the two roots (+100) get 0, and +108 gets 0.
         let root_writes = self.globals.root_writes;
@@ -819,7 +824,8 @@ impl<F: Application> System<F> {
     ///   it holds the candidate of the auto-dimension (`DCM2_autodim_applier::add_dimension`). The radius list (+160) gets
     ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
     ///   gets `initialise_value` after the base of the g node.
-    /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
+    /// - `consider_t_nodes` (0xaf7ba0) after the initialise of the lists: with option 1038100 and no t node, a named
+    ///   stop (the temporary t nodes, task C.1ml). Refer to `consider_t_nodes` in the module `t_nodes`.
     /// - `initialise_before_preprocess` (slot 196, 0x5e81e0) acts only on the p nodes: refer to
     ///   `p_nodes_before_preprocess` (module `p_node_solve`).
     /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
@@ -872,6 +878,7 @@ impl<F: Application> System<F> {
             }
         }
         self.initialise_equations(p);
+        self.consider_t_nodes(p);
         self.p_nodes_before_preprocess(p);
         // The walks that follow read the list +56 again: the internal line of a lock (`lock_direction`, 0x942240) is
         // at its head.
