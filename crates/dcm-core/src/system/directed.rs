@@ -771,12 +771,13 @@ impl<F: Application> System<F> {
     ///   (`operator*(double, vec)`). With a help point q of the end (`DCM2_dim_end::dm_help_point`, 0x38c340, the
     ///   function `circle_end_help_point` of the port), a is p− if |p− − q| − L ≤ |p+ − q| (`comisd` with `jbe`, L the linear
     ///   resolution), else p+. With no help point, a = p+, b = p−, and the count 2.
+    /// - An ellipse (3): refer to [`Self::ellipse_directed_help_vectors`].
     /// - The types more than 26: a zero vector and `true`. The types of the mask 0x783EF80: `false`.
     ///
     /// # Panics
     ///
-    /// For an ellipse (3) and for a curve (the mask 0x3C0070): the help points and the turning points of these ends
-    /// come with task B.4 (part p).
+    /// For a curve (the mask 0x3C0070): the help points and the turning points of these ends come with task B.4 (part
+    /// p). Also for the panics of [`Self::ellipse_directed_help_vectors`].
     #[must_use]
     pub fn end_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
         let g = self.bonds[h].g_node;
@@ -801,14 +802,54 @@ impl<F: Application> System<F> {
                     None => Some((plus, minus, 2)),
                 }
             }
+            3 => self.ellipse_directed_help_vectors(h, u),
             27.. => Some((Vec2::ZERO, Vec2::ZERO, 1)),
             k if (1 << k) & 0x783_EF80 != 0 => None,
-            _ => not_ported(
-                "dm_directed_help_vectors of an ellipse or a curve end",
+            _ => not_ported("dm_directed_help_vectors of a curve end", 0x39_0870, "B.4 (part p)"),
+        }
+    }
+
+    /// The ellipse case (the type 3) of `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870) of
+    /// the end of the bond `h`. The count stays 1 in each path. O(1).
+    ///
+    /// - With no help point of the end (`DCM2_dim_end::dm_help_point` gives 0): t = `atan2(B % û, A % û)`, with A and B
+    ///   of `DCM2_ellipse_vector_a` and `DCM2_ellipse_vector_b` (0x43fab0 and 0x43fb20, the vectors of
+    ///   [`crate::construct::geometry::BondGeometry::ellipse_vectors`]) and û = `D3U_vec2::normalised(u)`. a and b are
+    ///   `DCM2_ellipse_point` (0x43fde0) of t and of t + π.
+    /// - With a help point that is locked (+28 is 1 after `dm_help_point`): a is `vector(true)` of the help point.
+    ///
+    /// # Panics
+    ///
+    /// For a help point that is not locked: the original makes a temporary line with the direction (û.y, −û.x)
+    /// through the origin and calls `DCM2_ellipse_turning_point` (task B.4, part p).
+    #[must_use]
+    pub fn ellipse_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
+        let unit = u.normalised();
+        let g = self.bonds[h].g_node;
+        let view = self.bond_globals().view;
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        let data = &self.d_nodes[d].data;
+        if !data.help_points[end] {
+            let geometry = self.bond_geometry(g);
+            let (major, minor) = geometry.ellipse_vectors(&view);
+            let t = d3u::maths::atan2(minor.dot(unit), major.dot(unit));
+            let a = crate::construct::ellipse::ellipse_point(&geometry, t, &view);
+            let b = crate::construct::ellipse::ellipse_point(&geometry, t + core::f64::consts::PI, &view);
+            return Some((a, b, 1));
+        }
+        let locked = data.parameters[end].is_some_and(|e| e.help.locked());
+        if !locked {
+            not_ported(
+                "the turning point of an ellipse end with a help point that is not locked in dm_directed_help_vectors",
                 0x39_0870,
                 "B.4 (part p)",
-            ),
+            );
         }
+        let point = self
+            .circle_end_help_point(h)
+            .expect("an end with a help point gives its point");
+        Some((point, Vec2::ZERO, 1))
     }
 
     /// `DCM2_directed_distance_constructor::create_fixed_direction_line(h1, h2, v, depth)` (0x3bb460): the fixed

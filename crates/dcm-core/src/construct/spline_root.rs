@@ -2107,6 +2107,119 @@ pub fn spline_line_dimension_points(
     }
 }
 
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a line g1 with no help object and a spline
+/// g2 with a help parameter at end 1: the order of [`spline_line_dimension_points`] with the two ends exchanged. The
+/// result is the result of the original (3, or 0 for a failure), the help vector h1, and the help parameter h2. O(k)
+/// in the iterations of the solve.
+///
+/// `help_point_available` is `false` for the line and `true` for the spline. The new help parameter v of the spline
+/// (`DCM2_new_help_point` with the `unmapped` byte of h2) is not locked, thus slot 15 of the data
+/// (`help_parameter(false, &t)`, 0x37fdf0) of end 1 runs: t is `parameter(true)` of the help object, and the result
+/// is the bit 0 of +36. The two sides (slot 11 of the data) are 2.
+///
+/// - With the bit 0 (a solve wrote the parameter), v and h2 get `new_parameter(t)`. The manager globals byte +19
+///   (`use_best_code`) is 0, thus h2 gets a copy of v (slot 6), and h1 gets `DCM2_gm_projected_point` of
+///   `vector(true)` of v onto the line (`new_vector`, the decompiled lines 404 thru 423), which does not fail. The
+///   result is 3.
+/// - Without the bit, the line has no type bit of 0x404, thus the label 42: `DCM2_dm_help_point` gives 0 for the help
+///   vector w1 of the line (its value) and 1 for v, thus w1 gets `DCM2_gm_projected_point` of `vector(true)` of v
+///   onto the line. `DCM2_gm_turning_point(g1, w1, g2, v, h1, h2, null)` (0x5cf0e0) exchanges a line and a curve
+///   (the case 1), and goes to the line case of `DCM2_parametric_turning_point` (0x781de0,
+///   [`parametric_line_turning_point`] with the mode 0). A failure gives h1 and h2 `new_value` of w1 and v (slot 6),
+///   and the result 0. Else `find_help_points(g1, g2, root, h1, h2, 0)` (0x38a0b0): two ends with no radius give 3.
+///
+/// # Panics
+///
+/// For other types or other help points (task B.3), for an end 1 with no help parameter, for the bit 0 with
+/// `use_best_code` (the turning point with an `nr_info`, task B.3), and for the panics of [`help_parameter_point`]
+/// and [`parametric_line_turning_point`].
+#[must_use]
+pub fn line_spline_dimension_points(
+    line: &BondGeometry,
+    spline: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, HelpVector, HelpParameter) {
+    assert!(
+        spline.kind == GeometryKind::SPLINE
+            && line.kind == GeometryKind::LINE
+            && help_point_available_at(data, false, spline.kind)
+            && !help_point_available_at(data, true, line.kind),
+        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
+        line.kind.0,
+        spline.kind.0
+    );
+    let Some(end) = data.parameters[1] else {
+        panic!("DCM2_get_dimension_points (0x38dea0) of a spline end with no help parameter comes with task G.7")
+    };
+    let ctx = &globals.view;
+    let limits = spline.spline_limits();
+    if end.mask & 1 != 0 {
+        assert!(
+            !globals.best_code,
+            "DCM2_get_dimension_points (0x38dea0) of a line and a spline with use_best_code comes with task B.3"
+        );
+        let mut h2 = HelpParameter::new(end.help.unmapped);
+        h2.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
+        let (q, _) =
+            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h2, ctx), line, globals);
+        let mut h1 = HelpVector::default();
+        h1.new_vector(q);
+        return (3, h1, h2);
+    }
+    let mut w2 = HelpParameter::new(end.help.unmapped);
+    let _ = spline_end_help_point(data, false, &mut w2, limits, globals);
+    let (q, _) =
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w2, ctx), line, globals);
+    let mut w1 = HelpVector::default();
+    w1.new_vector(q);
+    match parametric_line_turning_point(spline, &w2, line, globals, 0) {
+        Some((h2, h1)) => (3, h1, h2),
+        None => {
+            let mut h2 = HelpParameter::new(end.help.unmapped);
+            h2.new_value(&w2, ctx.state);
+            let mut h1 = HelpVector::default();
+            h1.new_vector(w1.vector(ctx.state, true));
+            (0, h1, h2)
+        }
+    }
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a line g1 and a spline g2 with
+/// a help parameter at end 1: [`spline_line_correct_dimension_points`] with the two ends exchanged. The result 3 of
+/// [`line_spline_dimension_points`] gives e = |w1 − w2|·1.0, with `vector(true)` of the two help points. If L > |e −
+/// target|, the result is 1, else if L > |−e − target|, the result is −1 (`comisd` with `ja`). Else, and for the result
+/// 0 of the dimension points, `check_ends` (0x389c80) gives 0, because no end is a point. O(k) in the iterations of
+/// the solve.
+///
+/// # Panics
+///
+/// For the panics of [`line_spline_dimension_points`].
+#[must_use]
+pub fn line_spline_correct_dimension_points(
+    line: &BondGeometry,
+    spline: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter) {
+    let ctx = &globals.view;
+    let (points, h1, h2) = line_spline_dimension_points(line, spline, data, globals);
+    let fresh = HelpParameter::new(data.parameters[1].is_some_and(|e| e.help.unmapped));
+    if points == 0 {
+        return (0, fresh);
+    }
+    let e = (h1.vector(ctx.state, true) - help_parameter_point(spline, &h2, ctx)).length() * 1.0;
+    let agrees = |e: f64| globals.linear > (e - target).abs();
+    if agrees(e) {
+        (1, h2)
+    } else if agrees(-e) {
+        (-1, h2)
+    } else {
+        (0, fresh)
+    }
+}
+
 /// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a spline g1 with a help
 /// parameter at end 0 and a line g2. The result is the result of the original. O(k) in the iterations of the solve.
 ///

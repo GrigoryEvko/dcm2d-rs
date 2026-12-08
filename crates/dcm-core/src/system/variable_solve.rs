@@ -14,6 +14,7 @@ use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::TStatus;
 use crate::resolve::s_index::{SIndex, SIndexCase};
@@ -138,28 +139,71 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::resolvable(alt, stack, want, stack2)` (slot 165, 0xb7c6c0). The result is 4 if the
     /// variable has one active cf node or none, else 0. O(t).
     ///
-    /// The status 2 gives 0. `resolvable_within_spline_set` needs a bond, which a public variable does not have. A
-    /// bond gives 0. With the manager globals byte +252 and option 10420, the original counts the active cf nodes with
+    /// The status 2 gives 0. A result other than 0 of `DCM2_g_node::resolvable_within_spline_set` (0x907ea0,
+    /// [`Self::variable_resolvable_within_spline_set`]) gives 25. An active bond gives 0. With the manager globals
+    /// byte +252 and option 10420, the original counts the active cf nodes with
     /// `n_active_coefficients_collapsing_inequalities` (0xb7c610, [`Self::n_active_collapsing_inequalities`]), else
     /// it takes the count +16 of the cf list. A fixed variable (+140 = 0) with an active cf node gives 0.
     ///
     /// # Panics
     ///
-    /// If the variable has a bond (the spline set of task B.3).
+    /// For the panics of [`Self::variable_resolvable_within_spline_set`].
     #[must_use]
     pub fn public_variable_resolvable(&self, v: Id<GNode>) -> i32 {
         if self.s_status(v) == STATUS_2 {
             return 0;
         }
-        assert!(
-            self.g_nodes[v].bond_counts.0[0] == 0,
-            "a public variable with a bond (resolvable_within_spline_set, 0xb7c6c0) comes with task B.3"
-        );
+        if self.variable_resolvable_within_spline_set(v) != 0 {
+            return 25;
+        }
+        if self.g_nodes[v].bond_counts.0[0] > 0 {
+            return 0;
+        }
         let active = self.n_active_coefficients_for_resolving(v);
         if active > 1 || (self.g_nodes[v].fixed == FixedState::FIXED && active > 0) {
             return 0;
         }
         4
+    }
+
+    /// `DCM2_g_node::resolvable_within_spline_set(&g, stack)` (0x907ea0) of the variable `v`. O(b) in the bonds of
+    /// `v`, plus the cf nodes.
+    ///
+    /// The node S is the dependent of the d node of the one active bond of `v` (`DCM2_d_node::dependent`, 0x795270)
+    /// if the geometry of `v` has the type 13 or 1, `v` has one active bond and no active cf node
+    /// (`n_active_cf`, 0x60e660), and that d node has the type 15 or 24. Else S is `v`. Then the static
+    /// `resolvable_within_spline_set(v, S, stack, null)` (0x906ec0) gives 0 at once if slot 52 of the node data of S
+    /// (`an_interp_dependent_spline`, 0x3125b0 and 0x987ed0) is false: only a spline with the dependence
+    /// `DCM_BS_DEPENDENCE_INTERP` (+40 = 1) goes on.
+    ///
+    /// Measured with `gdb` in the API session of the seed 4 (size 30): 26 calls from `DCM2_variable_g_node::resolvable`
+    /// (0xb7c6c0), 8 of them for a variable with an active bond. Each S is the variable (the type 13), with the slot
+    /// 0x3125b0, and each result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For an interpolation dependent spline S: the walk of its spline derivative d nodes (0x906ec0) comes with task
+    /// B.3.
+    #[must_use]
+    pub fn variable_resolvable_within_spline_set(&self, v: Id<GNode>) -> i32 {
+        let kind = self.geometry(v).kind.0;
+        let active = usize::try_from(self.g_nodes[v].bond_counts.0[0]).unwrap_or(0);
+        let mut s = v;
+        if (kind == 13 || kind == 1) && active == 1 && self.n_active_cf(v) == 0 {
+            let head = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[v].bonds)[0];
+            let d = self.bonds[head].d_node;
+            if matches!(self.d_nodes[d].kind.0, 15 | 24)
+                && let Some(dependent) = self.d_dependent(d)
+            {
+                s = dependent;
+            }
+        }
+        let interp_dependent = self.geometry(s).kind == GeometryKind::SPLINE && self.spline(s).dependence == 1;
+        assert!(
+            !interp_dependent,
+            "resolvable_within_spline_set (0x906ec0) of an interpolation dependent spline comes with task B.3"
+        );
+        0
     }
 
     /// `DCM2_variable_g_node::n_active_coefficients_for_resolving()` (0xb7c7b0) of the public variable `v`: with the
