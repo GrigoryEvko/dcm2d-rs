@@ -497,11 +497,31 @@ impl<F: Application> System<F> {
         Walk::single(v.map(|v| self.g_entry(v)))
     }
 
-    /// The g nodes of the d nodes of the origins of `g` for `DCM2_g_node_origins::get_g` (0x2798d0): slot 307 of each
-    /// d node (slot 3 is false for an r node), with no node that has the flag and not `g`. Each new node gets the
-    /// flag. O(k) in the d nodes of `g`.
+    /// The g nodes of the origins of `g` for `DCM2_g_node_origins::get_g` (0x2798d0): the nodes of the application g
+    /// list with no flag, then slot 307 of each d node (slot 3 is false for an r node), with no node that has the flag
+    /// and not `g`. Each new node gets the flag. O(k) in the nodes and the d nodes of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For a node of the application g list with the flag before the last node of the list (task X.1, part r).
     fn origins_g(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
         let mut out = Vec::new();
+        // The first loop of 0x2798d0: the application g list (+40, the pattern nodes of a reference and the points of
+        // a conic), in its sequence, with no test of `g`. The original writes the entry of the node at the index of
+        // the node in the list (not at the count of the entries), thus a node with the flag before a new node would
+        // leave a hole in the output arrays.
+        for (index, &m) in self.g_nodes[g].app_g_nodes.iter().enumerate() {
+            if flagged.contains(&m) {
+                assert!(
+                    index + 1 == self.g_nodes[g].app_g_nodes.len(),
+                    "a flagged node before the end of the application g list of DCM2_g_node_origins::get_g \
+                     (0x2798d0) leaves a hole in the output arrays: task X.1 (part r)"
+                );
+                continue;
+            }
+            flagged.push(m);
+            out.push(m);
+        }
         for &d in &self.g_nodes[g].app_d_nodes {
             for other in self.d_node_g(d) {
                 if other != g && !flagged.contains(&other) {
@@ -530,44 +550,44 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 156 of a g node (`get_g` with a flag and a stack) for `DCM2_g_node_data::get_g` (0x287f50): the g nodes
-    /// of the lists +192 of the node and of its split children, then the origins (0x2798d0): the pattern nodes of the
-    /// application g list (+40), then [`Self::origins_g`]. A set g node of the application has its own override
-    /// ([`Self::set_get_g`]). An offset curve (`DCM2_offset_g_node_data::get_g`, 0x288640) gives its offset list
-    /// +192, then its parent (+32), then the origins. Measured in the `api` session of the seed 1104: `DCM_get_g_of_g`
-    /// of an offset curve gives its parent. O(k) in the d nodes of `g`.
+    /// of the lists +192 of its split children (the last child first) and of the node, then the origins (0x2798d0,
+    /// [`Self::origins_g`]): the application g list (+40), then the g nodes of the d nodes. A set g node of the
+    /// application has its own override ([`Self::set_get_g`]). An offset curve (`DCM2_offset_g_node_data::get_g`,
+    /// 0x288640) gives its offset list +192, then its parent (+32), then the origins. Measured in the `api` session of
+    /// the seed 1104: `DCM_get_g_of_g` of an offset curve gives its parent. O(k) in the d nodes of `g`.
     ///
     /// # Panics
     ///
-    /// For a node with a split child, a pattern node in its application g list, or a class with a different
-    /// override of slot 156 (a resolved set, a copy, or a pattern node): the port does not have these walks (task X.1,
-    /// part r).
+    /// For an offset curve with a split child, for a class with a different override of slot 156 (a resolved set, a
+    /// copy, or a pattern node), and for the panics of [`Self::origins_g`]: the port does not have these walks (task
+    /// X.1, part r).
     fn slot_156(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
         let node = &self.g_nodes[g];
         if let Some(data) = node.app_set.as_deref() {
             return self.set_get_g(&data.app_members, flagged);
-        }
-        if self
-            .split_nodes
-            .children
-            .get(&g)
-            .is_some_and(|children| !children.is_empty())
-        {
-            not_ported("the split children in DCM2_g_node_data::get_g", 0x28_7f50, WALKS);
-        }
-        if !node.app_g_nodes.is_empty() {
-            not_ported("the application g list in DCM2_g_node_origins::get_g", 0x27_98d0, WALKS);
         }
         if node.set.is_some() || node.pattern.is_some() || node.pattern_2d.is_some() {
             not_ported("an override of DCM2_g_node::get_g (slot 156)", 0x28_3470, WALKS);
         }
         let mut out = Vec::new();
         let offset = node.offset_parent.is_some();
-        // The offset list +192 of the node: `DCM2_g_node_data::get_g` (0x287f50) skips a system node (slot 55 with
-        // `false`), and `DCM2_offset_g_node_data::get_g` (0x288640) tests only the flag.
-        for &o in &node.offsets {
-            if (offset || !self.system_node(o)) && !flagged.contains(&o) {
-                flagged.push(o);
-                out.push(o);
+        // `DCM2_g_node_data::get_g` (0x287f50) pushes the node and then each split child (`DCM2_g_node::child(i)`,
+        // 0x9b2eb0, the index 0 first) onto a stack, and reads the offset list +192 of each node from the top: the
+        // last child first, the node last.
+        let children = self.split_nodes.children.get(&g).map_or(&[][..], Vec::as_slice);
+        assert!(
+            !offset || children.is_empty(),
+            "the split children of an offset curve in DCM2_offset_g_node_data::get_g (0x288640) come with task X.1 \
+             (part r)"
+        );
+        // The offset list +192: `DCM2_g_node_data::get_g` skips a system node (slot 55 with `false`), and
+        // `DCM2_offset_g_node_data::get_g` (0x288640) tests only the flag.
+        for &n in children.iter().rev().chain(std::iter::once(&g)) {
+            for &o in &self.g_nodes[n].offsets {
+                if (offset || !self.system_node(o)) && !flagged.contains(&o) {
+                    flagged.push(o);
+                    out.push(o);
+                }
             }
         }
         // `DCM2_offset_g_node_data::get_g` then gives the parent of the offset curve (+32), if it has no flag.
