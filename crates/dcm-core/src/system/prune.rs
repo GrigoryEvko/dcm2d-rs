@@ -60,7 +60,7 @@ fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
 /// - The count of the passes (`[rbp−0x1AE0]`). Only `DCM2_constraints_implied_by_midstars` (decompiled line 1009)
 ///   reads it, and that rule acts only with a MIDSTAR_CEN count (+92).
 /// - `[rbp−0x1AF8]`. After a start again from `LABEL_335`, it stops `create_lines_between_equal_dist_ends` (line
-///   931). The port has no port of this rule: the shape guard of the EQUAL_DISTANCE stops before it can act. The port
+///   931). The port has no port of this rule (refer to its row in the module `prune_rules`). The port
 ///   keeps `[rbp−0x1AE8]`, which stops `DCM2_imply_in_parallel_with_dependence` (line 909), in
 ///   [`RuleFlags::parallel_dependence`].
 /// - `[rbp−0x1B42]`, the result of `type_class_snap_shot`, which occurs only with the manager globals byte +19.
@@ -650,8 +650,9 @@ impl<F: Application> System<F> {
         }
         // `DCM2_effectively_fixed::process(unknown_list)` (line 787): the caller ignores the result.
         let _ = self.effectively_fixed_process(p);
-        self.guard_identities_implied_by_equal_distances(p);
-        // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
+        // `DCM2_identities_implied_by_equal_distances` (line 789, the module `identities_implied`): the result `true`
+        // starts the rules again. The result `false` goes into r14.
+        again(self.identities_implied_by_equal_distances(p))?;
         flags.last_result = false;
         // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
         // second and `DCM2_prune_implied_identical_circles` (line 819) after the fourth,
@@ -742,7 +743,10 @@ impl<F: Application> System<F> {
         again(self.make_t_node_implications(p, 2))?;
         self.aborts(1)?;
         again(self.rewrite_singular_cases_p1(p))?;
-        self.aborts(2)?;
+        // `DCM2_rewrite_singular_cases_2` (line 1102) between the tests of the lines 1097 and 1106.
+        self.aborts(1)?;
+        self.guard_rewrite_singular_cases_2(p);
+        self.aborts(1)?;
         // Decompiled lines 1107 thru 1126: with the object +3280 (null in the port) or option 1038100,
         // `process_defined_classes(0, null)` (0x4bb430, "BEFORE_STRIPPING") reads the geometries of the defined
         // classes with the callbacks of the application (measured with `gdb` in the `feat` session 2086).
