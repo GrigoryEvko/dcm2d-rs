@@ -485,6 +485,9 @@ pub(crate) mod tests {
         fn evaluate(&self, _: &mut dyn Interface, _: &[Id<GNode>], _: i32) -> i32 {
             unreachable!("the PGM of the test is not active")
         }
+        fn re_evaluate(&self, _: &mut dyn Interface, _: &[Id<GNode>], _: i32, _: i32) -> i32 {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }
@@ -497,6 +500,9 @@ pub(crate) mod tests {
         }
         fn iteration_query(&self) -> i32 {
             0
+        }
+        fn xmit_pgm_list(&self, _: u32) -> bool {
+            true
         }
         fn trimmed_loop_value(&self, _: AppPtr, _: i32) -> f64 {
             unreachable!("the loops of the test do not constrain an offset")

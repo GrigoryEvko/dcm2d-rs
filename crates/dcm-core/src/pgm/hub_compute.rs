@@ -37,6 +37,15 @@ use crate::system::nodes::GNode;
 /// The internal status 13 (`UNDER_DEF`) of slot 29.
 const UNDER_DEF: i32 = 13;
 
+/// The integrand of a line integral of an area or a centroid on a spline: the kind (+12) of the computer.
+#[derive(Clone, Copy, Debug)]
+enum SplineIntegrand {
+    /// The kind 2: the area about the centre (+40)
+    Area(Vec2),
+    /// The kinds 4 (the coordinate 0) and 5 (the coordinate 1): the moment of the area about the centre
+    Centroid(Vec2, i32),
+}
+
 /// The g node `g` of an edge that the original reads with no null test.
 ///
 /// # Panics
@@ -189,7 +198,15 @@ impl<F: Application> System<F> {
     ///   [`super::integrals::arc_centroid_times_area`] from the start to the end with the sense (+8), else from the
     ///   end to the start with the negated values.
     /// - A circle with no start point: a = 0.0 + π·r·r, and m = π·r·r·(c − A)ₖ + 0.0, with the centre c.
-    /// - Each other type that is not an ellipse or a parametric curve gives 0 and 0.
+    /// - An ellipse: the parameters s and e of `ellipse_start_and_end_parameters`, then
+    ///   `compute_elliptical_arc_area` (0x67fb00, which calls `compute_parametric_area` 0x67f5a0) and
+    ///   `compute_parametric_centroid_times_area` (0x67ee30): the order 6 with the recursive halves to the tolerance
+    ///   Lg (g2 globals +88), the area integrand and the integrand of the kind 4 or 5
+    ///   ([`super::integrals::centroid_integrand`]). A failure of one of the two makes `ok` 0. The two values become
+    ///   negative without the sense (+8).
+    /// - A spline: the same with s and e of [`Self::parametric_start_and_end_parameters`] and
+    ///   [`Self::spline_integral`].
+    /// - Each other type that is not a parametric curve gives 0 and 0.
     ///
     /// The sums S of a and M of m start at 0.0. P is the centroid point: the g node of the other bond of the first
     /// spoke of the type 81 from the head of the bond list of the hub (`get_centroid_point`). If L·L > |S|, with the
@@ -198,9 +215,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse or a parametric curve (`compute_elliptical_arc_area`, `compute_parametric_area`, and
-    /// `compute_parametric_centroid_times_area` 0x67ee30), for a line or an arc with no start or end point (the
-    /// original reads a null g node), and for a hub with no spoke of the type 81.
+    /// For a parametric curve of the application, a conic, or an offset curve (`compute_parametric_area` and
+    /// `compute_parametric_centroid_times_area` 0x67ee30), for the stops of the spline functions, for
+    /// a line or an arc with no start or end point (the original reads a null g node), and for a hub with no spoke of
+    /// the type 81.
     fn centroid_of_edges(&self, hub: Id<GNode>, k: i32) -> Option<f64> {
         const NAME: &str = "DCM2_pgm_centroid_hub_g_node::calculate_current_value";
         const ADDRESS: u32 = 0x83_8c00;
@@ -209,6 +227,7 @@ impl<F: Application> System<F> {
         let pick = |v: Vec2| if k == 1 { v.y } else { v.x };
         let mut area = 0.0;
         let mut moment = 0.0;
+        let mut ok = true;
         for e in &self.hub_data(hub).internal_edges {
             let curve = need(e.curve, NAME, ADDRESS);
             let (a, m) = match self.geometry(curve).kind.0 {
@@ -244,8 +263,44 @@ impl<F: Application> System<F> {
                         (0.0 + full, full * v + 0.0)
                     }
                 }
-                3..=6 | 18..=21 => not_ported(
-                    "the centroid of an ellipse or a parametric edge (compute_parametric_centroid_times_area)",
+                3 => {
+                    let (s, end) = self.ellipse_start_and_end_parameters(e, curve);
+                    let lg = self.globals.linear_accuracy;
+                    let ellipse = self.bond_geometry(curve);
+                    let mut computer = super::integrals::LineIntegral::new(super::integrals::gl_table(), 6, lg);
+                    let (ok_area, a) = computer.pieces(
+                        &mut |t: f64, _: bool| {
+                            let d = ellipse.slot_61_ellipse(&view, t, true, lg);
+                            super::integrals::area_integrand(d.point, d.first, average)
+                        },
+                        s,
+                        end,
+                        &[],
+                        true,
+                    );
+                    let (ok_moment, m) = computer.pieces(
+                        &mut |t: f64, _: bool| {
+                            let d = ellipse.slot_61_ellipse(&view, t, true, lg);
+                            super::integrals::centroid_integrand(d.point, d.first, average, k)
+                        },
+                        s,
+                        end,
+                        &[],
+                        true,
+                    );
+                    ok &= ok_area && ok_moment;
+                    if e.sense { (a, m) } else { (-a, -m) }
+                }
+                5 => {
+                    let (s, end) = self.parametric_start_and_end_parameters(e, curve);
+                    let (ok_area, a) = self.spline_integral(curve, s, end, SplineIntegrand::Area(average));
+                    let (ok_moment, m) = self.spline_integral(curve, s, end, SplineIntegrand::Centroid(average, k));
+                    ok &= ok_area && ok_moment;
+                    if e.sense { (a, m) } else { (-a, -m) }
+                }
+                4 | 6 | 18..=21 => not_ported(
+                    "the centroid of a parametric curve of the application, a conic, or an offset curve \
+                     (compute_parametric_area and compute_parametric_centroid_times_area)",
                     0x67_ee30,
                 ),
                 _ => (0.0, 0.0),
@@ -260,7 +315,7 @@ impl<F: Application> System<F> {
             .unwrap_or_else(|| not_ported(&format!("{NAME} of a hub with no centroid spoke"), ADDRESS));
         let p = self.bond_geometry(point).value(&view);
         let l = self.globals.resolutions.linear;
-        if l * l > area.abs() {
+        if !ok || l * l > area.abs() {
             return None;
         }
         Some(moment / area + pick(average) - pick(p))
@@ -672,6 +727,24 @@ impl<F: Application> System<F> {
         value
     }
 
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value(0, 0, null)` (slot 368, 0x838a20) of the hub `hub`: the sum
+    /// of [`Self::calculate_current_value_for_edge`] over the edges of the loop node (+352 of the loop node at +528),
+    /// from the first. An area (slot 336 of the loop node) first writes the average position of the rim (+536). O(e).
+    pub(crate) fn calculate_current_value_of_loop(&mut self, hub: Id<GNode>) -> f64 {
+        if self.hub_is_area(hub) {
+            let average = self.calculate_average_position(hub);
+            self.hub_data_mut(hub).average = average;
+        }
+        let loop_node = self.hub_data(hub).loop_node;
+        let edges = self.pgm.nodes[loop_node].edges.clone();
+        let average = self.hub_data(hub).average;
+        let mut sum = 0.0;
+        for e in &edges {
+            sum += self.calculate_current_value_for_edge(hub, e, average);
+        }
+        sum
+    }
+
     /// The sum of `calculate_current_value(k, 0, null)` (slot 368, 0x838a20) of the hub `hub` for the internal edges
     /// (+560, k = 1) or the external edges (+568, k = 2, `external`), and the average position of the rim that an
     /// area writes into +536 first (`None` for a length). The sum starts at 0.0 and adds the value of each edge from
@@ -764,6 +837,167 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `parametric_start_and_end_parameters(edge, &s, &e)` (0x836a30) of the spline `curve` of `edge`. O(1).
+    ///
+    /// With the limits hi and lo of slot 66: s is the help parameter of the start coincidence (+40) on the curve,
+    /// else lo with the sense (+8) and hi without it. e is the help parameter of the end coincidence (+48), else hi
+    /// with the sense and lo without it. A curve with limits (slot 70) keeps s and e with the sense, and the two
+    /// change places without it.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with no limits (a periodic spline: the period of slot 71 and the parametric accuracy of slot 187
+    /// move s or e), and for a coincidence with no help parameter on the curve (the original calls slot 32 of a null
+    /// help object) or with a help vector.
+    fn parametric_start_and_end_parameters(&self, edge: &Edge, curve: Id<GNode>) -> (f64, f64) {
+        const NAME: &str = "parametric_start_and_end_parameters";
+        const ADDRESS: u32 = 0x83_6a30;
+        let limits = self.bond_geometry(curve).spline_limits();
+        if !limits.limited {
+            not_ported(
+                &format!("{NAME} of a spline with no limits (slot 71, the period)"),
+                ADDRESS,
+            );
+        }
+        let help = |d: Option<Id<crate::system::nodes::DNode>>, otherwise: f64| match d {
+            None => otherwise,
+            Some(d) => self.help_parameter_on(d, curve).unwrap_or_else(|| {
+                not_ported(
+                    &format!("{NAME} of a coincidence with no help parameter on the curve (a null help object)"),
+                    ADDRESS,
+                )
+            }),
+        };
+        let (first, last) = if edge.sense {
+            (limits.lo, limits.hi)
+        } else {
+            (limits.hi, limits.lo)
+        };
+        let s = help(edge.start_coincidence, first);
+        let e = help(edge.end_coincidence, last);
+        if edge.sense { (s, e) } else { (e, s) }
+    }
+
+    /// `compute_parametric_length(spline, s, e, &value, Lg, E)` (0x67e4f0) of the spline `curve`, with Lg (g2 globals
+    /// +88) and E (manager globals +104). O(p·2^d) in the pieces p and the depth d of the halves.
+    ///
+    /// The value is 0 if E + s > e. A spline of the degree 1 gives the sum, from 0.0, of the distances between each
+    /// two control points (slot 142, `spline_control_point(i, false, true)`: the weighted point divided by its
+    /// weight, else (0, 0), with the transform of the state), and s and e have no effect. Else the order of the rule
+    /// is the degree, two times the degree for a rational spline, and not more than 40, with the recursive halves
+    /// (refer to [`Self::spline_integral`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::spline_integral`].
+    fn spline_length(&self, curve: Id<GNode>, s: f64, e: f64) -> f64 {
+        if self.globals.resolutions.relative + s > e {
+            return 0.0;
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(curve);
+        let spline = geometry.spline_curve().curve;
+        if spline.degree == 1 {
+            let point = |cp: &[f64; 3]| {
+                let p = if cp[2] > 0.0 {
+                    Vec2::new(cp[0] / cp[2], cp[1] / cp[2])
+                } else {
+                    Vec2::ZERO
+                };
+                if view.state.0 != 0 {
+                    geometry.apply_transform_to(p, &view)
+                } else {
+                    p
+                }
+            };
+            return spline
+                .points
+                .windows(2)
+                .fold(0.0, |sum, pair| sum + (point(&pair[1]) - point(&pair[0])).length());
+        }
+        let order = if spline.rational {
+            2 * spline.degree
+        } else {
+            spline.degree
+        };
+        self.spline_pieces(
+            curve,
+            s,
+            e,
+            order.min(super::integrals::MAX_ORDER),
+            true,
+            &mut |_, d| super::integrals::length_integrand(d),
+        )
+        .1
+    }
+
+    /// `compute_parametric_area` (0x67f5a0) or `compute_parametric_centroid_times_area` (0x67ee30) of the spline
+    /// `curve` from s to e, with the tolerance Lg: the pair (success, value). O(p·2^d) in the pieces p and the depth d.
+    ///
+    /// The order of the rule is two times the degree. The byte +112 of the computer is 1 for a spline that is not
+    /// rational, and then the pieces have no recursive halves (the integrand is a polynomial of the order). An order of
+    /// more than 40 becomes 40, with the byte 0.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::spline_pieces`].
+    fn spline_integral(&self, curve: Id<GNode>, s: f64, e: f64, integrand: SplineIntegrand) -> (bool, f64) {
+        let spline = self.bond_geometry(curve).spline_curve().curve;
+        let order = 2 * spline.degree;
+        let (order, recursive) = if order <= super::integrals::MAX_ORDER {
+            (order, spline.rational)
+        } else {
+            (super::integrals::MAX_ORDER, true)
+        };
+        self.spline_pieces(curve, s, e, order, recursive, &mut |p, d| match integrand {
+            SplineIntegrand::Area(centre) => super::integrals::area_integrand(p, d, centre),
+            SplineIntegrand::Centroid(centre, k) => super::integrals::centroid_integrand(p, d, centre, k),
+        })
+    }
+
+    /// The pieces of a line integral on the spline `curve` from s to e ([`super::integrals::LineIntegral::pieces`])
+    /// with the rule of the order `order`, the tolerance Lg (g2 globals +88), and the knots of
+    /// [`super::integrals::spline_discons_in_range`] with the parametric accuracy (slot 187). `integrand(P, P′)`
+    /// gives the integrand at the point and the first derivative of slot 61 (`parametric_evaluator(t, …, true, side,
+    /// false)`). O(p·2^d) in the pieces p and the depth d.
+    ///
+    /// The side of the evaluator is `DCM_PN_LOWER` or `DCM_PN_UPPER`, thus `DCM2_parametric::discon_evaluator`
+    /// (0x775960). With no extension and no discontinuity (`is_discon`, 0x774ae0), it calls the smooth evaluator, as
+    /// the side `DCM_PN_DEFAULT` does.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with a discontinuity ([`super::integrals::spline_has_discons`]): the discontinuity evaluator has
+    /// no port. Also for the panics of [`crate::construct::geometry::BondGeometry::spline_evaluator`].
+    fn spline_pieces(
+        &self,
+        curve: Id<GNode>,
+        s: f64,
+        e: f64,
+        order: usize,
+        recursive: bool,
+        integrand: &mut dyn FnMut(Vec2, Vec2) -> f64,
+    ) -> (bool, f64) {
+        let globals = self.bond_globals();
+        let geometry = self.bond_geometry(curve);
+        let spline = geometry.spline_curve().curve;
+        if super::integrals::spline_has_discons(&spline.knots, spline.degree) {
+            not_ported(
+                "the line integral of a spline with a discontinuity (DCM2_parametric::discon_evaluator)",
+                0x77_5960,
+            );
+        }
+        let accuracy = crate::construct::turning_bounds::parametric_accuracy(&geometry, &globals);
+        let discons = super::integrals::spline_discons_in_range(&spline.knots, s, e, accuracy);
+        let mut computer =
+            super::integrals::LineIntegral::new(super::integrals::gl_table(), order, self.globals.linear_accuracy);
+        let mut f = |t: f64, _: bool| {
+            let d = geometry.spline_evaluator(&globals.view, t, true, crate::construct::spline_root::PN_DEFAULT);
+            integrand(d.point, d.first)
+        };
+        computer.pieces(&mut f, s, e, &discons, recursive)
+    }
+
     /// `enquire_help_point(g)` (slot 16 of the dimension data) of the d node `d` and `parameter(true)` (slot 4) of the
     /// help parameter of the end on `g`, or `None` with no help object. O(1).
     ///
@@ -790,11 +1024,17 @@ impl<F: Application> System<F> {
     /// - A circle with a start point: the arc from the end to the start (from the start to the end with the sense
     ///   +8); an area becomes negative without the sense. With no start point: 2π·r, or π·r·r for an area.
     ///
+    /// - An ellipse: the line integral of the length (the order 3) or of the area (the order 6) from s to e of
+    ///   `ellipse_start_and_end_parameters`. An area becomes negative without the sense.
+    /// - A spline: [`Self::spline_length`], or the area of [`Self::spline_integral`], from s to e of
+    ///   [`Self::parametric_start_and_end_parameters`]. An area becomes negative without the sense.
+    ///
     /// Then an area becomes negative if the byte +393 of the loop node is 0.
     ///
     /// # Panics
     ///
-    /// For the ellipses, the parametric curves, and the offset curves, and for a line edge with no start or end.
+    /// For the parametric curves of the application, the conics, and the offset curves, for a line edge with no start
+    /// or end, and for the stops of the spline functions.
     pub(super) fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge, average: Vec2) -> f64 {
         const NAME: &str = "calculate_current_value_for_edge";
         let view = self.bond_globals().view;
@@ -863,9 +1103,18 @@ impl<F: Application> System<F> {
                     if edge.sense { v } else { -v }
                 }
             }
-            4..=6 => not_ported(
-                "calculate_current_value_for_edge of a parametric, a spline, or a conic (compute_parametric_length \
-                 or _area)",
+            5 => {
+                let (s, e) = self.parametric_start_and_end_parameters(edge, curve);
+                if length {
+                    self.spline_length(curve, s, e)
+                } else {
+                    let v = self.spline_integral(curve, s, e, SplineIntegrand::Area(average)).1;
+                    if edge.sense { v } else { -v }
+                }
+            }
+            4 | 6 => not_ported(
+                "calculate_current_value_for_edge of a parametric curve of the application or a conic \
+                 (compute_parametric_length or _area)",
                 0x83_73e0,
             ),
             _ => not_ported(

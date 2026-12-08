@@ -159,7 +159,7 @@ impl<F: Application> System<F> {
     ///   node of the first bond. The switch (`cmp esi, 0Bh` with `ja`, an unsigned compare) gives `None` for 0, 1, and
     ///   2, keeps 3, 4, and 6 thru 9, gives `D_SOLVED` (11) for 10 and 11, and gives `D_UNKNOWN` for 5 and each other
     ///   value.
-    fn compute_pruned_output_status(&self, d: Id<DNode>) -> Option<i32> {
+    pub(crate) fn compute_pruned_output_status(&self, d: Id<DNode>) -> Option<i32> {
         let h1 = self.d_nodes[d].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);

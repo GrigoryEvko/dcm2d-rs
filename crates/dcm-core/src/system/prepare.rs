@@ -819,8 +819,9 @@ impl<F: Application> System<F> {
     ///
     /// The calls of the original that do nothing for the slice, with their conditions:
     ///
-    /// - `DCM2_r_node_list::initialise` (+2920) and `DCM2_high_level_pgm_d_node_list::initialise` (+2392): the lists
-    ///   are empty. The second d list, `auto_dimension_list` (+2912), gets the same initialise as the dimension list:
+    /// - `DCM2_high_level_pgm_d_node_list::initialise` (+2392) is [`Self::initialise_high_level_nodes`]. The auto
+    ///   r list (+2920) gets the initialise of a plain r node. The second d list, `auto_dimension_list` (+2912), gets
+    ///   the same initialise as the dimension list:
     ///   it holds the candidate of the auto-dimension (`DCM2_autodim_applier::add_dimension`). The radius list (+160) gets
     ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
     ///   gets `initialise_value` after the base of the g node.
@@ -879,6 +880,7 @@ impl<F: Application> System<F> {
             }
         }
         self.initialise_equations(p);
+        self.initialise_high_level_nodes(p);
         self.consider_t_nodes(p);
         self.p_nodes_before_preprocess(p);
         // The walks that follow read the list +56 again: the internal line of a lock (`lock_direction`, 0x942240) is

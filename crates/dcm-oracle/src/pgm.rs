@@ -426,10 +426,12 @@ pub const SLOTS: [Slot; 225] = [
     slot(131, "d_identify", &[D], Ret::Int),
     slot(132, "d_external_status", &[D], Ret::Int),
     slot(133, "get_worst_internal_d_external_status", &[D], Ret::Int),
-    slot(134, "variable_dimension", &[D], Ret::Int),
+    // 0x80ebd0 writes only r12b (`setnz`) for a variable loop node, thus the 24 high bits of its `bool` are undefined.
+    slot(134, "variable_dimension", &[D], Byte),
     slot(135, "d_internal_status", &[D], Ret::Int),
     slot(136, "d_has_good_solved_internal_status", &[D], Byte),
-    slot(137, "d_satisfied", &[D], Ret::Int),
+    // 0x811d90 forwards the `bool` of `DCM2_idim_sys_manager::satisfied` (0x817910) in eax: only al is defined.
+    slot(137, "d_satisfied", &[D], Byte),
     slot(138, "help_parameter", &[G, D], Ret::Double),
     slot(139, "pgm_pointer", &[D], Pointer),
     slot(140, "g_identify", &[G], Ret::Int),
@@ -514,7 +516,8 @@ pub const SLOTS: [Slot; 225] = [
         190,
         "parametric_discon_data",
         &[
-            OutDoubles(2),
+            // The parameter t: one `double` (0x817240 writes `*a1`).
+            OutDoubles(1),
             OutDoubles(2),
             OutDoubles(2),
             OutDoubles(2),
@@ -547,14 +550,16 @@ pub const SLOTS: [Slot; 225] = [
     slot(211, "start_geometry_positioning", &[Path("pos"), Int], Byte),
     slot(212, "position_all_gnodes_in_application", &[], Byte),
     slot(213, "end_geometry_positioning", &[], Byte),
-    slot(214, "unlock_dcm_solve_statuses", &[], Byte),
+    // 0x813880 ends with a jump to `DCM2_solve_statuses::reset` (void): al holds pointer bits.
+    slot(214, "unlock_dcm_solve_statuses", &[], Void),
     slot(215, "unlock_idim_sys_solve_statuses", &[], Void),
     slot(216, "lock_idim_sys_solve_statuses", &[], Void),
     slot(217, "lock_dcm_solve_statuses", &[], Void),
     slot(218, "set_entry_function", &[Label], Void),
     slot(219, "entry_function", &[], Text),
     slot(220, "printf_signatures", &[], Byte),
-    slot(221, "output_signatures_and_checksums", &[], Long),
+    // 0x813950 jumps to `DCM2_idim_sys_manager::output_signatures_and_checksums` (void).
+    slot(221, "output_signatures_and_checksums", &[], Void),
     slot(
         222,
         "output_signatures_and_checksums_drag",
