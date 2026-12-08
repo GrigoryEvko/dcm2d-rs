@@ -501,6 +501,9 @@ pub(crate) mod tests {
         fn iteration_query(&self) -> i32 {
             0
         }
+        fn xmit_pgm_list(&self, _: u32) -> bool {
+            true
+        }
         fn trimmed_loop_value(&self, _: AppPtr, _: i32) -> f64 {
             unreachable!("the loops of the test do not constrain an offset")
         }

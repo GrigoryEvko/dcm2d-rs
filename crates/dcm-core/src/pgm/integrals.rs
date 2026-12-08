@@ -291,6 +291,56 @@ pub fn area_integrand(point: Vec2, derivative: Vec2, centre: Vec2) -> f64 {
     ((point - centre) * 0.5).cross(derivative)
 }
 
+/// The integrand of the kinds 4 (k = 0, x) and 5 (k = 1, y) of `function_evaluator` (0x67da50), which
+/// `compute_parametric_centroid_times_area` (0x67ee30) uses: `(((r(t) − centre) × r'(t))·(r(t) − centre)ₖ) / 3`.
+#[must_use]
+pub fn centroid_integrand(point: Vec2, derivative: Vec2, centre: Vec2, k: i32) -> f64 {
+    let u = point - centre;
+    let coordinate = if k == 1 { u.y } else { u.x };
+    u.cross(derivative) * coordinate / 3.0
+}
+
+/// `get_discons_in_range(geometry, a, b, &list)` (0x67d5b0) of a spline with limits: the knots (slot 144) that are
+/// more than `a + P` and less than `b − P`, with the parametric accuracy P (slot 187). O(n²) in the knots n.
+///
+/// A knot after the first that is less than P from the knot before it does not go into the list. Then `D3U_sort`
+/// sorts the list, and each value that is less than P from the value before it goes out of the list, one at a time
+/// from the start.
+#[must_use]
+pub fn spline_discons_in_range(knots: &[f64], a: f64, b: f64, accuracy: f64) -> Vec<f64> {
+    let mut list = Vec::new();
+    let mut previous = 0.0;
+    for (i, &knot) in knots.iter().enumerate() {
+        let near = i > 0 && accuracy > (previous - knot).abs();
+        previous = knot;
+        if near || knot <= a + accuracy || b - accuracy <= knot {
+            continue;
+        }
+        list.push(knot);
+    }
+    list.sort_by(f64::total_cmp);
+    while let Some(j) = (1..list.len()).find(|&j| accuracy > (list[j] - list[j - 1]).abs()) {
+        list.remove(j);
+    }
+    list
+}
+
+/// `true` if the knot vector `knots` of a spline of the degree `degree` has a discontinuity: an interior knot (more
+/// than `knots[degree]` and less than `knots[n − degree − 1]`) with a multiplicity of `degree` or more. That is the
+/// count (+1232) of `DCM2_bs2_basis_funcs::knot_multiplicity(degree, 3, …)` (0x2c2d30) that
+/// `DCM2_spline::update_dcm_spline_geometry` (0x5db6f0) writes, for a spline with limits. O(n) in the knots.
+#[must_use]
+pub fn spline_has_discons(knots: &[f64], degree: usize) -> bool {
+    let n = knots.len();
+    if n < 2 * degree + 2 {
+        return false;
+    }
+    let (lo, hi) = (knots[degree], knots[n - degree - 1]);
+    knots
+        .chunk_by(|x, y| x.to_bits() == y.to_bits())
+        .any(|run| run[0] > lo && run[0] < hi && run.len() >= degree)
+}
+
 /// `compute_line_length(geometry, a, b, &value)` (0x67e3d0): `|a − b|`. O(1).
 #[must_use]
 pub fn line_length(a: Vec2, b: Vec2) -> f64 {
@@ -539,5 +589,63 @@ mod tests {
         assert_eq!(arc_area(o, 1.0, a, a, o, 1e-8), std::f64::consts::PI);
         let quarter = arc_area(o, 1.0, a, b, o, 1e-8);
         assert!((quarter - std::f64::consts::FRAC_PI_4).abs() < 1e-15);
+    }
+
+    #[test]
+    fn the_discontinuities_of_a_spline_are_its_inner_knots_in_the_range() {
+        let knots = [0.0, 0.0, 0.0, 0.0, 0.5, 0.5 + 1e-12, 0.75, 1.0, 1.0, 1.0, 1.0];
+        // The second knot of the pair is too near to the first. The knot 0.75 is outside the range.
+        assert_eq!(spline_discons_in_range(&knots, 0.0, 0.7, 1e-10), vec![0.5]);
+        assert_eq!(spline_discons_in_range(&knots, 0.0, 1.0, 1e-10), vec![0.5, 0.75]);
+        assert!(spline_discons_in_range(&knots, 0.5, 0.75, 1e-10).is_empty());
+        assert!(!spline_has_discons(&knots, 3));
+        assert!(spline_has_discons(&[0.0, 0.0, 0.5, 0.5, 1.0, 1.0], 1));
+        assert!(!spline_has_discons(&[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], 3));
+    }
+
+    #[test]
+    fn the_moment_integrand_of_a_circle_gives_its_centroid() {
+        // The unit circle about (2, 1): the area is π, and the moment of the area about the origin is π·(2, 1).
+        let table = gl_table();
+        let mut computer = LineIntegral::new(table, 6, 1e-12);
+        let centre = Vec2::new(2.0, 1.0);
+        let at = |t: f64| {
+            let (c, s) = (maths::cos(t), maths::sin(t));
+            (centre + Vec2::new(c, s), Vec2::new(-s, c))
+        };
+        let tau = std::f64::consts::TAU;
+        let (_, area) = computer.pieces(
+            &mut |t, _| {
+                let (p, d) = at(t);
+                area_integrand(p, d, Vec2::ZERO)
+            },
+            0.0,
+            tau,
+            &[],
+            true,
+        );
+        let (_, mx) = computer.pieces(
+            &mut |t, _| {
+                let (p, d) = at(t);
+                centroid_integrand(p, d, Vec2::ZERO, 0)
+            },
+            0.0,
+            tau,
+            &[],
+            true,
+        );
+        let (_, my) = computer.pieces(
+            &mut |t, _| {
+                let (p, d) = at(t);
+                centroid_integrand(p, d, Vec2::ZERO, 1)
+            },
+            0.0,
+            tau,
+            &[],
+            true,
+        );
+        assert!((area - std::f64::consts::PI).abs() < 1e-10, "{area}");
+        assert!((mx / area - 2.0).abs() < 1e-10, "{mx}");
+        assert!((my / area - 1.0).abs() < 1e-10, "{my}");
     }
 }

@@ -48,6 +48,11 @@ pub trait ProfileManager {
     /// `DCM2_pgm_centroid_hub_g_node::calculate_current_value` (0x8393d0) use the answer.
     fn trimmed_loop_value(&self, app: AppPtr, k: i32) -> f64;
 
+    /// Slot 112: the PGM part `kind` of the debug transmit file (`DCM2_debug_xmit::xmit_pgm_list(kind)`, 0x348aa0,
+    /// which returns the C++ `bool` of the slot). `dimension_system::debug_xmit` (0x3b0c20) gives the answer of the
+    /// part 0x400 to the application.
+    fn xmit_pgm_list(&self, kind: u32) -> bool;
+
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
     fn iteration_query(&self) -> i32;

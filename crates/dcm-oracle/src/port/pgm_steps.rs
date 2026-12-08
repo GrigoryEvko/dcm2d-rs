@@ -188,6 +188,12 @@ impl ProfileManager for PortManager {
         self.evaluate_script(itf, RE_EVALUATE, nodes, mode)
     }
 
+    /// Slot 112: the answer of the mock (`slot112` of [`crate::pgm::mock`]), the C++ `bool` `true`.
+    fn xmit_pgm_list(&self, kind: u32) -> bool {
+        self.record(112, vec![Value::Int(kind.into())], Some(Value::Int(1)));
+        true
+    }
+
     /// Slot 20: the mock answers 0 (`query::<20>`).
     fn iteration_query(&self) -> i32 {
         self.record(20, Vec::new(), Some(Value::Int(0)));
@@ -554,6 +560,53 @@ impl PortPlay {
                 Ok(())
             }
             156 => self.pgm_list_g_nodes(slot, args),
+            4 => {
+                // `DCM2_profile_itf_impl::enquire_resolutions(&L, &A)` (0x80e5c0): the bytes +88 and +96 of the
+                // manager globals, and the result 0 (`xor eax, eax`).
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let r = self.system.globals.resolutions;
+                self.pgm_return(
+                    slot,
+                    vec![Value::doubles(&[r.linear]), Value::doubles(&[r.angular])],
+                    byte(0),
+                );
+                Ok(())
+            }
+            196 => {
+                // `DCM2_profile_itf_impl::copy_transform(&T, g)` (0x8132f0): 0 and no write of T for a null node or for
+                // a node whose slot 304 (`rigid_copy_base`, [`dcm_core::System::pgm_is_copy`]) is 0.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                if let Some(g) = g {
+                    let copy = self.guarded(|s| s.pgm_is_copy(g))?;
+                    debug_assert!(!copy, "pgm_is_copy stops for a copy node");
+                }
+                self.pgm_return(slot, vec![Value::doubles(&[0.0; pgm::TRANS_VALUES])], byte(0));
+                Ok(())
+            }
+            195 => {
+                // `DCM2_idim_sys_manager::transform` (0x692a40) calls slot 224 of the node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let values = self.guarded(|s| s.pgm_transform(g))?;
+                self.pgm_return(slot, vec![Value::doubles(&values)], None);
+                Ok(())
+            }
             172..=176 => {
                 let g = match args.first() {
                     Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
@@ -814,8 +867,9 @@ impl PortPlay {
         }
     }
 
-    /// A step of the d node queries 116 (`get_high_level_value_from_app`), 134 (`variable_dimension`), 135
-    /// (`d_internal_status`), and 136 (`d_has_good_solved_internal_status`).
+    /// A step of the d node queries 116 (`get_high_level_value_from_app`), 117 (`can_update_rigid_offset_value`), 134
+    /// (`variable_dimension`), 135 (`d_internal_status`), 136 (`d_has_good_solved_internal_status`), 137
+    /// (`d_satisfied`), and 139 (`pgm_pointer`).
     fn pgm_d_query(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
         let d = self.pgm_d_arg(index, args)?;
         let inputs = self.pgm_inputs(slot, args)?;
@@ -831,12 +885,8 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), byte(value.into()));
             }
             137 => {
-                // `DCM2_profile_itf_impl::d_satisfied` (0x811d90) returns the `bool` of slot 107 in `eax` with no
-                // `movzx`: the 24 high bits of the original's result are undefined, and the row of the table gives
-                // `Ret::Int`. The value of the port is `pgm_d_satisfied`.
-                let _ = d;
-                return Err(dcm_core::pgm::slot_stop_text(index)
-                    + ": the C++ bool result (0x811dca) has undefined high bits, and the row of the table takes an int");
+                let value = self.guarded(|s| s.pgm_d_satisfied(d))?;
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
             }
             139 => {
                 let pointer = self.system.pgm_d_pointer(d);
@@ -852,7 +902,7 @@ impl PortPlay {
             }
             134 => {
                 let value = self.system.pgm_variable_dimension(d);
-                self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
             }
             135 => {
                 let value = self.system.pgm_d_internal_status(d);

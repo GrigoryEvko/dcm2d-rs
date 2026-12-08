@@ -328,9 +328,22 @@ impl Trans2 {
     /// more than [`Self::NORMALISE_TOLERANCE`] and is not 1 in that tolerance, it divides `(c, s)` by the length.
     #[must_use]
     pub fn from_matrix(m: &Transform2, offset_1: f64, offset_2: f64, scale: f64) -> Self {
+        Self::normalised(m, offset_1, offset_2, scale, Self::NORMALISE_TOLERANCE)
+    }
+
+    /// Make a transform from a matrix with the overload of `D3U_trans2::set_transform` for a matrix that is not
+    /// `const` (0xb5da20): the same procedure as [`Self::from_matrix`] with the tolerance 1e-16 (the double at
+    /// 0xb96868).
+    #[must_use]
+    pub fn from_mutable_matrix(m: &Transform2, offset_1: f64, offset_2: f64, scale: f64) -> Self {
+        Self::normalised(m, offset_1, offset_2, scale, 1.0e-16)
+    }
+
+    /// The procedure of the two overloads of `D3U_trans2::set_transform` with the tolerance `tolerance`.
+    fn normalised(m: &Transform2, offset_1: f64, offset_2: f64, scale: f64, tolerance: f64) -> Self {
         let (mut c, mut s) = (m.0[0][0], m.0[0][1]);
         let length = maths::sqrt(c * c + s * s);
-        if length > Self::NORMALISE_TOLERANCE && (length - 1.0).abs() > Self::NORMALISE_TOLERANCE {
+        if length > tolerance && (length - 1.0).abs() > tolerance {
             c /= length;
             s /= length;
         }
@@ -342,6 +355,47 @@ impl Trans2 {
             s,
             translation: m.translation(),
         }
+    }
+
+    /// `D3U_trans2::then_scale(k)` (0xb5e540): multiply the scale and the translation by `k`. O(1).
+    pub fn then_scale(&mut self, k: f64) {
+        self.translation = Vec2::new(k * self.translation.x, k * self.translation.y);
+        self.scale *= k;
+    }
+
+    /// `D3U_trans2::then_offset_1(v)` (0xb5e560): add `v` to the first offset, divided by the scale if the scale is not 1 and
+    /// not 0 to 1e-16 (`|scale − 1| >= 1e-16` and `|scale| >= 1e-16`, thus a NaN scale adds `v`). O(1).
+    pub fn then_offset_1(&mut self, v: f64) {
+        self.offset_1 = Self::offset_plus(self.offset_1, v, self.scale);
+    }
+
+    /// `D3U_trans2::then_offset_2(v)` (0xb5e5c0): as [`Self::then_offset_1`] for the second offset. O(1).
+    pub fn then_offset_2(&mut self, v: f64) {
+        self.offset_2 = Self::offset_plus(self.offset_2, v, self.scale);
+    }
+
+    /// The new offset of `then_offset_1` and `then_offset_2`.
+    fn offset_plus(offset: f64, v: f64, scale: f64) -> f64 {
+        if (scale - 1.0).abs() >= 1.0e-16 && scale.abs() >= 1.0e-16 {
+            offset + v / scale
+        } else {
+            offset + v
+        }
+    }
+
+    /// Return the seven doubles of the class in the sequence of the original: the two offsets, the scale, `(c, s)`,
+    /// and the translation.
+    #[must_use]
+    pub const fn values(&self) -> [f64; 7] {
+        [
+            self.offset_1,
+            self.offset_2,
+            self.scale,
+            self.c,
+            self.s,
+            self.translation.x,
+            self.translation.y,
+        ]
     }
 
     /// Return the rigid part as a matrix of the C interface with the procedure of `D3U_trans2::output` (0xb5d630).
@@ -468,6 +522,29 @@ mod tests {
         shear.0[0][1] = 0.5;
         assert!(!shear.has_rotation_form(1.0e-12));
         assert!(Transform2::rigid(0.6, 0.8, Vec2::new(1.0, 1.0)).has_rotation_form(0.0));
+    }
+
+    #[test]
+    fn the_mutable_overload_normalises_to_1e_16() {
+        // The matrix of slot 195 in the pgm seed 3022 and the D3U_trans2 of the original after set_transform
+        // (0xb5da20), measured with gdb.
+        let (c, s) = (
+            f64::from_bits(0x3FEF_FCA5_62CF_C7AC),
+            f64::from_bits(0x3F9D_4C92_ECAD_C051),
+        );
+        let m = Transform2::rigid(c, s, Vec2::ZERO);
+        let t = Trans2::from_mutable_matrix(&m, 0.0, 0.0, 0.0);
+        assert_eq!(
+            (t.c.to_bits(), t.s.to_bits()),
+            (0x3FEF_FCA5_62CF_C7AA, 0x3F9D_4C92_ECAD_C04F)
+        );
+        let t = Trans2::from_matrix(&m, 0.0, 0.0, 0.0);
+        assert_eq!((t.c, t.s), (c, s));
+        let mut t = Trans2::from_mutable_matrix(&Transform2::IDENTITY, 0.0, 0.0, 0.0);
+        t.then_scale(2.0);
+        t.then_offset_1(3.0);
+        t.then_offset_2(-1.0);
+        assert_eq!(t.values(), [3.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
     }
 
     #[test]

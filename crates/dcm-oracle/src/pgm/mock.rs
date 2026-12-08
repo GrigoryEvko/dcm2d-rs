@@ -419,8 +419,8 @@ static VTABLE: [Raw; MOCK_SLOTS] = {
     );
     table[111] = raw!(notify::<111> as Notify, Notify);
     table[112] = raw!(
-        slot112 as unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void),
-        unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void)
+        slot112 as unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> bool,
+        unsafe extern "C" fn(*mut c_void, u32, *mut c_void, *mut c_void) -> bool
     );
     table[120] = raw!(
         slot120
@@ -1107,10 +1107,13 @@ unsafe extern "C" fn slot23(_this: *mut c_void, flag: u8) {
 }
 
 /// Slot 25 (`DCM2_high_frustum_wrapper::erased_node`, 0x61d6e0): a high-level d node goes. The arguments are those of
-/// the frustum function `erased_node`: the node type, the node, and its frustum pointer.
+/// the frustum function `erased_node`: the node type, the node, and its frustum pointer. As the frustum function
+/// `erased_node`, the log forgets the number of the node: a new node at the same address gets a new number, thus the
+/// numbers do not depend on the reuse of the addresses.
 unsafe extern "C" fn slot25(_this: *mut c_void, node_type: c_int, node: *mut c_void, frustum: *mut c_void) {
     callback(NAMES[25], (), |session| {
         let args = vec![int(node_type), pointer(session, node), pointer(session, frustum)];
+        session.forget(node);
         Ok((Record::args(args), ()))
     });
 }
@@ -1216,11 +1219,12 @@ unsafe extern "C" fn slot110(_this: *mut c_void, stream: *mut c_void) {
 }
 
 /// Slot 112 (`DCM2_debug_xmit::xmit_pgm_list`, 0x348aa0): the PGM writes its list into the transmit file. The profile
-/// manager writes nothing.
-unsafe extern "C" fn slot112(_this: *mut c_void, kind: u32, _data: *mut c_void, _count: *mut c_void) {
-    callback(NAMES[112], (), |_| {
-        Ok((Record::args(vec![Value::Int(kind.into())]), ()))
-    });
+/// manager writes nothing and gives the C++ `bool` `true`. `xmit_pgm_list` returns that byte, and
+/// `dimension_system::debug_xmit` (0x3b0c20) and the interface slot 204 (0x813500) give it to the application.
+unsafe extern "C" fn slot112(_this: *mut c_void, kind: u32, _data: *mut c_void, _count: *mut c_void) -> bool {
+    callback(NAMES[112], true, |_| {
+        Ok((Record::args(vec![Value::Int(kind.into())]).result(Value::Int(1)), true))
+    })
 }
 
 /// Slot 120 (`DCM2_high_level_pgm_d_node::get_g`, 0x80db20): the g nodes of a high-level d node from the PGM. The

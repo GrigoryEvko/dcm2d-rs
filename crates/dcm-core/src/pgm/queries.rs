@@ -58,14 +58,11 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// Slot 134 `variable_dimension(d)` (0x80ebd0): 1 for a loop node (slot 121) with a variable g node (+400), else
-    /// 0. O(1).
+    /// Slot 134 `variable_dimension(d)` (0x80ebd0): `true` for a loop node (slot 121) with a variable g node (+400).
+    /// O(1).
     #[must_use]
-    pub fn pgm_variable_dimension(&self, d: Option<DArg>) -> i32 {
-        match d {
-            Some(DArg::Loop(h)) => i32::from(self.pgm.nodes[h].variable.is_some()),
-            _ => 0,
-        }
+    pub fn pgm_variable_dimension(&self, d: Option<DArg>) -> bool {
+        matches!(d, Some(DArg::Loop(h)) if self.pgm.nodes[h].variable.is_some())
     }
 
     /// Slot 135 `d_internal_status(d)` (0x811c50): `CSWTCH_282` of the internal status, or 15 for a null node. O(1).
@@ -165,6 +162,27 @@ impl<F: Application> System<F> {
             Some(DArg::Loop(h)) => self.loop_node_satisfied(h),
             Some(DArg::D(d)) => self.d_node_satisfied(d),
         }
+    }
+
+    /// Slot 195 `transform(&T, g)` (0x813220): the seven doubles of the `D3U_trans2` T of the application after the
+    /// call, with T zero before it. O(1), plus the enquiry.
+    ///
+    /// `DCM2_idim_sys_manager::transform(g, M, &o1, &o2, &l1, null)` (0x692a40) is
+    /// `DCM2_idimension_system::transform(true, g, …)` on the partition of `g` ([`System::enquire_transform`]). Then
+    /// `set_transform(M, null, null, null)` (0xb5da20, the tolerance 1e-16) keeps the zero offsets and the zero scale of T, then `then_scale(l1)`,
+    /// `then_offset_1(o1)`, and `then_offset_2(o2)`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`System::enquire_transform`].
+    pub fn pgm_transform(&mut self, g: Id<GNode>) -> [f64; 7] {
+        let enquiry = self.enquire_transform(g, [true, true, true, false]);
+        let [o1, o2, l1, _] = enquiry.values;
+        let mut t = d3u::geom::Trans2::from_mutable_matrix(&d3u::geom::Transform2(enquiry.matrix), 0.0, 0.0, 0.0);
+        t.then_scale(l1);
+        t.then_offset_1(o1);
+        t.then_offset_2(o2);
+        t.values()
     }
 
     /// Slot 146 `is_copy(g)` (0x80e4d0): slot 304 (`rigid_copy_base`) of `g`, which is 0 for each node that is not a
