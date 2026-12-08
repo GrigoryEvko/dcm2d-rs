@@ -401,6 +401,12 @@ impl BondGeometry<'_> {
             // `DCM2_ellipse::value` (0x43eb00) is slot 55, `ellipse_centre(true)` (0x43ea70): the centre (+536) with the
             // transform of the state.
             (GeometryKind::ELLIPSE, GeometryValue::Ellipse { .. }) => return self.ellipse_centre(ctx, true),
+            // Slot 169 of `DCM2_offset_ellipse` is `DCM2_orig_offset_curve::value(a1)` (0x5d7a80): slot 169 of the base
+            // curve (+392, `offset_base`) with the same flag, thus the centre of the base ellipse with its own
+            // transform.
+            (GeometryKind::OFFSET_ELLIPSE, GeometryValue::Ellipse { .. }) if self.offset.is_some() => {
+                return self.offset_base().value(ctx);
+            }
             // The type 16 is the default case: (0.0, 0.0) with no transform.
             (GeometryKind::LINEAR_PATTERN, GeometryValue::Pattern { .. }) => return Vec2::ZERO,
             // The type 17 gives slot 95, `pattern_centre(true)` (0x5b77e0): the centre (+408) with the transform.

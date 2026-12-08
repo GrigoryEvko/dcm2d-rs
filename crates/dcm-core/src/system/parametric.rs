@@ -608,7 +608,7 @@ impl<F: Application> System<F> {
     ///
     /// With an active extension (the context 1, task CB.P), through [`ParametricGeometry::n_discons`].
     pub(crate) fn discontinuity_curve_data(
-        &mut self,
+        &self,
         g: Id<GNode>,
         index: usize,
         side: ffi::DCM_discontinuity_side,

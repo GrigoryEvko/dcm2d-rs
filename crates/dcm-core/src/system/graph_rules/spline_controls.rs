@@ -541,6 +541,9 @@ impl<F: Application> System<F> {
         if kind == GeometryKind::ELLIPSE {
             return self.ellipse_parameter_values_equal(g, a, b);
         }
+        if kind == GeometryKind::PARAMETRIC {
+            return self.app_parametric_values_equal(g, a, b);
+        }
         assert!(
             matches!(kind, GeometryKind::SPLINE | GeometryKind::CONIC),
             "DCM2_geometry::parameter_values_equal (0x76dee0) of the geometry type {} comes with task B.3",
@@ -586,6 +589,66 @@ impl<F: Application> System<F> {
             return true;
         }
         linear / speed > difference
+    }
+
+    /// `DCM2_geometry::parameter_values_equal(a, b)` (slot 85, 0x76dee0) of a parametric curve of the application (the
+    /// type 4, the alias 3 of `DCM2_parametric::alias`, 0x76d270). O(1), plus two callbacks at most.
+    ///
+    /// 1. a and b become the snapped parameters of the discontinuity map (slot 227). The accuracy is slot 187, and the
+    ///    limits (hi, lo) are slot 66 (with the parameters of an active extension).
+    /// 2. A curve with no limits maps a and b into the period (`DCM2_g_misc::map_to_period` with E, the manager
+    ///    globals +104). If the accuracy is more than |((a + hi) − lo) − b| or |(a − (hi − lo)) − b|, the result is
+    ///    `true`.
+    /// 3. The accuracy more than |a − b| gives `true`.
+    /// 4. Slot 61 (`transformed`, the side 2) gives P and P′ at a and at b. L (manager globals +88) not more than
+    ///    |P(a) − P(b)| gives `false`. The mean speed s = (|P′(b)| + |P′(a)|) · 0.5 with s ≤ Lg (g2 globals +88, `jbe`)
+    ///    gives `true`. The result is L / s > |a − b|. A curve with no limits also gives `true` if L / s is more than
+    ///    one of the two differences of step 2.
+    fn app_parametric_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
+        let curve = self.parametric_curve(g);
+        let mut a = curve.discontinuities.snapped_parameter(a);
+        let mut b = curve.discontinuities.snapped_parameter(b);
+        let accuracy = curve.accuracy;
+        let limits = curve.limits();
+        let wrapped = |a: f64, b: f64| {
+            (
+                ((a + limits.hi) - limits.lo - b).abs(),
+                (a - (limits.hi - limits.lo) - b).abs(),
+            )
+        };
+        if !limits.limited {
+            let relative = self.globals.resolutions.relative;
+            a = crate::model::help_parameter::map_to_period(a, relative, limits.hi, limits.lo);
+            b = crate::model::help_parameter::map_to_period(b, relative, limits.hi, limits.lo);
+            let (w1, w2) = wrapped(a, b);
+            if accuracy > w1 || accuracy > w2 {
+                return true;
+            }
+        }
+        let difference = (a - b).abs();
+        if accuracy > difference {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let wanted = crate::construct::parametric::POINT_AND_TANGENT;
+        let e1 = geometry.parametric_app_evaluator(&view, a, true, 2, wanted);
+        let e2 = geometry.parametric_app_evaluator(&view, b, true, 2, wanted);
+        let linear = self.globals.resolutions.linear;
+        if crate::branch::jbe(linear, (e1.point - e2.point).length()) {
+            return false;
+        }
+        let speed = (e2.first.length() + e1.first.length()) * 0.5;
+        if crate::branch::jbe(speed, self.globals.linear_accuracy) {
+            return true;
+        }
+        let ratio = linear / speed;
+        let result = ratio > difference;
+        if limits.limited {
+            return result;
+        }
+        let (w1, w2) = wrapped(a, b);
+        ratio > w1 || ratio > w2 || result
     }
 }
 
