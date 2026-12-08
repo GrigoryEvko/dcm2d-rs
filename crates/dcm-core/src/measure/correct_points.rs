@@ -498,10 +498,18 @@ pub fn dm_distance_with_globals(
         return crate::measure::m_1d::dm_distance_m_1d(g1, g2, data, root, *globals);
     }
     if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
-        return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, globals);
+        return crate::construct::ellipse::point_ellipse_dm_distance_at(
+            g1,
+            g2,
+            data,
+            correct,
+            target,
+            globals,
+            Some((root, tol)),
+        );
     }
     if is_curve_end(g1.kind) || is_curve_end(g2.kind) {
-        return curve_dm_distance(g1, g2, data, correct, target, globals);
+        return curve_dm_distance(g1, g2, data, root, correct, target, globals, tol);
     }
     dm_distance(g1, g2, data, root, correct, target, &globals.view, tol)
 }
@@ -528,19 +536,23 @@ fn is_curve_end(kind: GeometryKind) -> bool {
 ///    circle), and r = 0 gives `false` and 0.0.
 ///
 /// The port of the dimension points is in [`crate::construct::spline_root`]: a curve and a point, a point and a
-/// curve, and a spline and a line.
+/// curve, a spline and a line, a line and a spline, and a spline or a parametric curve and a circle in the two orders
+/// ([`crate::construct::spline_root::curve_circle_dimension_points`], whose result is 3 or 0).
 ///
 /// # Panics
 ///
-/// For the help points of the data (the flag 0x40 of +122), for the other pairs of types (task B.3), and for the panics
-/// of the dimension points.
+/// For the help points of the data (the flag 0x40 of +122), for the other pairs of types (task B.3), for the
+/// correction of a curve and a circle (task B.3), and for the panics of the dimension points.
+#[allow(clippy::too_many_arguments)]
 fn curve_dm_distance(
     g1: &BondGeometry,
     g2: &BondGeometry,
     data: &DimensionData,
+    root: i32,
     correct: bool,
     target: f64,
     globals: &BondGlobals,
+    tol: PointTolerances,
 ) -> (bool, f64) {
     use crate::construct::spline_root as sr;
     assert!(
@@ -549,12 +561,41 @@ fn curve_dm_distance(
     );
     let ctx = &globals.view;
     let state = ctx.state;
-    let (curve_point, point_curve, curve_line) = (
+    let (curve_point, point_curve, curve_line, line_curve) = (
         is_curve_end(g1.kind) && g2.kind == GeometryKind::POINT,
         g1.kind == GeometryKind::POINT && is_curve_end(g2.kind),
         is_curve_end(g1.kind) && g2.kind == GeometryKind::LINE,
+        g1.kind == GeometryKind::LINE && is_curve_end(g2.kind),
     );
-    if !(curve_point || point_curve || curve_line) {
+    let circle = |kind: GeometryKind| matches!(kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+    let spline_or_parametric = |kind: GeometryKind| matches!(kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC);
+    let circle_end = match (g1.kind, g2.kind) {
+        (a, b) if spline_or_parametric(a) && circle(b) => Some(0),
+        (a, b) if circle(a) && spline_or_parametric(b) => Some(1),
+        _ => None,
+    };
+    if let Some(end) = circle_end {
+        assert!(
+            !correct,
+            "DCM2_correct_dimension_points (0x38f3c0) of a curve and a circle (find_help_points with the cases 1 thru 7) \
+             comes with task B.3"
+        );
+        let (curve, other) = if end == 0 { (g1, g2) } else { (g2, g1) };
+        let (result, hs, hc) = sr::curve_circle_dimension_points(curve, other, data, end, globals, (root, tol));
+        if result == 0 {
+            return (false, 0.0);
+        }
+        let (on_curve, on_circle) = (sr::help_parameter_point(curve, &hs, ctx), hc.vector(state, true));
+        let (w1, w2) = if end == 0 {
+            (on_curve, on_circle)
+        } else {
+            (on_circle, on_curve)
+        };
+        // The result 2 (the case 2 of `DCM2_dm_distance`, decompiled lines 205 thru 214) gives −w.
+        let w = (w2 - w1).length();
+        return (true, if result == 2 { -w } else { w });
+    }
+    if !(curve_point || point_curve || curve_line || line_curve) {
         panic!(
             "DCM2_dm_distance (0x395570) of a help parameter of the types {} and {} comes with task B.3",
             g1.kind.0, g2.kind.0
@@ -565,6 +606,8 @@ fn curve_dm_distance(
             sr::spline_point_correct_dimension_points(g1, g2, data, target, globals)
         } else if point_curve {
             sr::point_spline_correct_dimension_points(g1, g2, data, target, globals)
+        } else if line_curve {
+            sr::line_spline_correct_dimension_points(g1, g2, data, target, globals)
         } else {
             sr::spline_line_correct_dimension_points(g1, g2, data, target, globals)
         };
@@ -578,6 +621,9 @@ fn curve_dm_distance(
     } else if point_curve {
         let (r, p, h2) = sr::point_spline_dimension_points(g1, g2, data, globals);
         (r, p, sr::help_parameter_point(g2, &h2, ctx))
+    } else if line_curve {
+        let (r, h1, h2) = sr::line_spline_dimension_points(g1, g2, data, globals);
+        (r, h1.vector(state, true), sr::help_parameter_point(g2, &h2, ctx))
     } else {
         let (r, h1, h2) = sr::spline_line_dimension_points(g1, g2, data, globals);
         (r, sr::help_parameter_point(g1, &h1, ctx), h2.vector(state, true))

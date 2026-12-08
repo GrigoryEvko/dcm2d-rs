@@ -622,7 +622,7 @@ impl<F: Application> System<F> {
         match (row.d, &row.pp_on_l) {
             (VNode::R(_), _) => false,
             (VNode::D(d), Some(pp)) => self.pp_on_l_write_2nd_derivatives(s, d, pp, h),
-            (VNode::D(d), None) => self.dimension_write_2nd_derivatives(s, d, h),
+            (VNode::D(d), None) => self.dimension_write_2nd_derivatives(s, d, component, h),
         }
     }
 
@@ -664,10 +664,7 @@ impl<F: Application> System<F> {
             };
             // `more_non_zero_2nd_derivatives` (0x703950) reads the record of `use_numericg`: for a member of a
             // numerical set, the record of the set, with the freedoms and the columns of the set.
-            assert!(
-                self.numerical_set_record(s, r).is_none(),
-                "more_non_zero_2nd_derivatives (0x703950) of a member of a numerical set comes with task N.3"
-            );
+            let r = self.numerical_set_record(s, r).unwrap_or(r);
             for c in 0..self.subdiagram_n_freedoms(s, r.node) {
                 if r.fixed.get(c).copied() != Some(0) {
                     continue;
@@ -688,25 +685,26 @@ impl<F: Application> System<F> {
     ///    keeps the minimum rows in [`Subdiagram::min_rows`]. An internal equal dimension of two concentric circles
     ///    (the types 2 and 12) has no second derivatives. Else [`Self::dm_2nd_derivatives`] with the circle root
     ///    `circle_root(1)`.
-    /// 3. `convert_to_set_2nd_derivatives` (0x704ce0) and `convert_to_set_2nd_x_derivatives` (0x704ea0) change
-    ///    nothing for an end that is not in a numerical set.
-    /// 4. [`Self::write_2nd_derivative_block`] for (g₁, g₁, B₁₁), (g₂, g₂, B₂₂), and (g₁, g₂, B₁₂).
+    /// 3. With an end in a numerical set (`in_numerical_set`, [`Self::numerical_set_record`]): `dm_derivatives`
+    ///    ([`Self::set_member_first_derivatives`]) writes the first derivatives of the two ends of `component`. Then
+    ///    `convert_to_set_2nd_derivatives` (0x704ce0) of g₁ with B₁₁ and of g₂ with B₂₂, and
+    ///    `convert_to_set_2nd_x_derivatives` (0x704ea0) with B₁₂ (refer to the module `set_second_derivatives`). An end
+    ///    that is not in a numerical set keeps its block and its record.
+    /// 4. `write_2nd_derivative_terms` (0x703550, [`Self::write_2nd_derivative_terms`]) for (g₁, g₁, B₁₁), (g₂, g₂,
+    ///    B₂₂), and (g₁, g₂, B₁₂), with the records after the conversion. The entries go to the two triangles of H
+    ///    only for two different numeric geometries: two members of one set have the same record of the set.
     ///
     /// # Panics
     ///
-    /// For an end in a numerical set (a record of the types 7 to 10).
-    fn dimension_write_2nd_derivatives(&self, s: &Subdiagram, d: Id<DNode>, h: &mut Matrix) -> bool {
+    /// For an end in a numerical set of two concentric circles of an internal equal dimension (the first derivatives
+    /// are the values of an earlier row), and for the panics of the conversions.
+    fn dimension_write_2nd_derivatives(&self, s: &Subdiagram, d: Id<DNode>, component: usize, h: &mut Matrix) -> bool {
         let node = &self.d_nodes[d];
         let mut fail = node.data.flags & ALIGNED != 0 && node.data.kind == ConstraintKind::TANGENT;
         let [g1, g2] = self.d_ends(d);
         let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
         let r2 = Self::numeric_record(s, g2).expect("each end of a row has a record");
-        for r in [r1, r2] {
-            assert!(
-                self.numerical_set_record(s, r).is_none(),
-                "convert_to_set_2nd_derivatives (0x704ce0) of an end in a numerical set comes with task N.3"
-            );
-        }
+        let sets = [r1, r2].map(|r| self.numerical_set_record(s, r));
         let mut blocks = [(); 3].map(|()| Matrix::zeros(DIMENSION_BLOCK, DIMENSION_BLOCK));
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         let concentric_circles =
@@ -714,11 +712,76 @@ impl<F: Application> System<F> {
         if !concentric_circles {
             fail |= self.dm_2nd_derivatives([r1, r2], &node.data, node.circle_roots[1], &mut blocks);
         }
+        let mut records = [r1, r2];
+        if sets.iter().any(Option::is_some) {
+            assert!(
+                !concentric_circles,
+                "convert_to_set_2nd_derivatives (0x704ce0) after the concentric circles of an internal equal dimension \
+                 reads the first derivatives of an earlier row: task N.3"
+            );
+            let first = self.set_member_first_derivatives(s, d, component, [r1, r2]);
+            for k in 0..2 {
+                if let Some(set) = sets[k] {
+                    let (block, set_fail) =
+                        self.convert_to_set_2nd_derivatives([r1, r2][k], set, &blocks[k], &first[k]);
+                    blocks[k] = block;
+                    fail |= set_fail;
+                    records[k] = set;
+                }
+            }
+            let (block, set_fail) = self.convert_to_set_2nd_x_derivatives([r1, r2], sets, &blocks[2]);
+            blocks[2] = block;
+            fail |= set_fail;
+        }
         let [b11, b22, b12] = &blocks;
-        self.write_2nd_derivative_block(s, h, [g1, g1], b11);
-        self.write_2nd_derivative_block(s, h, [g2, g2], b22);
-        self.write_2nd_derivative_block(s, h, [g1, g2], b12);
+        let [ra, rb] = records;
+        let (la, lb) = (self.record_step_limits(ra), self.record_step_limits(rb));
+        let mut limits = vec![0.0; h.cols()];
+        self.write_2nd_derivative_terms((ra, &la), (ra, &la), true, b11, h, &mut limits);
+        self.write_2nd_derivative_terms((rb, &lb), (rb, &lb), true, b22, h, &mut limits);
+        let same = ra.node == rb.node;
+        self.write_2nd_derivative_terms((ra, &la), (rb, &lb), same, b12, h, &mut limits);
         fail
+    }
+
+    /// `dm_derivatives(ng1, ng2, data, circle_root(1), component, shared, concentric, equal)` (0x3f48e0) in
+    /// `DCM2_dimension_row::write_2nd_derivatives` (0x704f80) for an end in a numerical set: the first derivatives
+    /// of the two ends (+88 of their numeric geometries), with the data of slot 170 of the d node, `shared` of
+    /// `shared_line_angle_freedoms` (0xaba6c0), `concentric` of `DCM2_g_node::concentric`, and `equal` of
+    /// `an_internal_equal_distance`, as in [`Self::write_derivative`]. The reads of a part child go into the read log.
+    /// O(1).
+    fn set_member_first_derivatives(
+        &self,
+        s: &Subdiagram,
+        d: Id<DNode>,
+        component: usize,
+        r: [&NumericG; 2],
+    ) -> [crate::measure::derivative::GeometryDerivatives; 2] {
+        use crate::measure::derivative::{DerivativeContext, DerivativeRow, dm_derivatives_with_curve};
+        let node = &self.d_nodes[d];
+        let data = &self.d_nodes[self.dimension_data_owner(d)].data;
+        let ends = r.map(|x| x.node);
+        let shared = self.shared_line_angle_freedoms(s, d);
+        let row = DerivativeRow {
+            kind: data.kind,
+            data_root: data.roots[1],
+            circle_root: CircleRoot(node.circle_roots[1]),
+            component: i32::try_from(component).unwrap_or(i32::MAX),
+            shared_line_angle_freedoms: shared,
+            concentric: self.concentric_classes(ends[0], ends[1]),
+            internal_equal_distance: self.an_internal_equal_distance(d),
+        };
+        let res = &self.globals.resolutions;
+        let ctx = DerivativeContext {
+            linear: res.linear,
+            angular: res.angular,
+            zero: res.relative,
+            angle_scale: s.scales.scales[0],
+            g2_byte_104: false,
+        };
+        self.dm_derivatives_reads(data.kind, ends, shared, ctx.g2_byte_104);
+        let (ng1, ng2) = (self.numeric_geometry(r[0]), self.numeric_geometry(r[1]));
+        dm_derivatives_with_curve(&ng1, &ng2, &row, &ctx, None, |first| self.curve_end(d, r, first))
     }
 
     /// `DCM2_derivatives::dm_2nd_derivatives(ng1, ng2, data, root, component, B₁₁, B₂₂, B₁₂, &fail)` (0x3c21e0). The
