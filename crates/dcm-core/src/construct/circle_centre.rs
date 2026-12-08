@@ -103,17 +103,41 @@ pub fn get_help_points(b: &BondData, h1: &mut HelpVector, h2: &mut HelpVector) -
 ///
 /// A bond with no geometry that moves, no partner, or no dimension data gives `true`. Else `DCM2_dm_measures_ok`
 /// ([`dm_measures_ok_with_points`]) with the root argument (+44), the order byte (+40), and the tolerances of the
-/// globals of the bond. Its argument `help` is `true` if a half space (+112 or +116) is specified.
+/// globals of the bond. Its argument `help` is `true` if a half space (+112 or +116) is specified. On the path of
+/// `DCM2_correct_dimension_points` (a help point at an end, or `help`), an end with a help parameter (an ellipse or a
+/// curve) takes `parameter_correct_dimension_points` of [`crate::measure::correct_points`] with the globals of the bond,
+/// and the result is `true` for −1 and 1. Measured with `gdb` in the feat session of the seed 2687: `t_p_pa_minimum`
+/// (0x78c7e0) of a circle and a spline calls `DCM2_dm_measures_ok`, then `DCM2_correct_dimension_points`.
 ///
 /// # Panics
 ///
-/// For the panics of [`dm_measures_ok_with_points`].
+/// For the panics of [`dm_measures_ok_with_points`] and of the corrections.
 #[must_use]
 pub fn measures_ok(b: &BondData, magnitude: bool) -> bool {
     let (Some(g), Some(f), Some(data)) = (b.moving, b.fixed, b.dimension) else {
         return true;
     };
     let help = b.half_spaces != [HalfSpace::NotSpecified; 2];
+    let help_path = help
+        || crate::measure::dimension_points::help_point_available(&data, g.kind)
+        || crate::measure::dimension_points::help_point_available(&data, f.kind);
+    if help_path {
+        // An end with a help parameter needs the globals of the bond (the projections and the solves of the curve).
+        let (a, c) = if b.order { (&g, &f) } else { (&f, &g) };
+        let tol = point_tolerances(b);
+        let globals = b.globals;
+        if let Some(r) = crate::measure::correct_points::parameter_correct_dimension_points(
+            a,
+            c,
+            &data,
+            b.root_argument,
+            data.value(),
+            &globals,
+            tol,
+        ) {
+            return r.wrapping_add(1) & !2 == 0;
+        }
+    }
     let resolutions = (b.globals.linear, b.globals.angular);
     dm_measures_ok_with_points(
         &g,

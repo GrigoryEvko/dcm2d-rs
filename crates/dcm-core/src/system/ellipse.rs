@@ -241,7 +241,8 @@ impl<F: Application> System<F> {
     ///    step 5. A result 0 of a spline and a point gives `DCM2_get_improved_dimension_points` (0x38ed50), which is
     ///    `DCM2_get_dimension_points` for two ends with no radius
     ///    ([`crate::construct::spline_root::spline_point_dimension_points`] or
-    ///    [`crate::construct::spline_root::point_spline_dimension_points`]), and then step 5.
+    ///    [`crate::construct::spline_root::point_spline_dimension_points`]), and then step 5. A curve with a help
+    ///    parameter and a circle with no help object take [`Self::update_circle_curve_help_points`].
     /// 5. For each such end: [`Self::set_end_help_parameter`].
     ///
     /// # Panics
@@ -316,6 +317,25 @@ impl<F: Application> System<F> {
             self.update_curve_line_help_points(d, 1, a1, a2);
             return;
         }
+        // A curve (an ellipse, a spline, or a parametric curve) with a help parameter and a circle with no help object.
+        let circle = |k: GeometryKind| matches!(k, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+        let circle_curve = |k: GeometryKind| {
+            matches!(
+                k,
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+            )
+        };
+        let curve_end = if circle_curve(bg1.kind) && circle(bg2.kind) && available == [true, false] {
+            Some(0)
+        } else if circle(bg1.kind) && circle_curve(bg2.kind) && available == [false, true] {
+            Some(1)
+        } else {
+            None
+        };
+        if let Some(end) = curve_end.filter(|&end| data.parameters[end].is_some()) {
+            self.update_circle_curve_help_points(d, end, a1, a2);
+            return;
+        }
         if !a1 {
             // `failed_dimension_points` (0x38fd90) of two ends with no radius (the type bits 0x404) is
             // `DCM2_get_dimension_points` (0x38dea0). A result 0 changes nothing (the label 10).
@@ -384,6 +404,87 @@ impl<F: Application> System<F> {
         } else {
             point_ellipse_failed_help_parameter(&bg1, &bg2, &data, &globals)
         };
+        self.set_end_help_parameter(d, end, &help);
+    }
+
+    /// Step 4 and step 5 of [`Self::update_help_data`] for a curve (an ellipse, a spline, or a parametric curve) with a
+    /// help parameter at the end `end` and a circle with no help object at the other end. O(k) in the iterations of the
+    /// projection or of the solve.
+    ///
+    /// With `a1`, `DCM2_correct_dimension_points` (0x38f3c0) with the target `a2` and the circle root (+244) of `d`: an
+    /// ellipse takes [`crate::construct::ellipse::point_ellipse_correct_dimension_points_at`], a spline or a parametric
+    /// curve takes `curve_circle_correct_dimension_points` (`measure::correct_points`). A result other than 0 writes the
+    /// help parameter of the curve into its end. A result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50):
+    /// with a circle end, `DCM2_get_dimension_points` (0x38dea0), whose result 3 is the result, and its help parameter
+    /// goes into the end of the curve (the label 6 of `DCM2_dm_update_help_points`).
+    ///
+    /// Measured with `gdb` in the feat sessions of the seeds 2687 and 4063 (the circle 2 and a spline): each call has
+    /// `a1` = 1, and `DCM2_correct_dimension_points` gives 1.
+    ///
+    /// # Panics
+    ///
+    /// Without `a1` (`failed_dimension_points`, 0x38fd90, of a circle end, which moves the two geometries to their
+    /// start positions), and for the results 0 and 2 of `DCM2_get_improved_dimension_points` (its `find_help_points`
+    /// loops): task B.3. Also for the panics of the corrections and of the dimension points.
+    fn update_circle_curve_help_points(&mut self, d: Id<DNode>, end: usize, a1: bool, a2: f64) {
+        use crate::model::kinds::GeometryKind;
+        assert!(
+            a1,
+            "failed_dimension_points (0x38fd90) of a curve and a circle in DCM2_dm_update_help_points (0x395280) \
+             comes with task B.3"
+        );
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let data = self.d_nodes[d].data;
+        let root = self.d_nodes[d].circle_roots[1];
+        let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let globals = self.bond_globals();
+        let tol = self.point_tolerances();
+        let ellipse = matches!(if end == 0 { bg1.kind } else { bg2.kind }, GeometryKind::ELLIPSE);
+        let (result, help) = if ellipse {
+            crate::construct::ellipse::point_ellipse_correct_dimension_points_at(
+                &bg1,
+                &bg2,
+                &data,
+                a2,
+                &globals,
+                Some((root, tol)),
+            )
+        } else {
+            crate::measure::correct_points::curve_circle_correct_dimension_points(
+                &bg1, &bg2, &data, end, root, a2, &globals, tol,
+            )
+        };
+        if result != 0 {
+            self.set_end_help_parameter(d, end, &help);
+            return;
+        }
+        let (improved, help) = if ellipse {
+            let (r, _, _, help) = crate::construct::ellipse::point_ellipse_dimension_points(
+                &bg1,
+                &bg2,
+                &data,
+                &globals.view,
+                Some(&globals),
+            );
+            (r, help)
+        } else {
+            let (curve, circle) = if end == 0 { (&bg1, &bg2) } else { (&bg2, &bg1) };
+            let (r, help, _) = crate::construct::spline_root::curve_circle_dimension_points(
+                curve,
+                circle,
+                &data,
+                end,
+                &globals,
+                (root, tol),
+            );
+            (r, help)
+        };
+        assert!(
+            improved == 3,
+            "the result {improved} of DCM2_get_improved_dimension_points (0x38ed50) of a curve and a circle in \
+             DCM2_dm_update_help_points (0x395280) comes with task B.3"
+        );
         self.set_end_help_parameter(d, end, &help);
     }
 

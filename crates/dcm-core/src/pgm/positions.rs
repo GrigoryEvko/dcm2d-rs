@@ -218,7 +218,109 @@ fn dot(a: Vec2, b: Vec2) -> f64 {
     a.x * b.x + a.y * b.y
 }
 
+/// The current position that `store_current_geometry_position(mg, g2)` (slot 5 of an entry) keeps for one geometry,
+/// and that `place_geometry_in_current_position(g2)` (slot 8) puts back.
+#[derive(Clone, Debug)]
+pub(crate) struct CurrentPosition {
+    /// The g node of the geometry
+    g: Id<GNode>,
+    /// The transform slot 1 (+1392 of a set entry, +56 of the other entries)
+    slot_1: Transform2d,
+    /// The transform slot of the state ([`current_slot`]) and its copy (+1448 of a set entry, +112 of the others)
+    state: (usize, Transform2d),
+    /// The control points of a spline in the apply state 0 (`get_current_control_point_positions`, +696)
+    points: Option<Vec<Vec2>>,
+}
+
+/// The transform slot of the state that the current position of an entry keeps: 2 for the states that use slot 2
+/// (`CSWTCH_368`, the table of [`ApplyState::slot`]), 3 for the states 7 thru 9. A set entry gives 0 for each other
+/// state. The other entries give 4 for the state 11, 3 for the state 10, and 0 for each other state (also 3). O(1).
+fn current_slot(state: ApplyState, set: bool) -> usize {
+    let s = state.0;
+    if state.slot() == 2 {
+        2
+    } else if (7..=9).contains(&s) || (!set && s == 10) {
+        3
+    } else if !set && s == 11 {
+        4
+    } else {
+        0
+    }
+}
+
 impl<F: Application> System<F> {
+    /// `store_current_geometry_position(mg, g2)` (slot 5) of the entry of the geometry of `g`: a set entry
+    /// (`DCM2_set_position_cache`, 0x570b10, with `set`) or a spline entry (`DCM2_spline_position_cache`, 0x5754f0).
+    /// The entry keeps the transform slot 1 and the slot of the state ([`current_slot`]). A spline entry first keeps
+    /// its control points in the apply state 0 (`DCM2_spline::get_current_control_point_positions`, 0x826610) in its
+    /// current control points (+696). A set entry then calls slot 25 of the geometry (`delete_rigid`, 0x5b0ae0). O(n)
+    /// in the control points.
+    ///
+    /// # Panics
+    ///
+    /// For the entries of the other types: the point and the line entries (0x574da0 and 0x576f00) keep the value of
+    /// the geometry, and their `place_geometry_in_current_position` calls `initialise_for_resolve` (0x5b1bb0), which
+    /// writes the identity into the other transform slots.
+    pub(crate) fn store_current_geometry_position(&mut self, g: Id<GNode>, set: bool) -> CurrentPosition {
+        let points = if set {
+            None
+        } else {
+            if self.geometry(g).kind.0 != 5 {
+                not_ported(
+                    &format!(
+                        "store_current_geometry_position of the entry of a member of the type {} in \
+                         write_derivative_for_rim_set",
+                        self.geometry(g).kind.0
+                    ),
+                    0x57_4da0,
+                );
+            }
+            let points = control_point_positions(&self.spline(g).curve);
+            let entry = self.geometry(g).position_cache;
+            if let (Some(caches), Some(n)) = (self.pgm.positions.as_mut(), entry)
+                && let Some(GeometryEntry {
+                    position: Position::Spline(k),
+                    ..
+                }) = caches.geometry.get(n as usize)
+            {
+                let k = *k;
+                caches.splines[k].current.clone_from(&points);
+            }
+            Some(points)
+        };
+        let k = current_slot(self.globals.apply_state, set);
+        let geometry = self.geometry_mut(g);
+        let slots = &geometry.slots;
+        let saved = CurrentPosition {
+            g,
+            slot_1: slots.slots[1],
+            state: (k, slots.slots[k]),
+            points,
+        };
+        if set {
+            geometry.slots.rigid = None;
+            geometry.slots.rigid_copy = None;
+        }
+        saved
+    }
+
+    /// `place_geometry_in_current_position(g2)` (slot 8) of the entry that `saved` comes from (0x570be0 for a set,
+    /// 0x574900 for a spline): `set_transform` of the slot 1 and of the slot of the state. A set entry then calls slot
+    /// 25 of the geometry (`delete_rigid`). A spline entry then writes its current control points into the spline
+    /// (`DCM2_spline::set_current_control_point_positions`, 0x8266a0). O(n) in the control points.
+    pub(crate) fn place_geometry_in_current_position(&mut self, saved: &CurrentPosition) {
+        let geometry = self.geometry_mut(saved.g);
+        geometry.slots.slots[1] = saved.slot_1;
+        geometry.slots.slots[saved.state.0] = saved.state.1;
+        match &saved.points {
+            None => {
+                geometry.slots.rigid = None;
+                geometry.slots.rigid_copy = None;
+            }
+            Some(points) => self.set_current_control_point_positions(saved.g, points),
+        }
+    }
+
     /// The geometry part of `DCM2_idimension_system::cache_geometry_positions(gpc, hpc, true)` (0x821400) on the
     /// partition `p`: `DCM2_g_node_list::cache_geometry_positions` (0x821360) on the unknown (+56), the level-1 (+64),
     /// the resolved (+72), the unresolved (+80), and the unresolvable list (+88). The members of a set come before
@@ -901,11 +1003,9 @@ impl<F: Application> System<F> {
     /// (+512, which the port does not make). With `DCM_UNDO_TO_INITIAL` (0), a rigid entry writes the value into the
     /// control points, slot 1 gets the transform of the entry ([`spline_entry_transform`], case 1), and slot 0 the
     /// identity. An entry with no flag writes the position into the control points. The byte +49 becomes 1. With an
-    /// other mode, the value goes into the control points and the byte +49 becomes 0.
-    ///
-    /// # Panics
-    ///
-    /// For a rigid entry with a mode other than 0: `DCM2_transform_2d::pow` of slot 1 has no port.
+    /// other mode, the value goes into the control points, a rigid entry writes the same slot 1 and the inverse of it
+    /// into slot 0 (`DCM2_transform_2d::pow(-1, L, A, E, Lg)`, 0xb1ac90, is `set_inverse(T, E)`), and the byte +49
+    /// becomes 0.
     fn set_spline_starting_position(&mut self, g: Id<GNode>, s: &SplineEntry, mode: i32, initial: bool) -> bool {
         if self.spline(g).curve.points.len() != s.value.len() {
             return initial;
@@ -913,10 +1013,13 @@ impl<F: Application> System<F> {
         if mode != 0 {
             self.set_current_control_point_positions(g, &s.value);
             if s.rigid {
-                not_ported(
-                    "set_starting_position of a rigid spline with DCM_UNDO_TO_PREVIOUS (DCM2_transform_2d::pow)",
-                    0x58_1a30,
-                );
+                let t = spline_entry_transform(s);
+                let relative = self.globals.resolutions.relative;
+                let mut inverse = Transform2d::IDENTITY;
+                let _ = inverse.set_inverse(&t, relative);
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&t);
+                geometry.slots.slots[0].copy_from(&inverse);
             }
             return false;
         }
@@ -946,27 +1049,27 @@ impl<F: Application> System<F> {
     /// ellipse `then_rotate(position, cross, dot, linear, angular, relative)` with the cross and the dot product of the
     /// two directions, then for a circle and an ellipse the change of the radii (`then_offset_1`, `then_offset_2`).
     ///
-    /// # Panics
-    ///
-    /// For `DCM_UNDO_TO_PREVIOUS` (1): `DCM2_transform_2d::pow` of slot 0 has no port.
+    /// Each other mode (`DCM_UNDO_TO_PREVIOUS`) writes the same value and slot 1, then slot 0 gets
+    /// `DCM2_transform_2d::pow(-1, L, A, E, Lg)` (0xb1ac90) of the transform of slot 1, which for the power −1 is
+    /// `set_inverse(T, E)`, the byte +49 becomes 0, and a circle gets bit 2 of +376 from the bit 2 of its word +264
+    /// (`set_current_inverted`, the inversion of the store).
     fn set_starting_position(&mut self, g: Id<GNode>, entry: &mut GeometryEntry, mode: i32) {
-        if mode != 0 {
-            not_ported(
-                "set_starting_position of the geometry positions cache with DCM_UNDO_TO_PREVIOUS \
-                 (DCM2_transform_2d::pow)",
-                0x57_e440,
-            );
-        }
         self.initialise_geometry(g, entry.value);
         let t = self.entry_value_to_position(entry);
+        let relative = self.globals.resolutions.relative;
         let geometry = self.geometry_mut(g);
         geometry.slots.slots[1].copy_from(&t);
-        let mut identity = Transform2d::IDENTITY;
-        identity.set_identity();
-        geometry.slots.slots[0].copy_from(&identity);
-        entry.initial = true;
+        let mut slot_0 = Transform2d::IDENTITY;
+        if mode == 0 {
+            slot_0.set_identity();
+        } else {
+            let _ = slot_0.set_inverse(&t, relative);
+        }
+        geometry.slots.slots[0].copy_from(&slot_0);
+        entry.initial = mode == 0;
         if matches!(entry.position, Position::Circle(..)) && geometry.type_bit & 0x404 != 0 {
-            geometry.inversion_376 &= !4;
+            let inverted = mode != 0 && entry.inverted;
+            geometry.inversion_376 = (geometry.inversion_376 & !4) | if inverted { 4 } else { 0 };
         }
     }
 
@@ -1345,6 +1448,23 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_position_keeps_the_slot_of_the_state_of_the_entry_class() {
+        let slot = |state: i32, set: bool| current_slot(ApplyState(state), set);
+        // The states of `CSWTCH_368` (0xb96930: 1 0 0 1 1 0 0 0 0 0 1 1 for the states 2 thru 13) use slot 2.
+        for state in [2, 5, 6, 12, 13] {
+            assert_eq!((slot(state, true), slot(state, false)), (2, 2));
+        }
+        for state in 7..=9 {
+            assert_eq!((slot(state, true), slot(state, false)), (3, 3));
+        }
+        assert_eq!((slot(10, true), slot(10, false)), (0, 3));
+        assert_eq!((slot(11, true), slot(11, false)), (0, 4));
+        for state in [0, 1, 3, 4, -1] {
+            assert_eq!((slot(state, true), slot(state, false)), (0, 0));
+        }
+    }
 
     #[test]
     fn the_dir2_products_are_the_cross_and_the_dot_product() {

@@ -8,7 +8,10 @@ use super::not_ported;
 use crate::model::arena::Id;
 use crate::system::System;
 use crate::system::edit::status_slot;
-use crate::system::nodes::{FixedState, GNode};
+use crate::system::nodes::{DNode, FixedState, GNode};
+
+/// Bit 11 of the flag word +296 of a d node: `DCM2_d_node::set_pgm_redundant_bond` (0x40b270) writes it
+const PGM_REDUNDANT_BOND: u32 = 0x800;
 
 /// `CSWTCH_282` (0xba3080): the internal status of the interface for the internal statuses 0 thru 16. The statuses 8
 /// and 9 give 8, and each status after 9 gives the status minus one. A status that is more than 16 (unsigned) gives 15.
@@ -356,6 +359,84 @@ impl<F: Application> System<F> {
         [v.x, v.y]
     }
 
+    /// Slot 98 `has_undo_for_dynamic_set(g, &set)` (0x811290): bit 0 of the flag word +372 of the geometry of `g`
+    /// (`DCM2_geometry::flag(0)`, 0x5c8b90), which slot 75 (`set_undo_for_dynamic`) writes. The status is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a node with a type bit of 0xA703800 (not a geometry): the original gives the status 1 and does not write
+    /// the output.
+    #[must_use]
+    pub fn pgm_has_undo_for_dynamic_set(&self, g: Id<GNode>) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.is_not_geometry() {
+            not_ported(
+                "has_undo_for_dynamic_set of a node that is not a geometry (the status 1)",
+                0x81_1290,
+            );
+        }
+        geometry.flags_372 & 1 != 0
+    }
+
+    /// Slot 99 `set_undo_for_dynamic(g, on, bonds)` (0x80e6e0): slot 75 of `g` with (`on`, `bonds`, true), as in
+    /// the module `undo_dynamic`. The status is 0. O(m) in the members of a set and its split sets.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a type bit of 0xA703800 (the status 1), and for `on` false with `bonds`: then the base function
+    /// (0x5ee770) calls slot 114 (`set_undo_for_dynamic(false)`) of the d node of each bond of the node.
+    pub fn pgm_set_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool, bonds: bool) {
+        if self.geometry(g).is_not_geometry() {
+            not_ported(
+                "set_undo_for_dynamic of a node that is not a geometry (the status 1)",
+                0x80_e6e0,
+            );
+        }
+        if !on && bonds {
+            not_ported(
+                "set_undo_for_dynamic(false, true) with the d nodes of the bonds (slot 114)",
+                0x5e_e770,
+            );
+        }
+        self.set_g_undo_for_dynamic_with(g, on, true);
+    }
+
+    /// Slot 24 `remove_application_bond(d)` (0x80f3f0): `DCM2_idim_sys_manager::remove_application_bond(d)`
+    /// (0x8173c0). The d node of a system (slot 28) gets slot 29 (`set_status(15, false)`), bit 11 of +296
+    /// (`set_pgm_redundant_bond(true)`), and `make_passive`. The status is 0. O(1).
+    pub fn pgm_remove_application_bond(&mut self, d: Id<DNode>) {
+        self.set_d_status(d, 15);
+        self.d_nodes[d].flags |= PGM_REDUNDANT_BOND;
+        self.make_passive(d);
+    }
+
+    /// Slot 25 `restore_application_bond(d)` (0x80f460): `DCM2_idim_sys_manager::restore_application_bond(d)`
+    /// (0x817420). Slot 29 (`set_status(16, false)`), bit 11 of +296 clears (`set_pgm_redundant_bond(false)`), and
+    /// slot 53 (`make_active`, 0x3ff160). The status is 0. O(1).
+    pub fn pgm_restore_application_bond(&mut self, d: Id<DNode>) {
+        self.set_d_status(d, 16);
+        self.d_nodes[d].flags &= !PGM_REDUNDANT_BOND;
+        self.make_active_internal(d);
+    }
+
+    /// Slot 126 `reset_inversion_flag(g)` (0x811990): a circle or a fixed radius circle (the types 2 and 12) gets
+    /// `DCM2_geometry::set_current_inverted(false)` (0x663880): bit 2 of +376 clears if the type bit has a bit of
+    /// 0x404. The status is 0. O(1).
+    pub fn pgm_reset_inversion_flag(&mut self, g: Id<GNode>) {
+        let geometry = self.geometry_mut(g);
+        if matches!(geometry.kind.0, 2 | 12) && geometry.type_bit & 0x404 != 0 {
+            geometry.inversion_376 &= !4;
+        }
+    }
+
+    /// Slot 210 `current_version_greater_than(major, minor, patch)` (0x813aa0): `true` if the behaviour version of the
+    /// system (the version set +24 of the manager globals +72) is more than the given version, in the order of the
+    /// major, the minor, and the patch value. O(1).
+    #[must_use]
+    pub fn pgm_current_version_greater_than(&self, major: i32, minor: i32, patch: i32) -> bool {
+        self.behaviour_version() > [major, minor, patch]
+    }
+
     /// Slot 158 `get_r_of_g(g, n, rs)` (0x812370): `DCM2_idim_sys_manager::get_r_of_g(g, 0, null, null)` (0x697990,
     /// [`Self::get_r_of_g`]) gives the count k. With k > 0, a second call writes the k r nodes, and the r nodes that
     /// are not locks (slot 153 `lock_r_node` is null) go into `rs`, at most `n`. The result is the count written. O(k).
@@ -427,6 +508,16 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_behaviour_version_is_greater_only_than_an_earlier_version() {
+        let s = System::new(crate::system::test_app::TestApp::default(), 1.0e-8, 1000.0);
+        assert!(s.pgm_current_version_greater_than(78, 2, 99));
+        assert!(s.pgm_current_version_greater_than(77, 9, 9));
+        assert!(!s.pgm_current_version_greater_than(78, 3, 0));
+        assert!(!s.pgm_current_version_greater_than(78, 3, 1));
+        assert!(!s.pgm_current_version_greater_than(79, 0, 0));
+    }
 
     #[test]
     fn the_interface_status_maps_8_and_9_to_8_and_shifts_the_others() {
