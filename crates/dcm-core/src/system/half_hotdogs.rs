@@ -550,7 +550,12 @@ impl<F: Application> System<F> {
     /// `DCM2_type_class::constrained(kind, a2, true)` (0xb35350) of `this`: the bond of the first item from the head
     /// (the walk stops at the first passive item) whose other end is in `a2` and whose d node has the type `kind`.
     /// O(b) for b items.
-    fn constrained_active(&self, this: Id<TypeClass>, kind: ConstraintKind, a2: Id<TypeClass>) -> Option<Id<Bond>> {
+    pub(crate) fn constrained_active(
+        &self,
+        this: Id<TypeClass>,
+        kind: ConstraintKind,
+        a2: Id<TypeClass>,
+    ) -> Option<Id<Bond>> {
         for &t in &self.type_classes.class(this).items {
             let item = &self.type_classes.items[t];
             if item.passive {

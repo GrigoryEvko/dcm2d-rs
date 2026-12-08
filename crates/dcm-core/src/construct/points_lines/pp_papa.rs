@@ -22,8 +22,6 @@ use crate::construct::ellipse::{dm_set_help_parameter, pn_discon_side_f};
 use crate::construct::geometry::BondGeometry;
 use crate::construct::spline_root::{PN_DEFAULT, parametric_derivatives, parametric_point};
 use crate::model::dimension::DimensionData;
-use crate::model::help_parameter::HelpParameter;
-use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::newton_1d::{Nr1Geometry, Nr1Limits};
@@ -234,22 +232,7 @@ fn parametric_dimension_point_f(b: &BondData) -> f64 {
     if data.vectors[i].is_some() {
         stop("dm_parametric_dimension_point of an end with a help vector", 0x2b_dff0);
     }
-    let moving = b.moving();
-    if moving.type_bit() & 0xF_0078 != 0 {
-        stop("dm_get_parameters of dm_parametric_dimension_point", 0x2b_dff0);
-    }
-    let curve = b.fixed();
-    if curve.kind != GeometryKind::ELLIPSE {
-        if curve.kind == GeometryKind::OFFSET_ELLIPSE {
-            stop("dm_parametric_dimension_point of an offset ellipse", 0x2b_dff0);
-        }
-        return 0.0;
-    }
-    let mut h = HelpParameter::new(false);
-    if crate::construct::ellipse_near::ellipse_near_point(curve, moving, &mut h, &globals) == 0 {
-        return 0.0;
-    }
-    h.parameter(globals.view.state, true)
+    crate::construct::ellipse_near::dimension_point_without_help(b.fixed(), b.moving(), &globals, globals.view.state)
 }
 
 /// The offset point Q = P + v·n of a curve at t with the side `side`: P and P′ of slot 61 (`true`), and n = (u.y,

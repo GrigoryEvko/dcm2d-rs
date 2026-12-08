@@ -27,6 +27,7 @@ use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::{DNode, GNode};
 
 /// The offset type bits of a geometry (slot 121, +28): the mask 0xF0000.
@@ -213,6 +214,23 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Record the reads `reads` of a line end with no cache (a part child) of the parametric row `p`, in the sequence
+    /// of the measures of the original. A line end with a cache records nothing. O(1).
+    ///
+    /// The measures read the line through its geometry: `dm_parametric_residual` (0x3ec750) reads slot 52
+    /// (`line_direction`) and then slot 51 (`line_base_point`), and `parametric_residual` (0x77ab90),
+    /// `dm_parametric_derivatives` (0x3e3cc0), and `parametric_derivative` (0x777ff0) read slot 52. Measured with
+    /// `gdb` in the feat session of the seed 493: each Newton step of a line and an ellipse reads the direction and
+    /// the base point in the residual, the direction in the residual of the help parameter, and the direction in
+    /// each of the two derivatives.
+    fn parametric_row_line_reads(&self, p: &ParametricRow, reads: &[LineRead]) {
+        for q in &p.parameters {
+            if self.geometry(q.g).kind == GeometryKind::LINE {
+                self.record_line_reads(q.g, reads);
+            }
+        }
+    }
+
     /// The discontinuity side of the end `end` of the d node `d`: slot 10 of its dimension data
     /// (`pn_discon_side(g)`, 0x382930), which is 2 for an end with no help parameter. O(1).
     pub(super) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
@@ -292,6 +310,7 @@ impl<F: Application> System<F> {
             let root = CircleRoot(self.d_nodes[p.d].circle_roots[1]);
             let data_root = self.d_nodes[p.d].data.roots[1];
             let ctx = self.parametric_context(s);
+            self.parametric_row_line_reads(p, &[LineRead::Direction]);
             let derivatives = dm_parametric_derivatives(ends.input(0), ends.input(1), root, data_root, &ctx);
             for (r, d) in [r1, r2].into_iter().zip(&derivatives) {
                 self.assert_not_in_numerical_set(r, "DCM2_parametric_row::write_derivative (0x70bfe0)");
@@ -353,6 +372,7 @@ impl<F: Application> System<F> {
             data_flags: self.d_nodes[p.d].data.flags,
         };
         let ctx = self.parametric_context(s);
+        self.parametric_row_line_reads(p, &[LineRead::Direction]);
         let [d1, d2] = parametric_derivative(ends.input(0), ends.input(1), flags, &ctx);
         let [r1, r2] = p.parameters.map(|q| s.record(q.record));
         if !locked {
@@ -407,6 +427,7 @@ impl<F: Application> System<F> {
             data_flags: self.d_nodes[p.d].data.flags,
         };
         let ctx = self.parametric_context(s);
+        self.parametric_row_line_reads(p, &[LineRead::Direction]);
         let [d2, d1] = parametric_derivative(ends.input(1), ends.input(0), flags, &ctx);
         let [r1, r2] = p.parameters.map(|q| s.record(q.record));
         if unlocked {
@@ -518,6 +539,7 @@ impl<F: Application> System<F> {
                 !p.zero_curvature,
                 "dm_parametric_zero_curvature_residual (0x3ecd50) comes with task N.3"
             );
+            self.parametric_row_line_reads(p, &[LineRead::Direction, LineRead::Point]);
             let measure = dm_parametric_residual(
                 ends.input(0),
                 ends.input(1),
@@ -525,6 +547,10 @@ impl<F: Application> System<F> {
                 self.globals.resolutions.relative,
             );
             let [g1, g2] = self.d_ends(p.d);
+            // The circle ends of the decompiled lines 76 thru 117 (`DCM2_dm_distance_to_circle` with no minimum
+            // distance root) stay a stop. A port of them moved 34 of the 47 feat sessions of this stop to a
+            // difference, also for a minimum distance root, which takes no circle step (for example the seed 1037:
+            // the original solves, and the port gives the status 9). The cause is in the other rows of a circle end.
             assert!(
                 !is_circle(self.geometry(g1).kind) && !is_circle(self.geometry(g2).kind),
                 "DCM2_dm_distance_to_circle of DCM2_parametric_row::write_residual (0x71b0d0) comes with task N.3"
@@ -571,6 +597,7 @@ impl<F: Application> System<F> {
             locked: ends.states[1].locked && ends.states[1].side == 2,
             data_flags: self.d_nodes[p.d].data.flags,
         };
+        self.parametric_row_line_reads(p, &[LineRead::Direction]);
         r[number] = parametric_residual(ends.input(0), ends.input(1), flags, &self.parametric_context(s));
     }
 
@@ -598,6 +625,7 @@ impl<F: Application> System<F> {
             locked: ends.states[0].locked && ends.states[0].side == 2,
             data_flags: self.d_nodes[p.d].data.flags,
         };
+        self.parametric_row_line_reads(p, &[LineRead::Direction]);
         r[number] = parametric_residual(ends.input(1), ends.input(0), flags, &self.parametric_context(s));
     }
 }

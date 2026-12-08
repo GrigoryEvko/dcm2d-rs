@@ -2701,7 +2701,8 @@ pub fn dm_get_parameter_in_mode(
 ///    compare is `comisd` with `ja`, thus a NaN does not change the value.
 /// 5. The result is `unmapped_parameter` (slot 226) of the value.
 ///
-/// The port keeps no discontinuity map, thus slots 225 and 226 give their argument. `gdb` measured this identity in
+/// A conic (the type 6) takes the same steps with its limits [0, 1] and its evaluator. The port keeps no
+/// discontinuity map, thus slots 225 and 226 give their argument. `gdb` measured this identity in
 /// `x2_comsol_spline`, and the bits of the first jiggle: t = 0.6447060189835317 (0x3FE4A16E8462322B), the factor 0.6,
 /// the size 0.00034641016151377546, v = 2.743385148144875 (0x4005F273E99CEA32), and the value 0.6443062643074431
 /// (0x3FE49E282BB9DE6A).
@@ -2721,6 +2722,9 @@ pub fn spline_jiggle_value(curve: &BondGeometry, t: f64, factor: f64, size: f64,
         curve
             .parametric_app_evaluator(&globals.view, m, true, PN_DEFAULT, super::parametric::POINT_AND_TANGENT)
             .first
+    } else if curve.kind == GeometryKind::CONIC {
+        // Slot 61 of `DCM2_conic` with `true`: the evaluator of the conic in the present view.
+        curve.conic_evaluator(&globals.view, m, true).first
     } else {
         transformed_spline_evaluator(curve, &globals.view, globals.accuracy, m).first
     };

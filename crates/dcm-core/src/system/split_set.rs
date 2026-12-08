@@ -149,7 +149,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a conic, an offset node, and an ellipse of step 3 (task B.5), and where [`Self::split_spline_data`] panics.
+    /// For an offset node and an ellipse of step 3 (task B.5), and where [`Self::split_spline_data`] panics.
     pub(super) fn make_member_split_child(
         &mut self,
         p: Id<Partition>,
@@ -157,9 +157,6 @@ impl<F: Application> System<F> {
         list: Id<NodeList<GNode>>,
     ) -> Id<GNode> {
         let kind = self.geometry(m).kind;
-        if kind.0 == 6 {
-            not_ported("make_split_child(list) of a conic (DCM2_conic_g_node_data)", 0x73_d1a0);
-        }
         if self.g_nodes[m].offset_parent.is_some() {
             not_ported(
                 "make_split_child(list) of an offset (DCM2_offset_g_node_data)",
@@ -168,8 +165,10 @@ impl<F: Application> System<F> {
         }
         let id = self.g_nodes[m].geometry;
         let mut copy = Geometry::copy_of(&self.geometries[id], id);
-        if kind.0 == 5 {
-            copy.spline = Some(self.split_spline_data(m));
+        match kind.0 {
+            5 => copy.spline = Some(self.split_spline_data(m)),
+            6 => copy.conic = Some(self.split_conic_data(m)),
+            _ => {}
         }
         let child = self.make_split_child_of_copy(p, m, list, copy);
         match kind.0 {
