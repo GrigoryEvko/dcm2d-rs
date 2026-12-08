@@ -134,7 +134,7 @@ impl<F: Application + Automatic> System<F> {
         }
         for i in range {
             run.current = candidates[i].node;
-            self.send_automatic_dimension(&candidates[i]);
+            self.send_automatic_dimension(&candidates[i], run.current);
             assert!(
                 run.current.is_some(),
                 "the application took the current auto-dimension v node in automatic_dimension (0x2a9070)"
@@ -375,7 +375,7 @@ impl<F: Application + Automatic> System<F> {
         check: bool,
     ) -> bool {
         let _ = (checker, check);
-        self.send_automatic_dimension(candidate);
+        self.send_automatic_dimension(candidate, run.current);
         assert!(
             run.current.is_some(),
             "the application took the current auto-dimension v node in automatic_dimension (0x2a6e70)"
@@ -393,25 +393,46 @@ impl<F: Application + Automatic> System<F> {
     /// point dimension (0x380f90) gives the help points of [`AutoDimension::help`] in the place of the two nulls.
     ///
     /// [`AutoDimension::help`]: super::generate::AutoDimension::help
-    fn send_automatic_dimension(&self, candidate: &Candidate) {
+    ///
+    /// `current` is the auto-dimension v node of the candidate (+2944). Its d node shares the help vectors of the
+    /// dimension (data +136) in the original.
+    fn send_automatic_dimension(&self, candidate: &Candidate, current: Option<VNode>) {
         let dimension = candidate.dimension;
         let ends = [Some(candidate.g1), candidate.g2];
         let nodes = ends.map(|g| g.map(g_node_handle));
         let apps = ends.map(|g| g.map_or(dcm_types::AppPtr::NULL, |g| self.geometry(g).app));
-        // `set_output_vars_1` and `set_output_vars_2` (0x37f6e0, 0x37f7d0) call slot 3 of the help parameter
-        // (`vector(true)`, 0x61c2d0) at the output: the ellipse with the transform of the present state, after the
-        // evaluate of the candidate (measured with `gdb` in `api_452_30`: the state 1 moves the point by 16 ULP).
+        // `set_output_vars_1` and `set_output_vars_2` (0x37f6e0, 0x37f7d0) call slot 3 of the help point
+        // (`vector(true)`) at the output, in the present state after the evaluate of the candidate. For a help
+        // parameter (0x61c2d0) this is the ellipse with the transform of the state (measured with `gdb` in `api_452_30`:
+        // the state 1 moves the point by 16 ULP). For a help vector (0x61afc0) it is the base plus the slot of the
+        // state (measured with `gdb` in `api_1648_30`: the base (1, −0.0) and the state 1 give (1, +0.0)).
         let view = self.bond_globals().view;
+        let state = self.globals.apply_state;
+        let sources = match current {
+            Some(VNode::D(d)) => self.d_nodes[d].data.vector_source,
+            _ => [None, None],
+        };
         let mut help = dimension.help;
-        for (end, g) in help.iter_mut().zip(ends) {
-            if let (Some(end), Some(g)) = (end.as_mut(), g)
-                && let Some(t) = end.parameter
-            {
+        for ((end, g), source) in help.iter_mut().zip(ends).zip(sources) {
+            let (Some(end), Some(g)) = (end.as_mut(), g) else {
+                continue;
+            };
+            if let Some(t) = end.parameter {
                 let mut source = crate::model::help_parameter::HelpParameter::new(false);
                 source.base = t;
                 let point = crate::measure::generate_dimensions::GeneratedHelp::Parameter(source)
                     .vector(&self.bond_geometry(g), &view);
                 end.point = [point.x, point.y];
+            } else if end.point_output {
+                let vector = source.map_or_else(
+                    || {
+                        let mut help = crate::measure::dimension_points::HelpVector::default();
+                        help.new_vector(d3u::geom::Vec2::new(end.point[0], end.point[1]));
+                        help.vector(state, true)
+                    },
+                    |s| s.vector(state, true),
+                );
+                end.point = [vector.x, vector.y];
             }
         }
         let (points, values) = crate::measure::generate_dimensions::HelpEnd::outputs(help);

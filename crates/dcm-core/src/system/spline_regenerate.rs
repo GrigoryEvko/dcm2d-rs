@@ -37,7 +37,7 @@ fn not_ported(function: &str, address: u32) -> ! {
 /// (0x5dd350): 1 for the states of the table `CSWTCH_119` (0xB99AE8, the states 2, 5, 6, 12, and 13, the same table
 /// as `CSWTCH_115`), 2 for the states 7, 8, and 9, else 0. `DCM2_spline::set_from_computed` (0x5dd3b0) uses the same
 /// map. O(1).
-pub(super) fn computed_index(state: ApplyState) -> usize {
+pub(crate) fn computed_index(state: ApplyState) -> usize {
     if state.slot() == 2 {
         1
     } else if (7..=9).contains(&state.0) {

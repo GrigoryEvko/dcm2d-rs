@@ -67,6 +67,9 @@ pub struct SplineEntry {
 pub struct GeometryEntry {
     /// The g node of the geometry (+40)
     pub g: Id<GNode>,
+    /// The byte +48: 1 after the constructor (0x582ea0) and after `mark_all_as_solved` (0x5828c0). Slot 75
+    /// (`set_not_solved_cache_flags`) writes 0 for a geometry that has no good solved status.
+    pub solved: bool,
     /// The byte +49: 1 after the constructor and after `set_starting_position` with `DCM_UNDO_TO_INITIAL`
     pub initial: bool,
     /// The byte +50: the g node is a member of a set (`DCM2_g_node::my_set`)
@@ -121,6 +124,9 @@ pub struct HelpEntry {
     pub d: Id<DNode>,
     /// The end: 0 or 1
     pub end: usize,
+    /// The byte +32: 1 after the constructors (0x619780 and 0x619700) and after `mark_all_as_solved` (0x6194d0). Slot
+    /// 75 (`set_not_solved_cache_flags`) writes 0 for a help object of a d node that has no good solved status.
+    pub solved: bool,
     /// The cached position
     pub position: HelpPosition,
 }
@@ -261,6 +267,51 @@ impl<F: Application> System<F> {
         if geometry.type_bit & NOT_GEOMETRY != 0 || geometry.position_cache.is_some() {
             return;
         }
+        self.assert_own_cache(g);
+        if geometry.kind.0 == 5 {
+            let rigid = self.spline(g).rigidity == RIGID_SPLINE || !self.a_regenerated_parametric(g, false);
+            self.cache_spline_position(g, rigid, true, caches);
+            return;
+        }
+        let in_set = self.my_set(g).is_some();
+        self.new_cache_entry(g, in_set, caches);
+    }
+
+    /// `DCM2_geometry::store_in_cache()` (0x8251c0) of the geometry of `g`: with the geometry positions cache
+    /// (manager globals +352), no refresh of `update_geometry_cache_for_PGM` (the byte +372), and no entry of the
+    /// geometry (+384), `DCM2_geometry_positions_cache::cache_geometry_position(geometry, null, false)` (0x586490).
+    /// O(1) for a point, a line, or a circle, O(n) in the control points of a spline.
+    ///
+    /// Different from slot 320 of the g node ([`Self::cache_geometry_position`]), the byte +50 of the entry stays 0,
+    /// and a spline entry gets no flag +872.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of the entry constructors.
+    pub(crate) fn store_in_cache(&mut self, g: Id<GNode>) {
+        if self.pgm.geometry_update || self.geometry(g).position_cache.is_some() {
+            return;
+        }
+        let Some(mut caches) = self.pgm.positions.take() else {
+            return;
+        };
+        self.assert_own_cache(g);
+        if self.geometry(g).kind.0 == 5 {
+            self.cache_spline_position(g, false, false, &mut caches);
+        } else {
+            self.new_cache_entry(g, false, &mut caches);
+        }
+        self.pgm.positions = Some(caches);
+    }
+
+    /// Stop for a geometry with no cache of its own in `cache_geometry_position` (0x586490): a copy geometry or a
+    /// part child.
+    ///
+    /// # Panics
+    ///
+    /// For such a geometry: `DCM2_copy_geometry_position_cache` has no port.
+    fn assert_own_cache(&self, g: Id<GNode>) {
+        let geometry = self.geometry(g);
         if geometry.original.is_some() || geometry.frustum_reads {
             not_ported(
                 "the cache of a copy geometry or of a part child in cache_geometry_positions \
@@ -268,12 +319,17 @@ impl<F: Application> System<F> {
                 0x58_6490,
             );
         }
-        let kind = geometry.kind;
-        if kind.0 == 5 {
-            self.cache_spline_position(g, caches);
-            return;
-        }
-        let in_set = self.my_set(g).is_some();
+    }
+
+    /// The entry of `g` for the types other than a spline in `cache_geometry_position` (0x586490): the point, the
+    /// line, the circle (the types 2 and 12), and the ellipse get an entry of their class with the byte +50 `in_set`,
+    /// and the entry writes its position into the geometry. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the other types (the conic, the parametric, the patterns, and the offsets).
+    fn new_cache_entry(&mut self, g: Id<GNode>, in_set: bool, caches: &mut Caches) {
+        let kind = self.geometry(g).kind;
         let entry = match kind.0 {
             0 | 1 | 2 | 3 | 12 => self.new_geometry_entry(g, in_set),
             _ => not_ported(
@@ -299,14 +355,16 @@ impl<F: Application> System<F> {
     /// writes the bytes +48 and +49 (1), links the geometry to the entry (`set_cache_pointer`), calls
     /// `store_from_fvalue(true)` ([`Self::store_spline_from_fvalue`]), and writes the initial control points (+344)
     /// into the spline (`DCM2_spline::set_current_control_point_positions`, 0x8266a0).
-    fn cache_spline_position(&mut self, g: Id<GNode>, caches: &mut Caches) {
-        let rigid = self.spline(g).rigidity == RIGID_SPLINE || !self.a_regenerated_parametric(g, false);
-        let in_set = self.my_set(g).is_some() || (rigid && self.geometry(g).type_bit & 0x0400_0380 != 0);
+    ///
+    /// `store_in_cache` (0x8251c0) gives `rigid` = `false`, and the byte +50 stays 0 (only slot 320 writes it).
+    fn cache_spline_position(&mut self, g: Id<GNode>, rigid: bool, slot_320: bool, caches: &mut Caches) {
+        let in_set = slot_320 && (self.my_set(g).is_some() || (rigid && self.geometry(g).type_bit & 0x0400_0380 != 0));
         let k = caches.splines.len();
         let spline = self.store_spline_from_fvalue(g, rigid);
         let n = index(caches.geometry.len());
         caches.geometry.push(GeometryEntry {
             g,
+            solved: true,
             initial: true,
             in_set,
             position: Position::Spline(k),
@@ -448,6 +506,7 @@ impl<F: Application> System<F> {
         let inverted = matches!(value, Position::Circle(..)) && geometry.inversion_376 & 4 != 0;
         GeometryEntry {
             g,
+            solved: true,
             initial: true,
             in_set,
             position,
@@ -561,7 +620,114 @@ impl<F: Application> System<F> {
         } else {
             return;
         };
-        caches.help.push(HelpEntry { d, end, position });
+        caches.help.push(HelpEntry {
+            d,
+            end,
+            solved: true,
+            position,
+        });
+    }
+
+    /// `DCM2_idim_sys_manager::set_not_solved_cache_flags()` (0x8212e0) of slot 75 (0x8109a0). O(n) in the nodes.
+    ///
+    /// With no geometry positions cache or no help point positions cache, the result is the manager globals byte
+    /// +24. Else `mark_all_as_solved` (0x5828c0, 0x6194d0) writes 1 into the flag of each entry of the two caches,
+    /// and each partition of the list, from the head, gets `mark_unsolved_cached_geometries` (0x821260,
+    /// [`Self::mark_unsolved_cached_geometries`]) and `mark_unsolved_cached_help_points` (0x81f0d0,
+    /// [`Self::mark_unsolved_cached_help_points`]). The result is then `true`.
+    pub(crate) fn set_not_solved_cache_flags(&mut self) -> bool {
+        let Some(mut caches) = self.pgm.positions.take() else {
+            return self.pgm.internal_evaluate;
+        };
+        for entry in &mut caches.geometry {
+            entry.solved = true;
+        }
+        for entry in &mut caches.help {
+            entry.solved = true;
+        }
+        for p in self.partition_list.clone() {
+            let q = &self.partitions[p];
+            let lists = [
+                Some(q.resolved),
+                Some(q.unknown),
+                Some(q.unresolved),
+                q.plan.level_1_list,
+            ];
+            for list in lists.into_iter().flatten() {
+                self.mark_unsolved_cached_geometries(list, &mut caches);
+            }
+            self.mark_unsolved_cached_help_points(p, &mut caches);
+        }
+        self.pgm.positions = Some(caches);
+        true
+    }
+
+    /// `DCM2_g_node_list::mark_unsolved_cached_geometries(gpc)` (0x821160) of the list `list`, from the head. O(n) in
+    /// the nodes, the members of the sets, and the copies of the dependee solvers.
+    ///
+    /// For each node g: first the member list of a set (slot 26), then the list of the dependee solver of g (+368,
+    /// its list +16). Then a node whose internal status is 11 thru 13 (`good_solved_internal_status`, 0x60b0c0) or
+    /// that is fixed (+140 is 0) is passed. A geometry (no type bit of 0xA703800) writes 0 into the flag of its entry
+    /// (+384), if it has one.
+    ///
+    /// # Panics
+    ///
+    /// For a variable g node that is not solved: slot 310 and slot 309 give the entry of its variable.
+    fn mark_unsolved_cached_geometries(&self, list: Id<crate::model::list::NodeList<GNode>>, caches: &mut Caches) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(data) = &self.g_nodes[g].app_set {
+                self.mark_unsolved_cached_geometries(data.members, caches);
+            }
+            if let Some(id) = self.g_nodes[g].dependee_solver {
+                self.mark_unsolved_cached_geometries(self.dependee_solvers[id].nodes, caches);
+            }
+            let node = &self.g_nodes[g];
+            if matches!(self.s_status(g), 11..=13) || node.fixed == crate::system::nodes::FixedState::FIXED {
+                continue;
+            }
+            let geometry = self.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY == 0 {
+                if let Some(i) = geometry.position_cache {
+                    caches.geometry[i as usize].solved = false;
+                }
+            } else if self.is_variable_g(g) {
+                not_ported(
+                    "the entry of a variable g node in DCM2_g_node_list::mark_unsolved_cached_geometries",
+                    0x82_1160,
+                );
+            }
+        }
+    }
+
+    /// `DCM2_idimension_system::mark_unsolved_cached_help_points()` (0x81f0d0) of the partition `p`:
+    /// `DCM2_d_node_list::mark_unsolved_cached_help_points` (0x81f040) on the dimension list (+104) and the system
+    /// dimension list (+144). The list +136 has no node in the port. O(n) in the d nodes.
+    ///
+    /// Each d node whose internal status is not 11 thru 13 (`DCM2_v_node::good_solved_internal_status`) gives
+    /// `mark_cached_help_points_as_unsolved` (0x80d480) to each end of its main dimension data: the help object of
+    /// the end writes 0 into the flag of its entry (+40 of the help object, +32 of the entry). The flagged stack of the
+    /// help objects of the original only keeps each help object one time.
+    fn mark_unsolved_cached_help_points(&self, p: Id<Partition>, caches: &mut Caches) {
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
+        for list in lists {
+            for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &self.d_nodes[d];
+                if matches!(node.s_status[k], 11..=13) {
+                    continue;
+                }
+                for end in 0..2 {
+                    let index = match (&node.data.parameters[end], &node.data.vectors[end]) {
+                        (Some(e), _) => e.help.cache,
+                        (None, Some(e)) => e.cache,
+                        (None, None) => None,
+                    };
+                    if let Some(i) = index {
+                        caches.help[i as usize].solved = false;
+                    }
+                }
+            }
+        }
     }
 
     /// The destructor of the two caches (0x619170, 0x5825f0): each object of an entry loses its link. O(n) in the
@@ -637,18 +803,94 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline with a control g node or an interpolation condition: these steps have no port.
+    /// For a spline with a control g node for which slot 55 gives 1, or with an interpolation condition: these steps
+    /// have no port.
     pub(crate) fn update_spline_internal_geometries_from_spline(&self, g: Id<GNode>) {
         if self.split_original(g) != g {
             return;
         }
         let spline = self.spline(g);
-        if spline.control_nodes.iter().any(Option::is_some) || !spline.conditions.is_empty() {
+        let internal = spline.control_nodes.iter().flatten().any(|&cp| self.system_node(cp));
+        if internal || !spline.conditions.is_empty() {
             not_ported(
-                "update_spline_internal_geometries_from_spline of a spline with control g nodes or interpolation \
-                 conditions",
+                "update_spline_internal_geometries_from_spline of a spline with internal control g nodes or \
+                 interpolation conditions",
                 0x82_41d0,
             );
+        }
+    }
+
+    /// The two walks of `set_starting_positions` (slot 61) and of `update_geom_transforms_from_internal_cache` (slot
+    /// 78) on the partitions `partitions`: `DCM2_g_node_list::update_spline_internal_geometries_from_splines`
+    /// (0x824720) and `update_copy_geometry_transforms_from_originals(false)` (0x8209f0) on the resolved, the unknown,
+    /// and the unresolved list. O(n) in the nodes, the members of the sets, and the copies of the dependee solvers.
+    ///
+    /// The first walk gives the member list of a set (slot 26) to the same walk. Each other node first gives the list
+    /// of its dependee solver (+368, its list +16) to the walk, then a spline geometry (no type bit of 0xA703800)
+    /// gets [`Self::update_spline_internal_geometries_from_spline`]. The second walk goes into the member list of a set
+    /// and the list of the dependee solver of each node. Then each geometry gets `update_type_class_data_after_pgm`
+    /// (0xb39810, an empty function), and a geometry that is not its own original (slot 177) gets slot 45 of the copy
+    /// ([`Self::update_copies_of_list`]).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::update_spline_internal_geometries_from_spline`].
+    pub(crate) fn update_internals_and_copies(&mut self, partitions: &[Id<Partition>]) {
+        for &p in partitions {
+            let q = &self.partitions[p];
+            for list in [q.resolved, q.unknown, q.unresolved] {
+                self.update_spline_internals_of_list(list);
+            }
+        }
+        for &p in partitions {
+            let q = &self.partitions[p];
+            let lists = [q.resolved, q.unknown, q.unresolved];
+            for list in lists {
+                self.update_copies_of_list(list);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_list::update_spline_internal_geometries_from_splines` (0x824720) of the list `list`. O(n).
+    fn update_spline_internals_of_list(&self, list: Id<crate::model::list::NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(data) = &self.g_nodes[g].app_set {
+                self.update_spline_internals_of_list(data.members);
+                continue;
+            }
+            if let Some(id) = self.g_nodes[g].dependee_solver {
+                self.update_spline_internals_of_list(self.dependee_solvers[id].nodes);
+            }
+            let geometry = self.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY == 0 && geometry.kind == crate::model::kinds::GeometryKind::SPLINE {
+                self.update_spline_internal_geometries_from_spline(g);
+            }
+        }
+    }
+
+    /// `DCM2_g_node_list::update_copy_geometry_transforms_from_originals(false)` (0x8209f0) of the list `list`. O(n).
+    ///
+    /// Slot 45 of a copy geometry (`DCM2_copy_geometry::update_copy_geometry_transforms_from_original`, slot 360 of
+    /// the node) copies the transform slots 0, 1, and 2 of its original (slot 177, +392) into its own slots.
+    fn update_copies_of_list(&mut self, list: Id<crate::model::list::NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members) {
+                self.update_copies_of_list(members);
+            }
+            if let Some(id) = self.g_nodes[g].dependee_solver {
+                self.update_copies_of_list(self.dependee_solvers[id].nodes);
+            }
+            let geometry = self.geometry(g);
+            if geometry.type_bit & NOT_GEOMETRY != 0 {
+                continue;
+            }
+            if let Some(original) = geometry.original {
+                let slots: [Transform2d; 3] = std::array::from_fn(|k| self.geometries[original].slots.slots[k]);
+                let geometry = self.geometry_mut(g);
+                for (k, t) in slots.iter().enumerate() {
+                    geometry.slots.slots[k].copy_from(t);
+                }
+            }
         }
     }
 
@@ -715,8 +957,28 @@ impl<F: Application> System<F> {
                 0x57_e440,
             );
         }
-        let r = self.globals.resolutions;
         self.initialise_geometry(g, entry.value);
+        let t = self.entry_value_to_position(entry);
+        let geometry = self.geometry_mut(g);
+        geometry.slots.slots[1].copy_from(&t);
+        let mut identity = Transform2d::IDENTITY;
+        identity.set_identity();
+        geometry.slots.slots[0].copy_from(&identity);
+        entry.initial = true;
+        if matches!(entry.position, Position::Circle(..)) && geometry.type_bit & 0x404 != 0 {
+            geometry.inversion_376 &= !4;
+        }
+    }
+
+    /// Slot 72 of the entry `entry` with the id 1 and its position (`transform(T, 1, null, true)`: point 0x5720e0,
+    /// line 0x571a30, circle 0x5715e0, ellipse 0x570c70): the transform from the value of the entry to its position.
+    /// O(1).
+    ///
+    /// The translation from the value to the position, then for a line and an ellipse `then_rotate(position, cross,
+    /// dot, linear, angular, relative)` with the cross and the dot product of the two directions, then for a circle
+    /// and an ellipse the change of the radii (`then_offset_1`, `then_offset_2`).
+    fn entry_value_to_position(&self, entry: &GeometryEntry) -> Transform2d {
+        let r = self.globals.resolutions;
         let mut t = Transform2d::IDENTITY;
         match (entry.position, entry.value) {
             (Position::Point(p), Position::Point(v)) => t.set_translation(p - v),
@@ -736,15 +998,192 @@ impl<F: Application> System<F> {
             }
             _ => unreachable!("an entry keeps the same kind of position"),
         }
-        let geometry = self.geometry_mut(g);
-        geometry.slots.slots[1].copy_from(&t);
-        let mut identity = Transform2d::IDENTITY;
-        identity.set_identity();
-        geometry.slots.slots[0].copy_from(&identity);
-        entry.initial = true;
-        if matches!(entry.position, Position::Circle(..)) && geometry.type_bit & 0x404 != 0 {
-            geometry.inversion_376 &= !4;
+        t
+    }
+
+    /// Slot 72 of the entry `entry` of `g` with the id 0 and its position (`transform(T, 0, null, true)`): the
+    /// transform from the position of the entry to the geometry in the apply state 4 (`DCM2_apply_transforms(4)`),
+    /// with the readers of the transformed geometry. O(1).
+    ///
+    /// - A point: the translation from the position to the point (slot 50).
+    /// - A line: the translation from the position to the base point q (slot 51), then `then_rotate(q, cross, dot)`
+    ///   with the products of the direction (slot 52, `D3U_dir2` with the normalisation) and the direction of the
+    ///   position.
+    /// - A circle: the translation to the centre (slot 53), then `then_offset_1` of the radius (slot 54) minus the
+    ///   radius of the position.
+    /// - An ellipse: the translation to the centre c (slot 55), `then_rotate(c, cross, dot)` with the direction (slot
+    ///   56), then `then_offset_1` and `then_offset_2` of the major (slot 57) and the minor radius (slot 58) minus those
+    ///   of the position.
+    fn entry_position_to_state_4(&self, g: Id<GNode>, entry: &GeometryEntry) -> Transform2d {
+        let r = self.globals.resolutions;
+        let mut view = self.bond_globals().view;
+        view.state = ApplyState(4);
+        let geometry = self.bond_geometry(g);
+        let mut t = Transform2d::IDENTITY;
+        match entry.position {
+            Position::Point(p) => t.set_translation(geometry.value(&view) - p),
+            Position::Line(p, e) => {
+                let q = geometry.line_base_point(&view);
+                let d = geometry.line_direction(&view, true, true).normalised();
+                t.set_translation(q - p);
+                t.then_rotate_composed(q, cross(d, e), dot(d, e), r.linear, r.angular, r.relative);
+            }
+            Position::Circle(p, a) => {
+                t.set_translation(geometry.value(&view) - p);
+                then_offset(&mut t, false, geometry.radius(&view) - a);
+            }
+            Position::Ellipse(p, e, a1, a2) => {
+                let c = geometry.ellipse_centre(&view, true);
+                let (major, minor) = (
+                    geometry.ellipse_major_radius(&view, true),
+                    geometry.ellipse_minor_radius(&view, true),
+                );
+                let d = geometry.ellipse_direction(&view, true, true).normalised();
+                t.set_translation(c - p);
+                t.then_rotate_composed(c, cross(d, e), dot(d, e), r.linear, r.angular, r.relative);
+                then_offset(&mut t, false, major - a1);
+                then_offset(&mut t, true, minor - a2);
+            }
+            Position::Spline(_) => unreachable!("a spline entry has its own update"),
         }
+        t
+    }
+
+    /// `DCM2_idim_sys_manager::update_geom_transforms_from_internal_cache(a1, a2)` (0x824900) of slot 78 (0x810a90).
+    /// O(n) in the entries and the nodes.
+    ///
+    /// With no geometry positions cache, the result is the manager globals byte +24. Else:
+    ///
+    /// 1. `restore_computed_cp_on_splines` (0x819440): each spline of the resolved list of each partition of the stack,
+    ///    from the head, for which slot 55 (`system(false)`) is false gets `DCM2_spline::set_from_computed`
+    ///    (0x5dd3b0): the current curve becomes the "computed" copy of the apply state.
+    /// 2. `DCM2_geometry_positions_cache::update_geometry_transforms_from_cache(a1, a2)` (0x582610): three walks of
+    ///    the entries with a geometry, by the type of the geometry (slot 13 of the entry): first the types other than 4
+    ///    thru 8 and 10, then the types 4 thru 6, then 7, 8, and 10. Refer to [`Self::update_entry_transforms`] and
+    ///    [`Self::update_spline_entry`].
+    /// 3. On each partition of the list: `update_spline_internal_geometries_from_splines(false)` (0x824720) on the
+    ///    resolved, the unknown, and the unresolved list, then `update_copy_geometry_transforms_from_originals(false)`
+    ///    (0x8209f0) on the same lists (refer to [`Self::update_internals_and_copies`]).
+    ///
+    /// The result is the logical and of the steps, which give `true` in the port.
+    ///
+    /// # Panics
+    ///
+    /// For `a1` false or `a2` true: the mock calls the slot with (1, 0) only. For a rigid spline entry and for the stops
+    /// of step 3.
+    pub(crate) fn update_geom_transforms_from_internal_cache(&mut self, a1: bool, a2: bool) -> bool {
+        let Some(caches) = self.pgm.positions.take() else {
+            return self.pgm.internal_evaluate;
+        };
+        if !a1 || a2 {
+            not_ported(
+                "update_geometry_transforms_from_cache other than (true, false) (the transform of slot 0 from the \
+                 inverse of slot 1, and slot 2)",
+                0x58_2610,
+            );
+        }
+        for p in self.stack_partitions() {
+            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
+                if !self.system_node(g) && self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
+                    let i = crate::system::spline_regenerate::computed_index(self.globals.apply_state);
+                    let spline = self.spline_mut(g);
+                    spline.curve = spline.computed[i].clone();
+                    spline.update_limits();
+                }
+            }
+        }
+        let kind_of = |s: &Self, i: usize, entry: &GeometryEntry| {
+            s.geometry_of_entry(entry, i).map(|g| (g, s.geometry(g).kind.0))
+        };
+        let passes: [fn(i32) -> bool; 3] = [
+            |k| !(4..=8).contains(&k) && k != 10,
+            |k| (4..=6).contains(&k),
+            |k| matches!(k, 7 | 8 | 10),
+        ];
+        for pass in passes {
+            for i in 0..caches.geometry.len() {
+                let entry = caches.geometry[i];
+                let Some((g, kind)) = kind_of(self, i, &entry) else {
+                    continue;
+                };
+                if !pass(kind) {
+                    continue;
+                }
+                if let Position::Spline(k) = entry.position {
+                    self.update_spline_entry(g, &caches.splines[k]);
+                } else {
+                    self.update_entry_transforms(g, &entry);
+                }
+            }
+        }
+        self.pgm.positions = Some(caches);
+        let partitions = self.partition_list.clone();
+        self.update_internals_and_copies(&partitions);
+        true
+    }
+
+    /// `update_geometry_transforms_from_cache(true, false)` of the entry `entry` of `g`: point 0x57df50, line 0x57c430,
+    /// circle 0x5788c0, ellipse 0x57c8a0. O(1).
+    ///
+    /// T1 is the transform from the value to the position ([`Self::entry_value_to_position`]), and T0 the transform
+    /// from the position to the geometry in the apply state 4 ([`Self::entry_position_to_state_4`]): the argument
+    /// `a1` sends each entry to this path, also a solved entry and an entry in a set. Then the geometry gets the value
+    /// of the entry (slot 205 thru 209, [`Self::initialise_geometry`]), slot 1 gets T1, and slot 0 gets T0. A circle
+    /// then gets `set_inter_inverted` (bit 1 of +376) from bit 2 of the word +264 of the entry, and
+    /// `set_previous_inverted` (bit 0) from bit 1 of the word, which only `store_current_geometry_position` writes:
+    /// it is 0 in the port.
+    fn update_entry_transforms(&mut self, g: Id<GNode>, entry: &GeometryEntry) {
+        let t1 = self.entry_value_to_position(entry);
+        let t0 = self.entry_position_to_state_4(g, entry);
+        self.initialise_geometry(g, entry.value);
+        let geometry = self.geometry_mut(g);
+        geometry.slots.slots[1].copy_from(&t1);
+        geometry.slots.slots[0].copy_from(&t0);
+        if matches!(entry.position, Position::Circle(..)) && geometry.type_bit & 0x404 != 0 {
+            geometry.inversion_376 = if entry.inverted {
+                geometry.inversion_376 | 2
+            } else {
+                geometry.inversion_376 & !2
+            };
+            geometry.inversion_376 &= !1;
+        }
+    }
+
+    /// `DCM2_spline_position_cache::update_geometry_transforms_from_cache(true, false)` (0x586a00) of the entry `s` of
+    /// the spline `g`. O(n) in the control points.
+    ///
+    /// The entry acts only if the spline has as many control points as the entry (+688) and no start shape (+512,
+    /// which the port does not make). Then `set_previous_control_point_positions` (0x826550) writes the value of the
+    /// entry (+520) into the control points of the curve +2104 ("inter" in the port), and
+    /// `set_initial_control_point_positions` (0x8265f0) writes the position (+168) into the curve +2816 ("previous"
+    /// in the port): `DCM2_spl_2d::set_cp` with the weights of the curve. An entry with no flag +872 then gets
+    /// `store_computed` (0x5dd350): the argument `a1` keeps the current control points.
+    ///
+    /// # Panics
+    ///
+    /// For an entry with the flag +872 (a rigid spline): `calculate_scalably_rigid_transform` (0x613690) has no port.
+    fn update_spline_entry(&mut self, g: Id<GNode>, s: &SplineEntry) {
+        if self.spline(g).curve.points.len() != s.value.len() {
+            return;
+        }
+        let set_cp = |curve: &mut crate::model::spline::BsCurve, points: &[Vec2]| {
+            for (cp, p) in curve.points.iter_mut().zip(points) {
+                let w = cp[2];
+                *cp = [p.x * w, p.y * w, w];
+            }
+        };
+        let spline = self.spline_mut(g);
+        set_cp(&mut spline.inter, &s.value);
+        set_cp(&mut spline.previous, &s.position);
+        if s.rigid {
+            not_ported(
+                "update_geometry_transforms_from_cache of a rigid spline entry (calculate_scalably_rigid_transform)",
+                0x61_3690,
+            );
+        }
+        let i = crate::system::spline_regenerate::computed_index(self.globals.apply_state);
+        let spline = self.spline_mut(g);
+        spline.computed[i] = spline.curve.clone();
     }
 
     /// `DCM2_help_point_positions_cache::set_starting_positions(mode)` (0x6193b0), or `set_starting_positions()`
@@ -782,6 +1221,70 @@ impl<F: Application> System<F> {
                 _ => unreachable!("an entry keeps the kind of its help object"),
             }
         }
+        true
+    }
+
+    /// `DCM2_idim_sys_manager::update_hp_transforms_from_internal_cache(a1, a2)` (0x818600) of slot 79 (0x810af0).
+    /// O(n) in the entries.
+    ///
+    /// With no help point positions cache, the result is the manager globals byte +24. Else
+    /// `update_help_point_transforms_from_cache(a1, a2)` (0x619320) gives slot 3 of each entry with a help object, and
+    /// `set_help_points_in_computed_positions(true)` writes the manager globals flag
+    /// ([`super::Pgm::help_points_in_computed_positions`]). The result is `true`.
+    ///
+    /// With `a1`, the flag +32 of the entry has no effect:
+    ///
+    /// - A help parameter (0x618cd0): with p the parameter (`parameter(true)`) in the present apply state, the base
+    ///   parameter gets the previous parameter (+56), slot 1 gets the initial parameter (+48) minus the previous
+    ///   parameter, and slot 0 gets p minus the initial parameter.
+    /// - A help vector (0x618e30): with v the vector (`vector(true)`) in the present apply state, the base vector gets
+    ///   the previous vector (+72), slot 1 gets the initial vector (+56) minus the previous vector, and slot 0 gets v
+    ///   minus the initial vector.
+    ///
+    /// The reads in the apply state 5 go only into slot 2, which `a2` writes.
+    ///
+    /// # Panics
+    ///
+    /// For `a1` false or `a2` true: the mock calls the slot with (1, 0) only.
+    pub(crate) fn update_hp_transforms_from_internal_cache(&mut self, a1: bool, a2: bool) -> bool {
+        let Some(caches) = self.pgm.positions.take() else {
+            return self.pgm.internal_evaluate;
+        };
+        if !a1 || a2 {
+            not_ported(
+                "update_help_point_transforms_from_cache other than (true, false) (the solved flag of the entries and \
+                 slot 2)",
+                0x61_9320,
+            );
+        }
+        let state = self.globals.apply_state;
+        for (i, entry) in caches.help.iter().enumerate() {
+            if !self.help_of_entry(entry, i) {
+                continue;
+            }
+            let data = &mut self.d_nodes[entry.d].data;
+            match (
+                entry.position,
+                data.parameters[entry.end].as_mut(),
+                data.vectors[entry.end].as_mut(),
+            ) {
+                (HelpPosition::Parameter { initial, previous, .. }, Some(e), _) => {
+                    let p = e.help.parameter(state, true);
+                    e.help.base = previous;
+                    e.help.slots[1] = initial - previous;
+                    e.help.slots[0] = p - initial;
+                }
+                (HelpPosition::Vector { initial, previous, .. }, None, Some(e)) => {
+                    let v = e.help.vector(state, true);
+                    e.help.base = previous;
+                    e.help.slots[1] = initial - previous;
+                    e.help.slots[0] = v - initial;
+                }
+                _ => unreachable!("an entry keeps the kind of its help object"),
+            }
+        }
+        self.pgm.positions = Some(caches);
+        self.pgm.help_points_in_computed_positions = true;
         true
     }
 

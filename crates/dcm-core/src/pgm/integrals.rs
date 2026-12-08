@@ -338,9 +338,79 @@ pub fn arc_area(circle_centre: Vec2, radius: f64, a: Vec2, b: Vec2, centre: Vec2
     }
 }
 
+/// `compute_line_centroid_times_area(geometry, a, b, centre, k, &value)` (0x67eaf0): the coordinate `k` (0 for x,
+/// 1 for y) of `((a − centre) + (b − centre))·((a − centre) × (b − centre)) / 6`, with the operators of `D3U_vec2`
+/// (`operator*(double)` 0xb5f100 and `operator/(double)` 0xb5f130 act on the two coordinates). O(1).
+#[must_use]
+pub fn line_centroid_times_area(a: Vec2, b: Vec2, centre: Vec2, k: i32) -> f64 {
+    let (u, v) = (a - centre, b - centre);
+    let s = (u + v) * u.cross(v);
+    let value = Vec2::new(s.x / 6.0, s.y / 6.0);
+    if k == 0 { value.x } else { value.y }
+}
+
+/// `compute_arc_centroid_times_area(circle, a, b, centre, k, &value)` (0x67ebb0): the coordinate `k` of the moment
+/// of the area of the arc from `a` to `b` about `centre`. O(1).
+///
+/// With c = the circle centre − `centre`, a and b also minus `centre`, r² = r·r, and the angle dθ of the arc (the
+/// end angle gets 2π if the start angle is more, with `atan2` of the two ends about c), the steps of the
+/// disassembly:
+///
+/// - x: `(c.x·r²)·dθ·0.5 + ((b.y − a.y)·(c.x·c.x + 2r²) − c.x·c.y·(b.x − a.x) + (b.x·b.y − a.x·a.y)·c.x −
+///   (b.x·b.x − a.x·a.x)·c.y) / 6`
+/// - y: `(c.y·r²)·dθ·0.5 + ((b.y − a.y)·(c.x·c.y) − (c.y·c.y + 2r²)·(b.x − a.x) − (b.x·b.y − a.x·a.y)·c.y +
+///   (b.y·b.y − a.y·a.y)·c.x) / 6`
+#[must_use]
+pub fn arc_centroid_times_area(circle_centre: Vec2, radius: f64, a: Vec2, b: Vec2, centre: Vec2, k: i32) -> f64 {
+    let c = circle_centre - centre;
+    let (a, b) = (a - centre, b - centre);
+    let r2 = radius * radius;
+    let start = maths::atan2(a.y - c.y, a.x - c.x);
+    let mut end = maths::atan2(b.y - c.y, b.x - c.x);
+    if start > end {
+        end += std::f64::consts::TAU;
+    }
+    let angle = end - start;
+    let products = b.x * b.y - a.x * a.y;
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let cxy = c.x * c.y;
+    let twice = r2 + r2;
+    if k == 0 {
+        let s = dy * (c.x * c.x + twice) - cxy * dx + products * c.x - (b.x * b.x - a.x * a.x) * c.y;
+        c.x * r2 * angle * 0.5 + s / 6.0
+    } else {
+        let s = dy * cxy - (c.y * c.y + twice) * dx - products * c.y + (b.y * b.y - a.y * a.y) * c.x;
+        c.y * r2 * angle * 0.5 + s / 6.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_moment_of_a_half_disc_gives_its_centroid() {
+        // The half disc of radius 1 above the x axis: the arc from (1, 0) to (−1, 0) and the line back. The area is
+        // π/2, and the centroid is (0, 4/(3π)).
+        let o = Vec2::ZERO;
+        let (a, b) = (Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0));
+        let area = arc_area(o, 1.0, a, b, o, 1e-8) + line_area(b, a, o);
+        let my = arc_centroid_times_area(o, 1.0, a, b, o, 1) + line_centroid_times_area(b, a, o, 1);
+        let mx = arc_centroid_times_area(o, 1.0, a, b, o, 0) + line_centroid_times_area(b, a, o, 0);
+        assert!((area - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
+        assert!(
+            (my / area - 4.0 / (3.0 * std::f64::consts::PI)).abs() < 1e-15,
+            "{}",
+            my / area
+        );
+        assert!(mx.abs() < 1e-15, "{mx}");
+        // About a different centre, the moment of a triangle is its area times its centroid.
+        let (p, q, centre) = (Vec2::new(3.0, 1.0), Vec2::new(1.0, 4.0), Vec2::new(1.0, 1.0));
+        let area = line_area(p, q, centre);
+        let mx = line_centroid_times_area(p, q, centre, 0);
+        assert!((mx / area - (2.0 + 0.0) / 3.0).abs() < 1e-15);
+    }
 
     /// The bits of a slice of doubles.
     fn bits(values: &[f64]) -> Vec<u64> {

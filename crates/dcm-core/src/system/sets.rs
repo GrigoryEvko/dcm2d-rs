@@ -235,12 +235,12 @@ impl<F: Application> System<F> {
     ///
     /// Let L be the freedoms (+136) minus `n_internal_constraints`. Each active bond, from the head, is a set bond of
     /// the kind (`resolvable_set_bond(kind, false)`), or a bond to a partner that is not equivalent by the kind. The
-    /// result is `false` if a partner is constrained by a hub, if the second set bond comes to a node that is not a
-    /// circle or an alias parametric (not in a localised mode), or if the count of the other bonds becomes more than
-    /// L. A circle also needs one other bond or more. A node with no active bond gives `true`, except a circle.
+    /// result is `false` if a partner is on a spoke of a hub that is not resolved (`actively_constrained_by_hub_node`,
+    /// 0x60adb0), if the second set bond comes to a node that is not a circle or an alias parametric (not in a
+    /// localised mode), or if the count of the other bonds becomes more than L. A circle also needs one other bond or
+    /// more. A node with no active bond gives `true`, except a circle.
     ///
-    /// In the localised modes 4 and 5, the result at the end is `true` only with a set bond. The port has no hub
-    /// (`actively_constrained_by_hub_node`).
+    /// In the localised modes 4 and 5, the result at the end is `true` only with a set bond.
     #[must_use]
     pub fn resolvable_as_set_member(&self, g: Id<GNode>, kind: i32) -> bool {
         let node = &self.g_nodes[g];
@@ -256,8 +256,9 @@ impl<F: Application> System<F> {
         let mut others = 0;
         for &h in &bonds {
             let partner = self.other_node(h);
-            // `actively_constrained_by_hub_node` (0x60adb0) reads the hub count of the global data (+120). It is 0 in
-            // the port: no hub exists.
+            if self.actively_constrained_by_hub_node(partner) {
+                return false;
+            }
             let d = self.bonds[h].d_node;
             if self.resolvable_set_bond(d, kind, false) {
                 set_bonds += 1;

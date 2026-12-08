@@ -257,6 +257,7 @@ impl<F: Application> System<F> {
                 let Some(cp) = self.control_point(g, i) else {
                     continue;
                 };
+                // Slot 169 (`value(true)`) of the control point, also of an internal point of `process_spline`.
                 let [x, y] = self.control_point_position(cp);
                 let p = self.transformed_position(cp, Vec2::new(x, y));
                 self.spline_update_control_point(g, i, [p.x, p.y]);

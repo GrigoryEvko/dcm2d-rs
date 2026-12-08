@@ -151,6 +151,90 @@ pub fn cpattern_value_from_dir(m: Vec2, f: Vec2, root: i32, args: &CircularValue
     map_into_range(r, 0.0, TWO_PI)
 }
 
+/// The inlined selection of `lowest_residual_value` (0x7a1cc0, the code from 0x7a1e9f to 0x7a2034 and its end at
+/// 0x7a254e), a quickselect in the manner of `std::nth_element`: the values of the `DCM2_dn_vector` move with their d
+/// nodes, so that the first `keep` entries are the smallest. The sequence in the first `keep` entries and after them
+/// is the sequence of the original, not an increasing sequence. O(n) on average, or O(n²) at worst.
+///
+/// Two entries sort as in a quicksort with the median of three: each pass on the range [lo, hi] with the first entry
+/// f = lo + 1 swaps f with the entry ((f + hi + 1) >> 1) − 1, then puts the median of lo, f, and hi at f (the three
+/// compares are `ja`). Each entry less than the pivot (`ja`) stays left of it, and each entry more than the pivot
+/// (`ja`) goes right of it. With the pivot at k: if k + 1 is not less than `keep`, hi becomes k − 1. If k is not less
+/// than `keep`, the same lo sorts again. Else the next range starts at the stop i of the left scan (lo = i). A range of
+/// two entries gets one compare and swap. One entry, or none, does not sort.
+pub fn partial_sort_values<T: Copy>(a: &mut [(f64, T)], keep: usize) {
+    let n = a.len();
+    if n <= 1 {
+        return;
+    }
+    let keep = isize::try_from(keep).unwrap_or(isize::MAX);
+    let at = |k: isize| usize::try_from(k).expect("an index of the sort is not negative");
+    let swap_if_more = |a: &mut [(f64, T)], x: isize, y: isize| {
+        if a[at(x)].0 > a[at(y)].0 {
+            a.swap(at(x), at(y));
+        }
+    };
+    let mut hi = isize::try_from(n).expect("a small vector") - 1;
+    if n == 2 {
+        swap_if_more(a, 0, 1);
+        return;
+    }
+    let mut lo: isize = 0;
+    let mut first: isize = 1;
+    loop {
+        let mid = ((first + hi + 1) >> 1) - 1;
+        a.swap(at(first), at(mid));
+        swap_if_more(a, lo, hi);
+        swap_if_more(a, first, hi);
+        swap_if_more(a, lo, first);
+        let pivot = a[at(first)];
+        let mut j = hi;
+        let mut i = first + 1;
+        let k = loop {
+            if pivot.0 > a[at(i)].0 {
+                i += 1;
+                continue;
+            }
+            loop {
+                j -= 1;
+                // `comisd` with `ja` continues the scan (0x7a2013): a NaN stops it.
+                if jbe(a[at(j)].0, pivot.0) {
+                    break;
+                }
+            }
+            if j < i {
+                break j;
+            }
+            a.swap(at(i), at(j));
+            i += 1;
+        };
+        a[at(first)] = a[at(k)];
+        a[at(k)] = pivot;
+        if keep <= k + 1 {
+            hi = k - 1;
+        }
+        if keep <= k {
+            first = lo + 1;
+            if hi <= first {
+                if hi == first {
+                    swap_if_more(a, lo, hi);
+                }
+                return;
+            }
+            continue;
+        }
+        first = i + 1;
+        if first < hi {
+            lo = i;
+            continue;
+        }
+        if hi == first {
+            swap_if_more(a, i, hi);
+        }
+        return;
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_circular_pattern_node::initialise_value()` (slot 373, 0x7a3fe0). O(b) in the bonds, plus
     /// [`Self::lowest_residual_value`].
@@ -896,19 +980,17 @@ impl<F: Application> System<F> {
     ///
     /// 1. The values of `determine_value_from_bond` of the bonds of the type 42 (all bonds), with |v| not less than
     ///    A, and 2π added to a negative value, with their d nodes.
-    /// 2. The two arrays go by value (the sort of `DCM2_dn_vector`).
+    /// 2. The two arrays go by value: the inlined selection of the ten smallest values
+    ///    ([`partial_sort_values`]).
     /// 3. For each of the first ten values: the value of the state becomes 0, then the value of the d node, and the
     ///    roots and the winding roots are set again. The sum of |w − v| over the values w of the other bonds and the
     ///    count of the differences less than L decide. A count more than 1 wins over a smaller count, and with the
-    ///    same count the smaller value wins (`minsd`). With a count of 0 or 1, the smaller sum wins.
+    ///    same count the smaller value wins (`minsd`). With a count of 0 or 1, the smaller sum wins. A star whose
+    ///    first end (slot 282) is a line or an ellipse gets a second try after the root of its PATTERNED dimension data
+    ///    becomes `circular_pattern_flipped_root` of its root (chirality 1). The flipped root stays.
     /// 4. The best value moves the state with `then_offset_1`.
     ///
     /// Measured with `gdb` in `p4_circular_pattern`: one value, three calls of `cpattern_value_from_p`.
-    ///
-    /// # Panics
-    ///
-    /// For more than two values (the sort of `DCM2_dn_vector` is not read), and for a line or an ellipse at the first
-    /// end (the second try with `circular_pattern_flipped_root`): task B.4.
     pub(crate) fn lowest_residual_value(&mut self, g: Id<GNode>) {
         let r = self.globals.resolutions;
         let mut found = Vec::new();
@@ -922,16 +1004,10 @@ impl<F: Application> System<F> {
                 found.push((if 0.0 > v114 { v114 + TWO_PI } else { v114 }, d));
             }
         }
-        match found.len() {
-            0 => return,
-            1 => {}
-            2 => {
-                if found[0].0 > found[1].0 {
-                    found.swap(0, 1);
-                }
-            }
-            n => panic!("the sort of {n} values in lowest_residual_value (0x7a1cc0) comes with task B.4"),
+        if found.is_empty() {
+            return;
         }
+        partial_sort_values(&mut found, MAX_TRIES);
         let mut best_count = 0;
         let mut best: Option<(Id<DNode>, f64)> = None;
         let mut best_sum = 1.0e30;
@@ -940,55 +1016,70 @@ impl<F: Application> System<F> {
                 .pattern_star_of_d(d)
                 .expect("a d node of the type 42 has a pattern star");
             let first = self.geometry(self.gact_node(star)).kind;
-            assert!(
-                first != GeometryKind::LINE && first != GeometryKind::ELLIPSE,
-                "the second try of lowest_residual_value (0x7a1cc0) with circular_pattern_flipped_root comes with \
-                 task B.4"
-            );
-            let delta = 0.0 - self.pattern_value(g, true);
-            self.then_offset_1(g, delta);
-            let mut v113 = 0.0;
-            if !self.determine_value_from_bond(d, g, &mut v113) || r.angular > v113.abs() {
-                continue;
-            }
-            if 0.0 > v113 {
-                v113 += TWO_PI;
-            }
-            let v106 = v113;
-            let delta = v106 - self.pattern_value(g, true);
-            self.then_offset_1(g, delta);
-            self.set_pattern_star_roots(g);
-            self.reset_winding_root_numbers(g);
-            let (mut count, mut sum, mut any) = (0, 0.0, false);
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-                let d2 = self.bonds[h].d_node;
-                if self.d_nodes[d2].kind != PATTERN_STAR_D
-                    || !self.determine_value_from_bond(d2, g, &mut v114)
-                    || jb(v114.abs(), r.angular)
-                {
+            // A line or an ellipse at the first end gets a second try with the flipped root of the PATTERNED dimension
+            // data (slot 300), which stays after the try.
+            let tries = if first == GeometryKind::LINE || first == GeometryKind::ELLIPSE {
+                2
+            } else {
+                1
+            };
+            for attempt in 0..tries {
+                if attempt == 1 {
+                    /// `circular_pattern_flipped_root(int)::root_data` (0xba24c0)
+                    const FLIPPED_ROOT: [i32; 5] = [0, 2, 1, 4, 3];
+                    let origin = self
+                        .pattern_star_origin(d)
+                        .expect("lowest_residual_value (0x7a1cc0): a pattern star has its PATTERNED d node");
+                    let root = self.d_nodes[origin].data.root(1);
+                    let index = usize::try_from(root).expect("a root of a PATTERNED d node is 0 thru 4");
+                    let apply = self.globals.root_writes;
+                    self.d_nodes[origin].data.set_root(FLIPPED_ROOT[index], apply, 1);
+                }
+                let delta = 0.0 - self.pattern_value(g, true);
+                self.then_offset_1(g, delta);
+                let mut v113 = 0.0;
+                if !self.determine_value_from_bond(d, g, &mut v113) || r.angular > v113.abs() {
                     continue;
                 }
-                let w = if 0.0 > v114 { v114 + TWO_PI } else { v114 };
-                any = true;
-                let residual = (w - v113).abs();
-                sum += residual;
-                count += i32::from(r.linear > residual);
-            }
-            if !any {
-                continue;
-            }
-            if count <= 1 {
-                if best_count <= 1 && best_sum > sum {
-                    best_sum = sum;
-                    best = Some((d, v106));
+                if 0.0 > v113 {
+                    v113 += TWO_PI;
                 }
-            } else if best_count < count {
-                best_count = count;
-                best = Some((d, v106));
-            } else if best_count == count {
-                let (best_d, best_value) = best.expect("a count more than 1 has a best value");
-                let d_new = if best_value > v106 { d } else { best_d };
-                best = Some((d_new, if v106 < best_value { v106 } else { best_value }));
+                let v106 = v113;
+                let delta = v106 - self.pattern_value(g, true);
+                self.then_offset_1(g, delta);
+                self.set_pattern_star_roots(g);
+                self.reset_winding_root_numbers(g);
+                let (mut count, mut sum, mut any) = (0, 0.0, false);
+                for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                    let d2 = self.bonds[h].d_node;
+                    if self.d_nodes[d2].kind != PATTERN_STAR_D
+                        || !self.determine_value_from_bond(d2, g, &mut v114)
+                        || jb(v114.abs(), r.angular)
+                    {
+                        continue;
+                    }
+                    let w = if 0.0 > v114 { v114 + TWO_PI } else { v114 };
+                    any = true;
+                    let residual = (w - v113).abs();
+                    sum += residual;
+                    count += i32::from(r.linear > residual);
+                }
+                if !any {
+                    continue;
+                }
+                if count <= 1 {
+                    if best_count <= 1 && best_sum > sum {
+                        best_sum = sum;
+                        best = Some((d, v106));
+                    }
+                } else if best_count < count {
+                    best_count = count;
+                    best = Some((d, v106));
+                } else if best_count == count {
+                    let (best_d, best_value) = best.expect("a count more than 1 has a best value");
+                    let d_new = if best_value > v106 { d } else { best_d };
+                    best = Some((d_new, if v106 < best_value { v106 } else { best_value }));
+                }
             }
         }
         if let Some((_, value)) = best {
@@ -1132,6 +1223,28 @@ mod tests {
         s.prune_identity(main);
         s.globals.apply_state = ApplyState(1);
         (s, g, d)
+    }
+
+    #[test]
+    fn the_partial_sort_puts_the_smallest_values_first() {
+        let mut ran = d3u::random::Ran::new(7);
+        for n in 0..40_usize {
+            for keep in [1, 3, 10, 40] {
+                let values: Vec<(f64, usize)> = (0..n).map(|k| (ran.next_f64(), k)).collect();
+                let mut sorted = values.clone();
+                super::partial_sort_values(&mut sorted, keep);
+                let mut all = values.clone();
+                all.sort_by(|x, y| x.0.total_cmp(&y.0));
+                let m = keep.min(n);
+                // The selection is an nth element: the first m entries are the m smallest, in no defined sequence.
+                let mut first = sorted[..m].to_vec();
+                first.sort_by(|x, y| x.0.total_cmp(&y.0));
+                assert_eq!(first, all[..m], "n {n}, keep {keep}");
+                let mut rest: Vec<usize> = sorted.iter().map(|x| x.1).collect();
+                rest.sort_unstable();
+                assert_eq!(rest, (0..n).collect::<Vec<_>>());
+            }
+        }
     }
 
     #[test]

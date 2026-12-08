@@ -14,8 +14,9 @@
 //! The edges are the internal edges of the hub (+560). A chain is a pair of edge indices, as in
 //! [`super::hub_aniso`]. The paths with no port stop with their addresses: the jiggle of a singular rim, the centre
 //! of a rim with no centre point and less than two centre lines (`get_point_gnode_to_move_least`, 0x834ac0), the
-//! anisotropic and the translation computes, the variable of a loop, and the edges of the ellipses, the parametric
-//! curves, and the offset curves.
+//! translation compute, the variable of a loop, and the edges of the ellipses, the parametric curves, and the offset
+//! curves. The anisotropic compute is in [`super::hub_aniso_compute`]. The centroid of a centroid hub comes from the
+//! line integrals of the internal edges ([`super::integrals`]).
 
 use std::collections::HashSet;
 
@@ -54,8 +55,9 @@ impl<F: Application> System<F> {
     /// Slot 185 (`compute`) of a hub: `DCM2_pgm_loop_hub_g_node::compute(args)` (0x840fb0). O(e·b).
     ///
     /// - The case 1 gives the status 13 (slot 29) and `true`, and the case 4 gives `true`.
-    /// - The case 2: [`Self::isotropic_compute`]. A `false` result gives the worst t status 0 to the hub and to the
-    ///   computed rim nodes ([`Self::computed_rim_gnodes`]), and `false`. Else, with the value v of the loop (+336),
+    /// - The cases 2 and 3: [`Self::isotropic_compute`] and [`Self::anisotropic_compute`] (0x8409b0). A `false` result
+    ///   gives the worst t status 0 to the hub and to the computed rim nodes ([`Self::computed_rim_gnodes`]), and
+    ///   `false`. Else, with the value v of the loop (+336),
     ///   the present value w, d = |v − w|, and Lg (g2 globals +88): for a length, t = |v|·Lg and s = 0; for an area,
     ///   t = √|v|·Lg and s = |√|v| − √|w||. t > d gives the worst t status 2. Else L > d, or an area with L > s,
     ///   gives 1, and each other result the t status 0 and `false`. Then slot 186 (`restore_graph`) of the hub and of
@@ -64,8 +66,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the cases 3 (`anisotropic_compute` 0x8409b0) and 5 (`translation_compute` 0x83eed0), for the variable of a
-    /// loop, and for the stops of [`Self::isotropic_compute`].
+    /// For the case 5 (`translation_compute` 0x83eed0), for the variable of a loop, and for the stops of
+    /// [`Self::isotropic_compute`] and [`Self::anisotropic_compute`].
     pub(crate) fn hub_compute(&mut self, hub: Id<GNode>) -> bool {
         let value = match self.hub_data(hub).case {
             1 => {
@@ -74,7 +76,7 @@ impl<F: Application> System<F> {
             }
             4 => return true,
             2 => self.isotropic_compute(hub, 1),
-            3 => not_ported("DCM2_pgm_loop_hub_g_node::anisotropic_compute", 0x84_09b0),
+            3 => self.anisotropic_compute(hub),
             5 => not_ported("DCM2_pgm_centroid_hub_g_node::translation_compute", 0x83_eed0),
             _ => None,
         };
@@ -171,10 +173,97 @@ impl<F: Application> System<F> {
             }
             return Some(value);
         }
-        not_ported(
-            "DCM2_pgm_centroid_hub_g_node::calculate_current_value with the line integrals of the edges",
-            0x83_8c00,
-        )
+        self.centroid_of_edges(hub, k)
+    }
+
+    /// `DCM2_pgm_centroid_hub_g_node::calculate_current_value(1, k, &ok)` (0x838c00, the part of 0x8393d0 without
+    /// the byte +394) of the centroid hub `hub`: the coordinate k of the centroid of the internal edges (+560)
+    /// relative to the centroid point, or `None` for `ok` = 0. O(e).
+    ///
+    /// A is the average position of the rim ([`Self::calculate_average_position`], not written into +536). For each
+    /// edge from the first, the area a and the moment m (the coordinate k of the centroid times the area) about A:
+    ///
+    /// - A line: [`super::integrals::line_area`] and [`super::integrals::line_centroid_times_area`] from the start
+    ///   to the end (slot 400 of the two points).
+    /// - A circle with a start point: [`super::integrals::arc_area`] and
+    ///   [`super::integrals::arc_centroid_times_area`] from the start to the end with the sense (+8), else from the
+    ///   end to the start with the negated values.
+    /// - A circle with no start point: a = 0.0 + π·r·r, and m = π·r·r·(c − A)ₖ + 0.0, with the centre c.
+    /// - Each other type that is not an ellipse or a parametric curve gives 0 and 0.
+    ///
+    /// The sums S of a and M of m start at 0.0. P is the centroid point: the g node of the other bond of the first
+    /// spoke of the type 81 from the head of the bond list of the hub (`get_centroid_point`). If L·L > |S|, with the
+    /// linear resolution L (manager globals +88), `ok` is 0 (the original returns 1.0). Else the value is
+    /// `M / S + Aₖ − Pₖ`.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse or a parametric curve (`compute_elliptical_arc_area`, `compute_parametric_area`, and
+    /// `compute_parametric_centroid_times_area` 0x67ee30), for a line or an arc with no start or end point (the
+    /// original reads a null g node), and for a hub with no spoke of the type 81.
+    fn centroid_of_edges(&self, hub: Id<GNode>, k: i32) -> Option<f64> {
+        const NAME: &str = "DCM2_pgm_centroid_hub_g_node::calculate_current_value";
+        const ADDRESS: u32 = 0x83_8c00;
+        let average = self.calculate_average_position(hub);
+        let view = self.bond_globals().view;
+        let pick = |v: Vec2| if k == 1 { v.y } else { v.x };
+        let mut area = 0.0;
+        let mut moment = 0.0;
+        for e in &self.hub_data(hub).internal_edges {
+            let curve = need(e.curve, NAME, ADDRESS);
+            let (a, m) = match self.geometry(curve).kind.0 {
+                1 => {
+                    let p = self.bond_geometry(need(e.start, NAME, ADDRESS)).value(&view);
+                    let q = self.bond_geometry(need(e.end, NAME, ADDRESS)).value(&view);
+                    (
+                        super::integrals::line_area(p, q, average),
+                        super::integrals::line_centroid_times_area(p, q, average, k),
+                    )
+                }
+                2 => {
+                    let circle = self.bond_geometry(curve);
+                    let (c, r) = (circle.value(&view), circle.radius(&view));
+                    if let Some(start) = e.start {
+                        let p = self.bond_geometry(start).value(&view);
+                        let q = self.bond_geometry(need(e.end, NAME, ADDRESS)).value(&view);
+                        let linear = self.globals.resolutions.linear;
+                        if e.sense {
+                            (
+                                super::integrals::arc_area(c, r, p, q, average, linear),
+                                super::integrals::arc_centroid_times_area(c, r, p, q, average, k),
+                            )
+                        } else {
+                            (
+                                -super::integrals::arc_area(c, r, q, p, average, linear),
+                                -super::integrals::arc_centroid_times_area(c, r, q, p, average, k),
+                            )
+                        }
+                    } else {
+                        let v = pick(c - average);
+                        let full = std::f64::consts::PI * r * r;
+                        (0.0 + full, full * v + 0.0)
+                    }
+                }
+                3..=6 | 18..=21 => not_ported(
+                    "the centroid of an ellipse or a parametric edge (compute_parametric_centroid_times_area)",
+                    0x67_ee30,
+                ),
+                _ => (0.0, 0.0),
+            };
+            area += a;
+            moment += m;
+        }
+        let point = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[hub].bonds)
+            .into_iter()
+            .find(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 81)
+            .map(|h| self.other_node(h))
+            .unwrap_or_else(|| not_ported(&format!("{NAME} of a hub with no centroid spoke"), ADDRESS));
+        let p = self.bond_geometry(point).value(&view);
+        let l = self.globals.resolutions.linear;
+        if l * l > area.abs() {
+            return None;
+        }
+        Some(moment / area + pick(average) - pick(p))
     }
 
     /// `set_worst_t_status(t)` of the hub and `set_worst_t_status_on_computed_nodes(t)` (0x838640). O(e).
@@ -309,7 +398,7 @@ impl<F: Application> System<F> {
 
     /// Slot 107 (`satisfied(0, 0, 0)`) of each d node of the stack +664, from the top: `true` if each one is
     /// satisfied. O(d).
-    fn computing_d_satisfied(&self, hub: Id<GNode>) -> bool {
+    pub(super) fn computing_d_satisfied(&self, hub: Id<GNode>) -> bool {
         self.hub_data(hub)
             .computing_d
             .iter()
@@ -320,7 +409,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pgm_loop_hub_g_node::transform_propagate_onto_isotropic_edge_chain(chain, centre)` (0x83e5d0): with a
     /// centre point, its transform T in the present state (`DCM2_geometry::transform`) moves the chain rigidly
     /// ([`Self::rigidly_transform_edge_chain`]), and the centre point has the flag first. O(e).
-    fn transform_propagate_onto_isotropic_edge_chain(
+    pub(super) fn transform_propagate_onto_isotropic_edge_chain(
         &mut self,
         hub: Id<GNode>,
         chain: EdgeChain,
@@ -344,7 +433,7 @@ impl<F: Application> System<F> {
     ///
     /// For an edge with no start or end point, and for a regenerated parametric curve with no S
     /// (`stack_all_dependees` and `regenerate_during_compute`).
-    fn rigidly_transform_edge_chain(
+    pub(super) fn rigidly_transform_edge_chain(
         &mut self,
         hub: Id<GNode>,
         chain: EdgeChain,
@@ -377,7 +466,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pgm_loop_hub_g_node::is_singular_isotropic_edge_chain(chain)` (0x82cfb0): `true` if each start and end
     /// of the chain is within 10·Lg of the start p of the first edge (`length` of the difference, slot 50 of each
     /// geometry). `false` with no start of the first edge. O(e).
-    fn is_singular_isotropic_edge_chain(&self, hub: Id<GNode>, chain: EdgeChain) -> bool {
+    pub(super) fn is_singular_isotropic_edge_chain(&self, hub: Id<GNode>, chain: EdgeChain) -> bool {
         let edges = &self.hub_data(hub).internal_edges;
         let Some(first) = edges[chain.0].start else {
             return false;
@@ -526,11 +615,32 @@ impl<F: Application> System<F> {
         let mut t = Transform2d::IDENTITY;
         t.then_scale_about(centre, factor);
         let data = self.hub_data(hub);
-        let mut done: HashSet<Id<GNode>> = [data.centre_point, data.centre_lines[0], data.centre_lines[1]]
+        let exclude: Vec<Id<GNode>> = [data.centre_point, data.centre_lines[0], data.centre_lines[1]]
             .into_iter()
             .flatten()
             .collect();
-        let edges = data.internal_edges.clone();
+        let all: Vec<usize> = (0..data.internal_edges.len()).collect();
+        self.isotropically_scale_edges(hub, &all, &exclude, &t);
+    }
+
+    /// `DCM2_pgm_loop_hub_g_node::isotropically_scale_edge_chain(chain, T, stack)` (0x8314a0) on the internal edges
+    /// `indices`: the nodes of `exclude` get the flag first. Then for each edge: the start (if not null), the curve,
+    /// and the end (if not null) with no flag get `DCM2_geometry::apply_scale_transform(T, false)` and the flag.
+    /// O(e).
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric curve: `stack_all_dependees` and `regenerate_during_compute`.
+    pub(super) fn isotropically_scale_edges(
+        &mut self,
+        hub: Id<GNode>,
+        indices: &[usize],
+        exclude: &[Id<GNode>],
+        t: &Transform2d,
+    ) {
+        let mut done: HashSet<Id<GNode>> = exclude.iter().copied().collect();
+        let all = &self.hub_data(hub).internal_edges;
+        let edges: Vec<Edge> = indices.iter().map(|&i| all[i]).collect();
         for e in edges {
             let curve = need(e.curve, "isotropically_scale_edge_chain", 0x83_14a0);
             for (g, is_curve) in [(e.start, false), (Some(curve), true), (e.end, false)] {
@@ -546,7 +656,7 @@ impl<F: Application> System<F> {
                         0x83_14a0,
                     );
                 }
-                self.scale_transform_geometry(g, &t);
+                self.scale_transform_geometry(g, t);
             }
         }
     }
@@ -685,7 +795,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the ellipses, the parametric curves, and the offset curves, and for a line edge with no start or end.
-    fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge, average: Vec2) -> f64 {
+    pub(super) fn calculate_current_value_for_edge(&self, hub: Id<GNode>, edge: &Edge, average: Vec2) -> f64 {
         const NAME: &str = "calculate_current_value_for_edge";
         let view = self.bond_globals().view;
         let curve = need(edge.curve, NAME, 0x83_73e0);
