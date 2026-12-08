@@ -504,8 +504,7 @@ impl<F: Application> System<F> {
     ///    in the slot of the state. The e list (+184) is empty. `DCM2_node::check_all_flags` is a debug check.
     /// 4. `reset_drag_and_move_arrays(true)` and `reset_incremental_things(false)`.
     /// 5. `disable_cacheing` on the three g lists turns the cache of each parametric curve off. Then the
-    ///    apply-transforms state 0.
-    ///    `switch_off_temp_t_nodes` has no t node in the slice.
+    ///    apply-transforms state 0, and `switch_off_temp_t_nodes` (module `t_nodes`).
     pub fn clean_up_abort(&mut self, p: Id<Partition>) {
         self.reset_with(p, true, true, true, false);
         let k = super::edit::status_slot(self.globals.apply_state.0);
@@ -525,6 +524,7 @@ impl<F: Application> System<F> {
         self.reset_drag_and_move_arrays(p);
         self.reset_incremental_things(p, false);
         self.disable_parametric_cacheing(p);
+        self.switch_off_temp_t_nodes();
         self.globals.apply_state = ApplyState(0);
     }
 

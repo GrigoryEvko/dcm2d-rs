@@ -82,7 +82,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::d_dynamic_root_update`].
-    fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
+    pub(crate) fn notify_inversions_to_application(&mut self, p: Id<Partition>, sel: bool) {
         for g in self.g_list_tree(self.partitions[p].resolved) {
             let kind = self.geometry(g).kind;
             if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
@@ -127,7 +127,7 @@ impl<F: Application> System<F> {
     /// The three list walks (`DCM2_g_node_list::apply_transform`, 0x729700, `update_internal_geometry`, 0x7292c0, and
     /// `store_offset_distances`, 0x729650) walk the member list of a set (slot 26) after the set
     /// ([`Self::g_list_tree`]).
-    fn output_all_transforms(&mut self, p: Id<Partition>) {
+    pub(crate) fn output_all_transforms(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         // `DCM2_g_node_list::output_copy_transforms` (0x729780) on the three lists: slot 305 of each node, which only a
@@ -315,7 +315,7 @@ impl<F: Application> System<F> {
     /// function, it calls `spline_status(ag)` (frustum slot 53, 0x54de00) if the status of one of its interpolation
     /// conditions changed ([`Self::spline_output_status`]). It tests slot 55, but not slot 316, thus a spline that is
     /// a part child also gets this part. Measured in `cb_spline_status` and `x2_comsol_spline`.
-    fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
+    pub(crate) fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
@@ -378,7 +378,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a high-level node with an application pointer and no profile manager: the original calls a null pointer.
-    fn output_high_level_statuses(&self) {
+    pub(crate) fn output_high_level_statuses(&self) {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| convert_not_changed(version, convert_not_consistent(version, v));
         for &h in &self.pgm.order {
@@ -405,7 +405,7 @@ impl<F: Application> System<F> {
     /// each with `DCM2_v_node::output_status` (0xb858b0): the callback `d_status` of each d node, then of each r node,
     /// with a change, from the head of each list. The wrapper converts the two values for the status version. O(n)
     /// nodes.
-    fn output_d_statuses(&self, p: Id<Partition>, sel: bool) {
+    pub(crate) fn output_d_statuses(&self, p: Id<Partition>, sel: bool) {
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| {
             let v = convert_not_changed(version, convert_not_consistent(version, v));

@@ -23,7 +23,7 @@ use crate::system::{Partition, System};
 
 impl<F: Application> System<F> {
     /// Run `work` in the scope of `DCM2_internal_evaluate_manager(globals, true)` (0x553080, the destructor 0x5530b0).
-    fn in_internal_evaluate_manager<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+    pub(super) fn in_internal_evaluate_manager<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.pgm.in_pgm_internal_evaluate;
         self.pgm.in_pgm_internal_evaluate = self.pgm.positions.is_some();
         let result = work(self);
@@ -306,10 +306,14 @@ impl<F: Application> System<F> {
                             public: node.status,
                         }
                     }
-                    InfoNode::HighLevel(h) => NodeInfo::HighLevel {
-                        h,
-                        public: self.pgm.nodes[h].status,
-                    },
+                    InfoNode::HighLevel(h) => {
+                        let node = &self.pgm.nodes[h];
+                        NodeInfo::HighLevel {
+                            h,
+                            status: node.s_status[k],
+                            public: node.status,
+                        }
+                    }
                 });
             }
         }
@@ -450,7 +454,11 @@ impl<F: Application> System<F> {
                 }
                 InfoNode::HighLevel(h) => {
                     let n = &self.pgm.nodes[h];
-                    (16, 16, [n.status, n.previous_status[1], 0, 0])
+                    (
+                        n.s_status[k],
+                        n.stored_status[0],
+                        [n.status, n.previous_status[1], 0, 0],
+                    )
                 }
             };
             cache.push(InfoEntry {
@@ -506,7 +514,7 @@ impl<F: Application> System<F> {
     ///   (+512, +516) get +48 and +52. A circle (the types 2 and 12) with no good solved status, 11 thru 13
     ///   (`DCM2_inversions_wanted`, 0x461a50), gets `DCM2_discard_inversions` ([`Self::discard_inversions`]).
     /// - A v node (0x723b90): `set_finter_output_status` (+220) gets +40, and `set_fprevious_output_status` (+224)
-    ///   gets +44. The port keeps no stored status of a high-level node.
+    ///   gets +44. A high-level node is a v node.
     /// - A p node (0x723a80): +260 gets +40, and +252 gets +44.
     pub(crate) fn update_node_undo_statuses_from_internal_cache(&mut self) -> bool {
         let Some(cache) = self.pgm.info_cache.take() else {
@@ -552,6 +560,7 @@ impl<F: Application> System<F> {
                 InfoNode::HighLevel(h) => {
                     if let Some(n) = self.pgm.nodes.get_mut(h) {
                         n.previous_status = [a, b];
+                        n.stored_status = stored;
                     }
                 }
             }
@@ -569,7 +578,8 @@ impl<F: Application> System<F> {
     /// (slot 68, which keeps the worse status) and its under-defined bit set (+508). `DCM2_g_node::set_status`
     /// (0x730f20) ignores the statuses 4, 5, 14, and 15. A d node, an r node, and an e node (0x723b90) first get
     /// `override_output_status` (slot 44: +216 becomes the status). A p node (0x723ac0) first gets +256. A high-level
-    /// node gets its public status: the port keeps no internal status of a high-level node.
+    /// node is a v node: `gdb` measured the PGM model of the seed 4, where the slot writes back the internal status
+    /// 16 of a loop node after the status 1 of `DCM2_v_node::initialise`.
     pub(crate) fn restore_temporary_node_statuses(&mut self) -> bool {
         let Some(cache) = self.pgm.temporary_cache.take() else {
             return false;
@@ -628,10 +638,14 @@ impl<F: Application> System<F> {
                     node.status = public;
                     node.s_status[k] = status;
                 }
-                NodeInfo::HighLevel { h, public } => {
-                    if let Some(node) = self.pgm.nodes.get_mut(h) {
-                        node.status = public;
+                NodeInfo::HighLevel { h, status, public } => {
+                    if self.pgm.nodes.get(h).is_none() {
+                        continue;
                     }
+                    let k = self.high_level_status_slot();
+                    let node = &mut self.pgm.nodes[h];
+                    node.status = public;
+                    node.s_status[k] = status;
                 }
             }
         }
@@ -657,10 +671,11 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::are_external_constraints_satisfied(&satisfied, type)` (0x81e9d0) of slot 73
     /// (0x8108e0): `true` if each partition of the list, from the head, passes
     /// [`Self::external_constraints_satisfied_of`]. The walk stops at the first failure. O(n) in the nodes.
-    pub(crate) fn external_constraints_satisfied(&self, kind: i32) -> bool {
+    pub(crate) fn external_constraints_satisfied(&mut self, kind: i32) -> bool {
         self.partition_list
-            .iter()
-            .all(|&p| self.external_constraints_satisfied_of(p, kind))
+            .clone()
+            .into_iter()
+            .all(|p| self.external_constraints_satisfied_of(p, kind))
     }
 
     /// `DCM2_idimension_system::are_external_constraints_satisfied(type)` (0x81e770) of the partition `p`. O(n) in
@@ -673,8 +688,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. Each d node of the dimension list (+104) with no bit 1 of +296 (between fixed geometries) and a status that
     ///    is not 4.
-    /// 2. Each high-level node (+2392) for which slot 121 (`a loop node`) is true, with the test of the status 11
-    ///    thru 16 and slot 107 only.
+    /// 2. Each high-level node (+2392) for which slot 121 (`a loop node`) is true (the three kinds): it fails only
+    ///    with the status 11 thru 16 if slot 107 ([`Self::loop_node_satisfied`]) gives `false`.
     /// 3. Each r node of the radius list (+160), then each e node of the equation list (+184).
     ///
     /// `gdb` measured the PGM model of the seed 3587: in each call, the first d node of the dimension list has the
@@ -682,8 +697,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a high-level node of step 2: the port keeps no internal status of a high-level node.
-    fn external_constraints_satisfied_of(&self, p: Id<Partition>, kind: i32) -> bool {
+    /// For slot 107 of a loop centroid.
+    fn external_constraints_satisfied_of(&mut self, p: Id<Partition>, kind: i32) -> bool {
         let option = if kind == 4 { 2 } else { 0 };
         let k = status_slot(self.partition_g2(p).apply_state.0);
         let fails = |status: i32, satisfied: &mut dyn FnMut() -> bool| {
@@ -698,12 +713,13 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if p == self.main && !self.pgm.order.is_empty() {
-            not_ported(
-                "the high-level nodes of DCM2_idimension_system::are_external_constraints_satisfied (the internal \
-                 status of a loop node)",
-                0x81_e770,
-            );
+        if p == self.main {
+            for h in self.pgm.order.clone() {
+                let status = self.pgm.nodes[h].s_status[k];
+                if (11..=16).contains(&status) && !self.loop_node_satisfied(h) {
+                    return false;
+                }
+            }
         }
         let radii = self.partitions[p]
             .radii

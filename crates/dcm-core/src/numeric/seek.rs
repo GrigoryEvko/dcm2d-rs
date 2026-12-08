@@ -186,12 +186,10 @@ impl<F: Application> System<F> {
             return false;
         }
         // Decompiled line 103: with `use_t_nodes`, `apply_necessary_move_transforms`, and at the end
-        // `reset_necessary_move_transforms` (line 398).
-        self.stop_with_t_nodes(
-            p,
-            "the move transforms of DCM2_idimension_system::seek_numerical",
-            0x64_8f90,
-        );
+        // `reset_necessary_move_transforms` (line 398). They act only in a move with model changes.
+        if self.use_t_nodes(p) {
+            self.necessary_move_transforms_gate(p, "DCM2_idimension_system::seek_numerical", 0x64_8f90);
+        }
         // With `a5`, a stack keeps `unresolved_list` from the head to the tail (decompiled lines 112 to 190).
         let order = if a5 {
             nodes_of(&self.g_nodes, &self.g_lists, unresolved)
