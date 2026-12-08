@@ -18,6 +18,7 @@ use crate::measure::dimension_points::{
 use crate::measure::help_root::{help_turning_point, measured_circle_root_with_help};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::dynamic_root::dimension_root_changed;
 
@@ -575,7 +576,7 @@ fn curve_dm_distance(
         _ => None,
     };
     if let Some(end) = circle_end {
-        if correct && curve_circle_correct_dimension_points(g1, g2, data, end, root, target, globals, tol) != 0 {
+        if correct && curve_circle_correct_dimension_points(g1, g2, data, end, root, target, globals, tol).0 != 0 {
             return (true, target);
         }
         let (curve, other) = if end == 0 { (g1, g2) } else { (g2, g1) };
@@ -685,8 +686,9 @@ pub(crate) fn correct_circle_dimension_points(
 }
 
 /// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) of a spline or a parametric curve
-/// with a help parameter and a circle, `end` the index of the curve. The result is the result of the original. O(k) in
-/// the iterations of the solve, plus [`correct_circle_dimension_points`].
+/// with a help parameter and a circle, `end` the index of the curve. The result is the result of the original and the
+/// help parameter of the curve end (of the dimension points, which `find_help_points` does not change). O(k) in the
+/// iterations of the solve, plus [`correct_circle_dimension_points`].
 ///
 /// The steps 1 and 2 of [`correct_circle_dimension_points`] with the points of
 /// [`crate::construct::spline_root::curve_circle_dimension_points`]. The type bit of a spline (0x20) or of a
@@ -706,13 +708,13 @@ pub(crate) fn curve_circle_correct_dimension_points(
     target: f64,
     globals: &BondGlobals,
     tol: PointTolerances,
-) -> i32 {
+) -> (i32, HelpParameter) {
     use crate::construct::spline_root as sr;
     let ctx = &globals.view;
     let (curve, other) = if end == 0 { (g1, g2) } else { (g2, g1) };
     let (result, hs, hc) = sr::curve_circle_dimension_points(curve, other, data, end, globals, (root, tol));
     if result == 0 {
-        return check_ends(g1, g2, target, tol.linear);
+        return (check_ends(g1, g2, target, tol.linear), hs);
     }
     let (on_curve, on_circle) = (sr::help_parameter_point(curve, &hs, ctx), hc.vector(ctx.state, true));
     let (w1, w2) = if end == 0 {
@@ -720,8 +722,9 @@ pub(crate) fn curve_circle_correct_dimension_points(
     } else {
         (on_circle, on_curve)
     };
-    correct_circle_dimension_points(g1, g2, root, result, w1, w2, target, ctx, tol)
-        .unwrap_or_else(|| check_ends(g1, g2, target, tol.linear))
+    let r = correct_circle_dimension_points(g1, g2, root, result, w1, w2, target, ctx, tol)
+        .unwrap_or_else(|| check_ends(g1, g2, target, tol.linear));
+    (r, hs)
 }
 
 /// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for an end with a help parameter (an
@@ -766,7 +769,7 @@ pub(crate) fn parameter_correct_dimension_points(
     let circle_pair = matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC)
         && matches!(other.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
     let r = if circle_pair {
-        curve_circle_correct_dimension_points(g1, g2, data, usize::from(!c1), root, target, globals, tol)
+        curve_circle_correct_dimension_points(g1, g2, data, usize::from(!c1), root, target, globals, tol).0
     } else if c1 && g2.kind == GeometryKind::POINT {
         sr::spline_point_correct_dimension_points(g1, g2, data, target, globals).0
     } else if c2 && g1.kind == GeometryKind::POINT {

@@ -1441,9 +1441,13 @@ impl<F: Application> System<F> {
             self.find_pnodes(repeat).iter().all(Option::is_none),
             "the p nodes of a repeat in DCM2_repeating_constraint::prune_pinned_bonds (0x84db00) come with task B.4"
         );
+        // `t_nodes_consistent` (0x846f70) reads the t nodes (+80) of the two bonds of the repeat and of the bond. With no
+        // t node in the global data (the counts +148 and +152), the four t nodes are null and the result is 1 with no
+        // change, also with `use_t_nodes`.
         assert!(
-            !self.use_t_nodes(rc.p),
-            "t_nodes_consistent (0x846f70) of DCM2_repeating_constraint::prune_pinned_bonds comes with task B.4"
+            self.partitions[rc.p].global_data.t_nodes == 0,
+            "t_nodes_consistent (0x846f70) of DCM2_repeating_constraint::prune_pinned_bonds with a t node comes with \
+             task B.4"
         );
         assert!(
             self.d_nodes[repeat].equal.is_none(),
