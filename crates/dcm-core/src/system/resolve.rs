@@ -2785,11 +2785,7 @@ impl<F: Application> System<F> {
                 }
             }
             self.move_now_resolvable_through_bonds(p, node, unknown);
-            self.stop_with_t_nodes(
-                p,
-                "the dependents of DCM2_g_node::move_now_resolvable_to_unknown_list",
-                0x90_9200,
-            );
+            self.move_now_resolvable_dependents(p, node, unknown);
             return None;
         }
         self.move_to_unknown_list(p, alt, unknown);
@@ -2804,14 +2800,72 @@ impl<F: Application> System<F> {
             self.move_to_unknown_list(p, other, unknown);
             self.g_nodes[other].flags &= !S_INDEX_SET;
         }
-        // `LABEL_5` (decompiled lines 139 thru 176): with `use_t_nodes`, `stack_dependents` (0x796ac0) of the node and
-        // slot 202 of each dependent that `locally_numerical_resolvable(0)` accepts.
-        self.stop_with_t_nodes(
-            p,
-            "the dependents of DCM2_g_node::move_now_resolvable_to_unknown_list",
-            0x90_9200,
-        );
+        self.move_now_resolvable_dependents(p, node, unknown);
         Some(alt)
+    }
+
+    /// `LABEL_5` of `move_now_resolvable_to_unknown_list` (0x909200, decompiled lines 139 thru 176): with
+    /// `use_t_nodes`, the dependents of `node` (`stack_dependents`, 0x796ac0) from the top of the stack. Each
+    /// dependent that is not in U and not in `resolved_list` (+72) goes to U (slot 202) and loses bit 29 of +488 if
+    /// `locally_numerical_resolvable(0)` (0x909090) is not 0. O(d) in the dependents, plus their resolvable tests.
+    fn move_now_resolvable_dependents(&mut self, p: Id<Partition>, node: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if !self.use_t_nodes(p) {
+            return;
+        }
+        let resolved = self.partitions[p].resolved;
+        for dependent in self.stack_dependents(node).into_iter().rev() {
+            let list = self.g_nodes[dependent].links.list();
+            if list == Some(unknown) || list == Some(resolved) {
+                continue;
+            }
+            if self.locally_numerical_resolvable(dependent, 0) != 0 {
+                self.move_to_unknown_list(p, dependent, unknown);
+                self.g_nodes[dependent].flags &= !S_INDEX_SET;
+            }
+        }
+    }
+
+    /// `DCM2_g_node::stack_dependents(stack)` (0x796ac0) of `g`: the g nodes that depend on `g`, in the sequence of the
+    /// pushes (the original reads the stack from the last push). O(i) in the bond items of the type class of `g`.
+    ///
+    /// With the gate of the type classes ([`Self::use_type_classes`]) and a type class C of `g`
+    /// (`DCM2_g_node::type_class`, 0xb39120): for each bond item of C (the list +104, from the head), D is the d node
+    /// of its bond. If D is a DEPENDENCE (15) or a SIMPLE_DEPENDENCE (24), its two bonds (+120 and its pair +64) are
+    /// active (+52 is 0), and the second bond is on the g node of the item, then the g node of the first bond goes onto
+    /// the stack one time (a `DCM2_flagged_nodes` set).
+    pub(in crate::system) fn stack_dependents(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut stack = Vec::new();
+        if !self.use_type_classes() {
+            return stack;
+        }
+        let Some(class) = self.own_type_class(g) else {
+            return stack;
+        };
+        for &t in &self.type_classes.class(class).items {
+            let item = self
+                .type_classes
+                .item(t)
+                .expect("a bond item of a class is in the arena");
+            let d = self.bonds[item.bond].d_node;
+            let first = self.d_nodes[d].bonds[0];
+            let Some(second) = self.bonds[first].pair else {
+                continue;
+            };
+            if self.bonds[first].passive || self.bonds[second].passive {
+                continue;
+            }
+            if !matches!(self.d_nodes[d].kind.0, 15 | 24) {
+                continue;
+            }
+            if self.bonds[item.bond].g_node != self.bonds[second].g_node {
+                continue;
+            }
+            let dependent = self.bonds[first].g_node;
+            if !stack.contains(&dependent) {
+                stack.push(dependent);
+            }
+        }
+        stack
     }
 
     /// `DCM2_g_node::find_alternative_resolve()` (0x903600): in a localised mode, a node that can resolve in place of
