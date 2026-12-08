@@ -928,9 +928,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For such an item: the rest of the rewrite comes with the equal sizes with circle ends (task B.4). The shape
-    /// guard of the equal sizes stops such a model before the rule. Also for a circle with no type class: the
-    /// original reads the items of a null class.
+    /// For such an item: the rest of the rewrite comes with the equal sizes with circle ends (task B.4). Also for a
+    /// circle with no type class: the original reads the items of a null class.
     fn singular_circle_case_2(&self, g: Id<GNode>) -> bool {
         if self.being_dragged_directly(g, false) || self.g_nodes[g].flags & G_MOVED != 0 || !self.use_type_classes() {
             return false;

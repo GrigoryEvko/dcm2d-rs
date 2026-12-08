@@ -1423,8 +1423,8 @@ impl<F: Application> System<F> {
     /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free
     /// node, 2 for a frozen node, and for a fixed node 1 if a lock fixes it (only with the graph 0), else 0. O(1).
     ///
-    /// The fixed state is `global_fixed_state` (0x5e6490), or `effective_fixed_state` (0x5e63a0) with the graph 2
-    /// ([`Self::effective_fixed_state`]).
+    /// The fixed state is `global_fixed_state` (0x5e6490, with the fixed state of the set of a member), or
+    /// `effective_fixed_state` (0x5e63a0) with the graph 2 ([`Self::effective_fixed_state`]).
     #[must_use]
     pub fn solvability_global_state(&self, g: Id<GNode>, graph: i32) -> i32 {
         /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
@@ -1433,12 +1433,12 @@ impl<F: Application> System<F> {
         if node.flags & UNSOLVABLE != 0 {
             return 3;
         }
+        // `global_fixed_state` reads the fixed state of the set of a member: a free member of a fixed set is fixed
+        // (the seed 293 of the `matrix` profile, the state 3 of a DISTANCE between two members of a fixed set).
         let fixed = if graph == 2 {
             FixedState(self.effective_fixed_state(g))
-        } else if node.flags_492 & 8 != 0 {
-            FixedState::FREE
         } else {
-            node.fixed
+            FixedState(self.global_fixed_state(g))
         };
         match fixed {
             FixedState::FROZEN => 2,

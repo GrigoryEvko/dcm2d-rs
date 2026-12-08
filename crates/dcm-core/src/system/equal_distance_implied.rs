@@ -22,9 +22,10 @@
 //! | `imply_ed_case_9` (0x8c2040): an IDENTICAL of two lines | 1 | 0 | 0 | port ([`System::imply_ed_case_9`]) |
 //! | `imply_ed_case_5` (0x8c4aa0): a merge of two equal sizes | 0 | 1 | 0 | port ([`System::imply_ed_case_5_all`]) |
 //! | `imply_ed_constraints_case_23` (0x8c3510): an IDENTICAL | 0 | 0 | 0 | port ([`System::imply_ed_constraints_case_23`]) |
+//! | `imply_ed_case_12` (0x8be5a0): an IDENTICAL of two points | 0 | 0 | 0 | port (`imply_ed_case_12`): the `matrix` seed 74 (the probe of task C.1ne) |
 //!
 //! The rules with no act in the measure and no port: `imply_ed_case_3` (0x8c60f0), `_4` (0x8beb60), `_8` (0x8beee0),
-//! `_12` (0x8be5a0), `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
+//! `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
 //! (0x8c8650), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
 //! (0x8c9e90), `_33` (0x8c67c0), and `_34` (0x8cfb20), `DCM2_prune_imply_equal_distance_case_1` (0x8aa2e0), `_2`
 //! (0x897700), and `_12` (0x8a8f60), `imply_ed_constraints_from_circles` (0x8cb3f0), `imply_ed_constraints_from_lines`
@@ -92,12 +93,107 @@ impl<F: Application> System<F> {
         let case_2 = self.imply_ed_constraints_case_2(p);
         let case_5 = self.imply_ed_case_5_all(p);
         let case_9 = self.imply_ed_case_9_all(p);
+        let case_12 = self.imply_ed_case_12_all(p);
         let case_18 = self.imply_ed_case_18_all(p);
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
         let from_points = self.imply_ed_constraints_from_points(p);
         let rectangle = self.imply_missing_rectangle_edges(p);
-        case_1 || case_2 || case_5 || case_9 || case_18 || case_23 || midpoints || from_points || rectangle
+        case_1 || case_2 || case_5 || case_9 || case_12 || case_18 || case_23 || midpoints || from_points || rectangle
+    }
+
+    /// The loop of `imply_ed_case_12` (0x8be5a0) in `DCM2_constraints_implied_by_equal_distances` (decompiled lines
+    /// 336 thru 353): [`Self::imply_ed_case_12`] of each circle or ellipse (the types 2, 3, and 12) of the unknown list
+    /// from its head. The walk reads the next node after the call, and stops at the head of the list. O(n) calls.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::imply_ed_case_12`].
+    fn imply_ed_case_12_all(&mut self, p: Id<Partition>) -> bool {
+        let unknown = self.partitions[p].unknown;
+        let list = self.partitions[p].system_dimensions;
+        let Some(mut g) = self.g_lists[unknown].head() else {
+            return false;
+        };
+        let mut result = false;
+        loop {
+            if matches!(self.geometry(g).kind.0, 2 | 3 | 12) {
+                result |= self.imply_ed_case_12(p, g, list);
+            }
+            let head = self.g_lists[unknown].head();
+            match self.g_nodes[g].links.next() {
+                Some(next) if Some(next) != head => g = next,
+                _ => return result,
+            }
+        }
+    }
+
+    /// The static `imply_ed_case_12(C, list)` (0x8be5a0) of the curve C: the IDENTICAL of two points on C at the same
+    /// equal distance from a point on C. O(c·s²) in the COINCIDENT bonds of C and the DISTANCE bonds of their points.
+    ///
+    /// For each active COINCIDENT bond of C (`store_all_active(6)`, from the bottom) to a point A, with the stack S of
+    /// the active DISTANCE bonds of A (`store_all_active(0)`, from the bottom): for each bond i of S that is an
+    /// internal equal distance to a point B on C (`coincident_to(B, C)`), with the line N through A and B
+    /// (`line_through_points(A, B, null, null, true)`): each next bond j of S, an internal equal distance of the same
+    /// equal size (slot 274: the identity class of the equal size, more than 0), to a point X that is not in the
+    /// identity class of B, on C and on N, gives the IDENTICAL of X and B (`make_constraint(X, IDENTICAL, B, list,
+    /// null, null, NOT_SPECIFIED, false, true)`, [`Self::make_identical`]). The result is `true` after an IDENTICAL.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_identical`].
+    fn imply_ed_case_12(&mut self, p: Id<Partition>, curve: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
+        let point = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::POINT;
+        let size_class = |s: &Self, d: Id<DNode>| {
+            let size = s
+                .equal_size_of_d(d)
+                .expect("an internal equal distance has its equal size (slot 274)");
+            s.g_nodes[size].identity_class
+        };
+        let mut coincident = Vec::new();
+        self.store_active_bonds_of_kind(curve, ConstraintKind::COINCIDENT, None, &mut coincident);
+        let mut result = false;
+        for h in coincident {
+            let a = self.other_node(h);
+            if !point(self, a) {
+                continue;
+            }
+            let mut distances = Vec::new();
+            self.store_active_bonds_of_kind(a, ConstraintKind::DISTANCE, None, &mut distances);
+            for (i, &hi) in distances.iter().enumerate() {
+                let di = self.bonds[hi].d_node;
+                if !self.an_internal_equal_distance(di) {
+                    continue;
+                }
+                let b = self.other_node(hi);
+                if !point(self, b) || !self.coincident_to(b, curve) {
+                    continue;
+                }
+                let Some(n) = self.line_through_points(a, b) else {
+                    continue;
+                };
+                let size = size_class(self, di);
+                for &hj in &distances[i + 1..] {
+                    let dj = self.bonds[hj].d_node;
+                    if !self.an_internal_equal_distance(dj) || size <= 0 || size_class(self, dj) != size {
+                        continue;
+                    }
+                    let x = self.other_node(hj);
+                    if !point(self, x) {
+                        continue;
+                    }
+                    let class = self.g_nodes[x].identity_class;
+                    if class > 0 && class == self.g_nodes[b].identity_class {
+                        continue;
+                    }
+                    if self.coincident_to(x, curve) && self.coincident_to(x, n) {
+                        let _ = self.make_identical(p, x, b, list);
+                        result = true;
+                    }
+                }
+            }
+        }
+        result
     }
 
     /// The loop of `imply_ed_case_9` (0x8c2040) in `DCM2_constraints_implied_by_equal_distances` (decompiled lines 260
