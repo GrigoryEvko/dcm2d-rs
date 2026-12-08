@@ -690,18 +690,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a parametric curve that is not a spline, a parametric curve of the application, or a conic (the types 18,
-    /// 20, and 21, task B.3).
+    /// For the panics of [`Self::curve_limits`].
     pub(crate) fn curve_dimension_parameter(&mut self, ad: AppPtr, g: Id<GNode>) -> (f64, ParametricLimits) {
-        let (kind, app) = (self.geometry(g).kind, self.geometry(g).app);
-        assert!(
-            matches!(
-                kind,
-                GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
-            ),
-            "dimension_parameter of the parametric type {} comes with task B.3",
-            kind.0
-        );
+        let app = self.geometry(g).app;
         let limits = self.curve_limits(g);
         self.send_frustum_reads();
         (self.app.dimension_parameter(ad, app), limits)
