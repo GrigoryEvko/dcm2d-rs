@@ -1610,9 +1610,9 @@ fn circle_ellipse_dimension_points(
             find_help_points(circle, ellipse, root, &mut hc_out, &mut hv, 0, ctx, tol)
         };
         assert!(
-            result == 3,
-            "the result {result} of find_help_points (0x38a0b0) of an ellipse and a circle with a help point comes \
-             with task B.3"
+            result != 1,
+            "the result 1 of find_help_points (0x38a0b0) of an ellipse and a circle with a help point (the cases 1 \
+             thru 7 of DCM2_get_improved_dimension_points, and the label 37 of DCM2_dm_distance) comes with task B.3"
         );
         return (result, hc_out.vector(ctx.state, true), he_out);
     }
@@ -1822,7 +1822,8 @@ pub fn point_ellipse_correct_dimension_points(
 /// The measure of `DCM2_dm_distance` (0x395570) for an ellipse with a help parameter at its end and a point or a line
 /// at the other end ([`ellipse_end`]), after the correction: a DISTANCE gives `DCM2_get_improved_dimension_points`
 /// (0x38ed50), which is [`point_ellipse_dimension_points`] for ends with no radius. A COINCIDENT and a TANGENT give
-/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|, and the result 0 gives `false` and 0.0. The
+/// [`point_ellipse_dimension_points`]. The result 3 gives m = |w2 − w1|, the result 2 gives −|w2 − w1|, and the result 0
+/// gives `false` and 0.0. The
 /// result is the flag and m. `globals` is `None` for a caller that does not know the globals of the bonds. O(1), plus
 /// the turning point.
 ///
@@ -1874,7 +1875,9 @@ fn measured_distance_at(
     if result == 0 {
         return (false, 0.0);
     }
-    (true, (w2 - w1).length())
+    // The result 2 (the case 2 of `DCM2_dm_distance`, decompiled lines 205 thru 214) gives −w.
+    let w = (w2 - w1).length();
+    (true, if result == 2 { -w } else { w })
 }
 
 /// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for an ellipse with a

@@ -591,7 +591,9 @@ fn curve_dm_distance(
         } else {
             (on_circle, on_curve)
         };
-        return (true, (w2 - w1).length());
+        // The result 2 (the case 2 of `DCM2_dm_distance`, decompiled lines 205 thru 214) gives −w.
+        let w = (w2 - w1).length();
+        return (true, if result == 2 { -w } else { w });
     }
     if !(curve_point || point_curve || curve_line || line_curve) {
         panic!(

@@ -1738,9 +1738,21 @@ impl<F: Application> System<F> {
         if t1 == 64 {
             return 2;
         }
-        // The node is not an offset node. The equal-size test of e, then the variable test of v, give the level 3.
-        // Else the level is 1.
-        if self.d_rows(e1.d) != dof {
+        // An offset node (slot 12 of the node data, `offset_node`), or a d node whose rows are not the freedoms of
+        // `g`: for an offset node, R of the set of its base (`my_set` of slot 13, `offset_base`, else the base)
+        // gives the level 3 if it is not 0 (decompiled lines 584 thru 612). Then the equal-size test of e and the
+        // variable test of v give the level 3. Else the level is 1. Measured with `gdb` in the api session of the
+        // seed 167: an offset of a fixed ellipse with one bond gets the level 1 (not 4) and goes to the level-0
+        // list.
+        let offset = self.g_nodes[g].offset_parent.is_some();
+        if offset || self.d_rows(e1.d) != dof {
+            if offset {
+                let base = self.offset_root(g);
+                let set = self.my_set(base).unwrap_or(base);
+                if self.resolvable_code(set) != 0 {
+                    return 3;
+                }
+            }
             let three =
                 (!values.is_empty() && self.equal_values_resolvable(g, values)) || self.var_para_resolvable(vars);
             return if three { 3 } else { 1 };

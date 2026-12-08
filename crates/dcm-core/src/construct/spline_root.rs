@@ -2355,9 +2355,9 @@ pub fn curve_circle_dimension_points(
             crate::measure::correct_points::find_help_points(circle, curve, root, &mut hc_out, &mut hv, 0, ctx, tol)
         };
         assert!(
-            result == 3,
-            "the result {result} of find_help_points (0x38a0b0) of a curve and a circle with a help point comes with \
-             task B.3"
+            result != 1,
+            "the result 1 of find_help_points (0x38a0b0) of a curve and a circle with a help point (the cases 1 thru 7 \
+             of DCM2_get_improved_dimension_points, and the label 37 of DCM2_dm_distance) comes with task B.3"
         );
         return (result, hs_out, hc_out);
     }
