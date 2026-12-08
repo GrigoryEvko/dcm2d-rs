@@ -565,7 +565,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. A `DCM2_ds_g_node` of the type of `master` with a new internal geometry from the present values of
     ///    `master` (`copy_point` 0x3534e0, `copy_line` 0x3535f0, `copy_circle` 0x353730), at the head of the list,
-    ///    with `master` at +528.
+    ///    with `master` at +528. Then `DCM2_geometry::store_in_cache` (0x8251c0): with the positions caches of the
+    ///    PGM, the copy gets an entry, and the entry writes the position without the transform into the copy.
     /// 2. Slot 194 (`initialise`).
     /// 3. `DCM2_g_node::ds_update` (0x356a00) of a geometry.
     /// 4. The identity class (+144) is the next value of the counter of the `DCM2_ds_data`.
@@ -612,6 +613,9 @@ impl<F: Application> System<F> {
         let unknown = self.partitions[ds].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, copy, Some(unknown), None);
         self.g_nodes[copy].ds_master = Some(master);
+        // `copy_point`, `copy_line`, and `copy_circle` call `store_in_cache` after the g node constructor. The second
+        // call at the end of `copy` finds the entry.
+        self.store_in_cache(copy);
         self.initialise_g_node(ds, copy);
         if !self.geometry(copy).is_not_geometry() {
             self.ds_update(copy);

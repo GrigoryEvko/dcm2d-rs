@@ -261,6 +261,51 @@ impl<F: Application> System<F> {
         if geometry.type_bit & NOT_GEOMETRY != 0 || geometry.position_cache.is_some() {
             return;
         }
+        self.assert_own_cache(g);
+        if geometry.kind.0 == 5 {
+            let rigid = self.spline(g).rigidity == RIGID_SPLINE || !self.a_regenerated_parametric(g, false);
+            self.cache_spline_position(g, rigid, true, caches);
+            return;
+        }
+        let in_set = self.my_set(g).is_some();
+        self.new_cache_entry(g, in_set, caches);
+    }
+
+    /// `DCM2_geometry::store_in_cache()` (0x8251c0) of the geometry of `g`: with the geometry positions cache
+    /// (manager globals +352), no refresh of `update_geometry_cache_for_PGM` (the byte +372), and no entry of the
+    /// geometry (+384), `DCM2_geometry_positions_cache::cache_geometry_position(geometry, null, false)` (0x586490).
+    /// O(1) for a point, a line, or a circle, O(n) in the control points of a spline.
+    ///
+    /// Different from slot 320 of the g node ([`Self::cache_geometry_position`]), the byte +50 of the entry stays 0,
+    /// and a spline entry gets no flag +872.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of the entry constructors.
+    pub(crate) fn store_in_cache(&mut self, g: Id<GNode>) {
+        if self.pgm.geometry_update || self.geometry(g).position_cache.is_some() {
+            return;
+        }
+        let Some(mut caches) = self.pgm.positions.take() else {
+            return;
+        };
+        self.assert_own_cache(g);
+        if self.geometry(g).kind.0 == 5 {
+            self.cache_spline_position(g, false, false, &mut caches);
+        } else {
+            self.new_cache_entry(g, false, &mut caches);
+        }
+        self.pgm.positions = Some(caches);
+    }
+
+    /// Stop for a geometry with no cache of its own in `cache_geometry_position` (0x586490): a copy geometry or a
+    /// part child.
+    ///
+    /// # Panics
+    ///
+    /// For such a geometry: `DCM2_copy_geometry_position_cache` has no port.
+    fn assert_own_cache(&self, g: Id<GNode>) {
+        let geometry = self.geometry(g);
         if geometry.original.is_some() || geometry.frustum_reads {
             not_ported(
                 "the cache of a copy geometry or of a part child in cache_geometry_positions \
@@ -268,12 +313,17 @@ impl<F: Application> System<F> {
                 0x58_6490,
             );
         }
-        let kind = geometry.kind;
-        if kind.0 == 5 {
-            self.cache_spline_position(g, caches);
-            return;
-        }
-        let in_set = self.my_set(g).is_some();
+    }
+
+    /// The entry of `g` for the types other than a spline in `cache_geometry_position` (0x586490): the point, the
+    /// line, the circle (the types 2 and 12), and the ellipse get an entry of their class with the byte +50 `in_set`,
+    /// and the entry writes its position into the geometry. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the other types (the conic, the parametric, the patterns, and the offsets).
+    fn new_cache_entry(&mut self, g: Id<GNode>, in_set: bool, caches: &mut Caches) {
+        let kind = self.geometry(g).kind;
         let entry = match kind.0 {
             0 | 1 | 2 | 3 | 12 => self.new_geometry_entry(g, in_set),
             _ => not_ported(
@@ -299,9 +349,10 @@ impl<F: Application> System<F> {
     /// writes the bytes +48 and +49 (1), links the geometry to the entry (`set_cache_pointer`), calls
     /// `store_from_fvalue(true)` ([`Self::store_spline_from_fvalue`]), and writes the initial control points (+344)
     /// into the spline (`DCM2_spline::set_current_control_point_positions`, 0x8266a0).
-    fn cache_spline_position(&mut self, g: Id<GNode>, caches: &mut Caches) {
-        let rigid = self.spline(g).rigidity == RIGID_SPLINE || !self.a_regenerated_parametric(g, false);
-        let in_set = self.my_set(g).is_some() || (rigid && self.geometry(g).type_bit & 0x0400_0380 != 0);
+    ///
+    /// `store_in_cache` (0x8251c0) gives `rigid` = `false`, and the byte +50 stays 0 (only slot 320 writes it).
+    fn cache_spline_position(&mut self, g: Id<GNode>, rigid: bool, slot_320: bool, caches: &mut Caches) {
+        let in_set = slot_320 && (self.my_set(g).is_some() || (rigid && self.geometry(g).type_bit & 0x0400_0380 != 0));
         let k = caches.splines.len();
         let spline = self.store_spline_from_fvalue(g, rigid);
         let n = index(caches.geometry.len());

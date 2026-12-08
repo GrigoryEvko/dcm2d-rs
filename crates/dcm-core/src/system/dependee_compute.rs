@@ -360,7 +360,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_geometry::then_translate(v, false)` (0x5ba830): the transform slot of the apply-transforms state of `g`
     /// moves by `v`. O(1).
-    fn ds_translate(&mut self, g: Id<GNode>, v: Vec2) {
+    pub(crate) fn ds_translate(&mut self, g: Id<GNode>, v: Vec2) {
         let state = self.globals.apply_state;
         self.geometry_mut(g).slots.slots[state.slot()].then_translate(v);
     }
@@ -368,7 +368,7 @@ impl<F: Application> System<F> {
     /// `DCM2_line::transform_line_to(p, d, false)` (slot 220, 0x825c80) of the line `g`: the slot of the state turns
     /// about the base point b by (d × e, d · e) with the direction e (slot 52, `DCM2_geometry::then_rotate`, 0x5ba9b0,
     /// with L, A, and E), and then moves by p − b. O(1).
-    fn ds_transform_line_to(&mut self, g: Id<GNode>, p: Vec2, d: Vec2) {
+    pub(crate) fn ds_transform_line_to(&mut self, g: Id<GNode>, p: Vec2, d: Vec2) {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         let e = geometry.line_direction(&view, true, true);
@@ -383,7 +383,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_circle::transform_circle_to(c, r, false)` (slot 221, 0x825d80) of the circle `g`: the slot of the state
     /// moves by c minus the centre (slot 53), then `then_offset_1(r − radius, false)`. O(1).
-    fn ds_transform_circle_to(&mut self, g: Id<GNode>, c: Vec2, r: f64) {
+    pub(crate) fn ds_transform_circle_to(&mut self, g: Id<GNode>, c: Vec2, r: f64) {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
         let centre = geometry.value(&view);
