@@ -210,10 +210,11 @@ impl<F: Application> System<F> {
     /// support with an inequality variable calls `the_internal_compute_method` one time, and its slot 40 one time
     /// with the result 2.
     ///
-    /// # Panics
-    ///
-    /// For a resolved set whose loop activates an inequality support: the original then resolves and computes the
-    /// set again in the same evaluate (task C.1lu).
+    /// Measured with `gdb` in the ineq session 2075 (the `DCM_dynamic_evaluateg` of the step 663): the loop of a
+    /// resolved set activates an inequality support in its first pass, and the second pass computes the set with the
+    /// root of the new combination. The next steps of the drag are `update_ambiguous_roots` (refer to
+    /// [`Self::set_calculate_roots_in_state`]) and two computes of the set in `compute_incrementally`, each with two
+    /// passes.
     pub fn computer_loop_with(
         &mut self,
         g: Id<GNode>,
@@ -256,15 +257,6 @@ impl<F: Application> System<F> {
             if !activated {
                 return accuracy;
             }
-            // Measured with `gdb` in the ineq model of the seed 2075 (the step 107, a `DCM_evaluate`): after the second
-            // pass of the loop of a resolved set, the original calls `DCM2_roots::calculate_for_all_combinations`
-            // (0x948290) and `DCM2_resolved_set::compute` (0x913370) of the set again, two times. The port computes
-            // the set one time.
-            assert!(
-                set.is_none(),
-                "the new resolve and compute of a resolved set after the DCM2_computer loop activates an inequality \
-                 support (the_internal_compute_method, 0x8fdcb0) comes with task C.1lu"
-            );
         }
     }
 }

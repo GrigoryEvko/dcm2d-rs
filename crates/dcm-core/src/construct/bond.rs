@@ -849,8 +849,8 @@ impl<'a> BondData<'a> {
         self.support_relationship_value(other, kind).is_some()
     }
 
-    /// The value (+16) of the first entry of [`Self::support_relationship`] for `other` and `kind`, which the original
-    /// copies into its `DCM2_support_relationship` argument, or `None` with no entry. O(n) in the entries.
+    /// The value (+16) of the first entry of [`Self::support_relationship`]: `support_relationship(other, kind, R)`
+    /// (0x2beff0) copies the entry into R. `None` if the list has no such entry. O(n) in the entries.
     #[must_use]
     pub fn support_relationship_value(&self, other: &Self, kind: ConstraintKind) -> Option<f64> {
         let key = other.support_key?;

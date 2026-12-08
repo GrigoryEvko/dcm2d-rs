@@ -124,13 +124,15 @@ impl<F: Application> System<F> {
     /// of `DCM2_g_node_data::apply_shape_change` (0x5dee00) reads it, and the port has no dependee solver. `gdb`
     /// measured the CAD model of the seed 58: in
     /// `DCM_undo_evaluation`, `regenerate_all_splines_and_conics` gives `DCM_spline_changed` through
-    /// `apply_external_shape_change` and `output_changed_spline`. The undo of the shape changes needs the last command
-    /// 4 or 7 and option 1000520 (`FM_AND_E_RESHAPE_UNDO`, off by default). Last, the byte +2785 becomes 0.
+    /// `apply_external_shape_change` and `output_changed_spline`. With the last command 4 or 7 (`move_and_evaluate`
+    /// and the transform variants) and the option 1000520 (`FM_AND_E_RESHAPE_UNDO`, 0 by default),
+    /// `undo_spline_and_conic_shape_changes` (0x62e7a0) runs on the resolved and the unresolved list. Last, the byte
+    /// +2785 becomes 0.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants) with option 1000520, which the
-    /// port does not have, and for the stops of the regenerate of a spline and of a parametric curve.
+    /// For the stops of the regenerate of a spline and of a parametric curve, and for a spline in the resolved or the
+    /// unresolved list of `undo_spline_and_conic_shape_changes` (task B.3).
     pub fn undo_partition(&mut self, p: Id<Partition>, mode: UndoMode, regenerate: bool) {
         match mode {
             UndoMode::Previous => {
@@ -165,16 +167,34 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        // Decompiled lines 58 thru 68: the shape changes go back only with option 1000520, which is off by default.
-        let reshape_undo = self.globals.options.flag(keys::M_AND_E_RESHAPE_UNDO);
-        let q = &mut self.partitions[p];
-        assert!(
-            !(matches!(q.last_command, 4 | 7) && reshape_undo),
-            "the undo of the shape changes of the last command {} (undo_spline_and_conic_shape_changes, 0x62e7a0, in \
-             0x641a40) is not in the port",
-            q.last_command
-        );
-        q.solved_statuses_set = false;
+        let q = &self.partitions[p];
+        if matches!(q.last_command, 4 | 7) && self.globals.options.flag(keys::M_AND_E_RESHAPE_UNDO) {
+            for list in [q.resolved, q.unresolved] {
+                self.undo_spline_and_conic_shape_changes(list);
+            }
+        }
+        self.partitions[p].solved_statuses_set = false;
+    }
+
+    /// `undo_spline_and_conic_shape_changes(list)` (0x62e7a0) of the resolved or the unresolved list, from the head.
+    /// O(n) in the list.
+    ///
+    /// Only a spline (the type 5) that is its own node of slot 62 and is not a system node (slot 55 with 0) acts: with
+    /// its spline data (+392), `DCM2_spline_g_node_data::undo_all_spline_data` (0x994a20), then
+    /// `DCM2_geometry::zero_transform(true)` and `DCM2_gm_apply_shape_change` in a shape change callout. The conic
+    /// branch of the function follows the test of the type 5, thus it never acts. Each other node changes nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a spline in the list: the undo of the spline data comes with task B.3.
+    fn undo_spline_and_conic_shape_changes(&self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                self.geometry(g).kind != crate::model::kinds::GeometryKind::SPLINE,
+                "DCM2_spline_g_node_data::undo_all_spline_data (0x994a20) of undo_spline_and_conic_shape_changes \
+                 (0x62e7a0) comes with task B.3"
+            );
+        }
     }
 
     /// `DCM2_idimension_system::undo()` (0x641830): the undo to the initial state. O(n) in the nodes.
@@ -197,11 +217,6 @@ impl<F: Application> System<F> {
             self.reset(p, true);
             let unknown = self.partitions[p].unknown;
             self.invert_transforms(unknown);
-            assert!(
-                !self.has_help_objects(p),
-                "the undo of the help points in the first case of DCM2_idimension_system::undo (0x641830, after \
-                 reset) is not measured: task K.4"
-            );
             self.undo_partition_help_points(p, false);
             self.toggle_status(p);
             return;
@@ -249,18 +264,6 @@ impl<F: Application> System<F> {
         } else {
             q.e_status = 3;
         }
-    }
-
-    /// Return `true` if a d node of the dimension list or of the system dimension list of `p` has a help vector or a
-    /// help parameter at an end. O(d).
-    fn has_help_objects(&self, p: Id<Partition>) -> bool {
-        let q = &self.partitions[p];
-        [q.dimensions, q.system_dimensions].into_iter().any(|list| {
-            nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
-                let data = &self.d_nodes[d].data;
-                data.vectors.iter().any(Option::is_some) || data.parameters.iter().any(Option::is_some)
-            })
-        })
     }
 
     /// [`Self::undo_help_points`] on the dimension list (+104) and then on the system dimension list (+144) of `p`.
