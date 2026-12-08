@@ -17,7 +17,7 @@
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | port of the cases 19 and 26 (module `identities_implied`, task C.1nh), and a guard of the case 21. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0, and `use_type_classes` (option 10510 is 1 by default) | none. Task C.1nh removed the shape guard of the equal sizes: a `gdb` probe of 31 gated `matrix` models (task C.1ne) found no act of the rule, and the measure of the eight profiles gave no difference |
-//! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | its guard (`guard_rewrite_singular_cases_2`). Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025). Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
+//! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | port (`rewrite_singular_cases_2`, the module `graph_rules::singular_rewrite`, task C.1nj). Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025). Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
 //! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
@@ -688,41 +688,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_rewrite_singular_cases_2(system)` (0x92a5a0, decompiled line 1102 of
-    /// `prune_overconstrained`). O(n·h) in the nodes of the unknown list and the hes nodes.
-    ///
-    /// The rule walks the unknown list and calls `DCM2_rewrite_singular::process_equal_distance` (0x929450) for each
-    /// equal size (slot 270, `equal_dist`). That function acts only with two active hes nodes or more, and
-    /// `get_ed_stacks` (0x9279e0) takes only hes nodes between a point (the component 512) and a line (1025), in
-    /// pairs. Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios.
-    ///
-    /// # Panics
-    ///
-    /// For an equal size with two active hes nodes or more between a point and a line: the rule comes with task B.4.
-    pub(crate) fn guard_rewrite_singular_cases_2(&self, p: Id<Partition>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !self.is_equal_dist(g) {
-                continue;
-            }
-            let es = self.equal_size(g);
-            let point_line = es.hes[..es.active]
-                .iter()
-                .filter(|&&d| {
-                    let kinds = self.d_nodes[d].bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
-                    matches!(
-                        kinds,
-                        [GeometryKind::POINT, GeometryKind::LINE] | [GeometryKind::LINE, GeometryKind::POINT]
-                    )
-                })
-                .count();
-            assert!(
-                point_line < 2,
-                "DCM2_rewrite_singular::process_equal_distance (0x929450) of an equal size with hes nodes between a \
-                 point and a line comes with task B.4"
-            );
-        }
-    }
-
     /// The guard of `DCM2_imply_conic_coi(dimension_list, system_dimension_list)` (0xa06300, decompiled line 1073 of
     /// `prune_overconstrained`). O(d).
     ///
@@ -767,6 +732,13 @@ impl<F: Application> System<F> {
     /// The guard does not have the flag of the identicals, thus it reads also the nodes that the original does not
     /// read. Measured with `gdb` in `p4_relative_transform` (+168 is 3): the rule puts 4 bonds on the stack, and no
     /// pair goes to slot 279.
+    ///
+    /// After the static function, the walk of the list from the head gives each circular pattern node (the type 17)
+    /// slot 138 (the circular pattern node, which is the node itself) and slot 373 (`initialise_value`, 0x7a3fe0).
+    /// Measured with `gdb` in the `matrix` session of the seed 18: 75 calls of 0x7a3fe0 from
+    /// `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, the port gave the values of the
+    /// original in the session of the seed 2550, but the solves of the sessions 1799 and 2550 then gave different
+    /// statuses (task C.1nj): the walk stays a named stop.
     ///
     /// # Panics
     ///

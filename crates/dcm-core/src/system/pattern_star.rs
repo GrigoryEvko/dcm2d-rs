@@ -138,9 +138,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. The pattern node P (slot 290, `pattern_node`: the g node of the first bond of the star d node +544) must be
     ///    a linear pattern (the type 16), and it must be the g node of the first bond of `d`.
-    /// 2. A = `star_orig_gact` (slot 282) must be an angular geometry (`an_angular_geometry(true)`, which is
-    ///    [`Self::an_angular_geometry`] for a geometry that is not a regenerated parametric and has no offset node, as
-    ///    each geometry of the slice).
+    /// 2. A = `star_orig_gact` (slot 282) must be an angular geometry (`an_angular_geometry(true)`,
+    ///    `an_angular_geometry_strict`: `false` for a regenerated parametric and for an offset curve). The
+    ///    `matrix` session of the seed 1017 has a linear pattern of splines: the original makes no PARALLEL of its
+    ///    star (measured with `gdb`: 0x7be2d0 calls no `make_constraint`), and with the test `an_angular_geometry(false)`
+    ///    the port made one.
     /// 3. With a2 false: `parallel_as_well(d)` ([`Self::parallel_as_well`]) must be null, B = `star_orig_goth`
     ///    (slot 283) must be an angular geometry, and A and B must not be in one parallel class
     ///    ([`Self::same_parallel_class`]).
@@ -178,9 +180,9 @@ impl<F: Application> System<F> {
             return None;
         }
         let (a, b) = (self.gact_node(star), self.goth_node(star));
-        let makes = self.an_angular_geometry(a)
+        let makes = self.an_angular_geometry_strict(a)
             && self.parallel_as_well(d).is_none()
-            && self.an_angular_geometry(b)
+            && self.an_angular_geometry_strict(b)
             && !self.same_parallel_class(a, b);
         makes.then_some((a, b))
     }

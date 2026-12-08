@@ -22,13 +22,15 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::System;
 use super::nodes::{DNode, GNode, Geometry};
 use super::normal::{NormalIg, NormalPart};
 use super::normal_help::{EndHelp, curve_limits, line_and_curve};
 use super::p_node::{PNode, not_ported};
+use super::{Partition, System};
 use crate::construct::spline_root::{PN_DEFAULT, parametric_point};
-use crate::measure::dimension_points::{HelpVector, gm_projected_point, help_point_available};
+use crate::measure::dimension_points::{
+    HelpVector, gm_near_point_with_globals, gm_projected_point, help_point_available,
+};
 use crate::measure::turning_point::{TurningGlobals, TurningPoints, gm_normal_tp, gm_turning_point};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -233,11 +235,12 @@ impl<F: Application> System<F> {
     ///    (slot 53), r the radius (slot 54), and d the direction of the line (slot 52 with `(true, true)`), the help
     ///    point of the circle is p = c + r·d, and the help point of the line is the projection of p onto the line
     ///    (`DCM2_ln_projected_point`). The result is 1.
+    /// 3. With `relax` and `normal_rotation`: `DCM2_gm_intersection_point` (0x5c5c40), then with no intersection
+    ///    `DCM2_gm_near_point` (0x5ccef0). The result is 1.
     ///
     /// # Panics
     ///
-    /// For `relax` with `normal_rotation` (`DCM2_gm_intersection_point`, 0x5c5c40), and for a help point of the line
-    /// end with no help point of the circle end: task B.4.
+    /// For a help point of the line end with no help point of the circle end: task B.4.
     fn normal_help_points_without_help(
         &self,
         d: Id<DNode>,
@@ -262,16 +265,20 @@ impl<F: Application> System<F> {
             let _ = gl.value(view);
             let _ = gc.value(view);
         }
-        // `DCM2_gm_intersection_point(g1, h1, g2, h2, h1, h2, nr)` (0x5c5c40) with `relax` and `normal_rotation`:
-        // `DCM2_circ_line_intersection` with the help point of the circle, its position, and with no intersection
-        // `DCM2_gm_near_point(&q, g1, g2)`. The port has the steps, but the 676 `matrix` models of this path then reach
-        // reads of `DCM2_dir_type_class::satisfied` in `tidy_perpendiculars` and of `strip_zero_circle_line_point_triangle`
-        // that the port does not send (the seeds 1017, 1132, 3738, and 3987), thus the path stops by name.
-        assert!(
-            !(relax && self.normal_rotation(d)),
-            "DCM2_gm_intersection_point (0x5c5c40) of get_help_points (0x73fa20) for two ends with no help point \
-             comes with task B.4"
-        );
+        if relax && self.normal_rotation(d) {
+            // `DCM2_gm_intersection_point(g1, h1, g2, h2, h1, h2, null)` (0x5c5c40): `DCM2_circ_line_intersection`
+            // with the help point of the circle at its centre. With no intersection, `DCM2_gm_near_point(&q, g1, g2,
+            // null)` (0x5ccef0): h1 gets the near point on g2, and h2 gets the near point q on g1. The result is 1.
+            let c = gc.value(view);
+            let r = gc.radius(view);
+            let (q, direction) = (gl.line_base_point(view), gl.line_direction(view, true, true));
+            if let Some(x) = circ_line_intersection(c, r, q, direction, c, globals.linear) {
+                return ([x, x], Some(true));
+            }
+            let (g1, g2) = if circle_first { (&gc, &gl) } else { (&gl, &gc) };
+            let (p, q, _) = gm_near_point_with_globals(g1, g2, globals.linear, &globals);
+            return ([p, q], Some(true));
+        }
         let c = gc.value(view);
         let r = gc.radius(view);
         let direction = gl.line_direction(view, true, true);
@@ -324,8 +331,7 @@ impl<F: Application> System<F> {
         let second = self.construct_normal_half(d, g2, g1, h2, false, (unknown, list), &mut stack);
         let perpendicular =
             self.new_normal_support(d, [first.line, second.line], ConstraintKind::PERPENDICULAR, list, None);
-        self.just_constructed(perpendicular);
-        self.initialise_new_d_node(perpendicular);
+        self.initialise_normal_support(perpendicular);
         if alignment != NORM_ALIGN_FREE {
             let pp = match alignment {
                 1 => Some(5),
@@ -346,8 +352,7 @@ impl<F: Application> System<F> {
         let same_class = class > 0 && class == self.g_nodes[f2].identity_class;
         if !same_class && !self.coincident_to(f1, f2) {
             let coincident = self.new_normal_support(d, [f1, f2], ConstraintKind::COINCIDENT, list, None);
-            self.just_constructed(coincident);
-            self.initialise_new_d_node(coincident);
+            self.initialise_normal_support(coincident);
             stack.push(coincident);
             assert!(
                 self.d_nodes[coincident].flags & 1 == 0,
@@ -513,8 +518,7 @@ impl<F: Application> System<F> {
         let tangency = self.new_normal_tangency(d, a1, line, first, list, help);
         stack.push(tangency);
         let through = self.new_normal_support(d, [point, line], ConstraintKind::COINCIDENT, list, None);
-        self.just_constructed(through);
-        self.initialise_new_d_node(through);
+        self.initialise_normal_support(through);
         self.set_normal_support(d, 4 + usize::from(!first), through);
         stack.push(through);
         Half {
@@ -662,8 +666,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.identity_count += 1;
         self.g_nodes[point].identity_class = self.partitions[p].plan.identity_count;
         let on_end = self.new_normal_support(d, [a1, point], ConstraintKind::COINCIDENT, list, Some(help));
-        self.just_constructed(on_end);
-        self.initialise_new_d_node(on_end);
+        self.initialise_normal_support(on_end);
         self.set_normal_support(d, usize::from(!first), on_end);
         point
     }
@@ -683,6 +686,7 @@ impl<F: Application> System<F> {
         let p = self.partition_of(a1);
         let depth = self.g_nodes[a1].depth;
         let line = self.new_internal_line(direction, position, depth, unknown);
+        self.create_normal_type_classes(p, line);
         self.g_nodes[line].normal_ig = Some(NormalIg {
             d_node: d,
             first,
@@ -708,8 +712,7 @@ impl<F: Application> System<F> {
     ) -> Id<DNode> {
         let alignment = self.d_nodes[d].data.alignments[3];
         let tangency = self.new_normal_support(d, [a1, line], ConstraintKind::TANGENT, list, Some(help));
-        self.just_constructed(tangency);
-        self.initialise_new_d_node(tangency);
+        self.initialise_normal_support(tangency);
         if alignment != NORM_ALIGN_FREE {
             use crate::model::dimension::flags;
             let data = &mut self.d_nodes[tangency].data;
@@ -836,8 +839,28 @@ impl<F: Application> System<F> {
         self.set_creation_number(point);
         let p = self.owner[&unknown];
         self.initialise_g_node(p, point);
+        self.create_normal_type_classes(p, point);
         self.g_nodes[point].depth = depth;
         point
+    }
+
+    /// The type classes of a new point or line of a normal: `DCM2_g_node::initialise` (0x5fa9b0) makes them for the
+    /// tt 0 and 1 if the tables of `p` have the status `MODIFY`. O(m) in the members of the new classes.
+    fn create_normal_type_classes(&mut self, p: Id<Partition>, g: Id<GNode>) {
+        if self.modify_type_classes(p) {
+            self.create_new_type_classes_of_node(p, g, 0);
+            self.create_new_type_classes_of_node(p, g, 1);
+        }
+    }
+
+    /// Slot 39 (`just_constructed`) and slot 51 (`initialise(0, 1, 0)`) of a new support d node `s` of a normal. The
+    /// initialise ends with slot 210 (`update_type_classes(true, true)`, [`Self::update_type_classes_of_new_d`]), which
+    /// acts only if the tables have the status `MODIFY`. O(b·(m + b)) for b items and m members of the classes.
+    fn initialise_normal_support(&mut self, s: Id<DNode>) {
+        self.just_constructed(s);
+        self.initialise_new_d_node(s);
+        let p = self.partition_of_d(s);
+        self.update_type_classes_of_new_d(p, s);
     }
 }
 
@@ -911,6 +934,29 @@ mod tests {
         let (points, result) = s.normal_help_points(d, false);
         // c + r·d = (1, 2) + 2·(1, 0), and its projection onto the line y = 0.5.
         assert_eq!(points, [Vec2::new(3.0, 0.5), Vec2::new(3.0, 2.0)]);
+        assert_eq!(result, Some(true));
+    }
+
+    /// With `relax` and option 10290 at 1, two ends with no help point get the intersection of the line and the circle
+    /// (`DCM2_gm_intersection_point`, 0x5c5c40) with the help point of the circle at its centre: the side of the
+    /// direction of the line.
+    #[test]
+    fn a_relaxed_circle_and_line_with_no_help_point_get_their_intersection() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([-3.0, 0.5], [1.0, 0.0])),
+            (2, Shape::Circle([1.0, 2.0], 2.0)),
+        ]);
+        app.dimensions.insert(9, (DType::Normal, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let _ = s.globals.options.set_key(NORMAL_OPTION, 1, || false);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let circle = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let d = s.add_d(AppPtr::from_addr(9), line, circle).expect("a NORMAL");
+        let (points, result) = s.normal_help_points(d, true);
+        // The foot of the centre is (1, 0.5), at the distance 1.5 from the centre: k = √(4 − 2.25).
+        let x = Vec2::new(1.0 + d3u::maths::sqrt(1.75), 0.5);
+        assert_eq!(points, [x, x]);
         assert_eq!(result, Some(true));
     }
 
