@@ -420,8 +420,10 @@ impl<F: Application> System<F> {
     ///    is `true`.
     /// 2. T starts as the identity. `the_internal_compute_method(prop, T)` (0x8fdcb0): with no support of an
     ///    associated inequality, the `DCM2_computer` loop calls slot 40 ([`Self::set_compute_root`]) one time with the
-    ///    supports of slot 38. Else the loop runs over the combinations ([`Self::computer_loop_with`]). The
-    ///    construction writes T.
+    ///    supports of slot 38. Else the loop starts with the supports that have no associated inequality
+    ///    ([`Self::computer_loop_with`]), also for a set with no root combinations. The construction writes T.
+    ///    Measured with `gdb` in the ineq session 759: a set of two DISTANCE supports, one of them with an associated
+    ///    inequality, calls `do_resolved_set_compute_root` (0x912970) with one support.
     /// 3. A success: slot 29 writes the status 13 (`UNDER_DEF`). A `DCM2_resolved_set_data` (0x26f340) with T, the
     ///    variable circle (+552), the kind (+548), and the status walks from the member of the first support of the
     ///    array +528 (`set_data_next`). With the incremental argument, a T that is not the identity with offsets (E
@@ -440,9 +442,10 @@ impl<F: Application> System<F> {
         }
         let mut t = Transform2d::IDENTITY;
         let supports = self.set_support_h_nodes(set);
-        let status = if self.g_nodes[set].root_combinations.is_some() {
+        let status = if supports.iter().any(|&h| self.bond_has_associated_inequality(h)) {
             self.computer_loop_with(set, &supports, args.transform_propagation, Some(&mut t))
         } else {
+            self.roots_set_current(set, &supports);
             self.set_compute_root(set, &supports, args.transform_propagation, &mut t)
         };
         if status == TStatus::Failed {

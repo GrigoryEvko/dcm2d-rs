@@ -84,52 +84,10 @@ impl<F: Application> System<F> {
         Some(shallow)
     }
 
-    /// The steps of `DCM2_g_node::disconnector_s_index(stack, solver, &v)` (0x90ab70) after the depth test
-    /// ([`Self::disconnector_shallow_supports`]): the new value v, or `None` (the result 0). `stack` holds the
-    /// supports of the solver bonds in their order, `owners` the d nodes of the dimension data of the bonds, and
-    /// `mapped` is the index of the bond to which `map_set_resolve_bond` gave a copy of its partner. O(n) in the
-    /// supports and the items of the classes, plus the constructions.
-    ///
-    /// 1. For each shallow support h: C is the type class of the partner bond (h +64, `DCM2_h_node::type_class`,
-    ///    0x61ef70). No class gives `None`. A class with the state 2, 3, or 4 counts as fixed, and its first fixed
-    ///    member (`fixed_member`, 0xb33e10) is the target of the partner g node. A different class of the kind 8193
-    ///    whose bond items (+104, from the head) have no item with a dependent d node (`DCM2_d_node::dependent`,
-    ///    0x795270) and a partner class (item +80) that is not fixed (state 3) also counts as fixed, with its first
-    ///    member as the target. The other classes do not count.
-    /// 2. With one target: if the type bits of the partner P have a bit of 0x58FC7FF, slot 341 (`save_transform`) of
-    ///    P. P moves onto the geometry of its target (`DCM2_g_node::transform_to_coincide(geometry, c, root)`,
-    ///    0x591c10, [`Self::make_geometry_equivalent`]) with the kind of C and the root `relative_alignment_root`
-    ///    for a directed P. Then with the byte +1656 of the solver, `compute(T)` from the identity. Else the solver
-    ///    gets a copy of the geometry of `g` (`set_geometry`) and `compute()`: a failure for a circle that is not
-    ///    inverted runs `DCM2_invert_circle` (0x4614b0), and an inversion gives the bonds the roots
-    ///    `circle_root(1)` and a second `compute()`. A second failure inverts the circle again. A failure gives
-    ///    sin 2.5°. Slot 342 (`restore_transform`) of P follows the step of slot 341.
-    /// 3. With two targets: `DCM2_save_transforms` of the two partners, the two moves, then the copy of the geometry
-    ///    of `g` and `compute()` as in step 2. A failure gives sin 2.5°.
-    /// 4. With no target or three: a variable circle (`a_variable_circle`) whose shallow supports all count as fixed
-    ///    gives sin 2.5° for the code +288 4, or the code 6 with +292 1. Else a node of the depth 1 with the code 4
-    ///    and the byte +1656 of the solver gives sin 2.5° if `compute(T)` from the identity fails.
-    ///
-    /// The partition byte +2537 tells that the move transforms are applied; else the original applies the necessary
-    /// move transforms before the moves, which only a partition with t nodes has.
-    ///
-    /// A bond of the solver points to the geometry of its partner, thus the construction reads a moved partner. The
-    /// mapped bond points to the `DCM2_copy_geometry` of `map_set_resolve_bond` (0x90f7b0), which keeps the slots
-    /// that it copied, thus the move (in the slot of the present state) of its partner does not change it.
-    ///
-    /// # Panics
-    ///
-    /// For a partition with t nodes, for the components of [`Self::make_geometry_equivalent`] that have no port, and for the errors of
-    /// `relative_alignment_root` and `DCM2_save_transforms`.
-    pub(crate) fn disconnector_s_index(
-        &mut self,
-        g: Id<GNode>,
-        stack: &[Id<Bond>],
-        shallow: &[Id<Bond>],
-        owners: &[Id<super::nodes::DNode>],
-        mapped: Option<usize>,
-        solver: &mut GeometrySolver<'static>,
-    ) -> Option<f64> {
+    /// The step 1 of [`Self::disconnector_s_index`]: the targets of the shallow supports, and the count of the
+    /// supports whose class counts as fixed. `None` for a support with no type class (the result 0). O(n) in the
+    /// supports and the items of the classes.
+    fn disconnector_targets(&self, shallow: &[Id<Bond>]) -> Option<(Vec<Coincide>, usize)> {
         let mut coincide = Vec::new();
         let mut fixed = 0;
         for &h in shallow {
@@ -156,6 +114,84 @@ impl<F: Application> System<F> {
                 .expect("a type class of disconnector_s_index (0x90ab70) has a member (+72)");
             coincide.push(Coincide { class, moved, target });
         }
+        Some((coincide, fixed))
+    }
+
+    /// The result of [`Self::disconnector_s_index`] when it needs no construction: `Some(v)` for a support with no
+    /// class, or for no target or three targets with no `compute(T)` (the step 4). `None` if the steps need the
+    /// solver. `apply` is the byte +1656 of the solver. The caller then needs no copy of the solver, which a spline
+    /// geometry of a bond does not permit. O(n) as [`Self::disconnector_targets`].
+    #[must_use]
+    pub(crate) fn disconnector_without_solver(
+        &self,
+        g: Id<GNode>,
+        shallow: &[Id<Bond>],
+        apply: bool,
+    ) -> Option<Option<f64>> {
+        let Some((coincide, fixed)) = self.disconnector_targets(shallow) else {
+            return Some(None);
+        };
+        if matches!(coincide.len(), 1 | 2) {
+            return None;
+        }
+        let node = &self.g_nodes[g];
+        if shallow.len() == fixed && self.a_variable_circle(g) {
+            let code = node.resolvable_type;
+            return Some((code == 4 || (code == 6 && node.set_bond_type == 1)).then_some(DISCONNECTED));
+        }
+        if node.depth == 1 && node.resolvable_type == 4 && apply {
+            return None;
+        }
+        Some(None)
+    }
+
+    /// The steps of `DCM2_g_node::disconnector_s_index(stack, solver, &v)` (0x90ab70) after the depth test
+    /// ([`Self::disconnector_shallow_supports`]): the new value v, or `None` (the result 0). `stack` holds the
+    /// supports of the solver bonds in their order, `owners` the d nodes of the dimension data of the bonds, and
+    /// `mapped` the index of the bond that `map_set_resolve_bond` gave copies of its two geometries. O(n) in the
+    /// supports and the items of the classes, plus the constructions.
+    ///
+    /// 1. For each shallow support h: C is the type class of the partner bond (h +64, `DCM2_h_node::type_class`,
+    ///    0x61ef70). No class gives `None`. A class with the state 2, 3, or 4 counts as fixed, and its first fixed
+    ///    member (`fixed_member`, 0xb33e10) is the target of the partner g node. A different class of the kind 8193
+    ///    whose bond items (+104, from the head) have no item with a dependent d node (`DCM2_d_node::dependent`,
+    ///    0x795270) and a partner class (item +80) that is not fixed (state 3) also counts as fixed, with its first
+    ///    member as the target. The other classes do not count.
+    /// 2. With one target: if the type bits of the partner P have a bit of 0x58FC7FF, slot 341 (`save_transform`) of
+    ///    P. P moves onto the geometry of its target (`DCM2_g_node::transform_to_coincide(geometry, c, root)`,
+    ///    0x591c10, [`Self::make_geometry_equivalent`]) with the kind of C and the root `relative_alignment_root`
+    ///    for a directed P. Then with the byte +1656 of the solver, `compute(T)` from the identity. Else the solver
+    ///    gets a copy of the geometry of `g` (`set_geometry`) and `compute()`: a failure for a circle that is not
+    ///    inverted runs `DCM2_invert_circle` (0x4614b0), and an inversion gives the bonds the roots
+    ///    `circle_root(1)` and a second `compute()`. A second failure inverts the circle again. A failure gives
+    ///    sin 2.5°. Slot 342 (`restore_transform`) of P follows the step of slot 341.
+    /// 3. With two targets: `DCM2_save_transforms` of the two partners, the two moves, then the copy of the geometry
+    ///    of `g` and `compute()` as in step 2. A failure gives sin 2.5°.
+    /// 4. With no target or three: a variable circle (`a_variable_circle`) whose shallow supports all count as fixed
+    ///    gives sin 2.5° for the code +288 4, or the code 6 with +292 1. Else a node of the depth 1 with the code 4
+    ///    and the byte +1656 of the solver gives sin 2.5° if `compute(T)` from the identity fails.
+    ///
+    /// The partition byte +2537 tells that the move transforms are applied; else the original applies the necessary
+    /// move transforms before the moves, which only a partition with t nodes has.
+    ///
+    /// The bonds of the original solver point to the geometries, thus a move changes the construction. A bond that
+    /// `map_set_resolve_bond` (0x90f7b0) mapped holds two `DCM2_copy_geometry` objects, which read the cached value
+    /// of the original with their own transforms: the move does not change them ([`Self::reload_partners`]).
+    ///
+    /// # Panics
+    ///
+    /// For a partition with t nodes, for the components of [`Self::make_geometry_equivalent`] that have no port, and
+    /// for the errors of `relative_alignment_root` and `DCM2_save_transforms`.
+    pub(crate) fn disconnector_s_index(
+        &mut self,
+        g: Id<GNode>,
+        stack: &[Id<Bond>],
+        shallow: &[Id<Bond>],
+        owners: &[Id<super::nodes::DNode>],
+        mapped: Option<usize>,
+        solver: &mut GeometrySolver<'static>,
+    ) -> Option<f64> {
+        let (mut coincide, fixed) = self.disconnector_targets(shallow)?;
         let p = self.partition_of(g);
         let applied = self.partitions[p].move_transforms_applied;
         match coincide.len() {
@@ -167,13 +203,12 @@ impl<F: Application> System<F> {
                 if moved != target {
                     self.coincide_onto(class, moved, target);
                 }
+                self.reload_partners(solver, stack, mapped);
                 let failed = if solver.apply {
-                    self.reload_partners(solver, stack, mapped);
                     let mut t = Transform2d::IDENTITY;
                     let status = self.disconnector_compute(solver, stack, &mut t, g);
                     status == TStatus::Failed
                 } else {
-                    self.reload_partners(solver, stack, mapped);
                     self.compute_with_inversion(g, stack, owners, solver)
                 };
                 if let Some(saved) = saved {
@@ -360,7 +395,8 @@ impl<F: Application> System<F> {
 
     /// The partners of the bonds of the solver after the moves: the original bonds point to the geometries of the
     /// partners, thus the construction reads the moved geometries. The port loads the partner of each support again
-    /// (`load_geom_f`). The bond `mapped` keeps the copy of `map_set_resolve_bond`. O(n) in the bonds.
+    /// (`load_geom_f`). The bond `mapped` keeps the copy of `map_set_resolve_bond`, which the move does not change.
+    /// O(n) in the bonds.
     fn reload_partners(&self, solver: &mut GeometrySolver<'static>, stack: &[Id<Bond>], mapped: Option<usize>) {
         for (i, (b, &h)) in solver.bonds.iter_mut().zip(stack).enumerate() {
             if mapped == Some(i) {

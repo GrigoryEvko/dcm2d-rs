@@ -520,24 +520,40 @@ impl<F: Application> System<F> {
     /// its opposite for the root 2 (anti-aligned). A child record of a line gets its parent as the owner of its
     /// component 0 (`remove_children`, 0xac7520).
     ///
+    /// With "use best code" (the manager globals byte +19), `DCM2_g_node::relative_alignment(line, owner)` (0x3b9700)
+    /// of the type classes of the active tt comes first: the value 2 (aligned) gives the byte of the owner, and 3
+    /// (anti-aligned) its opposite. The original calls `DCM2_dm_lines_root` in each case, but only the other values
+    /// read its result.
+    ///
     /// # Panics
     ///
-    /// With "use best code": `relative_alignment` (0x3b9700) is not in the port.
+    /// For the errors of `relative_alignment` (a direction alignment table that the port does not have).
     pub fn set_anti_coi(&self, s: &mut Subdiagram, i: usize) {
+        const ALIGNED: i32 = 2;
+        const ANTI_ALIGNED: i32 = 3;
         let r = &s.g[i];
         if self.geometry(r.node).kind.0 != 1 || r.owned[0] || r.owners[0] < 0 {
             return;
         }
-        assert!(
-            !self.globals.use_best_code,
-            "relative_alignment (0x3b9700) of set_anti_coi (0xaae7f0) with \"use best code\" comes with task N.6 (part b)"
-        );
         let owner = s.record(index_record(r.owners[0]));
-        let view = self.bond_globals().view;
-        let d1 = self.bond_geometry(r.node).direction(&view);
-        let d2 = self.bond_geometry(owner.node).direction(&view);
-        let root = lines_relation(d1, d2, self.globals.resolutions.angular);
-        let reversed = owner.reversed != (root == 2);
+        let alignment = if self.globals.use_best_code {
+            let p = self.idim_sys(r.node);
+            self.relative_alignment(p, self.active_tt(p), r.node, owner.node)
+                .unwrap_or_else(|e| panic!("{e}: set_anti_coi (0xaae7f0)"))
+        } else {
+            0
+        };
+        let opposite = match alignment {
+            ALIGNED => false,
+            ANTI_ALIGNED => true,
+            _ => {
+                let view = self.bond_globals().view;
+                let d1 = self.bond_geometry(r.node).direction(&view);
+                let d2 = self.bond_geometry(owner.node).direction(&view);
+                lines_relation(d1, d2, self.globals.resolutions.angular) == 2
+            }
+        };
+        let reversed = owner.reversed != opposite;
         s.g[i].reversed = reversed;
     }
 
