@@ -464,8 +464,9 @@ impl<F: Application> System<F> {
     /// other hes node of the list, from the head, gives its d node the value `DCM2_d_node::size` (0x409e20, slot 2
     /// of the handler, 0x46ed70: slot 377 of the equal size).
     ///
-    /// The port measures m with [`dm_measured_value`] of the two ends in the present view, as
-    /// [`Self::equal_dist_sensible_value`] does.
+    /// The port measures m of two points with [`dm_measured_value`] of the two ends in the present view, as
+    /// [`Self::equal_dist_sensible_value`] does. Other ends (a point and a line, for example) take slot 93 of the d
+    /// node (`DCM2_d_node::measure_undirected_distance`, 0x40a310).
     ///
     /// Before the hes nodes: with one active radius bond (+176), the size is slot 95 of its r node (`solved_value`),
     /// and the scalar freedom and +552 get it, with the result `true`. With one active bond, the size comes from the
@@ -473,8 +474,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size with one active bond (task B.4), and for a defining d node that is not a DISTANCE of two
-    /// points.
+    /// For an equal size with one active bond (task B.4), for a defining d node of an offset tree (task B.4), and for
+    /// the panics of the measure (slot 93 of a d node that is not a DISTANCE with no direction).
     pub fn equal_dist_compute_size(&mut self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.fixed != super::nodes::FixedState::FREE {
@@ -510,14 +511,20 @@ impl<F: Application> System<F> {
             return true;
         };
         let ends = self.equal_ends_of(d);
-        assert!(
-            ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT)
-                && self.d_nodes[d].kind == ConstraintKind::DISTANCE,
-            "compute_size (0x4803e0) of a defining d node that is not a DISTANCE of two points comes with task B.4"
-        );
-        let values = ends.map(|x| self.view_value(x));
-        let angular = self.globals.resolutions.angular;
-        let measured = dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular);
+        let two_points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
+        let measured = if two_points && self.d_nodes[d].kind == ConstraintKind::DISTANCE {
+            let values = ends.map(|x| self.view_value(x));
+            let angular = self.globals.resolutions.angular;
+            dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular)
+        } else {
+            // Slot 93 of another DISTANCE: `measure_undirected_distance` (0x40a310) with the help points of the data.
+            assert!(
+                self.d_nodes[d].flags & 4 == 0,
+                "the measure of compute_size (0x4803e0) of a d node of an offset tree (measure_offset_dimension of slot \
+                 93, 0x415ac0) comes with task B.4"
+            );
+            self.measure_undirected_distance(d)
+        };
         let size = measured.unwrap_or(0.0);
         let state = self.globals.apply_state;
         let es = self.equal_size_mut_for_resolve(g);

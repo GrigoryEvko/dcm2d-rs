@@ -18,6 +18,10 @@
 //! - `process_circle_case_2` (0x928140): `DCM2_rewrite_singular_circle_case_2::rewrite` (0x92af60) of a circle with an
 //!   internal equal distance.
 //!
+//! `DCM2_rewrite_singular_cases_2(system)` (0x92a5a0, decompiled line 1102 of `prune_overconstrained`) walks the
+//! unknown list again, and gives each equal size `process_equal_distance` (0x929450): two hes nodes between a point
+//! and a line of two parallel lines get a new internal equal distance.
+//!
 //! Measured with `callgrind` on the `matrix` scenarios of the seeds 0 thru 799 (task C.1mi): the walks of the point
 //! cases 1 and 3 and of the circle case 1 get to their last tests, but no act of a case runs. The walk of the point
 //! case 2 gets to `same_direction_class` in 15 scenarios.
@@ -25,6 +29,7 @@
 use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
@@ -41,6 +46,20 @@ const DISTANCE: i32 = 0;
 const PERPENDICULAR: i32 = 5;
 /// The constraint type COINCIDENT
 const COINCIDENT: i32 = 6;
+/// The constraint type TANGENT
+const TANGENT: i32 = 7;
+
+/// A group of `get_ed_stacks` (0x9279e0): the lines L1 and L2 of two hes nodes between a point and a line, the point
+/// P1 of the first hes node, and the half spaces of the two lines in their dimension data (+92 or +96).
+#[derive(Clone, Copy, Debug)]
+struct SingularEdGroup {
+    /// The lines L1 and L2
+    lines: [Id<GNode>; 2],
+    /// The point P1 of the first hes node
+    point: Id<GNode>,
+    /// The half spaces of the line ends of the two hes nodes
+    half_spaces: [i32; 2],
+}
 /// The bit 1 of the d node flag word +296: the d node is between two fixed geometries
 const D_BETWEEN_FIXED: u32 = 2;
 /// The rigidity `DCM_DIMENSION_RIGID` of a `DCM2_dimension`
@@ -81,11 +100,133 @@ impl<F: Application> System<F> {
                      task B.4"
                 );
                 let first = self.singular_circle_case_1(g);
-                let second = self.singular_circle_case_2(g);
+                let second = self.singular_circle_case_2(p, g);
                 result |= first || second;
             }
         }
         result
+    }
+
+    /// `DCM2_rewrite_singular_cases_2(system)` (0x92a5a0, decompiled line 1102 of `prune_overconstrained`) of the
+    /// partition `p`. The result is `true` if a case changes the graph. O(n · c) for n nodes of the unknown list and c
+    /// the cost of the cases.
+    ///
+    /// The rule walks the unknown list from the head, and reads the next node after the cases (the new nodes go into
+    /// the system dimension list). Only a node with slot 270 (`equal_dist`) acts: an equal size gets
+    /// `process_equal_distance` ([`Self::singular_equal_distance`]). The geometry type of an equal size is not 0, 2,
+    /// or 12, thus the point and circle cases of the rule do not occur.
+    pub(crate) fn rewrite_singular_cases_2(&mut self, p: Id<Partition>) -> bool {
+        let unknown = crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let mut result = false;
+        for g in unknown {
+            if self.is_equal_dist(g) && self.singular_equal_distance(p, g) {
+                result = true;
+            }
+        }
+        result
+    }
+
+    /// `DCM2_rewrite_singular::process_equal_distance()` (0x929450) of the equal size `g`. The result is `true` if
+    /// the function makes an internal equal distance. O(h²·b) for h active hes nodes and b bonds.
+    ///
+    /// With two active hes nodes or more, `get_ed_stacks` (0x9279e0, [`Self::singular_ed_groups`]) gives the groups.
+    /// For each group from the last one (the top of the stack): if `equal_distance_with(L1, L2, L1, P1)` is `false`,
+    /// a new `DCM2_equal_distance_d_node(null, L1, L2, L1, P1, D)` (0x463fa0) in the system dimension list D: its
+    /// dimension data gets the half spaces +92 = h1 and +96 = h2, and its internal dimension data (`new_dd_from_hps`)
+    /// the half space +92 = h1. Then slot 39 (`just_constructed`), slot 51 (`initialise(false, true, false)`), and
+    /// slot 89 (`prepare_for_resolve(true, null, null)`). Measured with `gdb` in the `matrix` sessions of the seeds 19
+    /// and 65: 378 and 1,864 calls of the function, and no make.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prepare_equal_distance_for_resolve`].
+    fn singular_equal_distance(&mut self, p: Id<Partition>, g: Id<GNode>) -> bool {
+        if self.equal_size(g).active <= 1 {
+            return false;
+        }
+        let groups = self.singular_ed_groups(g);
+        let list = self.partitions[p].system_dimensions;
+        let mut result = false;
+        for group in groups.into_iter().rev() {
+            let SingularEdGroup {
+                lines: [l1, l2],
+                point,
+                half_spaces: [h1, h2],
+            } = group;
+            if self.equal_distance_with(l1, l2, l1, point) {
+                continue;
+            }
+            let d = self.construct_plain_d_node(l1, l2, ConstraintKind::EQUAL_DISTANCE, list);
+            self.d_nodes[d].extra = [Some(l1), Some(point)];
+            let mut internal = self.new_dd_from_hps(AppPtr::NULL, ConstraintKind::EQUAL_DISTANCE, l1, point);
+            internal.half_spaces[0] = h1;
+            self.d_nodes[d].internal = Some(Box::new(internal));
+            self.d_nodes[d].data.half_spaces = [h1, h2];
+            self.just_constructed(d);
+            self.initialise_d_node_with(d, Some(false));
+            self.prepare_equal_distance_for_resolve(d, true);
+            result = true;
+        }
+        result
+    }
+
+    /// `DCM2_rewrite_singular::get_ed_stacks(stack, half_spaces, &n)` (0x9279e0) of the equal size `g`: the groups
+    /// from the bottom of the stack. O(h²·b) for h active hes nodes and b bonds.
+    ///
+    /// For each active hes node H1 (`DCM2_equal_size_util::get_next_hes`, from the head) between a point P1 (the
+    /// component 512, `DCM2_h_node::applies_to`) and a line L1 (1025), and each later active hes node H2 between a
+    /// point P2 and a line L2: L1 and L2 must be parallel (`DCM2_g_node::parallel`, the class +148), the pairs (L1,
+    /// L2) and (P1, P2) must not have one identity class (+144, more than 0), P1 must be coincident to L2 and P2 to L1
+    /// (`coincident_to`), and `equal_distance_with(L1, L2, L1, P1)` must be `false`. Then the stack gets L1, L2, L1,
+    /// and P1, and the half spaces get the half space of L1 in H1, of L2 in H2, of L1 in H1, and of P1 in H1.
+    fn singular_ed_groups(&self, g: Id<GNode>) -> Vec<SingularEdGroup> {
+        let es = self.equal_size(g);
+        let hes = es.hes[..es.active].to_vec();
+        let id = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let one_class = |a: Id<GNode>, b: Id<GNode>| id(a) > 0 && id(a) == id(b);
+        let parallel = |a: Id<GNode>, b: Id<GNode>| {
+            let c = self.g_nodes[a].classes[0];
+            c != 0 && self.g_nodes[b].classes[0] == c
+        };
+        let mut groups = Vec::new();
+        for (i, &d1) in hes.iter().enumerate() {
+            let Some((p1, l1, h1)) = self.singular_point_line(d1) else {
+                continue;
+            };
+            for &d2 in &hes[i + 1..] {
+                let Some((p2, l2, h2)) = self.singular_point_line(d2) else {
+                    continue;
+                };
+                if parallel(l1, l2)
+                    && !one_class(l1, l2)
+                    && !one_class(p1, p2)
+                    && self.coincident_to(p1, l2)
+                    && self.coincident_to(p2, l1)
+                    && !self.equal_distance_with(l1, l2, l1, p1)
+                {
+                    groups.push(SingularEdGroup {
+                        lines: [l1, l2],
+                        point: p1,
+                        half_spaces: [h1, h2],
+                    });
+                }
+            }
+        }
+        groups
+    }
+
+    /// The point P, the line L, and the half space of L of the hes d node `d` between a point (the component 512 of
+    /// its bond) and a line (1025), or `None`. The half spaces of the dimension data are +92 for the first bond and
+    /// +96 for its pair. O(1).
+    fn singular_point_line(&self, d: Id<DNode>) -> Option<(Id<GNode>, Id<GNode>, i32)> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let half_spaces = self.d_nodes[d].data.half_spaces;
+        let (point, line, half_space) = match (self.applies_to(h1), self.applies_to(h2)) {
+            (GComp::POSITION, GComp::LINE) => (h1, h2, half_spaces[1]),
+            (GComp::LINE, GComp::POSITION) => (h2, h1, half_spaces[0]),
+            _ => return None,
+        };
+        Some((self.bonds[point].g_node, self.bonds[line].g_node, half_space))
     }
 
     /// The bond items of the class `c` from the head (the list +104). O(b) for b items (the copy).
@@ -918,40 +1059,276 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_rewrite_singular::process_circle_case_2()` (0x928140) of the circle `g`: the circle must not be dragged
-    /// directly or moved (the bit 5 of +488). Then `DCM2_rewrite_singular_circle_case_2::rewrite(g, D)` (0x92af60).
-    /// O(b).
+    /// `DCM2_rewrite_singular::process_circle_case_2()` (0x928140) of the circle `g` in the partition `p`: the circle
+    /// must not be dragged directly or moved (the bit 5 of +488). Then `DCM2_rewrite_singular_circle_case_2::rewrite(g,
+    /// D)` (0x92af60) with D the system dimension list. O(t·c·b²) for t TANGENT items, c concentric circles, and b
+    /// items of a class.
     ///
-    /// The rewrite acts only with [`Self::use_type_classes`]. The bond items of the class of `g` from the head whose
-    /// d node has its two bonds active (`active_dnode`), is an internal equal distance, and goes to a different class
-    /// go onto a stack. With no such item, the result is `false`.
+    /// The rewrite acts only with [`Self::use_type_classes`]. Each stack of the original gets the bonds of the items
+    /// from the head of the list, and the walks read the stacks from the top: the port reads the lists from the tail.
+    ///
+    /// 1. With no internal equal distance of the class of `g` to a different class ([`Self::singular_ed_items`]), the
+    ///    result is `false`. C is the concentric point of `g` (`concentric_point(true)`).
+    /// 2. The circles: the active internal DISTANCE items of the class of `g` to a circle concentric to `g`, from the
+    ///    top, give the circle once for each class (`get_all_active<DCM2_equal_dist_and_conc_circle>`, 0x92a790, and
+    ///    a flagged set). The walk reads the circles in the sequence of their first occurrence from the top.
+    /// 3. For each active TANGENT item of the class of `g` to a line L (from the top, 0x92ad70) whose class has an
+    ///    internal equal distance: the axis A is the line of the top COINCIDENT item of the class of C to a line
+    ///    (0x92ab80) if it is perpendicular to L (`DCM2_g_node::perpendicular`), else none. The original tests only
+    ///    that item.
+    /// 4. For each circle K: the first internal equal distance E of the class of `g` whose other end has the identity
+    ///    class (+144) of K, and the first internal equal distance F of the class of L whose equal size (slot 76) has
+    ///    the identity class of the equal size of E. The other end M of F must be a line, and the classes of K and M
+    ///    must not have a TANGENT (`constrained(7, true, false, true)`, 0xb34370).
+    /// 5. For each active COINCIDENT item of the class of K to a point P (from the top, 0x92a990): the classes of M
+    ///    and P must have a COINCIDENT X (`constrained(6, true, false, true)`), and the class of P must have an
+    ///    internal equal distance to a point. Then C becomes a new concentric point if it is null
+    ///    (`make_concentric_point`). With no A, A is a new internal line ([`Self::singular_axis_line`]). A gets a
+    ///    COINCIDENT to C and to P if their classes are not constrained, and a PERPENDICULAR to M if the two lines are
+    ///    not perpendicular (`make_constraint`, 0x5f12d0). X gets slot 58 (`prune(14)`).
+    ///
+    /// The result is `true` if the rewrite makes a line or a d node.
     ///
     /// # Panics
     ///
-    /// For such an item: the rest of the rewrite comes with the equal sizes with circle ends (task B.4). Also for a
-    /// circle with no type class: the original reads the items of a null class.
-    fn singular_circle_case_2(&self, g: Id<GNode>) -> bool {
+    /// For a node with no type class: the original reads the items of a null class. Also for the panics of the
+    /// called functions.
+    fn singular_circle_case_2(&mut self, p: Id<Partition>, g: Id<GNode>) -> bool {
         if self.being_dragged_directly(g, false) || self.g_nodes[g].flags & G_MOVED != 0 || !self.use_type_classes() {
             return false;
         }
-        let c = self
-            .node_type_class(g)
-            .expect("DCM2_rewrite_singular_circle_case_2::rewrite (0x92af60) reads the type class of the circle");
-        let internal = self.singular_items(c).into_iter().any(|t| {
+        let c = self.singular_class_of(g);
+        if self.singular_ed_items(c).is_empty() {
+            return false;
+        }
+        let list = self.partitions[p].system_dimensions;
+        let mut centre = self.concentric_point(g, true);
+        let circles = self.singular_concentric_circles(g, c);
+        let mut result = false;
+        for t in self.singular_items_of(c, TANGENT, GeometryKind::LINE).into_iter().rev() {
+            let line = self.singular_pair_g(self.type_classes.items[t].bond);
+            let lc = self.singular_class_of(line);
+            if self.singular_ed_items(lc).is_empty() {
+                continue;
+            }
+            let mut axis = centre.and_then(|point| {
+                let k = self.singular_class_of(point);
+                let first = *self.singular_items_of(k, COINCIDENT, GeometryKind::LINE).last()?;
+                let a = self.singular_pair_g(self.type_classes.items[first].bond);
+                self.perpendicular(a, line).then_some(a)
+            });
+            for &circle in &circles {
+                let Some(m) = self.singular_equal_size_line(c, lc, circle) else {
+                    continue;
+                };
+                let (kc, mc) = (self.singular_class_of(circle), self.singular_class_of(m));
+                if self
+                    .singular_class_constrained(kc, mc, TANGENT, true, false, true)
+                    .is_some()
+                {
+                    continue;
+                }
+                for q in self
+                    .singular_items_of(kc, COINCIDENT, GeometryKind::POINT)
+                    .into_iter()
+                    .rev()
+                {
+                    let point = self.singular_pair_g(self.type_classes.items[q].bond);
+                    let pc = self.singular_class_of(point);
+                    let mc = self.singular_class_of(m);
+                    let Some(x) = self.singular_class_constrained(mc, pc, COINCIDENT, true, false, true) else {
+                        continue;
+                    };
+                    let to_point = self.singular_ed_items(pc).into_iter().any(|s| {
+                        let other = self.singular_pair_g(self.type_classes.items[s].bond);
+                        self.geometry(other).kind == GeometryKind::POINT
+                    });
+                    if !to_point {
+                        continue;
+                    }
+                    let centre_point = match centre {
+                        Some(point) => point,
+                        None => {
+                            let point = self.make_concentric_point(g, list);
+                            centre = Some(point);
+                            point
+                        }
+                    };
+                    let a = match axis {
+                        Some(a) => a,
+                        None => {
+                            let a = self.singular_axis_line(centre_point, m);
+                            axis = Some(a);
+                            result = true;
+                            a
+                        }
+                    };
+                    let (cc, ac) = (self.singular_class_of(centre_point), self.singular_class_of(a));
+                    if self
+                        .singular_class_constrained(cc, ac, COINCIDENT, true, false, true)
+                        .is_none()
+                    {
+                        self.singular_make_constraint(p, centre_point, a, ConstraintKind::COINCIDENT);
+                        result = true;
+                    }
+                    let (pc, ac) = (self.singular_class_of(point), self.singular_class_of(a));
+                    if self
+                        .singular_class_constrained(pc, ac, COINCIDENT, true, false, true)
+                        .is_none()
+                    {
+                        self.singular_make_constraint(p, point, a, ConstraintKind::COINCIDENT);
+                        result = true;
+                    }
+                    if !self.perpendicular(m, a) {
+                        self.singular_make_constraint(p, m, a, ConstraintKind::PERPENDICULAR);
+                        result = true;
+                    }
+                    let _ = self.prune_d_node(self.bonds[x].d_node, NodeStatus::Pruned);
+                }
+            }
+        }
+        result
+    }
+
+    /// The type class of `g` (`DCM2_g_node::type_class`) in the rewrite of the circle case 2. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a node with no type class: the original reads the items of a null class.
+    fn singular_class_of(&self, g: Id<GNode>) -> Id<TypeClass> {
+        self.node_type_class(g)
+            .expect("DCM2_rewrite_singular_circle_case_2::rewrite (0x92af60) reads the type class of a node")
+    }
+
+    /// `DCM2_type_class::active_dnode(d)` (0xb353f0): the first bond of `d` and its pair are active. O(1).
+    fn singular_active_dnode(&self, d: Id<DNode>) -> bool {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair (+64)");
+        !self.bonds[first].passive && !self.bonds[pair].passive
+    }
+
+    /// The items of the class `c` from the head, of an active d node (`active_dnode`) that is an internal equal
+    /// distance to a different class: the stacks of the rewrite of the circle case 2. O(b) for b items.
+    fn singular_ed_items(&self, c: Id<TypeClass>) -> Vec<Id<TcItem>> {
+        self.singular_items(c)
+            .into_iter()
+            .filter(|&t| {
+                let d = self.singular_d(t);
+                self.singular_active_dnode(d)
+                    && self.an_internal_equal_distance(d)
+                    && self.other_end_class(t) != Some(c)
+            })
+            .collect()
+    }
+
+    /// `DCM2_type_class::get_all_active` with a `DCM2_tangent_line_hnode_filter` (0x92ad70), a
+    /// `DCM2_coincident_line_hnode_filter` (0x92ab80), or a `DCM2_coincident_point_hnode_filter` (0x92a990) of the
+    /// class `c`: the items from the head of an active d node of the type `kind`, whose other end has the geometry
+    /// type `other` and a different class. O(b) for b items.
+    fn singular_items_of(&self, c: Id<TypeClass>, kind: i32, other: GeometryKind) -> Vec<Id<TcItem>> {
+        self.singular_items(c)
+            .into_iter()
+            .filter(|&t| {
+                let d = self.singular_d(t);
+                self.singular_active_dnode(d)
+                    && self.d_nodes[d].kind.0 == kind
+                    && self
+                        .geometry(self.singular_pair_g(self.type_classes.items[t].bond))
+                        .kind
+                        == other
+                    && self.other_end_class(t) != Some(c)
+            })
+            .collect()
+    }
+
+    /// The circles of the step 2 of [`Self::singular_circle_case_2`]: `get_all_active<DCM2_equal_dist_and_conc_circle>`
+    /// (0x92a790) of the class `c` of the circle `g`, then the walk from the top with a flagged set of the classes
+    /// (`DCM2_flagged_nodes_base::push`, 0x500660, gives `true` for a class with no flag). Each circle with a new class
+    /// goes onto a second stack, and the result is that stack from the top. O(b·k) for b items and k classes.
+    fn singular_concentric_circles(&self, g: Id<GNode>, c: Id<TypeClass>) -> Vec<Id<GNode>> {
+        let mut flagged = Vec::new();
+        let mut pushed = Vec::new();
+        for t in self.singular_items(c).into_iter().rev() {
             let d = self.singular_d(t);
-            let first = self.d_nodes[d].bonds[0];
-            let pair = self.bonds[first].pair.expect("a bond of a d node has a pair (+64)");
-            !self.bonds[first].passive
-                && !self.bonds[pair].passive
+            let other = self.singular_pair_g(self.type_classes.items[t].bond);
+            if self.singular_active_dnode(d)
                 && self.an_internal_equal_distance(d)
+                && matches!(self.geometry(other).kind.0, 2 | 12)
+                && self.concentric(g, other)
                 && self.other_end_class(t) != Some(c)
-        });
-        assert!(
-            !internal,
-            "DCM2_rewrite_singular_circle_case_2::rewrite (0x92af60) of a circle with an internal equal distance comes \
-             with task B.4"
-        );
-        false
+            {
+                let k = self.singular_class_of(other);
+                if !flagged.contains(&k) {
+                    flagged.push(k);
+                    pushed.push(other);
+                }
+            }
+        }
+        pushed.reverse();
+        pushed
+    }
+
+    /// The step 4 of [`Self::singular_circle_case_2`] for the circle `circle`: the line M at the other end of the
+    /// equal distance F of the class `lc` of L, or `None`. `c` is the class of the circle of the rewrite. O(b) for b
+    /// items.
+    fn singular_equal_size_line(&self, c: Id<TypeClass>, lc: Id<TypeClass>, circle: Id<GNode>) -> Option<Id<GNode>> {
+        let identity = self.g_nodes[circle].identity_class;
+        let e = self.singular_ed_items(c).into_iter().rev().find(|&s| {
+            let k = self.g_nodes[self.singular_pair_g(self.type_classes.items[s].bond)].identity_class;
+            k > 0 && k == identity
+        })?;
+        let size = self
+            .equal_size_of_d(self.singular_d(e))
+            .expect("an internal equal distance has its equal size (slot 76)");
+        let size_class = self.g_nodes[size].identity_class;
+        let f = self.singular_ed_items(lc).into_iter().rev().find(|&u| {
+            let k = self
+                .equal_size_of_d(self.singular_d(u))
+                .map_or(0, |s| self.g_nodes[s].identity_class);
+            k > 0 && k == size_class
+        })?;
+        let m = self.singular_pair_g(self.type_classes.items[f].bond);
+        (self.geometry(m).kind == GeometryKind::LINE).then_some(m)
+    }
+
+    /// The axis of the rewrite of the circle case 2 (0x92af60): with d the direction of the line `m` (slot 172,
+    /// `direction(true, true)`), `DCM2_new_internal_line((d.y, −d.x), position of C, 0, U)` (0x662a70) with C the
+    /// concentric point `centre` (slot 169 with `true`) and U the unknown list of its partition. The line gets its type
+    /// classes if the tables can change (`DCM2_g_node::initialise`), the identity class (+144) +2508 + 1, and the
+    /// parallel class (+148) +2512 + 1. O(m) in the members of the new classes.
+    fn singular_axis_line(&mut self, centre: Id<GNode>, m: Id<GNode>) -> Id<GNode> {
+        let p = self.partition_of(centre);
+        let view = self.bond_globals().view;
+        let d = self.bond_geometry(m).line_direction(&view, true, true);
+        let position = self.bond_geometry(centre).value(&view);
+        let unknown = self.partitions[p].unknown;
+        let line = self.new_internal_line(d3u::geom::Vec2::new(d.y, -d.x), position, 0, unknown);
+        if self.modify_type_classes(p) {
+            self.create_new_type_classes_of_node(p, line, 0);
+            self.create_new_type_classes_of_node(p, line, 1);
+        }
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        plan.class_counts.0 += 1;
+        let (identity, parallel) = (plan.identity_count, plan.class_counts.0);
+        self.g_nodes[line].identity_class = identity;
+        self.g_nodes[line].classes[0] = parallel;
+        line
+    }
+
+    /// `DCM2_g_node::make_constraint(kind, g2, D, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `g1` with D
+    /// the system dimension list of `p`: [`Self::make_constraint`], the alignment (slot 258), and slot 210 of the
+    /// initialise. A PERPENDICULAR then gets `update_parallel_class(g2, −class of g1)`. O(b·(m + b)) for b items and m
+    /// members of the classes.
+    fn singular_make_constraint(&mut self, p: Id<Partition>, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) {
+        let list = self.partitions[p].system_dimensions;
+        let d = self.make_constraint(g1, g2, kind, list);
+        self.set_alignment(d);
+        self.update_type_classes_of_new_d(p, d);
+        if kind == ConstraintKind::PERPENDICULAR {
+            let class = self.g_nodes[g1].classes[0];
+            self.update_parallel_class(p, g2, class.wrapping_neg());
+        }
     }
 }
 
