@@ -415,8 +415,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::toggle_status()` (0x638160): `toggle_status` on the unresolved, the resolved, and the
     /// unknown list (0x72a7d0), on the dimension list and the system dimension list (0x72df90), and on the radius list
     /// and the system radius list (+152) of a radius drag (0x72eda0), and on the e node list
-    /// ([`Self::e_list_toggle_status`]). The system equation list and the high-level PGM list are empty in the port.
-    /// O(n).
+    /// ([`Self::e_list_toggle_status`]), then on the high-level PGM list (`high_level_toggle_status`). The system
+    /// equation list is empty in the port. O(n).
     pub fn toggle_status(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let (unknown, resolved, unresolved, dimensions, system) =
@@ -442,6 +442,7 @@ impl<F: Application> System<F> {
             }
         }
         self.e_list_toggle_status(p, 0);
+        self.high_level_toggle_status(p, 0);
     }
 
     /// `DCM2_idimension_system::undo_inversions_to_previous()` (0x63c860): `DCM2_geometry::undo_inversion_flag_to_previous`
@@ -478,7 +479,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::toggle_to_inter_status()` (0x6381e0): `toggle_to_inter_status` on the unresolved, the
     /// resolved, and the unknown list (0x72a860), on the dimension list (0x72dfd0), on the radius list (0x72ede0), and
-    /// on the e node list ([`Self::e_list_toggle_status`]). The system dimension list does not get it. O(n).
+    /// on the e node list ([`Self::e_list_toggle_status`]), then on the high-level PGM list
+    /// (`high_level_toggle_status`). The system dimension list does not get it. O(n).
     pub fn toggle_to_inter_status(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let (unknown, resolved, unresolved, dimensions, radii) =
@@ -501,6 +503,7 @@ impl<F: Application> System<F> {
             }
         }
         self.e_list_toggle_status(p, 1);
+        self.high_level_toggle_status(p, 1);
     }
 
     /// `DCM2_g_node_data::toggle_status()` (0x5de5a0) for `which` 0, and `toggle_to_inter_status()` (0x5de640) for

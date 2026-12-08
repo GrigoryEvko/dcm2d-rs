@@ -18,6 +18,10 @@ pub trait ProfileManager {
     /// `DCM_evaluate`), and `mode` is the `DCM_solving_mode` of the call.
     fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32;
 
+    /// Slot 9: `re_evaluate(n, gs, flag, mode)` of an active PGM (`dimension_system::re_evaluate`, 0x3a9dc0). As
+    /// [`Self::evaluate`], with the integer `flag` of the call.
+    fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
+
     /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
@@ -43,6 +47,11 @@ pub trait ProfileManager {
     /// `DCM2_pgm_loop_hub_g_node::calculate_current_value_with_dependee_solve_and_trim` (0x8382a0) and
     /// `DCM2_pgm_centroid_hub_g_node::calculate_current_value` (0x8393d0) use the answer.
     fn trimmed_loop_value(&self, app: AppPtr, k: i32) -> f64;
+
+    /// Slot 112: the PGM part `kind` of the debug transmit file (`DCM2_debug_xmit::xmit_pgm_list(kind)`, 0x348aa0,
+    /// which returns the C++ `bool` of the slot). `dimension_system::debug_xmit` (0x3b0c20) gives the answer of the
+    /// part 0x400 to the application.
+    fn xmit_pgm_list(&self, kind: u32) -> bool;
 
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.

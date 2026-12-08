@@ -9,12 +9,19 @@ use crate::calls::Arg;
 use crate::frustum::with_session;
 use crate::log::{Entry, Value};
 use crate::pgm::{self, mock};
+use crate::scenario::Shape;
 
 /// The name of the step `pgm` in the error entries.
 const OP: &str = "pgm";
 
 /// The slots that erase the node of their first argument: `erase` of a d node, an e node, and a g node.
 const ERASE_SLOTS: [usize; 3] = [19, 23, 28];
+
+/// The slot `parametric_discon_data` of the interface (0x8130d0).
+const DISCON_DATA: usize = 190;
+
+/// The slot `parametric_n_discons` of the interface (0x813070): the number of the discontinuities of a geometry.
+const N_DISCONS: usize = 189;
 
 impl Play<'_> {
     /// The step `pgm_setup`: get the interface, make the profile manager, register it (slot 2), and without
@@ -153,7 +160,9 @@ impl Play<'_> {
         };
         // SAFETY: a slot with a text result gives a zero-terminated text of the manager.
         let result = unsafe { pgm::returned_value(slot.ret, returned, &mut |pointer| pointer_value(pointer)) };
+        let undefined = index == DISCON_DATA && self.discon_index_out_of_range(itf, args);
         match prepared.outputs(&mut |pointer| pointer_value(pointer)) {
+            Ok(out) if undefined => self.finish_return(result, vec![Value::Null; out.len()]),
             Ok(out) => self.finish_return(result, out),
             Err(cause) => {
                 self.finish_return(result, Vec::new());
@@ -191,15 +200,54 @@ impl Play<'_> {
         {
             erased.insert(*id);
         }
-        for id in &erased {
-            self.nodes.remove(id);
-        }
+        // The log forgets the number of each erased node, as the frustum function `erased_node` does: a new node at
+        // the same address gets a new number.
+        let pointers: Vec<*mut c_void> = erased
+            .iter()
+            .filter_map(|id| self.nodes.remove(id))
+            .map(|node| node.raw())
+            .collect();
         with_session(|session| {
+            for &pointer in &pointers {
+                session.forget(pointer);
+            }
             if let Some(reader) = session.values.as_mut() {
                 for id in &erased {
                     reader.nodes.remove(id);
                 }
             }
         });
+    }
+
+    /// `true` if the slot 190 with the arguments `args` asks a spline for a discontinuity outside 1..=n, with n of
+    /// the slot 189. O(1) plus the call.
+    ///
+    /// `DCM2_spline::parametric_discon_data` (0x5dcab0) reads t at the index − 1 of the array of the discontinuities
+    /// (+1368) with no bounds test, thus an index 0 reads the heap before the array, and the four outputs (t and the
+    /// curve at t) are not defined. The runner asks the original for n with the slot 189, which writes no entry and
+    /// calls no callback for a spline.
+    fn discon_index_out_of_range(&self, itf: *mut c_void, args: &[Arg]) -> bool {
+        let (Some(Arg::Node(id)), Some(Arg::Int(k))) = (args.first(), args.get(1)) else {
+            return false;
+        };
+        let spline = with_session(|session| matches!(session.model.shape(*id), Ok(Shape::Spline(_)))).unwrap_or(false);
+        let Some(node) = self.nodes.get(id).copied().filter(|_| spline) else {
+            return false;
+        };
+        // SAFETY: `itf` is the interface of the active system, and `node` is an active g node of it. Slot 189 takes
+        // one node and gives an `int`.
+        let returned = unsafe {
+            pgm::invoke(
+                itf,
+                N_DISCONS,
+                &[pgm::Word::I(node.raw().expose_provenance() as u64)],
+                false,
+            )
+        };
+        let n = match returned {
+            Some(pgm::Returned::Integer(word)) => word as u32 as i32,
+            _ => return false,
+        };
+        !(1..=n).contains(k)
     }
 }

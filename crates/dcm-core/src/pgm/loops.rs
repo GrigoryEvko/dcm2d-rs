@@ -82,6 +82,13 @@ pub struct HighLevelD {
     pub status: i32,
     /// The two previous public statuses (+220, +224). `output_status` (0x80de10) reads +224
     pub previous_status: [i32; 2],
+    /// The internal statuses of the three apply-state slots (`DCM2_s_node` +72, +76, +80), a `DCM2_node_status`. The
+    /// constructor writes 16 into each slot. `gdb` measured the PGM model of the seed 4: the writers are
+    /// `DCM2_v_node::initialise` (refer to [`System::initialise_high_level_nodes`]),
+    /// `set_status_slots_from_current`, and the restore of the temporary nodes info cache (slot 110)
+    pub s_status: [i32; 3],
+    /// The two stored internal statuses (`DCM2_s_node` +84, +88)
+    pub stored_status: [i32; 2],
     /// The loop is closed (+392): the first flag of slot 18
     pub closed: bool,
     /// The byte +393: the second flag of slot 18
@@ -113,6 +120,8 @@ impl HighLevelD {
             rigid: false,
             status: 0,
             previous_status: [0, 0],
+            s_status: [16; 3],
+            stored_status: [16; 2],
             closed: false,
             flag_393: false,
             flag_394: false,
@@ -278,7 +287,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_high_level_pgm_d_node::update_cache_for_PGM(full)` (0x80e160). O(1).
-    fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
+    pub(crate) fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
         let node = &self.pgm.nodes[h];
         if matches!(node.kind, LoopKind::Centroid(_)) {
             return;
@@ -307,6 +316,140 @@ impl<F: Application> System<F> {
                 self.construct_loop(h);
             }
         }
+    }
+
+    /// The slot of the apply state of the main partition for the internal status of a high-level node: the s node +56
+    /// of the node holds the g2 globals of the main partition. O(1).
+    pub(crate) fn high_level_status_slot(&self) -> usize {
+        crate::system::edit::status_slot(self.partition_g2(self.main).apply_state.0)
+    }
+
+    /// `DCM2_s_node::status` (0x9d6f90) of the high-level node `h`: the internal status in the slot of the apply state.
+    /// O(1).
+    #[must_use]
+    pub fn high_level_status(&self, h: Id<HighLevelD>) -> i32 {
+        self.pgm.nodes[h].s_status[self.high_level_status_slot()]
+    }
+
+    /// `DCM2_v_node::dcm_status()` (0xb86180) of the high-level node `h`: the public d status of its internal status.
+    /// O(1).
+    #[must_use]
+    pub fn high_level_dcm_status(&self, h: Id<HighLevelD>) -> i32 {
+        crate::model::status::d_node_status_of(self.high_level_status(h))
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::initialise(a1)` (0x80e2f0) of the high-level list (+2392) in
+    /// `initialise_nodes` (0x640540) of the partition `p`: `DCM2_v_node::initialise(a1, true, false)` (0xb85c00) of each
+    /// node, from the head. O(n) in the nodes.
+    ///
+    /// The two stored statuses (+84, +88) get the internal status of the state, then slot 29
+    /// (`DCM2_d_node::set_status(1, false)`) writes 1 into the slot of the state, and slot 33
+    /// (`DCM2_s_node::copy_status_to_computing_slots`, 0x9d6590) copies it into each slot. With manager +2224 = 1, the
+    /// two previous public statuses (+220, +224) get the public status (+216). The node has no dimension data (+112).
+    /// Slot 38 (`DCM2_high_level_pgm_d_node::set_rigidity`, 0x80db70) writes the byte +344 into the rigidity bit,
+    /// which [`HighLevelD::rigid`] keeps with the same value. The bits of +228 have no reader in the port.
+    pub fn initialise_high_level_nodes(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        if p != self.main {
+            return;
+        }
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        for h in self.pgm.order.clone() {
+            let node = &mut self.pgm.nodes[h];
+            node.stored_status = [node.s_status[k]; 2];
+            node.s_status = [1; 3];
+            if iteration == 1 {
+                node.previous_status = [node.status; 2];
+            }
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::toggle_status()` (0x80df40) for `which` 0 and `toggle_to_inter_status()`
+    /// (0x80df80) for `which` 1 on the high-level list (+2392) of the partition `p`: `DCM2_v_node::toggle_status`
+    /// (0xb860b0) or `toggle_to_inter_status` (0xb86100) of each node, from the head. The internal status of the state
+    /// and the stored status (+84 for 0, +88 for 1) change places, then +216 changes places with +224 (0) or +220 (1).
+    /// O(n) in the nodes.
+    pub(crate) fn high_level_toggle_status(
+        &mut self,
+        p: crate::model::arena::Id<crate::system::Partition>,
+        which: usize,
+    ) {
+        if p != self.main {
+            return;
+        }
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        for h in self.pgm.order.clone() {
+            let node = &mut self.pgm.nodes[h];
+            std::mem::swap(&mut node.s_status[k], &mut node.stored_status[which]);
+            std::mem::swap(&mut node.status, &mut node.previous_status[1 - which]);
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::activate()` (0x80dc80) on the high-level list (+2392) of the partition `p`:
+    /// `DCM2_high_level_pgm_d_node::activate(true)` (0x80dc00) of each node, from the head. Slot 157
+    /// (`set_n_constraints`) is the empty base function, slot 29 (`set_status(1, false)`) writes 1 into the slot of
+    /// the state, and slot 33 (`copy_status_to_computing_slots`) copies it into each slot. O(n) in the nodes.
+    pub(crate) fn activate_high_level_nodes(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        if p != self.main {
+            return;
+        }
+        for h in self.pgm.order.clone() {
+            self.pgm.nodes[h].s_status = [1; 3];
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::inter_eq_current()` (0x80dfc0) on the high-level list (+2392) of the
+    /// partition `p`: `DCM2_v_node::inter_eq_current` (0xb86220) of each node, from the head. The stored status +88
+    /// gets the current status (`DCM2_s_node::current_status`, the slot 0), and +220 gets +216. The node has no
+    /// dimension data. O(n) in the nodes.
+    pub(crate) fn high_level_inter_eq_current(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        if p != self.main {
+            return;
+        }
+        for h in self.pgm.order.clone() {
+            let node = &mut self.pgm.nodes[h];
+            node.stored_status[1] = node.s_status[0];
+            node.previous_status[0] = node.status;
+        }
+    }
+
+    /// `DCM2_pgm_loop_d_node::satisfied(option, 0, false)` (slot 107, 0x828b50) of the loop node `h`. O(e) in the
+    /// edges of the loop.
+    ///
+    /// A variable dimension (+400) is satisfied. A node with no hub (+384) is not. Else the hub gives the value v of
+    /// the edges of the loop (slot 368, `calculate_current_value(0, 0, null)`, refer to
+    /// [`Self::calculate_current_value_of_loop`]), and V is the value of the node (+336). With Lg the linear accuracy
+    /// (g2 globals +88): a length (slot 335) is satisfied if Lg > |V − v|. An area is satisfied if Lg > |V − v|, or
+    /// else if Lg > |√|V| − √|v||. The compares are `comisd` with `ja`, thus a NaN gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a centroid: its hub is a `DCM2_pgm_centroid_hub_g_node`, with its own slot 368 (0x8393d0).
+    pub(crate) fn loop_node_satisfied(&mut self, h: Id<HighLevelD>) -> bool {
+        let node = &self.pgm.nodes[h];
+        if node.variable.is_some() {
+            return true;
+        }
+        let Some(hub) = node.hub else {
+            return false;
+        };
+        let (kind, target) = (node.kind, node.value);
+        if matches!(kind, LoopKind::Centroid(_)) {
+            not_ported(
+                "the satisfied test (slot 107, 0x828b50) of a loop centroid (DCM2_pgm_centroid_hub_g_node::\
+                 calculate_current_value)",
+                0x83_93d0,
+            );
+        }
+        let value = self.calculate_current_value_of_loop(hub);
+        let lg = self.globals.linear_accuracy;
+        if lg > (target - value).abs() {
+            return true;
+        }
+        if kind == LoopKind::Length {
+            return false;
+        }
+        lg > (d3u::maths::sqrt(target.abs()) - d3u::maths::sqrt(value.abs())).abs()
     }
 
     /// `DCM2_pgm_loop_d_node::clear_edges` (0x82a0b0): the node leaves the application d list of the g nodes of its

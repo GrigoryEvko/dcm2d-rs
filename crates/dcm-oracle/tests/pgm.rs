@@ -116,13 +116,14 @@ fn the_original_solves_the_loop_area_with_the_profile_manager() {
     );
     let port = PortRunner.run(&scenario).expect("run the scenario on the port");
     let stop = port.stop.as_ref().expect("the port stops at a query of the interface");
-    assert_eq!((stop.index, stop.op), (11, "pgm"));
+    assert_eq!((stop.index, stop.op), (16, "pgm"));
     // The hub of each loop has a rim of lines with coincident end points: the dependee solver of the hub resolves its
     // copies, and the resolve of the hub follows. The hub has no isotropic and no anisotropic resolve, thus it goes
     // into a subdiagram with a loop row (`DCM2_pgm_loop_dimension_row`). The compute moves the centroid point (the
-    // spoke of the type 81) with the line integrals of the edges (0x838c00). The solve agrees, and the port stops at
-    // the query `g_identify` (slot 140), which has no port.
-    assert!(stop.cause.contains("0x811ee0"), "{}", stop.cause);
+    // spoke of the type 81) with the line integrals of the edges (0x838c00). The solve and the queries `transform`
+    // (slot 195), `list_g_nodes` (156), and `enquire_resolutions` (4) agree, and the port stops at the query
+    // `entry_function` (slot 219), which has no port.
+    assert!(stop.cause.contains("0x80e550"), "{}", stop.cause);
     // The setup, the adds of the loops, and their edges give the entries of the original.
     let before = |entries: &[Entry]| -> Vec<Entry> {
         entries

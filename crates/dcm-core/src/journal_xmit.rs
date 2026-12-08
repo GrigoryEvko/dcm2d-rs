@@ -246,8 +246,18 @@ pub enum Source {
 ///
 /// # Panics
 ///
-/// Refer to [`debug_xmit_ostream`].
+/// For a system with a profile manager (the PGM parts of the file have no port), and refer to
+/// [`debug_xmit_ostream`].
 pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, query: bool, flush: bool) -> bool {
+    if s.pgm.manager.is_some() {
+        // `debug_xmit_ostream` (0x694160) gives the PGM flag to `DCM2_debug_xmit::initialise` (0x337830) when the
+        // system has a profile manager: the manager writes its parts (slots 110, 1, 112, and 111 of the manager).
+        crate::pgm::not_ported(
+            "the PGM parts of a debug transmit file with a profile manager (DCM2_debug_xmit::initialise, \
+             xmit_pgm_list 0x348aa0, end_pgm_xmit 0x349ff0)",
+            0x69_4160,
+        );
+    }
     let source = if query { Source::Query } else { Source::Present };
     match std::fs::File::create(Path::new(OsStr::from_bytes(name.to_bytes()))) {
         Ok(file) => {

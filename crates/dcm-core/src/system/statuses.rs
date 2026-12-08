@@ -926,35 +926,43 @@ impl<F: Application> System<F> {
             self.set_equal_distance_output_status(d, s);
             return;
         }
-        if kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
-            self.d_nodes[d].status = self.symmetric_compute_output_status(d, s);
+        if kind != crate::model::kinds::ConstraintKind::SYMMETRIC && self.set_pattern_output_status(d, s) {
             return;
         }
-        if self.set_pattern_output_status(d, s) {
-            return;
+        self.d_nodes[d].status = self.d_compute_output_status(d, s);
+    }
+
+    /// Slot 42 of the d node `d` (`compute_output_status(s)`, the base 0xb85600) for the classes whose slot 43 is the
+    /// base `DCM2_v_node::set_output_status` (0xb854d0), which writes the result into +216: SYMMETRIC, the arc
+    /// length, the EQUAL_PARAMETER, the external equal, the equal relative transform, the equal derivative, and the
+    /// MIDPOINT classes have their own slot 42, and each other class the base, the worse of +216 and `s`. O(1).
+    ///
+    /// Refer to [`Self::set_d_output_status`] for the classes with their own slot 43: a copy, a directed or a normal
+    /// d node, an EQUAL_DISTANCE, and the d nodes of a pattern.
+    #[must_use]
+    pub fn d_compute_output_status(&self, d: Id<super::nodes::DNode>, s: i32) -> i32 {
+        let kind = self.d_nodes[d].kind;
+        if kind == crate::model::kinds::ConstraintKind::SYMMETRIC {
+            return self.symmetric_compute_output_status(d, s);
         }
         if self.is_arc_length(d) {
-            self.d_nodes[d].status = self.arc_length_compute_output_status(d, s);
-            return;
+            return self.arc_length_compute_output_status(d, s);
         }
         // Slot 42 of an EQUAL_PARAMETER d node (`DCM2_equal_parameter_d_node::compute_output_status`, 0x46aa50): the
         // base status, then with the equal parameter (+344) the status of `CSWTCH_1257` (0xb91420, the same table as
         // `CSWTCH_570`) of slot 97 of the equal parameter.
         if let Some(e) = self.p_nodes.equal_parameters.get(&d) {
             let base = worse_d_node_status(self.d_nodes[d].status, s);
-            self.d_nodes[d].status = match e.size {
+            return match e.size {
                 Some(size) => self.equal_size_output_status(size, base),
                 None => base,
             };
-            return;
         }
         if self.is_external_equal_d(d) {
-            self.d_nodes[d].status = self.external_equal_compute_output_status(d, s);
-            return;
+            return self.external_equal_compute_output_status(d, s);
         }
         if self.equal_relative_transform_d(d).is_some() {
-            self.d_nodes[d].status = self.equal_relative_transform_compute_output_status(d, s);
-            return;
+            return self.equal_relative_transform_compute_output_status(d, s);
         }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
@@ -963,8 +971,7 @@ impl<F: Application> System<F> {
         // Slot 42 of an equal derivative d node (0x45f600): the base status, then with the equal size (+320) the
         // mapped status of the equal size.
         if let Some(size) = self.equal_derivative_class(d).and_then(|c| c.equal_size) {
-            self.d_nodes[d].status = self.equal_size_output_status(size, status);
-            return;
+            return self.equal_size_output_status(size, status);
         }
         if let Some(m) = self.midpoint_symmetries.get(&d).copied() {
             const D_BETWEEN_FIXED: i32 = 1;
@@ -981,7 +988,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        self.d_nodes[d].status = status;
+        status
     }
 
     /// `DCM2_external_equal_d_node::compute_output_status(s)` (slot 42, 0x4bf350) of the EQUAL constraint `d` on a
@@ -1154,9 +1161,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::inter_eq_current()` (0x638240): `inter_eq_current` on the unresolved, the resolved, and
     /// the unknown list, on the dimension list, on the radius list, and on the e node list (+184,
-    /// [`Self::e_list_inter_eq_current`]). O(n).
-    ///
-    /// The high-level PGM list (+2392) is empty in the slice.
+    /// [`Self::e_list_inter_eq_current`]), then on the high-level PGM list (+2392, `high_level_inter_eq_current`). O(n).
     pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
@@ -1181,6 +1186,7 @@ impl<F: Application> System<F> {
             }
         }
         self.e_list_inter_eq_current(p);
+        self.high_level_inter_eq_current(p);
     }
 
     /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes

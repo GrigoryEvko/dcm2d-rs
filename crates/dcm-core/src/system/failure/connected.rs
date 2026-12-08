@@ -1379,6 +1379,10 @@ impl<F: Application> System<F> {
     /// generated COMSOL seed 11955 (step 407): `set_uncomputed_statuses` of a chain gives a walk of `not_changed` and a
     /// walk of `reset_not_changed_transforms` from the chain. Each walk visits the chain with a `DCM2_g_node_data`
     /// and gives no next node.
+    ///
+    /// The plan node of a partly over-defined subdiagram (`DCM2_part_od_sub_g_node`, vtable 0xdb4b18) has the base
+    /// slots of the walk too (refer to the module `numeric::part_od`). Slot 120 of the PGM interface
+    /// (`propagate_not_changed_for_everything`) gives it slot 72 in the generated PGM model of the seed 10.
     fn plain_walk_node(&self, g: Id<GNode>) -> bool {
         use crate::system::star::StarKind;
         let node = &self.g_nodes[g];
@@ -1391,6 +1395,7 @@ impl<F: Application> System<F> {
             }),
             GeometryKind::LINEAR_PATTERN => node.pattern.is_some(),
             GeometryKind::PGM_LOOP_HUB_NODE => node.pgm_hub.is_some(),
+            GeometryKind::NOT_GEOMETRY if node.part_od.is_some() => true,
             _ => node.chain.is_some(),
         }
     }

@@ -27,6 +27,9 @@ const OP: &str = "pgm";
 /// The `DCM2_evaluate_type` of the evaluate script (refer to [`crate::pgm::mock::evaluate_type`]).
 const EVALUATE: i64 = crate::pgm::mock::evaluate_type::EVALUATE;
 
+/// The `DCM2_evaluate_type` of the re-evaluate script (refer to [`crate::pgm::mock::evaluate_type`]).
+const RE_EVALUATE: i64 = crate::pgm::mock::evaluate_type::RE_EVALUATE;
+
 /// The profile manager of the port: the answers of the mock of the original, with the same entries.
 #[derive(Debug)]
 pub(super) struct PortManager {
@@ -77,10 +80,10 @@ impl PortManager {
     }
 }
 
-impl ProfileManager for PortManager {
-    /// Slot 7: the evaluate script of the mock (`evaluate_script` of [`crate::pgm::mock`]) with the type 1, until the
-    /// first slot with no port.
-    fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32 {
+impl PortManager {
+    /// The log values of the count and the g nodes of a solve of the profile manager: the count, then null for no
+    /// node, else the number of each node. O(n).
+    fn node_values(&self, nodes: &[Id<GNode>]) -> Vec<Value> {
         let mut args = vec![Value::Int(i64::try_from(nodes.len()).unwrap_or(i64::MAX))];
         if nodes.is_empty() {
             args.push(Value::Null);
@@ -88,9 +91,12 @@ impl ProfileManager for PortManager {
             let mut state = self.state.borrow_mut();
             args.extend(nodes.iter().map(|g| state.number(PortPointer::G(*g))));
         }
-        args.push(Value::Int(mode.into()));
-        self.record(7, args, None);
-        let kind = EVALUATE;
+        args
+    }
+
+    /// The evaluate script of the mock (`evaluate_script` of [`crate::pgm::mock`]) with the `DCM2_evaluate_type`
+    /// `kind`. The result is the evaluation type of slot 70.
+    fn evaluate_script(&self, itf: &mut dyn Interface, kind: i64, nodes: &[Id<GNode>], mode: i32) -> i32 {
         self.itf_call(41, &[kind]);
         let (status, start) = itf.inform_dcm_of_pgm_compute_start(kind as i32);
         self.itf_return(41, vec![Value::Int(start.into())], status);
@@ -115,13 +121,7 @@ impl ProfileManager for PortManager {
         // Slot 70 with the `DCM2_PGM_solving_mode` of the mock (`pgm_mode`: 0 stays 0, each other mode is 1), and the
         // arguments 1, 0, 0, 0, 0 after it.
         let pgm_mode = i32::from(mode != 0);
-        let mut inputs = vec![Value::Int(i64::try_from(nodes.len()).unwrap_or(i64::MAX))];
-        if nodes.is_empty() {
-            inputs.push(Value::Null);
-        } else {
-            let mut state = self.state.borrow_mut();
-            inputs.extend(nodes.iter().map(|g| state.number(PortPointer::G(*g))));
-        }
+        let mut inputs = self.node_values(nodes);
         inputs.extend([pgm_mode, 1, 0, 0, 0, 0].map(|v| Value::Int(v.into())));
         self.state.borrow_mut().entries.push(Entry::Call {
             name: pgm::call_name(&pgm::SLOTS[70]),
@@ -144,10 +144,54 @@ impl ProfileManager for PortManager {
         for index in [78, 79] {
             self.itf_simple(index, &[1, 0], || itf.cache_transforms_slot(index, true, false));
         }
-        for index in [58, 59, 81] {
+        for index in [58, 59, 81, 82, 118] {
             self.itf_simple(index, &[], || itf.plain_slot(index));
         }
-        itf.slot_without_port(82)
+        self.itf_simple(120, &[0, 0], || itf.propagate_not_changed_for_everything(false, false));
+        for index in [100, 85, 86, 87, 88, 63, 64, 65] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        self.itf_simple(66, &[1], || itf.int_slot(66, 1));
+        self.itf_simple(102, &[1], || itf.int_slot(102, 1));
+        self.itf_simple(101, &[], || itf.apply_transforms());
+        for index in [83, 84] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        self.itf_simple(42, &[1], || itf.int_slot(42, 1));
+        self.itf_simple(90, &[], || itf.plain_slot(90));
+        let last = evaluation.max(0);
+        self.itf_simple(104, &[last.into()], || itf.int_slot(104, last));
+        self.itf_simple(106, &[0], || {
+            itf.set_pgm_main_solving_loop_flag(false);
+            0
+        });
+        self.itf_simple(43, &[kind], || itf.int_slot(43, kind as i32));
+        self.itf_simple(96, &[1], || itf.int_slot(96, 1));
+        evaluation
+    }
+}
+
+impl ProfileManager for PortManager {
+    /// Slot 7: the evaluate script with the type 1 ([`EVALUATE`]).
+    fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32 {
+        let mut args = self.node_values(nodes);
+        args.push(Value::Int(mode.into()));
+        self.record(7, args, None);
+        self.evaluate_script(itf, EVALUATE, nodes, mode)
+    }
+
+    /// Slot 9: the evaluate script with the type 3 ([`RE_EVALUATE`]).
+    fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32 {
+        let mut args = self.node_values(nodes);
+        args.extend([Value::Int(flag.into()), Value::Int(mode.into())]);
+        self.record(9, args, None);
+        self.evaluate_script(itf, RE_EVALUATE, nodes, mode)
+    }
+
+    /// Slot 112: the answer of the mock (`slot112` of [`crate::pgm::mock`]), the C++ `bool` `true`.
+    fn xmit_pgm_list(&self, kind: u32) -> bool {
+        self.record(112, vec![Value::Int(kind.into())], Some(Value::Int(1)));
+        true
     }
 
     /// Slot 20: the mock answers 0 (`query::<20>`).
@@ -438,11 +482,230 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), byte(status));
                 Ok(())
             }
-            67 | 68 | 69 | 89 | 109 | 112 | 114 => {
+            41..=43
+            | 46..=50
+            | 52
+            | 58
+            | 59
+            | 63..=69
+            | 73..=79
+            | 81..=90
+            | 96
+            | 100..=102
+            | 104
+            | 106
+            | 109
+            | 110
+            | 112
+            | 114
+            | 118
+            | 120 => self.pgm_script_step(slot, index, args),
+            116 | 117 | 134..=137 | 139 => self.pgm_d_query(slot, index, args),
+            140..=150 => self.pgm_g_query(slot, index, args),
+            17 => {
+                let Some(Arg::App(id)) = args.first() else {
+                    return Err("the slot 17 has no application pointer".to_owned());
+                };
+                let app = app_ptr(*id);
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
-                let status = self.guarded(|s| Interface::plain_slot(s, index))?;
-                self.pgm_return(slot, Vec::new(), byte(status));
+                let value = self.guarded(|s| s.pgm_loop_value_of_pointer(app))?;
+                let Some(value) = value else {
+                    return Err(
+                        dcm_core::pgm::slot_stop_text(index) + " for a null pointer (the output stays unwritten)"
+                    );
+                };
+                self.pgm_return(slot, vec![Value::doubles(&[value])], byte(0));
+                Ok(())
+            }
+            57 => {
+                // `DCM2_idim_sys_manager::add_drag_links` (0x818220) gives 0 with no drag positions cache (manager
+                // +2456). Only the slots 53 thru 56 and the drag script make the cache, and they have no port.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.pgm_return(slot, Vec::new(), byte(2));
+                Ok(())
+            }
+            94 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                let mode = match inputs.first() {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 94 has no mode: {other:?}")),
+                };
+                let mode = dcm_types::enums::UndoMode::try_from(dcm_types::ffi::DCM_undo_mode(mode))
+                    .map_err(|_| format!("the slot 94 has the mode {mode}, which is not a DCM_undo_mode"))?;
+                self.pgm_call(slot, inputs);
+                let needs = self.system.pgm_needs_undo(mode);
+                self.pgm_return(slot, vec![Value::Int(needs.into())], byte(0));
+                Ok(())
+            }
+            107 | 108 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node (a null pointer)"),
+                };
+                let flag = matches!(args.get(1), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                if index == 107 {
+                    let solved = self.system.pgm_solved_cache(g);
+                    self.pgm_return(slot, Vec::new(), byte(solved.into()));
+                } else {
+                    self.system.pgm_set_solved_cache(g, flag);
+                    self.pgm_return(slot, Vec::new(), None);
+                }
+                Ok(())
+            }
+            156 => self.pgm_list_g_nodes(slot, args),
+            4 => {
+                // `DCM2_profile_itf_impl::enquire_resolutions(&L, &A)` (0x80e5c0): the bytes +88 and +96 of the
+                // manager globals, and the result 0 (`xor eax, eax`).
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let r = self.system.globals.resolutions;
+                self.pgm_return(
+                    slot,
+                    vec![Value::doubles(&[r.linear]), Value::doubles(&[r.angular])],
+                    byte(0),
+                );
+                Ok(())
+            }
+            196 => {
+                // `DCM2_profile_itf_impl::copy_transform(&T, g)` (0x8132f0): 0 and no write of T for a null node or for
+                // a node whose slot 304 (`rigid_copy_base`, [`dcm_core::System::pgm_is_copy`]) is 0.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                if let Some(g) = g {
+                    let copy = self.guarded(|s| s.pgm_is_copy(g))?;
+                    debug_assert!(!copy, "pgm_is_copy stops for a copy node");
+                }
+                self.pgm_return(slot, vec![Value::doubles(&[0.0; pgm::TRANS_VALUES])], byte(0));
+                Ok(())
+            }
+            195 => {
+                // `DCM2_idim_sys_manager::transform` (0x692a40) calls slot 224 of the node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let values = self.guarded(|s| s.pgm_transform(g))?;
+                self.pgm_return(slot, vec![Value::doubles(&values)], None);
+                Ok(())
+            }
+            172..=176 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.guarded(|s| s.pgm_geometry_read(index, g))?;
+                if index == 176 {
+                    self.pgm_return(slot, Vec::new(), Some(Value::F64(value[0].into())));
+                } else {
+                    self.pgm_return(slot, vec![Value::doubles(&value)], None);
+                }
+                Ok(())
+            }
+            158 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                let n = match inputs.get(1) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 158 has no count: {other:?}")),
+                };
+                self.pgm_call(slot, inputs);
+                let r_nodes = self.system.pgm_get_r_of_g(g, n);
+                let mut out = vec![Value::Null; pgm::LIST_BUFFER];
+                for (i, &r) in r_nodes.iter().enumerate() {
+                    if i < pgm::LIST_BUFFER {
+                        out[i] = self.system.app.number(PortPointer::R(r));
+                    }
+                }
+                let count = i64::try_from(r_nodes.len()).map_err(|error| error.to_string())?;
+                self.pgm_return(slot, out, Some(Value::Int(count)));
+                Ok(())
+            }
+            155 => {
+                let r = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'r')? {
+                        PortPointer::R(r) => Some(r),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not an r node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.guarded(|s| s.pgm_get_solved_value(r))?;
+                self.pgm_return(slot, Vec::new(), Some(Value::F64(value.into())));
+                Ok(())
+            }
+            162 | 194 => {
+                let g = match args.get(usize::from(index == 162)) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                let kind = match inputs.first() {
+                    Some(Value::Int(v)) => i32::try_from(*v).unwrap_or(-1),
+                    _ => -1,
+                };
+                self.pgm_call(slot, inputs);
+                if index == 162 {
+                    let onto = self.system.pgm_is_onto_type(kind, g);
+                    self.pgm_return(slot, Vec::new(), byte(onto.into()));
+                } else {
+                    let value = match self.system.pgm_root_base_curve(g) {
+                        Some(root) if g == Some(root) => {
+                            let Some(Arg::Node(id)) = args.first() else {
+                                return Err("the slot 194 has no node".to_owned());
+                            };
+                            let object = self.pgm_object(*id, 'g')?;
+                            self.system.app.number(object)
+                        }
+                        Some(root) => self.system.app.number(PortPointer::G(root)),
+                        None => Value::Null,
+                    };
+                    self.pgm_return(slot, Vec::new(), Some(value));
+                }
+                Ok(())
+            }
+            223 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                let kind = match inputs.first() {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 223 has no integer input: {other:?}")),
+                };
+                self.pgm_call(slot, inputs);
+                let full = self.system.pgm_full_evaluation_required(kind);
+                self.pgm_return(slot, Vec::new(), byte(full.into()));
                 Ok(())
             }
             61 | 62 => {
@@ -538,6 +801,192 @@ impl PortPlay {
         };
         let ok = self.guarded(|s| s.update_loop_d_gnodes(h, flags, &input))?;
         self.pgm_return(slot, Vec::new(), status(ok));
+        Ok(())
+    }
+
+    /// A step of a slot of the evaluate script (refer to [`PortManager::evaluate_script`]): the integer inputs, the
+    /// call, and the outputs of the slots 41 and 73.
+    fn pgm_script_step(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        let inputs = self.pgm_inputs(slot, args)?;
+        let ints: Vec<i32> = inputs
+            .iter()
+            .filter_map(|value| match value {
+                Value::Int(v) => i32::try_from(*v).ok(),
+                _ => None,
+            })
+            .collect();
+        let int = |i: usize| ints.get(i).copied().unwrap_or(0);
+        self.pgm_call(slot, inputs);
+        let (status, out) = self.guarded(|s| match index {
+            41 => {
+                let (status, evaluation) = Interface::inform_dcm_of_pgm_compute_start(s, int(0));
+                (status, vec![Value::Int(evaluation.into())])
+            }
+            42 | 43 | 66 | 96 | 102 | 104 => (Interface::int_slot(s, index, int(0)), Vec::new()),
+            46 => (Interface::update_geometry_cache(s, int(0)), Vec::new()),
+            47 => (Interface::update_loop_parametric_cache(s, int(0)), Vec::new()),
+            48 => (Interface::all_splines_update(s, int(0)), Vec::new()),
+            49 => (Interface::all_conics_update(s), Vec::new()),
+            50 => (Interface::update_dimension_cache(s, int(0)), Vec::new()),
+            52 => (Interface::update_equation_cache(s, int(0)), Vec::new()),
+            73 => {
+                let (status, satisfied) = Interface::are_external_constraints_satisfied(s, int(0));
+                (status, vec![Value::Int(satisfied.into())])
+            }
+            74 => (Interface::check_constraints_satisfied(s, int(0)), Vec::new()),
+            78 | 79 => (
+                Interface::cache_transforms_slot(s, index, int(0) != 0, int(1) != 0),
+                Vec::new(),
+            ),
+            101 => (Interface::apply_transforms(s), Vec::new()),
+            106 => {
+                Interface::set_pgm_main_solving_loop_flag(s, int(0) != 0);
+                (0, Vec::new())
+            }
+            120 => (
+                Interface::propagate_not_changed_for_everything(s, int(0) != 0, int(1) != 0),
+                Vec::new(),
+            ),
+            _ => (Interface::plain_slot(s, index), Vec::new()),
+        })?;
+        let result = (slot.ret != Ret::Void).then(|| Value::Int(status.into()));
+        self.pgm_return(slot, out, result);
+        Ok(())
+    }
+
+    /// Return the d node argument of a query slot: a high-level node, a d node of a partition, or `None` for a null
+    /// node. An r node is not a d node of the slot.
+    fn pgm_d_arg(&self, index: usize, args: &[Arg]) -> Result<Option<DArg>, String> {
+        match args.first() {
+            Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                PortPointer::L(h) => Ok(Some(DArg::Loop(h))),
+                PortPointer::D(d) => Ok(Some(DArg::D(d))),
+                _ => Err(dcm_core::pgm::slot_stop_text(index) + " for an r node"),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// A step of the d node queries 116 (`get_high_level_value_from_app`), 117 (`can_update_rigid_offset_value`), 134
+    /// (`variable_dimension`), 135 (`d_internal_status`), 136 (`d_has_good_solved_internal_status`), 137
+    /// (`d_satisfied`), and 139 (`pgm_pointer`).
+    fn pgm_d_query(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        let d = self.pgm_d_arg(index, args)?;
+        let inputs = self.pgm_inputs(slot, args)?;
+        let kind = match inputs.get(1) {
+            Some(Value::Int(v)) => i32::try_from(*v).unwrap_or(0),
+            _ => 0,
+        };
+        self.pgm_call(slot, inputs);
+        match index {
+            117 => {
+                let d = d.ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                let value = self.system.pgm_can_update_rigid_offset_value(d, kind);
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
+            }
+            137 => {
+                let value = self.guarded(|s| s.pgm_d_satisfied(d))?;
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
+            }
+            139 => {
+                let pointer = self.system.pgm_d_pointer(d);
+                let value = self.system.app.app_value(pointer);
+                self.pgm_return(slot, Vec::new(), Some(value));
+            }
+            116 => {
+                let value = self.guarded(|s| match d {
+                    Some(DArg::Loop(h)) => s.pgm_high_level_value(h),
+                    _ => s.pgm_high_level_value_of_d(),
+                })?;
+                self.pgm_return(slot, vec![Value::doubles(&[value])], byte(0));
+            }
+            134 => {
+                let value = self.system.pgm_variable_dimension(d);
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
+            }
+            135 => {
+                let value = self.system.pgm_d_internal_status(d);
+                self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
+            }
+            _ => {
+                let value = self.system.pgm_d_good_solved(d);
+                self.pgm_return(slot, Vec::new(), byte(value.into()));
+            }
+        }
+        Ok(())
+    }
+
+    /// A step of the g node queries 140 thru 145 (`g_identify`, `g_external_status`, `g_internal_status`,
+    /// `g_has_good_solved_internal_status`, `is_fixed`, and `is_in_set`).
+    fn pgm_g_query(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        let g_arg = |play: &Self, arg: Option<&Arg>| -> Result<Option<Id<GNode>>, String> {
+            match arg {
+                Some(Arg::Node(id)) => match play.pgm_object(*id, 'g')? {
+                    PortPointer::G(g) | PortPointer::V(g) => Ok(Some(g)),
+                    _ => Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                },
+                _ => Ok(None),
+            }
+        };
+        let g = g_arg(self, args.first())?;
+        let other = g_arg(self, args.get(1))?;
+        let inputs = self.pgm_inputs(slot, args)?;
+        self.pgm_call(slot, inputs);
+        let result = match index {
+            140 => Value::Int(self.system.pgm_g_identify(g).into()),
+            141 => Value::Int(self.system.pgm_g_external_status(g).into()),
+            142 => Value::Int(self.system.pgm_g_internal_status(g).into()),
+            143 => Value::Int(self.system.pgm_g_good_solved(g).into()),
+            144 => Value::Int(self.system.pgm_is_fixed(g).into()),
+            145 => Value::Int(self.system.pgm_is_in_set(g).into()),
+            146 => {
+                // `DCM2_profile_itf_impl::is_copy` (0x80e4d0) calls slot 304 of the node with no null test.
+                let g = g.ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                let copy = self.guarded(|s| s.pgm_is_copy(g))?;
+                Value::Int(copy.into())
+            }
+            147 => Value::Int(self.system.pgm_has_application_bonds_onto(g).into()),
+            // `DCM2_profile_itf_impl::pgm_pointer(g)` (0x813f40): the PGM frustum pointer of the geometry (+48), which
+            // only slot 31 (`register_geometry`, no port) writes.
+            148 => Value::Null,
+            149 => Value::Int(self.system.pgm_extended(g).into()),
+            _ => Value::Int(self.system.pgm_share_offset_tree(g, other).into()),
+        };
+        self.pgm_return(slot, Vec::new(), Some(result));
+        Ok(())
+    }
+
+    /// Slot 156 `list_g_nodes(n, gs, apps)` (0x8121c0): `DCM2_idim_sys_manager::list_g_nodes(n, gs, apps, 0)`
+    /// (0x693d40, [`dcm_core::system::System::list_of_g_nodes`]). The two output lists have [`pgm::LIST_BUFFER`]
+    /// entries each: the entry k of a written node, else null. The result is the count of all the nodes.
+    fn pgm_list_g_nodes(&mut self, slot: &Slot, args: &[Arg]) -> StepOutcome {
+        let inputs = self.pgm_inputs(slot, args)?;
+        let n = match inputs.first() {
+            Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+            other => return Err(format!("the slot 156 has no count: {other:?}")),
+        };
+        self.pgm_call(slot, inputs);
+        let walk = self.system.list_of_g_nodes(n);
+        let mut nodes = vec![Value::Null; pgm::LIST_BUFFER];
+        let mut apps = vec![Value::Null; pgm::LIST_BUFFER];
+        for &(i, node, _) in &walk.written {
+            let object = match node {
+                dcm_core::system::queries::Walked::G(g) => PortPointer::G(g),
+                dcm_core::system::queries::Walked::V(g) => PortPointer::V(g),
+                other => return Err(format!("list_g_nodes gave the node {other:?}")),
+            };
+            if i < pgm::LIST_BUFFER {
+                nodes[i] = self.system.app.number(object);
+            }
+        }
+        // The log numbers the pointers of the first list, then those of the second list.
+        for &(i, _, app) in &walk.written {
+            if i < pgm::LIST_BUFFER {
+                apps[i] = self.system.app.app_value(app);
+            }
+        }
+        nodes.extend(apps);
+        self.pgm_return(slot, nodes, Some(Value::Int(walk.count.into())));
         Ok(())
     }
 

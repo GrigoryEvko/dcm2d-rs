@@ -297,8 +297,8 @@ impl<F: Application> System<F> {
     ///    the mask 15. The active types table becomes 0.
     /// 3. `activate` on the dimension list, the radius list (`activate_and_do_lock_constraints`, 0x942540: slot 52 of
     ///    each r node, with the locks last as in `r_node_initialise_sequence`), and the unknown list. Slot 52 of a
-    ///    lock (`activate_lock_r_node`) makes its internal nodes. The e list and the PGM list are
-    ///    empty.
+    ///    lock (`activate_lock_r_node`) makes its internal nodes. The e list is empty. Then the PGM list
+    ///    (`activate_high_level_nodes`).
     /// 4. The resolving biases of the unknown list, as in `initialise_nodes`: the propagation flag (+2532) and
     ///    `count_resolving_bias_data`. `initialise_after_constraints` and `initialise_before_preprocess` do nothing
     ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
@@ -348,6 +348,7 @@ impl<F: Application> System<F> {
         for &g in &tree {
             self.activate_g_node(p, g);
         }
+        self.activate_high_level_nodes(p);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
         // Decompiled line 78: `initialise_after_constraints` comes before the resolving biases. Slot 197 is empty for
         // each node that is not a set g node, a pattern node, or a 2D pattern node.
