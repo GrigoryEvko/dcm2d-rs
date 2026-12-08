@@ -1409,6 +1409,14 @@ impl<F: Application> System<F> {
     /// `DCM2_dm_distance` (0x395570) of the two bond geometries, which goes to `DCM2_m_1d` (0xb23d60) for the root 0
     /// with no help point. A flag `false` gives `false`.
     ///
+    /// An internal distance with an end that is not a point (a point and a line, for example) goes in the original
+    /// through the measure, `verify_min_dist_satisfied`, and `DCM2_equal_distance_handler::half_spaces_satisfied`
+    /// (0x46f230). Measured with `gdb` in the `matrix` session of the seed 44: 27 calls of 0x46f230 and no specified
+    /// half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, gets no call). The full slot 107 of the port
+    /// ([`Self::d_node_satisfied_option`]) on these internal distances gave a different sequence of
+    /// `circle_allow_zero_radius` calls later in the `matrix` session of the seed 1343 (task C.1nj), thus they stay
+    /// a named stop.
+    ///
     /// # Panics
     ///
     /// For an end that is not a point (task B.4), and for the panics of `dm_distance_with_globals`.
@@ -1458,7 +1466,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the other types of slot 93, and as slot 92.
-    fn measure_undirected_distance(&self, d: Id<DNode>) -> Option<f64> {
+    pub(crate) fn measure_undirected_distance(&self, d: Id<DNode>) -> Option<f64> {
         if self.d_nodes[d].kind.0 == 46 {
             return None;
         }

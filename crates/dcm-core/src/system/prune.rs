@@ -745,7 +745,7 @@ impl<F: Application> System<F> {
         again(self.rewrite_singular_cases_p1(p))?;
         // `DCM2_rewrite_singular_cases_2` (line 1102) between the tests of the lines 1097 and 1106.
         self.aborts(1)?;
-        self.guard_rewrite_singular_cases_2(p);
+        again(self.rewrite_singular_cases_2(p))?;
         self.aborts(1)?;
         // Decompiled lines 1107 thru 1126: with the object +3280 (null in the port) or option 1038100,
         // `process_defined_classes(0, null)` (0x4bb430, "BEFORE_STRIPPING") reads the geometries of the defined

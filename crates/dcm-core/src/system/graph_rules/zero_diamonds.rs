@@ -58,6 +58,19 @@ pub(crate) struct Triple {
     pub second: Id<Bond>,
 }
 
+/// The labels of the walk of U in `match_triples` (0x36b930).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MatchStep {
+    /// `LABEL_18`: the next U
+    Skip,
+    /// `LABEL_26`: the flag of the bond of U, then the tests of the identical middles and ends
+    Label26,
+    /// `LABEL_35`: the parallel test of the two middles
+    Label35,
+    /// `LABEL_30`: the test of the sets, then the diamond
+    Label30,
+}
+
 /// The state of one search: `DCM2_zero_diamonds` (constructor 0x374b40, destructor 0x374c70).
 #[derive(Debug, Default)]
 pub(crate) struct ZeroDiamonds {
@@ -341,12 +354,20 @@ impl<F: Application> System<F> {
     /// classes, the first bond is the bond that comes later in the stack. A full array (the count is the capacity)
     /// stops the pairs of the first bond.
     ///
-    /// An internal equal distance to a circle gives no triple.
+    /// An internal equal distance takes part only with a point at the other end and a specified half space of its line
+    /// end ([`Self::equal_distance_half_space`], `allowed_bond` 0x369710 for the second bond). With an internal equal
+    /// distance at the first bond, the second bond must have the same class number (`DCM2_d_node::class_number`, the
+    /// size class of the equal size), and the half spaces must agree: the same half space for one middle node, the
+    /// same half space for two middles with the relative alignment ALIGN (2), and different half spaces for
+    /// ANTI_ALIGN (3). Another relative alignment gives no triple.
     ///
     /// # Panics
     ///
-    /// For an internal equal distance at a bond to a point (`DCM2_d_node::class_number` and slot 40 of the d node):
-    /// task G.7.
+    /// For an internal equal distance to a point (task G.7). With the tests of the original, the `matrix` sessions of
+    /// the seeds 579, 1763, 3284, and 4181 gave different statuses and reads later (task C.1nj): 579 and 1763 the
+    /// sequence of the over-defined statuses, and 3284 the sequence of the rows of `make_rows` after a rejected
+    /// internal equal distance. Thus such a bond stays a named stop before its tests. Also for the errors of
+    /// `DCM2_g_node::relative_alignment` (an alignment table case that the port does not have).
     fn create_triples(&self, stack: &[Id<Bond>], triples: &mut Vec<Triple>, capacity: usize) {
         let end = |h: Id<Bond>| {
             let other = self.other_node(h);
@@ -354,34 +375,32 @@ impl<F: Application> System<F> {
         };
         let allowed = |kind: i32| matches!(kind, 0 | 2 | 12);
         let equal_distance = |h: Id<Bond>| self.an_internal_equal_distance(self.bonds[h].d_node);
+        // `allowed_bond` (0x369710), also the test of the first bond: an internal equal distance needs a point at the
+        // other end and a specified half space of its line end.
+        let allowed_bond = |h: Id<Bond>, kind: i32| {
+            assert!(
+                !equal_distance(h) || kind != 0,
+                "an internal equal distance to a point in DCM2_zero_diamonds::create_triples (0x369790) comes with \
+                 task G.7"
+            );
+            !equal_distance(h) || (kind == 0 && self.equal_distance_half_space(self.bonds[h].d_node) != 0)
+        };
         for (i, &b1) in stack.iter().enumerate() {
             let (g1, t1) = end(b1);
-            if !allowed(t1) {
-                continue;
-            }
-            if equal_distance(b1) {
-                assert!(
-                    t1 != 0,
-                    "an internal equal distance in DCM2_zero_diamonds::create_triples (0x369790) comes with task G.7"
-                );
+            if !allowed(t1) || !allowed_bond(b1, t1) {
                 continue;
             }
             let c1 = self.g_nodes[g1].identity_class;
             for &b2 in &stack[i + 1..] {
                 let (g2, t2) = end(b2);
-                if !allowed(t2) {
-                    continue;
-                }
-                // `allowed_bond` (0x369710) gives `false` for an internal equal distance to a node that is not a point.
-                if equal_distance(b2) {
-                    assert!(
-                        t2 != 0,
-                        "an internal equal distance in DCM2_zero_diamonds::allowed_bond (0x369710) comes with task G.7"
-                    );
+                if !allowed(t2) || !allowed_bond(b2, t2) {
                     continue;
                 }
                 let c2 = self.g_nodes[g2].identity_class;
                 if (c1 > 0 && c1 == c2) || t1 != t2 {
+                    continue;
+                }
+                if equal_distance(b1) && !self.equal_distance_triple(b1, b2) {
                     continue;
                 }
                 if triples.len() == capacity {
@@ -394,6 +413,47 @@ impl<F: Application> System<F> {
                 };
                 triples.push(triple);
             }
+        }
+    }
+
+    /// The half space of the line end of the d node `d` in its dimension data (slot 40): +92 if the g node of the first
+    /// bond (+120) is a line, else +96. The tests of internal equal distances in `create_triples` (0x369790) and
+    /// `allowed_bond` (0x369710) read it. O(1).
+    fn equal_distance_half_space(&self, d: Id<DNode>) -> i32 {
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let half_spaces = self.d_nodes[d].data.half_spaces;
+        if self.geometry(first).kind == GeometryKind::LINE {
+            half_spaces[0]
+        } else {
+            half_spaces[1]
+        }
+    }
+
+    /// The tests of `create_triples` (0x369790) for a first bond `b1` with an internal equal distance and a second
+    /// bond `b2`: the same class number (`DCM2_d_node::class_number`), then the half spaces h1 and h2
+    /// ([`Self::equal_distance_half_space`]). With one middle node (the g nodes of the two bonds), h1 must be h2. Else
+    /// `DCM2_g_node::relative_alignment` of the two middles (0x3b9700): ALIGN (2) needs h1 = h2, ANTI_ALIGN (3) needs
+    /// h1 ≠ h2, and another value gives `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the errors of `DCM2_g_node::relative_alignment`.
+    fn equal_distance_triple(&self, b1: Id<Bond>, b2: Id<Bond>) -> bool {
+        let (d1, d2) = (self.bonds[b1].d_node, self.bonds[b2].d_node);
+        if self.class_number(d1) != self.class_number(d2) {
+            return false;
+        }
+        let (h1, h2) = (self.equal_distance_half_space(d1), self.equal_distance_half_space(d2));
+        let (m1, m2) = (self.bonds[b1].g_node, self.bonds[b2].g_node);
+        if m1 == m2 {
+            return h1 == h2;
+        }
+        let p = self.partition_of(m1);
+        let tt = self.active_tt(p);
+        match self.relative_alignment(p, tt, m1, m2).unwrap_or_else(|e| panic!("{e}")) {
+            2 => h1 == h2,
+            3 => h1 != h2,
+            _ => false,
         }
     }
 
@@ -424,18 +484,21 @@ impl<F: Application> System<F> {
     /// of U), the second bond of U (middle of U to the end), and the pair of the second bond of T (end to the middle of
     /// T).
     ///
+    /// With an internal equal distance at the first bond of T or of U (the flag of the original, which keeps its
+    /// value from one U to the next), the two middles must not be parallel (`DCM2_g_node::parallel`, the test of
+    /// `LABEL_35`). Then the flag is 1 for the next U.
+    ///
     /// # Panics
     ///
-    /// - For an internal equal distance at the first bond of a triple: the parallel test of `LABEL_35`, task G.7.
-    /// - For a middle in a set (`my_set`): task B.4.
+    /// For a middle in a set (`my_set`): task B.4.
     fn match_triples(&self, zd: &mut ZeroDiamonds, triples: &[Triple]) -> i32 {
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
         let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
-        let assert_no_equal_distance = |h: Id<Bond>| {
-            assert!(
-                !self.an_internal_equal_distance(self.bonds[h].d_node),
-                "an internal equal distance in DCM2_zero_diamonds::match_triples (0x36b930) comes with task G.7"
-            );
+        let equal_distance = |h: Id<Bond>| self.an_internal_equal_distance(self.bonds[h].d_node);
+        // `DCM2_g_node::parallel` (0x48d0b0): the parallel class (+148) is not 0 and is the same.
+        let parallel = |a: Id<GNode>, b: Id<GNode>| {
+            let c = self.g_nodes[a].classes[0];
+            c != 0 && self.g_nodes[b].classes[0] == c
         };
         let mut count = 0;
         for (i, t) in triples.iter().enumerate() {
@@ -444,7 +507,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             let m = self.bonds[t.first].g_node;
-            assert_no_equal_distance(t.first);
+            // The flag of an internal equal distance (r10 of the original): first of the bond of T, then of the bond of
+            // the last U that gets to `LABEL_26`, and 1 after `LABEL_35`.
+            let mut flag = equal_distance(t.first);
             for u in &triples[i + 1..] {
                 let (cs, ce) = (class(s), class(e));
                 if cs <= 0 || cs != class(self.other_node(u.first)) || ce <= 0 || ce != class(self.other_node(u.second))
@@ -453,11 +518,35 @@ impl<F: Application> System<F> {
                 }
                 let m2 = self.bonds[u.first].g_node;
                 let cm = class(m);
-                if cm > 0 && cm == class(m2) {
-                    continue;
+                let mut step = if cm > 0 && cm == class(m2) {
+                    MatchStep::Skip
+                } else if !flag {
+                    MatchStep::Label26
+                } else if cs == ce {
+                    MatchStep::Skip
+                } else {
+                    MatchStep::Label35
+                };
+                if step == MatchStep::Label26 {
+                    flag = equal_distance(u.first);
+                    step = if (cm > 0 && cm == class(m2)) || (cs > 0 && cs == ce) {
+                        MatchStep::Skip
+                    } else if flag {
+                        MatchStep::Label35
+                    } else {
+                        MatchStep::Label30
+                    };
                 }
-                assert_no_equal_distance(u.first);
-                if cs > 0 && cs == ce {
+                if step == MatchStep::Label35 {
+                    let same_direction = parallel(m, m2);
+                    flag = true;
+                    step = if same_direction {
+                        MatchStep::Skip
+                    } else {
+                        MatchStep::Label30
+                    };
+                }
+                if step == MatchStep::Skip {
                     continue;
                 }
                 assert!(
