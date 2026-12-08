@@ -18,6 +18,7 @@ use crate::measure::dimension_points::{
 use crate::measure::help_root::{help_turning_point, measured_circle_root_with_help};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::dynamic_root::dimension_root_changed;
 
@@ -541,8 +542,8 @@ fn is_curve_end(kind: GeometryKind) -> bool {
 ///
 /// # Panics
 ///
-/// For the help points of the data (the flag 0x40 of +122), for the other pairs of types (task B.3), for the
-/// correction of a curve and a circle (task B.3), and for the panics of the dimension points.
+/// For the help points of the data (the flag 0x40 of +122), for the other pairs of types (task B.3), and for the
+/// panics of the dimension points and of [`curve_circle_correct_dimension_points`].
 #[allow(clippy::too_many_arguments)]
 fn curve_dm_distance(
     g1: &BondGeometry,
@@ -575,11 +576,9 @@ fn curve_dm_distance(
         _ => None,
     };
     if let Some(end) = circle_end {
-        assert!(
-            !correct,
-            "DCM2_correct_dimension_points (0x38f3c0) of a curve and a circle (find_help_points with the cases 1 thru 7) \
-             comes with task B.3"
-        );
+        if correct && curve_circle_correct_dimension_points(g1, g2, data, end, root, target, globals, tol).0 != 0 {
+            return (true, target);
+        }
         let (curve, other) = if end == 0 { (g1, g2) } else { (g2, g1) };
         let (result, hs, hc) = sr::curve_circle_dimension_points(curve, other, data, end, globals, (root, tol));
         if result == 0 {
@@ -634,6 +633,158 @@ fn curve_dm_distance(
         1 | 2 => (true, -w),
         _ => (false, 0.0),
     }
+}
+
+/// The steps 1 and 2 of `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a curve
+/// (an ellipse, a spline, or a parametric curve) with a help parameter and a circle, after the dimension points. The
+/// result is the sign −1 or 1 if the points agree with `target`, else `None`. O(1), plus at most seven calls of
+/// [`find_help_points`].
+///
+/// 1. `points` is the result of `DCM2_get_dimension_points`, and w1 and w2 are the points of the two ends. The result
+///    0 gives `None`. The sign s is −1 for the result 2, else 1. If L > |s·|w1 − w2| − target|, the result is s.
+/// 2. The circle has a radius (the type bits 0x404), thus `find_help_points` with the cases 1 thru 7 changes the help
+///    vectors h1 and h2 of w1 and w2 (only the help vector of the circle can get a mirror). A result 2 gives s = −1,
+///    and 3 gives s = 1, and the other results go to the next case. If L > |s·|h1 − h2| − target| with the new points,
+///    the result is s.
+///
+/// Each compare with L is `comisd` with `ja`: a NaN does not agree.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn correct_circle_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: i32,
+    points: i32,
+    w1: Vec2,
+    w2: Vec2,
+    target: f64,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> Option<i32> {
+    let agrees = |e: f64| !jbe(tol.linear, (e - target).abs());
+    if points == 0 {
+        return None;
+    }
+    let mut sign = if points == 2 { -1 } else { 1 };
+    if agrees((w1 - w2).length() * f64::from(sign)) {
+        return Some(sign);
+    }
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    h1.new_vector(w1);
+    h2.new_vector(w2);
+    for case in 1..8 {
+        match find_help_points(g1, g2, root, &mut h1, &mut h2, case, view, tol) {
+            2 => sign = -1,
+            3 => sign = 1,
+            _ => continue,
+        }
+        let length = (h1.vector(view.state, true) - h2.vector(view.state, true)).length();
+        if agrees(length * f64::from(sign)) {
+            return Some(sign);
+        }
+    }
+    None
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) of a spline or a parametric curve
+/// with a help parameter and a circle, `end` the index of the curve. The result is the result of the original and the
+/// help parameter of the curve end (of the dimension points, which `find_help_points` does not change). O(k) in the
+/// iterations of the solve, plus [`correct_circle_dimension_points`].
+///
+/// The steps 1 and 2 of [`correct_circle_dimension_points`] with the points of
+/// [`crate::construct::spline_root::curve_circle_dimension_points`]. The type bit of a spline (0x20) or of a
+/// parametric curve (0x10) is in the mask 0xD0070, thus the near points of the step 3 do not occur, and the step 4 is
+/// `check_ends` (0x389c80), which gives 0 for two ends that are not points.
+///
+/// # Panics
+///
+/// For the panics of `curve_circle_dimension_points` and [`find_help_points`].
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn curve_circle_correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    end: usize,
+    root: i32,
+    target: f64,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> (i32, HelpParameter) {
+    use crate::construct::spline_root as sr;
+    let ctx = &globals.view;
+    let (curve, other) = if end == 0 { (g1, g2) } else { (g2, g1) };
+    let (result, hs, hc) = sr::curve_circle_dimension_points(curve, other, data, end, globals, (root, tol));
+    if result == 0 {
+        return (check_ends(g1, g2, target, tol.linear), hs);
+    }
+    let (on_curve, on_circle) = (sr::help_parameter_point(curve, &hs, ctx), hc.vector(ctx.state, true));
+    let (w1, w2) = if end == 0 {
+        (on_curve, on_circle)
+    } else {
+        (on_circle, on_curve)
+    };
+    let r = correct_circle_dimension_points(g1, g2, root, result, w1, w2, target, ctx, tol)
+        .unwrap_or_else(|| check_ends(g1, g2, target, tol.linear));
+    (r, hs)
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for an end with a help parameter (an
+/// ellipse, an offset ellipse, a spline, a conic, or a parametric curve), with the globals of the bond. The result is
+/// the result of the original, or `None` for two ends with no help parameter, which take [`correct_dimension_points`]
+/// with help vectors. O(k) in the iterations of the projection or of the solve.
+///
+/// - An ellipse end: [`crate::construct::ellipse::point_ellipse_correct_dimension_points_at`] with the circle root.
+/// - A spline or a parametric curve and a circle: [`curve_circle_correct_dimension_points`].
+/// - A curve and a point or a line: the corrections of [`crate::construct::spline_root`].
+///
+/// # Panics
+///
+/// For a curve and a geometry of another type (task B.3), and for the panics of the corrections.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn parameter_correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    target: f64,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> Option<i32> {
+    use crate::construct::spline_root as sr;
+    if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
+        let r = crate::construct::ellipse::point_ellipse_correct_dimension_points_at(
+            g1,
+            g2,
+            data,
+            target,
+            globals,
+            Some((root, tol)),
+        );
+        return Some(r.0);
+    }
+    let (c1, c2) = (is_curve_end(g1.kind), is_curve_end(g2.kind));
+    if !(c1 || c2) {
+        return None;
+    }
+    let (curve, other) = if c1 { (g1, g2) } else { (g2, g1) };
+    let circle_pair = matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC)
+        && matches!(other.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+    let r = if circle_pair {
+        curve_circle_correct_dimension_points(g1, g2, data, usize::from(!c1), root, target, globals, tol).0
+    } else if c1 && g2.kind == GeometryKind::POINT {
+        sr::spline_point_correct_dimension_points(g1, g2, data, target, globals).0
+    } else if c2 && g1.kind == GeometryKind::POINT {
+        sr::point_spline_correct_dimension_points(g1, g2, data, target, globals).0
+    } else if c2 && g1.kind == GeometryKind::LINE {
+        sr::line_spline_correct_dimension_points(g1, g2, data, target, globals).0
+    } else if c1 && g2.kind == GeometryKind::LINE {
+        sr::spline_line_correct_dimension_points(g1, g2, data, target, globals).0
+    } else {
+        panic!(
+            "DCM2_correct_dimension_points (0x38f3c0) of a help parameter of the types {} and {} comes with task B.3",
+            g1.kind.0, g2.kind.0
+        )
+    };
+    Some(r)
 }
 
 /// [`dm_distance`] with the last two arguments of the original: `DCM2_dm_distance(&m, g1, g2, data, root, correct,

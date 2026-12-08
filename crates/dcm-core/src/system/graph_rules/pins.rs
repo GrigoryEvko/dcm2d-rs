@@ -862,7 +862,8 @@ impl<F: Application> System<F> {
     ///
     /// For PARALLEL and PERPENDICULAR (`conflicting_par_nos`), for an internal equal distance (`make_equal_distance`),
     /// for the types with class updates in 0x5f12d0 (all types but COINCIDENT), if `collect_constraint_loops(2)` is
-    /// `true` (the loop "pin_ladder::run", task K.5), and with t nodes: task B.4.
+    /// `true` (the loop "pin_ladder::run", task K.5), and for the equal t values of a t node in the global data: task
+    /// B.4.
     fn pin_ladder_step(
         &mut self,
         ladder: &mut PinLadder,
@@ -902,9 +903,15 @@ impl<F: Application> System<F> {
                 })
             };
             if let Some(e) = implied {
+                // With `use_t_nodes` and a constraint of a2 and a3 (decompiled lines 345 thru 392), the original reads
+                // the t nodes of the bonds (+80) and makes equal t values only for two t nodes that are not null.
+                // With no t node in the global data (the counts +148 and +152), each bond has a null t node, thus the
+                // branch does nothing.
                 assert!(
-                    self.constrained_by_type(a2, kind, a3, ladder.class).is_none() || !self.use_t_nodes(ladder.p),
-                    "the t nodes of DCM2_pin_ladder::run (0x84bd80) come with task B.4"
+                    self.constrained_by_type(a2, kind, a3, ladder.class).is_none()
+                        || !self.use_t_nodes(ladder.p)
+                        || self.partitions[ladder.p].global_data.t_nodes == 0,
+                    "the equal t values of the t nodes of DCM2_pin_ladder::run (0x84bd80) come with task B.4"
                 );
                 flagged.insert(e);
             }

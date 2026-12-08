@@ -496,15 +496,19 @@ pub fn get_dimension_points(
     if help_point_available(data, g1.kind) || help_point_available(data, g2.kind) {
         not_ported("the help points of DCM2_get_dimension_points", 0x38_dea0, "G.7");
     }
-    plain_dimension_points(g1, g2, root, h1, h2, view, linear)
+    plain_dimension_points(g1, g2, root, h1, h2, view, linear, None)
 }
 
-/// The path of [`get_dimension_points`] with no help point at an end and the side 2 of each end. O(1).
+/// The path of [`get_dimension_points`] with no help point at an end and the side 2 of each end
+/// (`DCM2_get_dimension_points`, 0x38dea0, the decompiled lines 287 thru 357). `globals` gives the near point of an
+/// ellipse ([`gm_near_point_with_globals`]), or `None` for a caller with no ellipse end. O(1), plus the near point of
+/// an ellipse.
 ///
 /// # Panics
 ///
-/// For the panics of [`gm_near_point`].
-fn plain_dimension_points(
+/// For the panics of [`gm_near_point_with_globals`], and for an ellipse with no `globals`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plain_dimension_points(
     g1: &BondGeometry,
     g2: &BondGeometry,
     root: i32,
@@ -512,8 +516,9 @@ fn plain_dimension_points(
     h2: &mut HelpVector,
     view: &ViewContext,
     linear: f64,
+    globals: Option<&BondGlobals>,
 ) -> i32 {
-    let (p, q, failed) = gm_near_point(g2, g1, view, linear);
+    let (p, q, failed) = near_point(g2, g1, view, linear, globals);
     if root == 0 {
         h1.new_vector(p);
         h2.new_vector(q);
@@ -585,7 +590,7 @@ pub fn get_dimension_points_with_tolerances(
     let first = help_point_available_at(data, true, g1.kind);
     let second = help_point_available_at(data, false, g2.kind);
     if !(first || second) {
-        return plain_dimension_points(g1, g2, root, h1, h2, view, tol.linear);
+        return plain_dimension_points(g1, g2, root, h1, h2, view, tol.linear, None);
     }
     let (circle1, circle2) = (has_radius(g1), has_radius(g2));
     let label_42 = if first { second || !circle2 } else { !circle1 };
