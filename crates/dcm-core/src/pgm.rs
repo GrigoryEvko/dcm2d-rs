@@ -44,6 +44,7 @@ pub mod loops;
 pub mod manager;
 pub mod positions;
 mod slots;
+mod tail;
 
 pub use interface::Interface;
 pub use manager::ProfileManager;
@@ -386,6 +387,8 @@ pub enum NodeInfo {
     HighLevel {
         /// The high-level node
         h: Id<HighLevelD>,
+        /// The internal status
+        status: i32,
         /// The public status (+216)
         public: i32,
     },
@@ -416,8 +419,7 @@ pub enum InfoNode {
 pub struct InfoEntry {
     /// The node (+8)
     pub node: InfoNode,
-    /// The internal status at the time of the cache (+24, `DCM2_s_node::status`). The port keeps no internal status
-    /// of a high-level node: its entry has 16.
+    /// The internal status at the time of the cache (+24, `DCM2_s_node::status`)
     pub status: i32,
     /// The first stored internal status at the time of the cache (+28, the s node +84)
     pub stored: i32,
@@ -441,6 +443,9 @@ pub struct Pgm {
     pub in_compute: bool,
     /// The manager globals byte +371: the main solving loop of the PGM (slot 106 writes it, slot 105 reads it)
     pub main_solving_loop: bool,
+    /// The manager globals byte +369: slot 42 (`inform_dcm_of_pgm_change_output`, 0x80e690) writes it. The port has
+    /// no reader of it
+    pub change_output: bool,
     /// The manager globals byte +372: `update_geometry_cache_for_PGM` (0x818000) writes 1 during its refresh
     pub geometry_update: bool,
     /// The positions caches of the PGM: the geometry positions cache (manager globals +352) and the help point

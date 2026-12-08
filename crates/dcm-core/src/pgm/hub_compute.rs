@@ -672,6 +672,24 @@ impl<F: Application> System<F> {
         value
     }
 
+    /// `DCM2_pgm_loop_hub_g_node::calculate_current_value(0, 0, null)` (slot 368, 0x838a20) of the hub `hub`: the sum
+    /// of [`Self::calculate_current_value_for_edge`] over the edges of the loop node (+352 of the loop node at +528),
+    /// from the first. An area (slot 336 of the loop node) first writes the average position of the rim (+536). O(e).
+    pub(crate) fn calculate_current_value_of_loop(&mut self, hub: Id<GNode>) -> f64 {
+        if self.hub_is_area(hub) {
+            let average = self.calculate_average_position(hub);
+            self.hub_data_mut(hub).average = average;
+        }
+        let loop_node = self.hub_data(hub).loop_node;
+        let edges = self.pgm.nodes[loop_node].edges.clone();
+        let average = self.hub_data(hub).average;
+        let mut sum = 0.0;
+        for e in &edges {
+            sum += self.calculate_current_value_for_edge(hub, e, average);
+        }
+        sum
+    }
+
     /// The sum of `calculate_current_value(k, 0, null)` (slot 368, 0x838a20) of the hub `hub` for the internal edges
     /// (+560, k = 1) or the external edges (+568, k = 2, `external`), and the average position of the rim that an
     /// area writes into +536 first (`None` for a length). The sum starts at 0.0 and adds the value of each edge from

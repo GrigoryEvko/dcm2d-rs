@@ -78,8 +78,8 @@ impl PortManager {
 }
 
 impl ProfileManager for PortManager {
-    /// Slot 7: the evaluate script of the mock (`evaluate_script` of [`crate::pgm::mock`]) with the type 1, until the
-    /// first slot with no port.
+    /// Slot 7: the evaluate script of the mock (`evaluate_script` of [`crate::pgm::mock`]) with the type 1. The result
+    /// is the evaluation type of slot 70.
     fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32 {
         let mut args = vec![Value::Int(i64::try_from(nodes.len()).unwrap_or(i64::MAX))];
         if nodes.is_empty() {
@@ -144,10 +144,30 @@ impl ProfileManager for PortManager {
         for index in [78, 79] {
             self.itf_simple(index, &[1, 0], || itf.cache_transforms_slot(index, true, false));
         }
-        for index in [58, 59, 81] {
+        for index in [58, 59, 81, 82, 118] {
             self.itf_simple(index, &[], || itf.plain_slot(index));
         }
-        itf.slot_without_port(82)
+        self.itf_simple(120, &[0, 0], || itf.propagate_not_changed_for_everything(false, false));
+        for index in [100, 85, 86, 87, 88, 63, 64, 65] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        self.itf_simple(66, &[1], || itf.int_slot(66, 1));
+        self.itf_simple(102, &[1], || itf.int_slot(102, 1));
+        self.itf_simple(101, &[], || itf.apply_transforms());
+        for index in [83, 84] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        self.itf_simple(42, &[1], || itf.int_slot(42, 1));
+        self.itf_simple(90, &[], || itf.plain_slot(90));
+        let last = evaluation.max(0);
+        self.itf_simple(104, &[last.into()], || itf.int_slot(104, last));
+        self.itf_simple(106, &[0], || {
+            itf.set_pgm_main_solving_loop_flag(false);
+            0
+        });
+        self.itf_simple(43, &[kind], || itf.int_slot(43, kind as i32));
+        self.itf_simple(96, &[1], || itf.int_slot(96, 1));
+        evaluation
     }
 
     /// Slot 20: the mock answers 0 (`query::<20>`).

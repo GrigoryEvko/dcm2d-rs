@@ -73,16 +73,37 @@ pub trait Interface {
     /// `reset_geometry_transforms` (0x810560), 68 `reset_output_statuses`
     /// (0x8105e0), 69 `ensure_dcm_internal_bonds` (0x810660), 75 `set_not_solved_cache_flags` (0x8109a0), 76
     /// `toggle_status_caches` (0x8109f0), 77 `update_node_undo_statuses_from_internal_cache` (0x810a40), 81
-    /// `set_statuses` (0x810bb0), 85
-    /// `regenerate_parametrics_and_splines` (0x810cf0), 89
-    /// `activate_lock_bonds` (0x810e10), 109
-    /// `store_temporary_node_statuses` (0x811480), 110 `restore_temporary_node_statuses` (0x8114d0), 112
-    /// `dynamically_update_roots` (0x811590), and 114 `set_all_bond_roots` (0x811640).
+    /// `set_statuses` (0x810bb0), 82 `correct_for_failing_bonds` (0x810c00), 63 `correct_for_undo_to_initial`
+    /// (0x810410), 64 `store_cached_non_regenerated_parametric_fvalues` (0x810460), 65
+    /// `position_non_regenerated_parametrics_from_cached_fvalues` (0x8104b0), 83 `output_statuses_to_application`
+    /// (0x810c50), 84 `output_transforms_to_application` (0x810ca0), 85 `regenerate_parametrics_and_splines`
+    /// (0x810cf0), 86 `regenerate_loop_parametrics` (0x810d80), 87 `update_copy_parametrics` (0x810e50), 88
+    /// `restore_variable_dimensions` (0x810ed0), 89 `activate_lock_bonds` (0x810e10), 90 `clean_up_lock_bonds`
+    /// (0x810e30), 100
+    /// `propagate_false_undo_for_dynamic_statuses` (0x811320), 109 `store_temporary_node_statuses` (0x811480), 110
+    /// `restore_temporary_node_statuses` (0x8114d0), 112 `dynamically_update_roots` (0x811590), 114
+    /// `set_all_bond_roots` (0x811640), and 118 `convert_overdefined_to_not_consistent` (0x8117a0).
     ///
     /// # Panics
     ///
     /// For another slot, with the text of [`super::slot_stop_text`].
     fn plain_slot(&mut self, index: usize) -> u8;
+
+    /// Slot 120 `propagate_not_changed_for_everything(a1, a2)` (0x811870).
+    fn propagate_not_changed_for_everything(&mut self, a1: bool, a2: bool) -> u8;
+
+    /// A slot with one integer argument: 42 `inform_dcm_of_pgm_change_output(flag)` (0x80e690), 43
+    /// `inform_dcm_of_pgm_compute_end(type)` (0x80f9e0), 66 `update_geometry_positions_and_transforms(flag)`
+    /// (0x810500), 96 `tidy_up(flag)` (0x811180), 102 `set_apply_transforms(state)` (0x8113d0, no result), and 104
+    /// `set_last_evaluation_type(type)` (0x80eae0, no result). The result is the status of the slot.
+    ///
+    /// # Panics
+    ///
+    /// For another slot, with the text of [`super::slot_stop_text`].
+    fn int_slot(&mut self, index: usize, arg: i32) -> u8;
+
+    /// Slot 101 `apply_transforms()` (0x811370): the apply state of the main partition, or 0 if it is not 1 thru 13.
+    fn apply_transforms(&mut self) -> u8;
 
     /// Slot 70 `internal_evaluate(n, gs, mode, …, &evaluation, …)` (0x8106e0): the status (always 0) and the
     /// `DCM_evaluation_type` of the output. `mode` is the `DCM2_PGM_solving_mode` (0 or 1).
@@ -215,8 +236,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::set_status_slots_from_current()` (0x81d3e0): `DCM2_s_node::set_status_slots_from_current`
-    /// (0x9d6530) of each s node of the lists of the partition: the internal status of the slot of the apply state
-    /// goes into the three slots and into the two stored statuses. O(n) in the nodes.
+    /// (0x9d6530) of each s node of the lists of the partition, the high-level list (+2392) last: the internal status
+    /// of the slot of the apply state goes into the three slots and into the two stored statuses. O(n) in the nodes.
     ///
     /// The function reads no node, thus the sequence of the lists does not change the result. The port changes each
     /// node of the partition `p`.
@@ -271,6 +292,14 @@ impl<F: Application> System<F> {
             let node = &mut self.p_nodes.nodes[n];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
+        }
+        // The high-level list (+2392) of the main partition.
+        if p == self.main {
+            for h in self.pgm.order.clone() {
+                let node = &mut self.pgm.nodes[h];
+                node.s_status = [node.s_status[k]; 3];
+                node.stored_status = [node.s_status[k]; 2];
+            }
         }
     }
 
@@ -547,15 +576,63 @@ impl<F: Application> Interface for System<F> {
             76 => self.toggle_status_caches(),
             77 => self.update_node_undo_statuses_from_internal_cache(),
             81 => self.set_statuses_of_manager(),
+            82 => self.correct_for_failing_bonds(),
             85 => self.regenerate_parametrics_and_splines(),
+            86 => self.regenerate_loop_parametrics(),
+            87 => self.update_copy_parametrics_of_manager(),
+            88 => self.restore_variable_dimensions_of_manager(),
             89 => self.activate_lock_bonds(),
             112 => self.dynamically_update_roots(),
             109 => self.store_temporary_node_statuses(),
             110 => self.restore_temporary_node_statuses(),
             114 => self.set_all_bond_roots(),
+            63 => self.correct_for_undo_to_initial(),
+            64 | 65 => self.non_regenerated_parametrics_slot(index),
+            83 => self.output_statuses_to_application(),
+            84 => self.output_transforms_to_application(),
+            90 => self.clean_up_lock_bonds(),
+            100 => self.propagate_false_undo_for_dynamic_statuses(),
+            118 => self.convert_overdefined_to_not_consistent(),
             _ => slot_not_ported(index),
         };
         status(ok)
+    }
+
+    fn propagate_not_changed_for_everything(&mut self, a1: bool, a2: bool) -> u8 {
+        status(self.propagate_not_changed_for_everything_of_manager(a1, a2))
+    }
+
+    fn int_slot(&mut self, index: usize, arg: i32) -> u8 {
+        let ok = match index {
+            42 => {
+                self.pgm.change_output = arg != 0;
+                true
+            }
+            43 => self.on_pgm_compute_end(arg),
+            66 => self.update_geometry_positions_and_transforms_of_manager(arg != 0),
+            96 => self.pgm_tidy_up(arg != 0),
+            102 => {
+                self.set_apply_transforms_of_manager(arg);
+                true
+            }
+            104 => {
+                // The manager +1124 gets the `DCM_evaluation_type` of the argument.
+                self.last_result = dcm_types::enums::EvaluationType::try_from(ffi::DCM_evaluation_type(arg))
+                    .unwrap_or_else(|_| {
+                        not_ported(
+                            "set_last_evaluation_type with a value that is not an evaluation type",
+                            0x80_eae0,
+                        )
+                    });
+                true
+            }
+            _ => slot_not_ported(index),
+        };
+        status(ok)
+    }
+
+    fn apply_transforms(&mut self) -> u8 {
+        u8::try_from(self.apply_transforms_of_manager()).unwrap_or(0)
     }
 
     fn internal_evaluate(

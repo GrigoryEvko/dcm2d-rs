@@ -95,7 +95,7 @@ impl<F: Application> System<F> {
 
     /// The base slot 75 (`DCM2_g_node::set_undo_for_dynamic`, 0x5ee770) of `g` with no split set: refer to
     /// [`Self::set_g_undo_for_dynamic_with`]. O(1).
-    fn base_set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
+    pub(crate) fn base_set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
         // Slot 75 of a variable g node (a public variable, the variable of a chain, or a rho variable) is
         // `DCM2_variable_g_node::set_undo_for_dynamic` (0xb7be10): only the byte +128 of its scalar freedom
         // (`DCM2_scalar_freedom::set_undo_for_dynamic`, 0x59a8c0) becomes `on`. `reset_for_compute` (0x599f50) reads it
