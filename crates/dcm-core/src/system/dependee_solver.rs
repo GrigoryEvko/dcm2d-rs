@@ -831,6 +831,25 @@ impl<F: Application> System<F> {
             } else {
                 d3u::geom::Vec2::ZERO
             };
+            // `spline_control_point(i, false, true)` (0x5db040) applies the transform of `master` in a state that is
+            // not 0 (`DCM2_geometry::apply_transform_to`): a member spline of a moved set gives its moved points.
+            let v = if state.0 != 0 {
+                let view = self.bond_globals().view;
+                let moved = self.bond_geometry(master).apply_transform_to(v, &view);
+                if moved.x.to_bits() != v.x.to_bits() || moved.y.to_bits() != v.y.to_bits() {
+                    // Measured with `gdb` in the `pgm` seed 30: with the transformed points, the derivatives of the
+                    // loop row of a rim set agree for nine Newton iterations, but the value of the loop in the tenth
+                    // differs by 1e-13 with the same records, thus a state of the copies differs.
+                    not_ported(
+                        "ds_update of the copy of a regenerated spline whose original moved (spline_control_point \
+                         with the transform)",
+                        ADDRESS,
+                    );
+                }
+                moved
+            } else {
+                v
+            };
             self.spline_update_control_point(copy, i, [v.x, v.y]);
             if let Some(cp) = cp {
                 let view = self.bond_globals().view;

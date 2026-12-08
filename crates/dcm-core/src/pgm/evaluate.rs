@@ -415,21 +415,25 @@ impl<F: Application> System<F> {
     ///
     /// The function first asks slot 20 of the profile manager. Then for each node from the head: the function on the
     /// member list of a set (slot 26), the function on the g node list (+16) of the dependee solver of the node
-    /// (+368), and then the node itself.
+    /// (+368), and then the node itself. A set of the application (the types 7 thru 10) walks its member list.
     ///
     /// # Panics
     ///
-    /// For a set (its member list), and for a parametric curve that is not a regenerated parametric.
+    /// For a resolved set (the type 23, its member list), and for a parametric curve that is not a regenerated
+    /// parametric.
     fn starting_positions_of_list(&self, list: Id<NodeList<GNode>>) {
         if let Some(manager) = self.pgm.shared_manager() {
             let _ = manager.iteration_query();
         }
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.g_nodes[g].app_set.is_some() || self.g_nodes[g].set.is_some() {
+            if self.g_nodes[g].set.is_some() {
                 not_ported(
-                    "set_starting_positions_for_non_regenerated_parametrics of the member list of a set",
+                    "set_starting_positions_for_non_regenerated_parametrics of the member list of a resolved set",
                     0x82_0170,
                 );
+            }
+            if self.g_nodes[g].app_set.is_some() {
+                self.starting_positions_of_list(self.set_members_list(g));
             }
             if let Some(solver) = self.g_nodes[g].dependee_solver {
                 self.starting_positions_of_list(self.dependee_solvers[solver].nodes);

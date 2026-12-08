@@ -26,9 +26,6 @@ const D_SKIP: u32 = 2;
 /// Bit 0 of the flag word +296 of a d node: an identity
 const D_IDENTITY: u32 = 1;
 
-/// The key of option 10170 (`FSOLVE_ALL_OVER_RIGID`)
-const SOLVE_ALL_OVER_RIGID: i32 = 10170;
-
 /// The components of a set in the integer +48
 mod set_comp {
     /// The direction of the set
@@ -40,14 +37,14 @@ mod set_comp {
 /// The bond stacks of `analyse_set` (the four stacks of `DCM2_ctf_bond_stacks` and the bond stack of the original).
 /// A stack of the original is a `Vec` with its top at the end.
 #[derive(Default, Debug)]
-struct SetStacks {
+pub(super) struct SetStacks {
     /// The bonds of the result 6 (`solve_set_simultaneous_case`, the stack at +0 of `DCM2_ctf_bond_stacks`)
-    simultaneous: Vec<Id<Bond>>,
-    /// The d nodes of the result 2: `prune_with_t_nodes`
-    prune: Vec<Id<DNode>>,
-    /// The d nodes of the result 3: slot 268 (`prune_angle_component`)
-    angle: Vec<Id<DNode>>,
-    /// The d nodes of the result 4: slot 267 (`prune_centre_component`)
+    pub(super) simultaneous: Vec<Id<Bond>>,
+    /// The d nodes of the result 2: `prune_with_t_nodes` (+1056)
+    pub(super) prune: Vec<Id<DNode>>,
+    /// The d nodes of the result 3: slot 268 (`prune_angle_component`, +2112)
+    pub(super) angle: Vec<Id<DNode>>,
+    /// The d nodes of the result 4: slot 267 (`prune_centre_component`, +3168)
     centre: Vec<Id<DNode>>,
 }
 
@@ -79,7 +76,8 @@ impl<F: Application> System<F> {
     ///    the bond onto the bond stack S if the member does not have all its components fixed.
     /// 4. The bonds of S, in their push sequence, go to `analyse_set_bond` again: 2, 3, 4, and 5 act as in step 3, 6
     ///    pushes the bond onto S again, and 1 does nothing.
-    /// 5. `solve_set_simultaneous_case(set, used, S)` for a rigid set, and `solve_scalable_set_simultaneous_case(set,
+    /// 5. `solve_set_simultaneous_case(set, used, S)` ([`Self::ctf_solve_set_simultaneous_case`], with the set of the
+    ///    analysis `analysis`) for a rigid set, and `solve_scalable_set_simultaneous_case(set,
     ///    used, S)` ([`Self::ctf_solve_scalable_set_simultaneous_case`]) for a scalable set. The result −1 stops.
     /// 6. Each d node of the prune stack, from the top, that is not passive: `prune_with_t_nodes(3, PRUNED)` (the byte
     ///    +2272 of the analysis is 1). Each d node of the angle stack: slot 268 (`prune_angle_component`). Each d node of
@@ -101,10 +99,11 @@ impl<F: Application> System<F> {
     pub(super) fn ctf_analyse_set(
         &mut self,
         set: Id<GNode>,
-        in_set_analysis: bool,
+        analysis: Option<Id<GNode>>,
         solved: &mut Vec<Id<GNode>>,
         used: &mut Vec<Id<DNode>>,
     ) {
+        let in_set_analysis = analysis.is_some();
         let kind = self.app_set_data(set).kind;
         if (self.globals.use_best_code && kind != SetKind::Rigid) || self.ctf_all_components_fixed(set) {
             return;
@@ -168,7 +167,7 @@ impl<F: Application> System<F> {
             }
         }
         let result = if kind == SetKind::Rigid {
-            self.ctf_solve_set_simultaneous_case(set, used, &mut stacks)
+            self.ctf_solve_set_simultaneous_case(set, analysis, used, &mut stacks)
         } else {
             self.ctf_solve_scalable_set_simultaneous_case(set, in_set_analysis, &stacks)
         };
@@ -223,7 +222,7 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 106 of a d node (`DCM2_d_node::passive`, 0x281430): `true` if its two bonds are passive. O(1).
-    fn ctf_d_passive(&self, d: Id<DNode>) -> bool {
+    pub(super) fn ctf_d_passive(&self, d: Id<DNode>) -> bool {
         let [h1, h2] = self.d_nodes[d].bonds;
         self.bonds[h1].passive && self.bonds[h2].passive
     }
@@ -542,26 +541,6 @@ impl<F: Application> System<F> {
         } else {
             BondResult::Inconsistent
         }
-    }
-
-    /// `DCM2_constrained_to_fixed::solve_set_simultaneous_case(set, used, stacks)` (0x4f0720) of a rigid set. The
-    /// result is 0 with no bond on the simultaneous stack (the count +1040), and also with no option 10170
-    /// (`FSOLVE_ALL_OVER_RIGID`, `solve_over_rigid_sets_not_as_pre_v48`). O(1).
-    ///
-    /// # Panics
-    ///
-    /// With bonds on the stack and the option: task K.3.
-    fn ctf_solve_set_simultaneous_case(
-        &mut self,
-        set: Id<GNode>,
-        used: &mut Vec<Id<DNode>>,
-        stacks: &mut SetStacks,
-    ) -> i32 {
-        let _ = (set, used);
-        if !self.globals.options.flag(SOLVE_ALL_OVER_RIGID) || stacks.simultaneous.is_empty() {
-            return 0;
-        }
-        not_ported("solve_set_simultaneous_case with bonds", 0x4f_0720)
     }
 
     /// `DCM2_constrained_to_fixed::solve_scalable_set_simultaneous_case(set, used, stacks)` (0x4f7d00) of a scalable
