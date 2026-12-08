@@ -184,10 +184,8 @@ impl<F: Application> System<F> {
     ///   else 1. `DCM2_nl_equation_row` (0x6cfc10): 1.
     /// - `DCM2_pp_on_l_row` (0x6d31a0): as a dimension row with no test of the type, but the rigidity bit (+232 bit
     ///   0) of the d node also gives 0.
-    ///
-    /// # Panics
-    ///
-    /// For a row of another class.
+    /// - `DCM2_matrix_row` (0x6cf9d0): 0 for the singular tangent rows, the star rows, and the scale rows.
+    /// - The parametric, midstar, equal derivative, and parameter rows use the function of `DCM2_dimension_row`.
     #[must_use]
     pub fn omit_from_solve_overconstrained(&self, s: &Subdiagram, at: RowAt) -> i32 {
         let row = match at {
@@ -219,18 +217,15 @@ impl<F: Application> System<F> {
             }
             return i32::from(!self.d_nodes[d].depends_on_inequality);
         }
-        let plain = row.singular.is_none()
-            && row.pattern.is_none()
-            && row.parametric.is_none()
-            && row.midstar.is_none()
-            && row.equal_derivative.is_none()
-            && row.parameter.is_none()
-            && row.scale.is_none();
-        assert!(
-            plain,
-            "omit_from_solve_overconstrained (slot 55) of a row other than a dimension row or a radius row is not in \
-             the slice"
-        );
+        // `DCM2_matrix_row::omit_from_solve_overconstrained` (0x6cf9d0) gives 0: the slot 55 of the singular tangent
+        // rows (`DCM2_singular_tangent_row`, `DCM2_sing_tang_para_row`, `DCM2_singular_parametric_row`), the star rows
+        // (`DCM2_pattern_row`, `DCM2_symmetry_row`), and the scale rows (`DCM2_scale_row`, `DCM2_scale_factor_row`,
+        // `DCM2_pp_scale_row`). The other row classes of the port (the parametric, the midstar, the equal derivative,
+        // and the parameter rows) have the slot 55 of `DCM2_dimension_row` (0x6d3130), which reads the d node at +72.
+        // Read from the vtables of the classes (`_ZTV` + 16 + 440).
+        if row.singular.is_some() || row.pattern.is_some() || row.scale.is_some() {
+            return 0;
+        }
         match row.d {
             VNode::D(d) => {
                 if !super::cache::a_dimension(self.d_nodes[d].kind) || self.an_internal_equal_dimension(d) {

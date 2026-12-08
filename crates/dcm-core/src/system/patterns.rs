@@ -13,7 +13,7 @@
 //! `artificially_fixed`.
 
 mod artificially_fixed;
-mod circular;
+pub(crate) mod circular;
 mod diamonds;
 mod equal_radius;
 mod grid;

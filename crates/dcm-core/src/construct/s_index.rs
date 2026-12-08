@@ -17,6 +17,7 @@ use super::bond::BondData;
 use super::dispatch::{GeometrySolver, SolverGeometry};
 use super::ellipse::dm_get_parameter;
 use super::geometry::{BondGeometry, ViewContext};
+use super::parametric::{POINT_AND_TANGENT, Wanted};
 use super::spline_root::PN_DEFAULT;
 use crate::branch;
 use crate::measure::geometries::gm_distance_to_point;
@@ -28,6 +29,10 @@ use crate::resolve::s_index::{SIndex, SIndexCase};
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
+
+/// P′ and P″ with no P: the outputs of the calls of slot 61 in `DCM2_singular_vector` (0x96d0c0) for a line with a
+/// curve partner and for a curve that moves.
+const DERIVATIVES: Wanted = [false, true, true];
 
 /// An s index with a value and a case.
 const fn index(value: f64, case: i32) -> SIndex {
@@ -96,8 +101,9 @@ fn value_case(value: f64) -> SIndex {
 /// # Panics
 ///
 /// For a bond with no dimension data on a parametric path (the original reads a null dimension end), and for the
-/// panics of [`dm_get_parameter`] and of the evaluators. A partner that is not an ellipse or a spline has no evaluator
-/// (task G.7).
+/// panics of [`dm_get_parameter`] and of the evaluators. The point path with a parametric curve of the application
+/// that has discontinuities stops before the `DCM2_discontinuity_checker` (task G.7). The calls of slot 61 ask for
+/// P′ and P″ on the line path and on the curve path, and for P and P′ on the point path.
 #[must_use]
 pub fn singular_vector(b: &BondData) -> Vec2 {
     let globals = b.globals;
@@ -110,7 +116,11 @@ pub fn singular_vector(b: &BondData) -> Vec2 {
             if curve && globals.correct_s_indices && b.effective_type() == ConstraintKind::DISTANCE {
                 let partner = *b.fixed();
                 let (ok, t) = dm_get_parameter(&dimension_of(b), !b.order, &partner, b.moving(), &globals);
-                if ok && l > parametric_derivatives(&partner, &globals.view, t).1.length() {
+                if ok
+                    && l > parametric_derivatives(&partner, &globals.view, t, DERIVATIVES)
+                        .1
+                        .length()
+                {
                     return Vec2::ZERO;
                 }
             }
@@ -125,7 +135,7 @@ pub fn singular_vector(b: &BondData) -> Vec2 {
             if !ok {
                 return Vec2::ZERO;
             }
-            let (first, second) = parametric_derivatives(&curve, &globals.view, t);
+            let (first, second) = parametric_derivatives(&curve, &globals.view, t, DERIVATIVES);
             if branch::jbe(l, first.length()) && !branch::jbe(second.length(), l) {
                 let u = first.normalised();
                 return Vec2::new(u.y, -u.x);
@@ -141,8 +151,14 @@ pub fn singular_vector(b: &BondData) -> Vec2 {
                 0 => b.gm_value() - b.gm_value_f(),
                 3..=6 => {
                     let partner = *b.fixed();
+                    let discontinuities = partner.parametric.map_or(0, |r| r.curve.discontinuities.count());
+                    assert!(
+                        discontinuities == 0,
+                        "the DCM2_discontinuity_checker of DCM2_singular_vector (0x96d348) of a parametric curve with \
+                         discontinuities comes with task G.7"
+                    );
                     let (_, t) = dm_get_parameter(&dimension_of(b), !b.order, &partner, b.moving(), &globals);
-                    let first = parametric_derivatives(&partner, &globals.view, t).0;
+                    let first = parametric_derivatives(&partner, &globals.view, t, POINT_AND_TANGENT).0;
                     Vec2::new(first.y, -first.x)
                 }
                 _ => return Vec2::ZERO,
@@ -172,11 +188,24 @@ fn dimension_of(b: &BondData) -> DimensionData {
 /// P′ and P″ of the parametric curve `curve` at `t`: slot 61 with `transformed` and the side 2 (`DCM_PN_DEFAULT`). An
 /// ellipse has no discontinuity, thus the side has no effect. O(p²) in the degree of a spline.
 ///
+/// `wanted` gives the outputs that the call of the original asks for (the null pointers of slot 61): only a parametric
+/// curve of the application sends them to the application. A conic uses its own evaluator, which calls no
+/// application function.
+///
 /// # Panics
 ///
-/// For a curve that is not an ellipse or a spline (task G.7), and for the panics of the two evaluators.
-fn parametric_derivatives(curve: &BondGeometry, ctx: &ViewContext, t: f64) -> (Vec2, Vec2) {
+/// For a curve that is not an ellipse, a spline, an offset of an ellipse, a conic, or a parametric curve (task G.7),
+/// and for the panics of the evaluators.
+fn parametric_derivatives(curve: &BondGeometry, ctx: &ViewContext, t: f64, wanted: Wanted) -> (Vec2, Vec2) {
     match curve.kind {
+        GeometryKind::PARAMETRIC => {
+            let e = curve.parametric_app_evaluator(ctx, t, true, PN_DEFAULT, wanted);
+            (e.first, e.second)
+        }
+        GeometryKind::CONIC => {
+            let e = curve.conic_evaluator(ctx, t, true);
+            (e.first, e.second)
+        }
         GeometryKind::ELLIPSE => {
             let e = curve.ellipse_evaluator(ctx, t, true);
             (e.first, e.second)
@@ -655,14 +684,20 @@ impl<'a> GeometrySolver<'a> {
         {
             return self.s_index_row(c0, c1, far);
         }
-        // `LABEL_70`: an ANGLE support relationship of two line partners of a point. Else the code goes to
-        // `LABEL_64`.
+        // `LABEL_70` (0x58bb84 thru 0x58bc22): an ANGLE support relationship of two line partners of a point. Its value
+        // goes into [−π/2, π/2) (`DCM2_map_into_range`, the constants 0xb879b8 and 0xb879b0), and A > |that value|
+        // (`comisd` with `jbe`, thus a NaN does not) gives the case 2 with 0.0 to the row of `LABEL_15`. Else the code
+        // goes to `LABEL_64`.
         if point
             && b0.gm_type_f() == GeometryKind::LINE
             && b1.gm_type_f() == GeometryKind::LINE
-            && b0.support_relationship(b1, ConstraintKind::ANGLE)
+            && let Some(value) = b0.support_relationship_value(b1, ConstraintKind::ANGLE)
         {
-            not_ported("DCM2_map_into_range of an ANGLE support relationship", 0x58_bbac, "K.5");
+            let half_pi = std::f64::consts::FRAC_PI_2;
+            let mapped = crate::system::patterns::circular::map_into_range(value, -half_pi, half_pi);
+            if !branch::jbe(b0.globals.angular, mapped.abs()) {
+                return self.s_index_row(c0, c1, index(0.0, 2));
+            }
         }
         let v = singular_index(b0, b1);
         self.s_index_row(c0, c1, v)

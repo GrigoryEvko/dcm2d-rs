@@ -353,6 +353,23 @@ fn output_address() -> usize {
     (&raw const OUTPUT_BUFFER).addr()
 }
 
+thread_local! {
+    /// A value of the work of a call step that the second journal line needs but the log does not show: the journal
+    /// pointer of the new node of `DCM_add_dv`. The work keeps it with [`keep_journal_result`], and the second line
+    /// takes it with [`take_journal_result`].
+    static JOURNAL_RESULT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Keep a value of the work for the second journal line of the call step.
+fn keep_journal_result(pointer: usize) {
+    JOURNAL_RESULT.with(|cell| cell.set(Some(pointer)));
+}
+
+/// Take the value that the work of the call step kept, or `None`.
+fn take_journal_result() -> Option<usize> {
+    JOURNAL_RESULT.with(std::cell::Cell::take)
+}
+
 /// The values of the output `index` of a work, as `Value::Doubles` gives them, or no value.
 fn output_doubles(output: &Output, index: usize) -> Vec<f64> {
     match output.0.get(index) {
@@ -565,6 +582,7 @@ fn result_int(output: &Output) -> i32 {
 ///   call, then `: n` with the result as an int.
 /// - `DCM_change_chirality` and `DCM_change_chirality_ex`: `( %d %g1 %g2 )` (`NULL` for the second g node of
 ///   `DCM_change_chirality`), then `: DCM_chirality_status`.
+/// - `DCM_add_dv`: `( %ad %g %v )`, then `: %d` with the new d node.
 ///
 /// # Errors
 ///
@@ -902,6 +920,23 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     write(l);
                     l.returning();
                     enum_token(l, texts::DCM_chirality_status, result_int(output));
+                }),
+            }
+        }
+        "DCM_add_dv" => {
+            let ad = typed.app(0)?.addr();
+            let g = node_pointer(s, Walked::G(typed.node(1)?));
+            let v = node_pointer(s, Walked::V(typed.variable(2)?));
+            // `dimension_system::add_d(void *, g_node *, v_node *)` (0x39f5f0): `( %ad %g %v )`, then `: %d` with the
+            // journal pointer of the new d node (or `NULL`), which the work keeps in [`JOURNAL_RESULT`].
+            let write = move |l: &mut JournalLine<'_>| {
+                l.pointer(ad).pointer(g).pointer(v);
+            };
+            Lines {
+                first: Box::new(write),
+                second: Box::new(move |l, _| {
+                    write(l);
+                    l.returning().pointer(take_journal_result().unwrap_or(0));
                 }),
             }
         }
@@ -1915,6 +1950,7 @@ impl PortPlay {
                 let (ad, g, v) = (typed.app(0)?, typed.node(1)?, typed.variable(2)?);
                 Box::new(move |s| {
                     let d = s.add_dv(ad, g, v);
+                    keep_journal_result(d.map_or(0, |d| node_pointer(s, Walked::D(d))));
                     let result = d.map_or(Value::Null, |d| s.app.number(PortPointer::D(d)));
                     Ok((Vec::new(), Some(result)))
                 })

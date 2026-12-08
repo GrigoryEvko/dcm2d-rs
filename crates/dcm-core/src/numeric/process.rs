@@ -2294,17 +2294,19 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the ineq session 2047 (step 10, `re_evaluate`): `list` gives null for the DISTANCE 3 of
     /// the variable 4, `pp_on_l_row` gets the list null, and `d_node_diag_row` gives null.
     ///
+    /// In `process_for_compute` (0xac8e20), `d_node_compute_row` (0xac5630) gives null at once with no list. In
+    /// `d_node_overdef_row` (0xac5090, the byte +374), the types 0 and 1 go to `d_node_row` with no test of the alias
+    /// parametric ends.
+    ///
     /// # Panics
     ///
-    /// For the paths that the measure does not reach: `process_for_compute` (0xac8e20) and `d_node_overdef_row`
-    /// (0xac5090, the byte +374) with no list, one record at the two ends, a type other than DISTANCE, a parametric
-    /// row with no list, a minimum, and an internal equal distance.
+    /// For the paths that the measure does not reach: one record at the two ends, a type other than DISTANCE and
+    /// ANGLE, a parametric row with no list, a minimum, and an internal equal distance.
     fn d_record_without_list(&mut self, s: &mut Subdiagram, j: usize, d: Id<DNode>, compute: bool) {
-        assert!(
-            !compute && !s.params_374,
-            "the d record with no list of process_for_compute (0xac8e20) or of d_node_overdef_row (0xac5090) comes \
-             with task C.1le"
-        );
+        if compute {
+            // `d_node_compute_row` (0xac5630) reads the list first and gives null with no list.
+            return;
+        }
         let [g1, g2] = self.d_ends(d);
         assert!(
             s.record(self.use_numericg(s, g1)).node != s.record(self.use_numericg(s, g2)).node,
@@ -2316,8 +2318,11 @@ impl<F: Application> System<F> {
             "the d record of the type {} with no list (d_node_diag_row, 0xac4b50) comes with task C.1le",
             node.kind.0
         );
+        // `d_node_overdef_row` (0xac5090, the byte +374) goes with no list from the types 0 and 1 to `d_node_row` at
+        // LABEL_20, with no test of the alias parametric ends.
         assert!(
-            effective_type(node.kind) != ConstraintKind::DISTANCE
+            s.params_374
+                || effective_type(node.kind) != ConstraintKind::DISTANCE
                 || node.flags & 4 != 0
                 || !(self.an_alias_parametric(g1) || self.an_alias_parametric(g2)),
             "the parametric row with no list of d_node_diag_row (0xac4b50) comes with task C.1le"

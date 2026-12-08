@@ -552,6 +552,9 @@ impl<F: Application> System<F> {
     /// For a geometry that is not a point, a line, a circle, an ellipse, or a spline (task K.5), and for the panics of
     /// [`Self::ellipse_depth_distance`].
     pub(crate) fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        if let Some(m) = self.curve_depth_distance(origin, g) {
+            return m;
+        }
         if [origin, g]
             .iter()
             .any(|&x| self.geometry(x).kind == GeometryKind::SPLINE)
@@ -584,6 +587,73 @@ impl<F: Application> System<F> {
         let angular = self.globals.resolutions.angular;
         self.measured_value_reads(ConstraintKind::DISTANCE, origin, g);
         dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0)
+    }
+
+    /// The paths of `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) for an offset curve (the type bits
+    /// 0xF0000) and for the types 4 to 6 (a parametric curve, a spline, and a conic). `None` for each other pair, and
+    /// for a pair of the aliases (0, 0), (1, 0), and (0, 1), which the function measures before these paths. O(1),
+    /// plus the evaluator of a parametric curve.
+    ///
+    /// 1. With an offset curve: if slot 114 (`offset_base`: the base curve +392 of an offset curve, else the geometry
+    ///    itself) gives the same geometry for the two ends, m = |d(origin) − d(g)|, with d slot 129
+    ///    (`offset_distance(true)`, 0.0 for a geometry that is not an offset curve).
+    /// 2. Else (`LABEL_18`), in a `DCM2_disable_parametric_extensions` of each end: m = |value(g) − value(origin)|,
+    ///    with value slot 169 (`value(true)`), g first. The value of an offset curve is the value of its base curve
+    ///    (`DCM2_orig_offset_curve::value`, 0x5d7a80). A spline keeps the path of `System::spline_measured_distance`
+    ///    of the module `spline_measure`, which reads the same values.
+    ///
+    /// # Panics
+    ///
+    /// For an offset curve whose base is not an ellipse (the value of its base, task B.3), and for the panics of the
+    /// values.
+    fn curve_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> Option<f64> {
+        let kinds = [origin, g].map(|x| self.geometry(x).kind);
+        let aliases = kinds.map(|k| k.class_alias().0);
+        if matches!(aliases, [0, 0] | [1, 0] | [0, 1])
+            || aliases.iter().any(|&a| matches!(a, 10 | 16 | 17))
+            || kinds.contains(&GeometryKind::SPLINE)
+        {
+            return None;
+        }
+        let offset = |k: GeometryKind| k.type_bit() & 0xF_0000 != 0;
+        let parametric = |k: GeometryKind| matches!(k.0, 4..=6);
+        if !kinds.iter().any(|&k| offset(k) || parametric(k)) {
+            return None;
+        }
+        let view = self.bond_globals().view;
+        if kinds.iter().any(|&k| offset(k)) {
+            let base = |x: Id<GNode>| {
+                self.geometry(x)
+                    .offset
+                    .as_deref()
+                    .map_or(self.g_nodes[x].geometry, |o| o.base)
+            };
+            if base(origin) == base(g) {
+                let distance = |x: Id<GNode>| {
+                    if offset(self.geometry(x).kind) {
+                        self.bond_geometry(x).offset_distance(&view, true)
+                    } else {
+                        0.0
+                    }
+                };
+                return Some((distance(origin) - distance(g)).abs());
+            }
+        }
+        let value = |x: Id<GNode>| {
+            let geometry = self.bond_geometry(x);
+            if !offset(geometry.kind) {
+                return geometry.value(&view);
+            }
+            assert!(
+                geometry.kind == GeometryKind::OFFSET_ELLIPSE,
+                "the value (slot 169) of the offset curve of the type {} in the depth key (set_depth, 0x431690) comes \
+                 with task B.3",
+                geometry.kind.0
+            );
+            geometry.offset_base().value(&view)
+        };
+        let b = value(g);
+        Some((b - value(origin)).length())
     }
 
     /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with an ellipse. O(k) in the iterations of the

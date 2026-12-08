@@ -3452,13 +3452,16 @@ impl<F: Application> System<F> {
         // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
         // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
         // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position.
+        let mut mapped = None;
         if correct && node.resolvable_type == 6 {
             let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
             let [b1, b2] = &mut bonds;
             if position(h2) {
                 self.map_set_resolve_bond(b1, b2);
+                mapped = Some(1);
             } else if position(h1) {
                 self.map_set_resolve_bond(b2, b1);
+                mapped = Some(0);
             }
         }
         // `add_support_relationships(h1, h2, b1, b2)` (0x904cf0): b1 gets the entry for b2, then b2 for b1. The keys
@@ -3504,17 +3507,21 @@ impl<F: Application> System<F> {
         let mut s = solver.s_index(true);
         // Decompiled lines 625 to 641: in a localised mode (4 or 5), a result that is not the case 4 and not below
         // the threshold of `below_localised_solving_threshold` (0x637dd0, sin 5 degrees) goes to
-        // `disconnector_s_index` with the stack of the two supports. Its value replaces the value of the result, and
-        // `set_case_from_value` runs two times.
+        // `disconnector_s_index` with the stack of the two supports and the same solver. Its value replaces the value
+        // of the result, and `set_case_from_value` runs two times.
         if s.case != SIndexCase::LARGE
             && matches!(self.partitions[self.partition_of(g)].mode, 4 | 5)
             // A NaN is not below the threshold.
             && s.value.partial_cmp(&crate::resolve::s_index::BAD_BUT_ALLOWED) != Some(std::cmp::Ordering::Less)
-            && let Some(v) = self.disconnector_s_index(g, &[h1, h2])
+            && let Some(shallow) = self.disconnector_shallow_supports(g, &[h1, h2])
         {
-            s.value = v;
-            s.set_case_from_value();
-            s.set_case_from_value();
+            let mut solver = solver.detached("DCM2_g_node::disconnector_s_index", 0x90_ab70, "B.3");
+            let owners = [writes[0].owner, writes[1].owner];
+            if let Some(v) = self.disconnector_s_index(g, &[h1, h2], &shallow, &owners, mapped, &mut solver) {
+                s.value = v;
+                s.set_case_from_value();
+                s.set_case_from_value();
+            }
         }
         s
     }

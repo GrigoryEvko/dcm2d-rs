@@ -79,36 +79,55 @@ impl<F: Application> System<F> {
     /// 4. The local stack goes on the stack of the object. Each node then has `my_set` null in the port, thus the
     ///    sets do not change. Then [`Self::jiggle_stack`].
     ///
+    /// In a localising solving mode (`solving_mode_localising`), the second walk first takes the masters of each 2D
+    /// pattern node ([`Self::pattern_2d_masters`], `get_all_masters`, 0x7aad60), from the top of their stack: a
+    /// master that is not fixed (+140), not dragged directly, and has no second flag gets `set_fixed_state(FIXED,
+    /// 2)` (no internal point), the second flag, and goes on a second local stack. That mode does not fix the nodes
+    /// +544 and +552. At the end, the second local stack goes on the stack of the object after the references
+    /// (decompiled lines 258 thru 335 and 616 thru 652). Thus the stack from the top is the masters in the sequence
+    /// of their fix, then the references in the sequence of their fix.
+    ///
     /// # Panics
     ///
-    /// For the paths that no scenario measured: a localising solving mode (`get_all_masters`), a reference that is
-    /// dragged directly, a reference with no angle to a fixed node (its own fix), and the nodes +544 and +552.
+    /// For the paths that no scenario measured: a reference that is dragged directly, a reference with no angle to a
+    /// fixed node (its own fix), the nodes +544 and +552, and a master in a set (`update_contains_fixed`).
     pub fn fix_g_nodes(&mut self, p: Id<Partition>) -> bool {
         self.partitions[p].plan.artificially_fixed.clear();
         let resolved = self.partitions[p].resolved;
+        let localising = self.solving_mode_localising(p);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
         if nodes.is_empty() {
             return false;
         }
-        let patterns: Vec<Pattern2dData> = nodes
+        let patterns: Vec<(Id<GNode>, Pattern2dData)> = nodes
             .iter()
-            .filter_map(|&g| self.g_nodes[g].pattern_2d.as_deref().copied())
+            .filter_map(|&g| self.g_nodes[g].pattern_2d.as_deref().map(|data| (g, *data)))
             .collect();
         let mut angle = HashSet::new();
-        for data in &patterns {
+        for (_, data) in &patterns {
             for r in data.references {
                 if self.free_reference(r) && !angle.contains(&r) && self.angle_to_fixed(r).is_some() {
                     self.flag_active_identicals(r, &mut angle);
                 }
             }
         }
-        assert!(
-            patterns.is_empty() || !self.solving_mode_localising(p),
-            "get_all_masters of fix_g_nodes (0xb42a30) in a localising solving mode comes with task K.3"
-        );
         let mut done = HashSet::new();
         let mut fixed = Vec::new();
-        for data in &patterns {
+        let mut masters = Vec::new();
+        for &(g, data) in &patterns {
+            if localising {
+                for m in self.pattern_2d_masters(g).into_iter().rev() {
+                    if self.g_nodes[m].fixed == FixedState::FIXED
+                        || self.being_dragged_directly(m, false)
+                        || done.contains(&m)
+                    {
+                        continue;
+                    }
+                    self.set_fixed_state(m, FixedState::FIXED, ARTIFICIAL);
+                    masters.push(m);
+                    done.insert(m);
+                }
+            }
             for r in data.references {
                 if !self.free_reference(r) || done.contains(&r) {
                     continue;
@@ -122,14 +141,41 @@ impl<F: Application> System<F> {
                 done.insert(r);
             }
             assert!(
-                data.intermediates == [None, None],
+                localising || data.intermediates == [None, None],
                 "the fix of the nodes +544 and +552 of a 2D pattern in fix_g_nodes (0xb42a30) comes with task K.3"
             );
         }
+        assert!(
+            masters.iter().all(|&m| self.my_set(m).is_none()),
+            "update_contains_fixed of the set of a master of a 2D pattern in fix_g_nodes (0xb42a30) comes with task K.3"
+        );
+        masters.extend(fixed);
+        let fixed = masters;
         self.jiggle_stack(&fixed);
         let result = !fixed.is_empty();
         self.partitions[p].plan.artificially_fixed = fixed;
         result
+    }
+
+    /// `DCM2_patt2d_g_node::get_all_masters(stack)` (0x7aad60) of the 2D pattern node `g`, in the sequence of the
+    /// pushes. O(b) in the bonds of `g`.
+    ///
+    /// Each bond of the list +168 of `g` from the head, also a passive bond: if its d node is a star d node of a 2D
+    /// pattern star (slot 215), `gact_node` of the star (the g node of the first bond of the first star d node) goes
+    /// on the stack, if it has no flag of the walk.
+    #[must_use]
+    pub fn pattern_2d_masters(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut masters = Vec::new();
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let Some(star) = self.pattern_2d_star_of_d(self.bonds[h].d_node) else {
+                continue;
+            };
+            let master = self.gact_node(star);
+            if !masters.contains(&master) {
+                masters.push(master);
+            }
+        }
+        masters
     }
 
     /// The test of the two walks of `fix_g_nodes` (0xb42a30) for a reference `r`: it is not fixed (+140 is not 0).
