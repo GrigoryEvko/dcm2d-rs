@@ -31,6 +31,7 @@ use dcm_frustum::app::Application;
 use super::children::Record;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
+use crate::construct::ellipse_near::dimension_point_without_help;
 use crate::construct::spline_root::PN_DEFAULT;
 use crate::model::arena::Id;
 use crate::model::help_parameter::ParametricLimits;
@@ -515,10 +516,8 @@ impl<F: Application> System<F> {
              curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
         let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
-            panic!(
-                "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come with \
-                 task N.3"
-            )
+            p.numeric.value = self.dimension_point_without_help(d, p);
+            return;
         };
         let value = e.help.parameter(self.globals.apply_state, true);
         p.numeric.value = if kind == GeometryKind::PARAMETRIC {
@@ -526,6 +525,22 @@ impl<F: Application> System<F> {
         } else {
             value
         };
+    }
+
+    /// `DCM2_dim_end::dm_parametric_dimension_point(&t, g, other)` (0x395140) of the end of the help parameter `p` of
+    /// the d node `d` with no help object (+24): [`dimension_point_without_help`] of the geometry of `p` and the
+    /// geometry of the other end. The caller does not read the result of the function. O(k) in the iterations of the
+    /// projection.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`dimension_point_without_help`].
+    fn dimension_point_without_help(&self, d: Id<DNode>, p: &SubdiagramParameter) -> f64 {
+        let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let other = ends[1 - p.end];
+        let globals = self.bond_globals();
+        let state = self.globals.apply_state;
+        dimension_point_without_help(&self.bond_geometry(p.g), &self.bond_geometry(other), &globals, state)
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the

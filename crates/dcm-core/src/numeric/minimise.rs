@@ -384,6 +384,10 @@ impl<F: Application> System<F> {
         // Byte +245 of the manager globals (`DCM2_set_force_min_dist_drag`), else slot 64 (slot 8): the base function,
         // or `is_last_chance_with_created_min_dist` (0x67d280) of a last chance: the drag mode +26056 is 2.
         s.flag_359 = self.globals.backdoor.force_min_dist_drag || (s.last_chance && s.last_chance_drag_mode == 2);
+        // A subdiagram with no row has the limit −1 (0x6f3ba3): LABEL_123 gives slot 4, and v6 = 0 goes to LABEL_75
+        // with no test (slot 241 of each member, the result 0). A port of that path moved 17 of the 31 feat sessions
+        // of this stop to a difference (for example the seed 1044, a different `transform` callback). The cause is
+        // open, thus the path stays a stop.
         assert!(
             limit > 0,
             "minimise (0x6f3730) of a subdiagram with no row (the slot 1928 of the members) is not in the slice"

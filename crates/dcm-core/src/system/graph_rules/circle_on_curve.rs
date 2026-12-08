@@ -18,12 +18,14 @@ use std::collections::HashSet;
 use dcm_frustum::app::Application;
 
 use crate::branch;
+use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::nodes::{Bond, DNode, GNode};
-use crate::system::type_classes::GComp;
+use crate::system::type_classes::{GComp, TcItem, TypeClass};
+use crate::system::zero_tangent_triangle::touch_point;
 use crate::system::{Partition, System};
 
 /// The bit 1 (the value 2) of d +296: a d node between fixed geometries.
@@ -36,6 +38,27 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// `true` for the circle types 2 and 12.
 const fn is_circle(kind: GeometryKind) -> bool {
     matches!(kind.0, 2 | 12)
+}
+
+/// `DCM2_st_circle_on_curve_case_2(a1, a2)` (0xa87d80): `true` if the two bonds touch the circle that moves at
+/// opposite sides. The two bonds are two TANGENT bonds of one circle (the geometry that moves) to two lines. O(1).
+///
+/// 1. h1 and h2 are the touch points of `a1` and of `a2` ([`touch_point`]: the help point, or the near point of
+///    `DCM2_gm_near_point`), in this sequence.
+/// 2. c is the centre of the geometry that moves of `a1` (slot 53 with `true`).
+/// 3. The result is `normalise(h1 − c) · normalise(h2 − c) ≤ −A` (`comisd` with `setnb`, thus a NaN gives `false`),
+///    with A the angular resolution (the globals seed +16 → +96).
+///
+/// # Panics
+///
+/// For the panics of [`touch_point`].
+pub(crate) fn st_circle_on_curve_case_2(a1: &BondData, a2: &BondData) -> bool {
+    let h1 = touch_point(a1);
+    let h2 = touch_point(a2);
+    let c = a1.moving().value(a1.view());
+    let n2 = (h2 - c).normalised();
+    let n1 = (h1 - c).normalised();
+    n1.dot(n2) <= -a1.globals.angular
 }
 
 /// The two stacks of `DCM2_prune_implied_circle_on_curve` (0x9f1920), in the order of the pushes.
@@ -184,9 +207,13 @@ impl<F: Application> System<F> {
     /// 0x9db440, 0x9f0fd0, 0x9dbb10, 0x9dfc40, and 0x9de920). An ellipse gets `implied_circle_on_curve`, and a line
     /// gets `implied_circle_on_curve_2` or `tc_implied_circle_on_curve_2`.
     ///
-    /// Not ported: the functions other than `implied_circle_on_line_1` ([`Self::implied_circle_on_line_1`]). They
-    /// give no hit of the graph functions in the recorded scenarios, thus they stay skipped (the rule body policy
-    /// of task B.5).
+    /// A line gets `tc_implied_circle_on_curve_2` ([`Self::tc_implied_circle_on_curve_2`]) of its line class (slot
+    /// 334 with 1025) if the manager globals byte +16 is set, option 1038100 is on, or option 10510 is more than 0
+    /// ([`Self::use_type_classes`]). Else it gets `implied_circle_on_curve_2` ([`Self::implied_circle_on_curve_2`]).
+    ///
+    /// Not ported: the functions of a circle other than `implied_circle_on_line_1` ([`Self::implied_circle_on_line_1`]),
+    /// and `implied_circle_on_curve` of an ellipse. They give no hit of the graph functions in the recorded scenarios,
+    /// thus they stay skipped (the rule body policy of task B.5).
     fn implied_circle_on_curve_of(
         &mut self,
         p: Id<Partition>,
@@ -194,7 +221,441 @@ impl<F: Application> System<F> {
         list: Option<Id<NodeList<DNode>>>,
         stacks: &mut OnCurveStacks,
     ) -> bool {
-        is_circle(self.geometry(g).kind) && self.implied_circle_on_line_1(p, g, list, stacks)
+        let kind = self.geometry(g).kind;
+        if is_circle(kind) {
+            return self.implied_circle_on_line_1(p, g, list, stacks);
+        }
+        if kind != GeometryKind::LINE {
+            return false;
+        }
+        if self.use_type_classes() {
+            let tt = self.active_tt(p);
+            // With the type classes in use, the make of the classes gives each line a line class. A system that did not
+            // make its classes (the unit tests of the rules) has no class, and the rule has nothing to read.
+            let Some(class) = self.type_classes.type_class(g, GComp::LINE, tt) else {
+                return false;
+            };
+            self.tc_implied_circle_on_curve_2(p, class, list)
+        } else {
+            self.implied_circle_on_curve_2(g, list)
+        }
+    }
+
+    /// The circle at the other end of the bond item `t` of a class, if the item is active (+52 is 0), its d node is
+    /// a TANGENT, and the g node of the partner item (+80 → +64 → +8 → +24) is a circle (the types 2 and 12), for
+    /// the walks of [`Self::tc_implied_circle_on_curve_2`]. O(1).
+    fn tangent_item_circle(&self, t: Id<TcItem>) -> Option<Id<GNode>> {
+        let g = self.tangent_item_partner(t)?;
+        is_circle(self.geometry(g).kind).then_some(g)
+    }
+
+    /// The g node of the partner item of the bond item `t`, if the item is active and its d node is a TANGENT. O(1).
+    fn tangent_item_partner(&self, t: Id<TcItem>) -> Option<Id<GNode>> {
+        let item = &self.type_classes.items[t];
+        if item.passive || self.d_nodes[self.bonds[item.bond].d_node].kind != ConstraintKind::TANGENT {
+            return None;
+        }
+        let partner = item
+            .partner
+            .expect("a bond item of a type class has a partner item (+80)");
+        Some(self.bonds[self.type_classes.items[partner].bond].g_node)
+    }
+
+    /// The bond (+64) of the partner item (+80) of the bond item `t`. O(1).
+    fn partner_item_bond(&self, t: Id<TcItem>) -> Id<Bond> {
+        let partner = self.type_classes.items[t]
+            .partner
+            .expect("a bond item of a type class has a partner item (+80)");
+        self.type_classes.items[partner].bond
+    }
+
+    /// `DCM2_st_circle_on_curve_case_2` ([`st_circle_on_curve_case_2`]) of the bond data of `h1` and of `h2`
+    /// (`DCM2_collect_bond_data`, 0x61e030: slot 326 with no value), `h1` first. O(1).
+    fn circle_on_curve_case_2(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let b1 = self.load_into_bond(h1, false).0;
+        let b2 = self.load_into_bond(h2, false).0;
+        st_circle_on_curve_case_2(&b1, &b2)
+    }
+
+    /// `tc_implied_circle_on_curve_2(L, D)` (0x9dbda0, static) of the line class `l`. The result is `true` if the
+    /// rule made a PARALLEL (with D) or if a prune of the rule gave `true` (with no D). O(b⁴) in the bond items of the
+    /// classes of the walks.
+    ///
+    /// The figure: two circles C4 and C9 are tangent to the lines of `l`, C9 is also tangent to a parallel line N at
+    /// the opposite side, and the centres of C4 and C9 have a common line V. Two more circles C15 and C49 are tangent
+    /// to the lines of `l`, C49 is tangent to a parallel line at the opposite side, and the centres of C15 and C49
+    /// have a common line W parallel to V. The walks read the bond items of the classes from the head, and "active"
+    /// is +52 of the item:
+    ///
+    /// 1. Each active TANGENT item of `l` to a circle C4, with its circle class A (514) and its centre class P (512).
+    /// 2. Each active TANGENT item after it to a circle C9 whose circle class B and centre class Q are not A and P.
+    /// 3. Each active TANGENT item of B to a line N whose direction class is the direction class of `l`, with an
+    ///    active TANGENT item of the class of C4 to the line class of N (`constrained(TANGENT, N, true)`). The bond
+    ///    data of the bond of C9 to `l` and of the item must give [`st_circle_on_curve_case_2`]. The first such item
+    ///    gives step 4, and the walk goes to the next item of step 2 after it.
+    /// 4. Slot 48 of P (`one_mutual_coincident(Q, 1025)`) must give the common line class V. Then each pair of
+    ///    consecutive items (i, i + 1) after the item of step 1: i is an active TANGENT item to a circle C15 whose
+    ///    circle class is not A or B, and i + 1 an active TANGENT item to a circle C49 whose circle class is not A,
+    ///    B, or the class of C15, with a centre class that is not the centre class of C15.
+    /// 5. Each active TANGENT item of the class of C49 to a line M whose class is not `l` or the class of N, with
+    ///    the direction class of `l` and an active TANGENT item of the class of C15 to the class of M. The bond data
+    ///    of the bond of C49 to `l` and of the item must give [`st_circle_on_curve_case_2`]. Slot 48 of the centre
+    ///    class of C15 with the centre class of C49 must give a line class W with the direction class of V. The first
+    ///    such item ends the walk of step 5:
+    ///    - With D: if the direction class of V is not the direction class of `l` and slot 36 of the two direction
+    ///      classes (`can_be_merged`) is `true`, `make_constraint(first member of V, first member of `l`, PARALLEL,
+    ///      D, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0) and the loop
+    ///      "implied_circle_on_curve_2(imply)".
+    ///    - With no D: slot 58 (`prune`, the status 14) of the d node of the item.
+    ///
+    /// # Panics
+    ///
+    /// With D and `collect_constraint_loops(0)`, for a make: the loop "implied_circle_on_curve_2(imply)" has no port.
+    /// For the errors of `can_be_merged`.
+    fn tc_implied_circle_on_curve_2(
+        &mut self,
+        p: Id<Partition>,
+        l: Id<TypeClass>,
+        list: Option<Id<NodeList<DNode>>>,
+    ) -> bool {
+        let tt = self.type_classes.class(l).tt;
+        let class_of = |s: &Self, g: Id<GNode>, comp: GComp| s.type_classes.type_class(g, comp, tt);
+        let items_of =
+            |s: &Self, c: Option<Id<TypeClass>>| c.map_or_else(Vec::new, |c| s.type_classes.class(c).items.clone());
+        let items = items_of(self, Some(l));
+        let direction_l = self.direction_class_of(l);
+        let mut result = false;
+        for (i3, &v3) in items.iter().enumerate() {
+            let Some(c4) = self.tangent_item_circle(v3) else {
+                continue;
+            };
+            let (a, pos4) = (class_of(self, c4, GComp::CIRCLE), class_of(self, c4, GComp::POSITION));
+            for &v7 in &items[i3 + 1..] {
+                let Some(c9) = self.tangent_item_circle(v7) else {
+                    continue;
+                };
+                let b = class_of(self, c9, GComp::CIRCLE);
+                if a == b {
+                    continue;
+                }
+                let pos9 = class_of(self, c9, GComp::POSITION);
+                if pos4 == pos9 {
+                    continue;
+                }
+                let own4 = self.node_type_class(c4);
+                let mut found = None;
+                for v11 in items_of(self, b) {
+                    let Some(n) = self.tangent_item_partner(v11) else {
+                        continue;
+                    };
+                    if self.geometry(n).kind != GeometryKind::LINE {
+                        continue;
+                    }
+                    let Some(class_n) = class_of(self, n, GComp::LINE) else {
+                        continue;
+                    };
+                    if self.direction_class_of(class_n) != direction_l
+                        || own4
+                            .is_none_or(|own| self.constrained_active(own, ConstraintKind::TANGENT, class_n).is_none())
+                    {
+                        continue;
+                    }
+                    if self.circle_on_curve_case_2(self.partner_item_bond(v7), self.type_classes.items[v11].bond) {
+                        found = Some(class_n);
+                        break;
+                    }
+                }
+                let Some(class_n) = found else {
+                    continue;
+                };
+                let (Some(pos4), Some(pos9)) = (pos4, pos9) else {
+                    continue;
+                };
+                let Some(v) = self.one_mutual_line(pos4, pos9) else {
+                    continue;
+                };
+                let classes = [a, b];
+                result |= self.tc_circle_on_curve_pairs(p, l, class_n, v, classes, &items[i3 + 1..], list);
+            }
+        }
+        result
+    }
+
+    /// Slot 48 of the pos class `a` (`DCM2_pos_type_class::one_mutual_coincident(b, 1025, &c, null, null)`,
+    /// 0xb309b0): the line class c of the top entry of slot 47 with the active items only
+    /// ([`Self::mutual_coincident_classes`]). O(b) in the items of the two classes.
+    fn one_mutual_line(&self, a: Id<TypeClass>, b: Id<TypeClass>) -> Option<Id<TypeClass>> {
+        self.mutual_coincident_classes(a, b, GComp::LINE, true)
+            .first()
+            .map(|entry| entry.class)
+    }
+
+    /// The step 4 and the step 5 of [`Self::tc_implied_circle_on_curve_2`] for the line class `l`, the class of N
+    /// `class_n`, the common line class V of the centres of C4 and C9 `v`, the circle classes A and B `classes`, and
+    /// the items after the item of step 1 `after`. The result is `true` for a make or a prune that gave `true`.
+    #[allow(clippy::too_many_arguments)]
+    fn tc_circle_on_curve_pairs(
+        &mut self,
+        p: Id<Partition>,
+        l: Id<TypeClass>,
+        class_n: Id<TypeClass>,
+        v: Id<TypeClass>,
+        classes: [Option<Id<TypeClass>>; 2],
+        after: &[Id<TcItem>],
+        list: Option<Id<NodeList<DNode>>>,
+    ) -> bool {
+        let tt = self.type_classes.class(l).tt;
+        let class_of = |s: &Self, g: Id<GNode>, comp: GComp| s.type_classes.type_class(g, comp, tt);
+        let direction_l = self.direction_class_of(l);
+        let [a, b] = classes;
+        let mut result = false;
+        for (i, &v14) in after.iter().enumerate() {
+            let Some(c15) = self.tangent_item_circle(v14) else {
+                continue;
+            };
+            let class15 = class_of(self, c15, GComp::CIRCLE);
+            if class15 == a || class15 == b {
+                continue;
+            }
+            let pos15 = class15.and_then(|c| self.sub_class_of(c, GComp::POSITION));
+            let Some(&v37) = after.get(i + 1) else {
+                break;
+            };
+            let Some(c49) = self.tangent_item_circle(v37) else {
+                continue;
+            };
+            let class49 = class_of(self, c49, GComp::CIRCLE);
+            let pos49 = class49.and_then(|c| self.sub_class_of(c, GComp::POSITION));
+            if class49 == b || class49 == a || class49 == class15 || pos49 == pos15 {
+                continue;
+            }
+            let Some(own49) = self.node_type_class(c49) else {
+                continue;
+            };
+            let own15 = self.node_type_class(c15);
+            for v44 in self.type_classes.class(own49).items.clone() {
+                let Some(m) = self.tangent_item_partner(v44) else {
+                    continue;
+                };
+                let Some(class_m) = self.node_type_class(m) else {
+                    continue;
+                };
+                if class_m == l || class_m == class_n || self.geometry(m).kind != GeometryKind::LINE {
+                    continue;
+                }
+                if self.direction_class_of(class_m) != direction_l
+                    || own15.is_none_or(|own| self.constrained_active(own, ConstraintKind::TANGENT, class_m).is_none())
+                {
+                    continue;
+                }
+                let bond44 = self.type_classes.items[v44].bond;
+                if !self.circle_on_curve_case_2(self.partner_item_bond(v37), bond44) {
+                    continue;
+                }
+                let w = match (pos15, pos49) {
+                    (Some(x), Some(y)) => self.one_mutual_line(x, y),
+                    _ => None,
+                };
+                let Some(w) = w else {
+                    break;
+                };
+                let direction_v = self.direction_class_of(v);
+                if direction_v != self.direction_class_of(w) {
+                    break;
+                }
+                if let Some(list) = list {
+                    if direction_v == direction_l {
+                        break;
+                    }
+                    let (Some(dv), Some(dl)) = (direction_v, direction_l) else {
+                        break;
+                    };
+                    let merged = self
+                        .can_be_merged(dv, dl)
+                        .unwrap_or_else(|e| panic!("can_be_merged in tc_implied_circle_on_curve_2 (0x9dbda0): {e}"));
+                    if merged {
+                        let first = |s: &Self, c: Id<TypeClass>| {
+                            *s.type_classes
+                                .class(c)
+                                .members
+                                .first()
+                                .expect("a class has a first member (+80 → +56)")
+                        };
+                        let (g1, g2) = (first(self, v), first(self, l));
+                        assert!(
+                            !self.collect_constraint_loops(p, 0),
+                            "the loop \"implied_circle_on_curve_2(imply)\" of tc_implied_circle_on_curve_2 (0x9dbda0) \
+                             comes with task B.5"
+                        );
+                        let made = self.make_unpruned_constraint(g1, g2, ConstraintKind::PARALLEL, list);
+                        self.update_type_classes_of_new_d(p, made);
+                        self.prune_new_identity(g1, g2, made);
+                        result = true;
+                    }
+                } else {
+                    let d = self.bonds[bond44].d_node;
+                    result |= self.prune_without_t_nodes(d, NodeStatus::Pruned);
+                }
+                break;
+            }
+        }
+        result
+    }
+
+    /// `implied_circle_on_curve_2(L, D)` (0x9dc5f0, static) of the line `line`, with no type classes. The result is
+    /// `true` if the rule made a PARALLEL (with D) or if a prune of the rule gave `true` (with no D). O(b⁴) in the
+    /// bonds of the nodes of the walks.
+    ///
+    /// The stack S of the active TANGENT bonds of L (`store_all_active(7)`) must have more than three bonds. Each walk
+    /// reads its stack from the top. Then:
+    ///
+    /// 1. Each bond i of S to a circle C6 with a concentric point P6 (`concentric_point(false)`).
+    /// 2. Each bond j after i to a circle C40 that is not concentric with C6, with a concentric point P40, and a line
+    ///    V through P6 and P40 (`line_through_points(true)`). With D, V must not be parallel to L.
+    /// 3. Each active TANGENT bond k of C6 to a line N whose identity class is not the class of L (0 or less, or
+    ///    different), with N parallel to L and tangent to C40 (`tangent_to`). The bond data of the pair of i and of
+    ///    k must give [`st_circle_on_curve_case_2`].
+    /// 4. Then each bond x of S from j to a circle C31 that is not concentric with C6 or C40, with a concentric point
+    ///    P31, and each bond y of S after x to a circle C30 that is not concentric with C6, C40, or C31, with a
+    ///    concentric point P30 and a line W through P31 and P30 that is parallel to V.
+    /// 5. Each active TANGENT bond z of C31 to a line M (identity class 0 or less, or not the class of L or of N),
+    ///    parallel to L, with an active TANGENT bond t of M to C30 (`tangent_to(M, C30, &t)`). The bond data of the
+    ///    pair of x and of z must give [`st_circle_on_curve_case_2`]. Then with D: if
+    ///    `allowed_implication(L, V)`, `make_constraint(L, PARALLEL, V, D, null, null, NOT_SPECIFIED, false, true)`
+    ///    (0x6003f0). With no D: slot 58 (`prune`, the status 14) of the d node of t.
+    fn implied_circle_on_curve_2(&mut self, line: Id<GNode>, list: Option<Id<NodeList<DNode>>>) -> bool {
+        let stack = self.active_stack(line, ConstraintKind::TANGENT);
+        let n = stack.len();
+        if n <= 3 {
+            return false;
+        }
+        let circle_at = |s: &Self, h: Id<Bond>| {
+            let g = s.other_node(h);
+            is_circle(s.geometry(g).kind).then_some(g)
+        };
+        let class_line = self.g_nodes[line].identity_class;
+        let mut result = false;
+        for i in 0..n {
+            let h5 = stack[i];
+            let Some(c6) = circle_at(self, h5) else {
+                continue;
+            };
+            let Some(p6) = self.concentric_point(c6, false) else {
+                continue;
+            };
+            for j in i + 1..n {
+                let Some(c40) = circle_at(self, stack[j]) else {
+                    continue;
+                };
+                if self.concentric(c40, c6) {
+                    continue;
+                }
+                let Some(p40) = self.concentric_point(c40, false) else {
+                    continue;
+                };
+                let Some(v) = self.line_through_points(p6, p40) else {
+                    continue;
+                };
+                if list.is_some() && self.g_parallel(v, line) {
+                    continue;
+                }
+                for k in self.active_stack(c6, ConstraintKind::TANGENT) {
+                    let n_line = self.other_node(k);
+                    if self.geometry(n_line).kind != GeometryKind::LINE {
+                        continue;
+                    }
+                    let class_n = self.g_nodes[n_line].identity_class;
+                    if class_n > 0 && class_n == class_line {
+                        continue;
+                    }
+                    if !self.g_parallel(n_line, line) || !self.tangent_to(n_line, c40) {
+                        continue;
+                    }
+                    let pair5 = self.bond_pair(h5);
+                    if !self.circle_on_curve_case_2(pair5, k) {
+                        continue;
+                    }
+                    let figure = [c6, c40, v, n_line];
+                    result |= self.circle_on_curve_2_far_pairs(line, figure, &stack, i + 1, list);
+                }
+            }
+        }
+        result
+    }
+
+    /// The steps 4 and 5 of [`Self::implied_circle_on_curve_2`] for L `line`, the nodes C6, C40, V, and N `figure`,
+    /// the stack S `stack`, and the index of the bond after i `from`. The result is `true` for a make or a prune that
+    /// gave `true`.
+    fn circle_on_curve_2_far_pairs(
+        &mut self,
+        line: Id<GNode>,
+        figure: [Id<GNode>; 4],
+        stack: &[Id<Bond>],
+        from: usize,
+        list: Option<Id<NodeList<DNode>>>,
+    ) -> bool {
+        let [c6, c40, v, n_line] = figure;
+        let circle_at = |s: &Self, h: Id<Bond>| {
+            let g = s.other_node(h);
+            is_circle(s.geometry(g).kind).then_some(g)
+        };
+        let (class_line, class_n) = (self.g_nodes[line].identity_class, self.g_nodes[n_line].identity_class);
+        let mut result = false;
+        for x in from..stack.len() {
+            let h27 = stack[x];
+            let Some(c31) = circle_at(self, h27) else {
+                continue;
+            };
+            if self.concentric(c31, c6) || self.concentric(c31, c40) {
+                continue;
+            }
+            let Some(p31) = self.concentric_point(c31, false) else {
+                continue;
+            };
+            for &hy in &stack[x + 1..] {
+                let Some(c30) = circle_at(self, hy) else {
+                    continue;
+                };
+                if self.concentric(c30, c6) || self.concentric(c30, c40) || self.concentric(c30, c31) {
+                    continue;
+                }
+                let Some(p30) = self.concentric_point(c30, false) else {
+                    continue;
+                };
+                let Some(w) = self.line_through_points(p31, p30) else {
+                    continue;
+                };
+                if !self.g_parallel(w, v) {
+                    continue;
+                }
+                for z in self.active_stack(c31, ConstraintKind::TANGENT) {
+                    let m = self.other_node(z);
+                    if self.geometry(m).kind != GeometryKind::LINE {
+                        continue;
+                    }
+                    let class_m = self.g_nodes[m].identity_class;
+                    if (class_m > 0 && (class_m == class_line || class_m == class_n)) || !self.g_parallel(m, line) {
+                        continue;
+                    }
+                    let Some(t) = self.tangent_bond_to(m, c30) else {
+                        continue;
+                    };
+                    if !self.circle_on_curve_case_2(self.bond_pair(h27), z) {
+                        continue;
+                    }
+                    if let Some(list) = list {
+                        if !self.allowed_implication(line, v) {
+                            continue;
+                        }
+                        self.make_aligned_constraint(line, v, ConstraintKind::PARALLEL, list, 0);
+                        result = true;
+                    } else if self.prune_without_t_nodes(self.bonds[t].d_node, NodeStatus::Pruned) {
+                        result = true;
+                    }
+                }
+            }
+        }
+        result
     }
 
     /// `implied_circle_on_line_1(C, D, prune stack, repeated stack)` (0x9e6900, static) of the circle `c`. The
@@ -634,6 +1095,48 @@ mod tests {
             s.g_nodes[x].classes[1] = concentric;
         }
         (s, point_m.expect("the COINCIDENT 23"), g)
+    }
+
+    /// The circle 1 (centre (0, 0), radius 1) with a TANGENT to the line 2 (y = 1) and a TANGENT to the line 3 (y =
+    /// `y3`). Return the system and the bonds of the circle of the two TANGENT d nodes.
+    fn two_tangents(
+        y3: f64,
+    ) -> (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::Bond>; 2],
+    ) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([0.0, y3], [1.0, 0.0]));
+        app.dimensions.insert(20, (DType::Tangent, 0.0));
+        app.dimensions.insert(21, (DType::Tangent, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [circle, l2, l3] = [1, 2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d2 = s.add_d(AppPtr::from_addr(20), circle, l2).expect("a tangent");
+        let d3 = s.add_d(AppPtr::from_addr(21), circle, l3).expect("a tangent");
+        let bonds = [d2, d3].map(|d| s.d_nodes[d].bonds[0]);
+        (s, bonds)
+    }
+
+    #[test]
+    fn two_tangents_at_opposite_sides_of_the_circle_are_the_case_2() {
+        let (s, [h2, h3]) = two_tangents(-1.0);
+        assert!(s.circle_on_curve_case_2(h2, h3));
+        assert!(s.circle_on_curve_case_2(h3, h2));
+    }
+
+    #[test]
+    fn two_tangents_at_the_same_side_of_the_circle_are_not_the_case_2() {
+        let (s, [h2, h3]) = two_tangents(1.0);
+        assert!(!s.circle_on_curve_case_2(h2, h3));
+    }
+
+    #[test]
+    fn a_line_with_fewer_than_four_tangents_gives_no_implied_circle_on_curve_2() {
+        let (mut s, [h2, _]) = two_tangents(-1.0);
+        let line = s.other_node(h2);
+        assert!(!s.implied_circle_on_curve_2(line, None));
     }
 
     #[test]

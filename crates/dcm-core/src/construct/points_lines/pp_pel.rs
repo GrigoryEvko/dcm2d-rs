@@ -318,7 +318,9 @@ pub fn calc_max_min(
 /// # Panics
 ///
 /// For a bond with no dimension data (the original reads a null end), and for an end with no help parameter
-/// (`dm_get_parameters` or `DCM2_ellipse_near_point`, task B.3).
+/// (`dm_get_parameters` or `DCM2_ellipse_near_point`, task B.3). The near point of
+/// [`crate::construct::ellipse_near::dimension_point_without_help`] at this stop moved 264 of the 733 feat sessions
+/// of this stop to a difference (the callbacks `line_direction` and `transform`), thus it stays a stop.
 pub(super) fn parametric_dimension_point_f(b: &BondData, state: ApplyState) -> f64 {
     let data = b
         .dimension

@@ -62,8 +62,8 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
 /// The geometry type +24 of a spline.
 const SPLINE_TYPE: i32 = 5;
 
-/// The geometry type +24 that `DCM2_dm_effective_value` (0x38b0f0) reads: [`geometry_type`], 5 for a spline, and 4 for
-/// a parametric curve of the application.
+/// The geometry type +24 that `DCM2_dm_effective_value` (0x38b0f0) reads: [`geometry_type`], 5 for a spline, 4 for a
+/// parametric curve of the application, and 6 for a conic.
 ///
 /// `gdb` measured the two calls with a spline in the third `re_evaluate` of `x2_comsol_spline` (step 168, from
 /// `load_into_bond` of a COINCIDENT of a point and a spline): the types 0 and 5, the root 0, and the target 0.
@@ -72,6 +72,8 @@ const fn effective_value_type(g: &GeometryValue) -> i32 {
         GeometryValue::Spline => SPLINE_TYPE,
         // A parametric curve has the type 4 and no radius capability (the type bit 0x10 has no bit of 0x404).
         GeometryValue::Parametric => 4,
+        // A conic has the type 6 and no radius capability (the type bit 0x40 has no bit of 0x404).
+        GeometryValue::Conic => 6,
         _ => geometry_type(g),
     }
 }
@@ -184,12 +186,12 @@ pub struct EffectiveValue {
 ///    The decompiled text shows `(r2 + a) − r1` for the third value. The machine code (0x38b300) computes
 ///    `r2 + (a − r1)`.
 ///
-/// A spline has the type 5 (`effective_value_type`) and no radius capability.
+/// A spline has the type 5 (`effective_value_type`) and no radius capability (no type bit of 0x404), thus its radius
+/// in step 4 is 0.
 ///
 /// # Panics
 ///
-/// For a spline in step 4 (the radius rule with a root that is not 0, task B.3), and for the geometries that
-/// `geometry_type` does not give.
+/// For the geometries that `geometry_type` does not give.
 #[must_use]
 pub fn dm_effective_value(
     data: &DimensionData,
@@ -220,11 +222,6 @@ pub fn dm_effective_value(
     let mut v = data.value();
     let (p1, p2) = (effective_value_type(g1), effective_value_type(g2));
     let no_radius_rule = kind == ConstraintKind::ANGLE || kind == ConstraintKind::CURVE_LENGTH || root.0 == 0;
-    assert!(
-        no_radius_rule || (p1 != SPLINE_TYPE && p2 != SPLINE_TYPE),
-        "the radius rule of DCM2_dm_effective_value (0x38b0f0) with a spline and the root {} comes with task B.3",
-        root.0
-    );
     if p1 == 0 {
         if p2 == 0 && data.flags & NEGATE_POINT_DISTANCE != 0 {
             v = -v;
@@ -869,10 +866,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the radius rule of DCM2_dm_effective_value (0x38b0f0) with a spline")]
-    fn the_radius_rule_with_a_spline_stops() {
+    fn the_radius_rule_takes_the_radius_0_for_a_spline() {
         let distance = data(ConstraintKind::DISTANCE, 2.0);
-        let _ = dm_effective_value(&distance, CircleRoot(1), &point(0.0, 0.0), &GeometryValue::Spline, L);
+        let e = dm_effective_value(&distance, CircleRoot(1), &point(0.0, 0.0), &GeometryValue::Spline, L);
+        let [_, _, s3] = CircleRoot(1).signs();
+        assert_eq!(e.value, 2.0 * f64::from(s3));
     }
 
     #[test]

@@ -682,12 +682,13 @@ impl<F: Application> System<F> {
     /// of an ellipse has no entry (an interpretation from the first lines of 0x3c1xxx and the measured result).
     ///
     /// A help vector that is not locked does not move (slot 31 is empty), but the jiggler increments its factor. A
-    /// help parameter of a spline gets [`crate::construct::spline_root::spline_jiggle_value`].
+    /// help parameter of a spline, a parametric curve, or a conic gets
+    /// [`crate::construct::spline_root::spline_jiggle_value`].
     ///
     /// # Panics
     ///
-    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse or a
-    /// spline (task B.3).
+    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse, a
+    /// spline, a parametric curve, or a conic (task B.3).
     pub(crate) fn jiggle_help_points(&mut self, d: Id<DNode>, jiggler: &mut super::jiggle::Jiggler, size: f64) {
         let v = VNode::D(d);
         for i in 0..2 {
@@ -708,7 +709,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             let g = self.bond_geometry(self.help_g_node(v, i));
-            if matches!(g.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC) {
+            if matches!(
+                g.kind,
+                GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
+            ) {
                 let globals = self.bond_globals();
                 let state = globals.view.state;
                 let limits = g.spline_limits();
