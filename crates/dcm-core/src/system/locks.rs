@@ -231,9 +231,10 @@ impl<F: Application> System<F> {
         self.d_nodes[d].flags |= D_LOCK_CONSTRAINT;
     }
 
-    /// `DCM2_lock_r_node::lock_direction()` (0x942240) for a geometry that is not a set. O(1).
+    /// `DCM2_lock_r_node::lock_direction()` (0x942240). O(1), or O(m) for a set of m members.
     ///
-    /// A fixed geometry (+140 is 0) makes nothing. Else, with the line L of the lock:
+    /// A fixed geometry (+140 is 0) makes nothing. Else, with the line L of the lock (a set gives its line of
+    /// [`Self::lock_line_of_set`]):
     ///
     /// 1. d = slot 172 (`direction(true, true)`) and v = slot 169 (`value(true)`) of the geometry of L, in the present
     ///    view. Then v·0.2342465465 (`D3U_vec2::operator*`).
@@ -254,16 +255,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set geometry (`find_line` and `find_position` of `DCM2_set_g_node`, task B.4).
+    /// For the panics of [`Self::lock_line_of_set`].
     fn lock_direction(&mut self, r: Id<RNode>) {
-        let line = self.r_nodes[r].g_node;
+        let mut line = self.r_nodes[r].g_node;
         if self.g_nodes[line].fixed == FixedState::FIXED {
             return;
         }
-        assert!(
-            self.geometry(line).type_bit & SET_BITS == 0,
-            "lock_direction (0x942240) of a set geometry (find_line, 0x960ab0) comes with task B.4"
-        );
+        if self.geometry(line).type_bit & SET_BITS != 0 {
+            line = self.lock_line_of_set(line);
+        }
         let p = self.partition_of_r(r);
         let view = self.bond_globals().view;
         let source = self.bond_geometry(line);
@@ -286,6 +286,77 @@ impl<F: Application> System<F> {
         if self.collect_constraint_loops(p, 0) {
             self.partitions[p].plan.lock_loops.push(d);
         }
+    }
+
+    /// The line of the lock of the set `set` in `lock_direction` (0x942240, decompiled lines 47 thru 85). O(m) in the
+    /// members.
+    ///
+    /// 1. The set is slot 228 of the g node, the node itself for a set g node. An anisotropically scalable set (slot
+    ///    117) gives its direction u (slot 172) to the search. Each other set searches with no direction, and u is
+    ///    (1, 0).
+    /// 2. `DCM2_set_g_node::find_line(u or null, relative)` (0x9608d0): the first member from the head of the member
+    ///    list that is a line (the type 1), is not fixed (+140 is not 0), and with u has |u × d| not more than the
+    ///    relative resolution (d the direction of the member).
+    /// 3. With no such member: P is `find_position` (0x960a40), the sum of slot 169 (`value(true)`) of each member,
+    ///    in the sequence of the list, divided by the number of members (`D3U_vec2::operator/=`). Then
+    ///    `DCM2_new_internal_line(u, P, depth of the set, member list)` (0x662a70) at the head of the member list.
+    ///
+    /// # Panics
+    ///
+    /// For a set node with no member list, and for the direction of an anisotropically scalable set with no cache in
+    /// a transform state that is not 0 (task B.4).
+    fn lock_line_of_set(&mut self, set: Id<GNode>) -> Id<GNode> {
+        let Some(members) = self.g_nodes[set].app_set.as_ref().map(|data| data.members) else {
+            panic!("lock_direction (0x942240) of a set node with no member list comes with task B.4");
+        };
+        let kind = super::set_node::SetKind::of(self.geometry(set).kind);
+        let view = self.bond_globals().view;
+        // Slot 172 (`direction(true, true)`) of an anisotropically scalable set is slot 77 or 78 with `(true, true)`.
+        let direction = kind.is_some_and(super::set_node::SetKind::anisotropic).then(|| {
+            let cached = self.g_nodes[set].app_set.as_deref().and_then(|d| d.direction);
+            let Some(d) = cached else {
+                assert!(
+                    view.state.0 == 0,
+                    "external_aniso_scal_set_dir (0x5bb850) in a transform state in lock_direction (0x942240) comes \
+                     with task B.4"
+                );
+                return self.aniso_set_direction(set, true);
+            };
+            if view.state.0 == 0 {
+                return d;
+            }
+            // 0x273e70 and 0x272fb0 with `transformed`: (c, s) of the transform of the set (`DCM2_geometry::
+            // transform`), x' = s·y + c·x and y' = c·y + (−s)·x, with no test of the identity.
+            let t = self.bond_geometry(set).transform(&view);
+            Vec2::new(t.s * d.y + t.c * d.x, t.c * d.y + (-t.s) * d.x)
+        });
+        let tolerance = self.globals.resolutions.relative;
+        let list = nodes_of(&self.g_nodes, &self.g_lists, members);
+        if let Some(&found) = list.iter().find(|&&m| {
+            self.geometry(m).kind == GeometryKind::LINE
+                && self.g_nodes[m].fixed != FixedState::FIXED
+                && direction.is_none_or(|u| {
+                    let v = self.bond_geometry(m).direction(&view);
+                    crate::branch::jbe(u.cross(v).abs(), tolerance)
+                })
+        }) {
+            return found;
+        }
+        let mut position = Vec2::ZERO;
+        for &m in &list {
+            position = position + self.bond_geometry(m).value(&view);
+        }
+        if !list.is_empty() {
+            // `D3U_vec2::operator/=` (0xb5f150): `divpd` by the count.
+            let n = f64::from(u32::try_from(list.len()).expect("a member count fits in a u32"));
+            position = Vec2::new(position.x / n, position.y / n);
+        }
+        let p = self.partition_of(set);
+        let unknown = self.partitions[p].unknown;
+        let depth = self.g_nodes[set].depth;
+        let line = self.new_internal_line(direction.unwrap_or(Vec2::new(1.0, 0.0)), position, depth, unknown);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(members), None);
+        line
     }
 
     /// `DCM2_new_internal_line(direction, point, depth, U, global data, globals)` (0x662a70): an internal line with

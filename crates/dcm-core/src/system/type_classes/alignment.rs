@@ -250,14 +250,15 @@ impl<F: Application> System<F> {
     ///
     /// With the alignments 2 to 5, the turn t is 0 (ALIGN), 2 (ANTI_ALIGN), 1 (CLOCKWISE), or 3 (ANTICLOCKWISE). The
     /// offset of the include is `(o1 + t − o2) mod 4` (C remainder, then +4 if negative), with the offsets o1 and o2
-    /// of the two nodes. With the alignment 0 (or a value that is not 1 to 5), the function does nothing if the object
-    /// at the system +3280 is null (always in the port) and option 1038100 is off.
+    /// of the two nodes. The alignment CURRENT gets the alignment of the present directions in the view model mode 0
+    /// ([`Self::current_direction_alignment`]), and an alignment that stays CURRENT includes with the offset −1. With
+    /// the alignment 0 (or a value that is not 1 to 5), the function does nothing if the object at the system +3280 is
+    /// null (always in the port) and option 1038100 is off.
     ///
     /// # Errors
     ///
-    /// For the alignment CURRENT (the direction reads of the two geometries), for the other alignments with option
-    /// 1038100 (slots 129, 107, and 126 of the d node), and for an include that gives `false` (slot 29 of the d node,
-    /// `set_status(2, 0)`).
+    /// For the alignments other than 1 to 5 with option 1038100 (slots 129, 107, and 126 of the d node), and for an
+    /// include that gives `false` (slot 29 of the d node, `set_status(2, 0)`).
     pub(crate) fn update_direction_alignment(
         &mut self,
         p: Id<Partition>,
@@ -265,13 +266,19 @@ impl<F: Application> System<F> {
         d: Id<DNode>,
         a1: i32,
     ) -> Result<(), String> {
+        let mut a1 = a1;
         match a1 {
             CURRENT => {
-                return Err(
-                    "the direction reads of DCM2_d_node::update_direction_alignment (0x27c5a0) with \
-                            DCM_ALIGNMENT_CURRENT (task B.5, part u)"
-                        .to_owned(),
-                );
+                // `DCM2_temp_view_model_mode(0, true)` around the direction reads.
+                let old = self.globals.apply_state;
+                let view = crate::model::view::ViewModelMode(0);
+                self.globals.apply_state = crate::model::view::view_state(view, old, false, 0);
+                let current = self.current_direction_alignment(d, true);
+                self.globals.apply_state = old;
+                let Some(a) = current else {
+                    return Ok(());
+                };
+                a1 = a;
             }
             2..=5 => {}
             _ if self.globals.options.flag(X2D_BEHAVIOUR) => {
@@ -293,10 +300,13 @@ impl<F: Application> System<F> {
             ANTICLOCKWISE => 3,
             _ => 2 * i32::from(a1 == ANTI_ALIGN),
         };
-        let mut offset = (n1.offset + turn - n2.offset) % 4;
-        if offset < 0 {
-            offset += 4;
-        }
+        // An alignment that stays CURRENT includes with the offset −1 (0x27c6d9).
+        let offset = if a1 == CURRENT {
+            -1
+        } else {
+            let offset = (n1.offset + turn - n2.offset) % 4;
+            if offset < 0 { offset + 4 } else { offset }
+        };
         if !self.include_alignment_class(p, tt, n1.class, n2.class, offset) {
             return Err(
                 "slot 29 (set_status(2, 0)) of the d node in DCM2_d_node::update_direction_alignment (0x27c5a0) (task \
@@ -311,12 +321,12 @@ impl<F: Application> System<F> {
     /// class. O(k) for k classes.
     ///
     /// The alignment 0 does nothing. The alignments 2 to 5 compare `a1` with [`Self::relative_alignment`] of the two
-    /// geometries: a different value sets the byte +100 of the class (`set_not_resolvable`, 0x3b8d30).
+    /// geometries: a different value sets the byte +100 of the class (`set_not_resolvable`, 0x3b8d30). The alignment
+    /// CURRENT first gets the alignment of the present directions ([`Self::current_direction_alignment`]).
     ///
     /// # Errors
     ///
-    /// For the alignment CURRENT (the direction reads of the two geometries), and for the errors of
-    /// [`Self::relative_alignment`].
+    /// For the errors of [`Self::relative_alignment`].
     pub(crate) fn verify_direction_alignment(
         &mut self,
         p: Id<Partition>,
@@ -327,12 +337,13 @@ impl<F: Application> System<F> {
         if a1 == 0 {
             return Ok(());
         }
+        let mut a1 = a1;
         if a1 == CURRENT {
-            return Err(
-                "the direction reads of DCM2_d_node::verify_direction_alignment (0x27cbd0) with \
-                        DCM_ALIGNMENT_CURRENT (task B.5, part u)"
-                    .to_owned(),
-            );
+            // No change of the view model mode: the reads are in the present state.
+            let Some(a) = self.current_direction_alignment(d, false) else {
+                return Ok(());
+            };
+            a1 = a;
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -345,6 +356,60 @@ impl<F: Application> System<F> {
             tables.alignment_classes[i].not_resolvable = true;
         }
         Ok(())
+    }
+
+    /// The alignment CURRENT of `d` in `update_direction_alignment` (0x27c5a0, `update` = `true`) and in
+    /// `verify_direction_alignment` (0x27cbd0, `update` = `false`): the alignment of the present directions of the two
+    /// geometries (slot 172 with `(true, true)`). `None` is the return with no change. O(1).
+    ///
+    /// d1 and d2 are the directions of g1 (the node of the bond +120) and g2 (the node of its pair +64), and the
+    /// tolerance is the angular resolution (`DCM2_vec_2d::parallel` 0xb7fe90 and `perpendicular` 0xb7fec0, the manager
+    /// globals +96, `comisd` with `ja`).
+    ///
+    /// - The parallel test: a PARALLEL (the type 4), an identity (bit 0 of +296) whose g1 is a line or an ellipse, and
+    ///   a DISTANCE (the type 0) of two lines. If d1 and d2 are perpendicular (|d1 · d2| less than the tolerance), the
+    ///   result is `None`. Else ANTI_ALIGN (3) if d1 · d2 is less than 0, else ALIGN (2).
+    /// - The perpendicular test: a PERPENDICULAR (the type 5), and in `verify_direction_alignment` each other d node.
+    ///   If d1 and d2 are parallel (|d1 × d2| less than the tolerance), the result is `None`. Else ANTICLOCKWISE (5) if
+    ///   d1 × d2 is not less than 0, else CLOCKWISE (4).
+    /// - In `update_direction_alignment`, each other d node keeps CURRENT: the include then uses the offset −1.
+    ///
+    /// # Panics
+    ///
+    /// For the direction of a geometry type with no port ([`crate::construct::geometry::BondGeometry::direction`]).
+    fn current_direction_alignment(&self, d: Id<DNode>, update: bool) -> Option<i32> {
+        let node = &self.d_nodes[d];
+        let h1 = node.bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        let kind = node.kind.0;
+        let parallel_test = if kind == 4 {
+            true
+        } else if node.flags & D_IDENTITY != 0 {
+            t1 & !2 == 1
+        } else {
+            kind == 0 && t1 == 1 && t2 == 1
+        };
+        if !parallel_test && update && kind != 5 {
+            return Some(CURRENT);
+        }
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let direction = |g: Id<GNode>| self.bond_geometry(g).direction(&view);
+        let (d2, d1) = (direction(g2), direction(g1));
+        if parallel_test {
+            if angular > d1.dot(d2).abs() {
+                return None;
+            }
+            let (d2, d1) = (direction(g2), direction(g1));
+            return Some(i32::from(0.0 > d1.dot(d2)) + 2);
+        }
+        if angular > d1.cross(d2).abs() {
+            return None;
+        }
+        let (d2, d1) = (direction(g2), direction(g1));
+        Some(i32::from(d1.cross(d2) >= 0.0) + 4)
     }
 
     /// `DCM2_g_node::relative_alignment(a1)` (0x3b9700) of `g` in the table of `p` and `tt`: a `DCM_alignment`. O(1).
@@ -513,7 +578,9 @@ mod tests {
         s.d_nodes[d].kind = ConstraintKind::PERPENDICULAR;
         assert_eq!(s.update_direction_alignments(main, 0, d, 0), Ok(()), "no alignment");
         assert_eq!(s.relative_alignment(main, 0, g1, g2), Ok(0));
-        assert!(s.update_direction_alignments(main, 0, d, 1).is_err(), "CURRENT");
+        // CURRENT of two points: the zero directions are parallel, thus the update makes no change.
+        assert_eq!(s.update_direction_alignments(main, 0, d, 1), Ok(()), "CURRENT");
+        assert_eq!(s.relative_alignment(main, 0, g1, g2), Ok(0));
         assert_eq!(s.update_direction_alignments(main, 0, d, 5), Ok(()));
         assert_eq!(s.relative_alignment(main, 0, g1, g2), Ok(5), "ANTICLOCKWISE");
         assert_eq!(
@@ -528,8 +595,10 @@ mod tests {
             "the verify of a different value"
         );
         assert!(s.type_classes.tables_unchecked(main, 0).alignment_classes[0].not_resolvable);
-        assert!(
-            s.update_direction_alignments(main, 0, d, 1).is_err(),
+        // The verify of CURRENT of two points: the zero directions are perpendicular, thus no change.
+        assert_eq!(
+            s.update_direction_alignments(main, 0, d, 1),
+            Ok(()),
             "the verify of CURRENT"
         );
     }

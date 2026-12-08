@@ -34,13 +34,12 @@ const INSERTION_SORT_LIMIT: usize = 35;
 ///
 /// # Panics
 ///
-/// For more than 35 values (the random quicksort at 0x7a2e02), and for more than one group (`D3U_sort3` and the
-/// selection at 0x7a2c70): task B.4.
+/// For more than 35 values (the random quicksort at 0x7a2e02): task B.4.
 #[must_use]
 pub fn best_pattern_init(values: &[f64], tolerance: f64) -> f64 {
-    let Some(&first) = values.first() else {
+    if values.is_empty() {
         return 0.0;
-    };
+    }
     assert!(
         values.len() <= INSERTION_SORT_LIMIT,
         "the random quicksort of DCM2_best_pattern_init (0x7a2e02) for {} values comes with task B.4",
@@ -56,20 +55,40 @@ pub fn best_pattern_init(values: &[f64], tolerance: f64) -> f64 {
         }
         sorted[j] = x;
     }
-    let mut leader = sorted[0];
-    let mut groups = 1;
+    // The leaders (the stack vector at -0xC8) and the counts (the int vector at -0x120) of the groups.
+    let mut leaders = vec![sorted[0]];
+    let mut counts = vec![1_i32];
     for &x in &sorted[1..] {
+        let leader = leaders[leaders.len() - 1];
         if crate::branch::jbe(tolerance, (x - leader).abs()) {
-            leader = x;
-            groups += 1;
+            leaders.push(x);
+            counts.push(1);
+        } else if let Some(count) = counts.last_mut() {
+            *count += 1;
         }
     }
-    assert!(
-        groups == 1,
-        "D3U_sort3 (0xb72c40) of {groups} groups in DCM2_best_pattern_init (0x7a2910) comes with task B.4 (the \
-         values start at {first})"
-    );
-    sorted[0]
+    let groups = leaders.len();
+    let mut indices: Vec<i32> = (0..).take(groups).collect();
+    d3u::sort::sort3_i32(&mut indices, &mut counts);
+    let sum = sorted.iter().fold(0.0, |s, &x| s + x);
+    let n = i32::try_from(sorted.len()).expect("at most 35 values");
+    let mean = sum / f64::from(n);
+    let leader = |k: usize| leaders[usize::try_from(indices[k]).expect("a group index is not negative")];
+    let last = groups - 1;
+    let mut best = leader(last);
+    let mut distance = (best - mean).abs();
+    for k in (0..last).rev() {
+        if counts[k] != counts[last] {
+            break;
+        }
+        let value = leader(k);
+        let d = (value - mean).abs();
+        if d < distance {
+            best = value;
+        }
+        distance = crate::branch::minsd(d, distance);
+    }
+    best
 }
 
 /// `lpattern_value(bond, &value)` (0x7b8f80, thunk `DCM2_lpattern_value` 0x7b9350): the step of a linear pattern from
@@ -260,9 +279,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "D3U_sort3 (0xb72c40) of 2 groups")]
-    fn the_best_start_of_two_groups_stops() {
-        let _ = best_pattern_init(&[1.0, 2.0], 1.0e-8);
+    fn the_best_start_of_groups_is_the_leader_of_the_largest_group_nearest_to_the_mean() {
+        // Two groups of one value: the heap sort puts the group of 1.0 last, and 2.0 is not nearer to the mean 1.5.
+        assert_eq!(best_pattern_init(&[2.0, 1.0], 1.0e-8).to_bits(), 1.0_f64.to_bits());
+        // The group of 3.0 has two values.
+        assert_eq!(best_pattern_init(&[3.0, 1.0, 3.0], 1.0e-8).to_bits(), 3.0_f64.to_bits());
+        // Two groups of two values: the heap sort puts the group of 1.0 last, and 4.0 is not nearer to the mean 2.4.
+        assert_eq!(
+            best_pattern_init(&[1.0, 2.0, 4.0, 1.0, 4.0], 1.0e-8).to_bits(),
+            1.0_f64.to_bits()
+        );
+        // Three groups of one value: the mean 2.0 selects the middle leader.
+        assert_eq!(best_pattern_init(&[1.0, 2.0, 3.0], 1.0e-8).to_bits(), 2.0_f64.to_bits());
     }
 
     #[test]

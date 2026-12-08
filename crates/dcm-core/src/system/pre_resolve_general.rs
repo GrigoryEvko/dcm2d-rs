@@ -502,7 +502,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse N, and for a candidate (the third node and `prg_multiplier`, task B.4).
+    /// For a candidate (the third node and `prg_multiplier`, task B.4).
     pub fn prune_pre_resolve_case_2(&self, p: Id<Partition>, level: i32) {
         let list = self.partitions[p].system_dimensions;
         let max_kind = if level == 3 { 3 } else { 2 };
@@ -544,10 +544,17 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 }
-                3 => panic!(
-                    "constrained_directly_to of the types 44 and 45 of an ellipse in prune_pre_resolve_case_2 \
-                     (0x860d70) comes with task B.4"
-                ),
+                3 => {
+                    // An ellipse needs an EQUAL_MAJOR_RADIUS or an EQUAL_MINOR_RADIUS to the other end (0x860e9b).
+                    let major = self.constrained_directly_to(n, ConstraintKind::EQUAL_MAJOR_RADIUS, m, true);
+                    if major.is_none()
+                        && self
+                            .constrained_directly_to(n, ConstraintKind::EQUAL_MINOR_RADIUS, m, true)
+                            .is_none()
+                    {
+                        continue;
+                    }
+                }
                 _ => {}
             }
             let class = self.g_nodes[m].identity_class;

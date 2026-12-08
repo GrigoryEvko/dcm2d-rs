@@ -203,10 +203,10 @@ impl<F: Application> System<F> {
         self.set_d_status(d, REDUNDANT);
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
-        let radius = self.make_symmetric_equal_radii(d, a1);
+        let radii = self.make_symmetric_equal_radii(d, a1);
         if looped {
             let mut members = vec![d, star_d_nodes[2]];
-            members.extend(radius);
+            members.extend(radii);
             self.partitions[p].plan.symmetry_star_loops.push(members);
         }
     }
@@ -226,7 +226,8 @@ impl<F: Application> System<F> {
     ///    `make_unpruned_constraint`. Two ellipses get EQUAL_MAJOR_RADIUS (44) at +328 and EQUAL_MINOR_RADIUS
     ///    (45) at +336.
     /// 4. If the constraint loop of step 3 of [`Self::prepare_symmetric_for_resolve`] exists, the new d nodes go into
-    ///    it, then `loop_complete` (0x316910). The result is the new d node, which the caller adds to the loop.
+    ///    it, then `loop_complete` (0x316910). The result is the new d nodes in the sequence of the adds to the loop
+    ///    (the major radius first), which the caller adds to the loop.
     ///
     /// The argument a1 goes to slot 51 of the new d node (`initialise(0, a1, 0)`, 0x414740). There, a1 lets slot 210
     /// (`update_type_classes`) run, and that slot returns at once because `modify_type_classes` is false (measured).
@@ -239,13 +240,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a1 false, for a state other than 4, and for two ellipses: task B.4. No scenario gives them.
-    fn make_symmetric_equal_radii(&mut self, d: Id<DNode>, a1: bool) -> Option<Id<DNode>> {
+    /// For a1 false, and for a state other than 4: task B.4. No scenario gives them.
+    fn make_symmetric_equal_radii(&mut self, d: Id<DNode>, a1: bool) -> Vec<Id<DNode>> {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let kind = self.geometry(g1).kind.0;
         if !matches!(kind, 2 | 3 | 12) {
-            return None;
+            return Vec::new();
         }
         match self.ends_solvability_state(d, 0) {
             4 => {}
@@ -263,18 +264,21 @@ impl<F: Application> System<F> {
             ),
         }
         assert!(
-            kind != 3,
-            "EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS of symmetric_d_node::prepare_for_resolve (0x413700) for two \
-             ellipses come with task B.4"
-        );
-        assert!(
             a1,
             "the EQUAL_RADIUS of symmetric_d_node::prepare_for_resolve (0x413700) with a1 false comes with task B.4"
         );
         let list = self.partitions[self.partition_of_d(d)].system_dimensions;
+        if kind == 3 {
+            // Two ellipses: EQUAL_MAJOR_RADIUS (44) at +328, then EQUAL_MINOR_RADIUS (45) at +336, with the same
+            // arguments.
+            let major = self.make_unpruned_constraint(g1, g2, ConstraintKind::EQUAL_MAJOR_RADIUS, list);
+            let minor = self.make_unpruned_constraint(g1, g2, ConstraintKind::EQUAL_MINOR_RADIUS, list);
+            self.symmetric_equal_radii.insert(d, [Some(major), Some(minor)]);
+            return vec![major, minor];
+        }
         let radius = self.make_unpruned_constraint(g1, g2, ConstraintKind::EQUAL_RADIUS, list);
         self.symmetric_equal_radii.insert(d, [Some(radius), None]);
-        Some(radius)
+        vec![radius]
     }
 
     /// `DCM2_d_node::constraint_solvability_state(1, graph, false)` (slot 276, 0x3ffe90) with the bond members 1: the
