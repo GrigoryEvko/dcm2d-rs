@@ -25,7 +25,8 @@
 //! # The fields that are null in the port
 //!
 //! A member of a set g node gives its set (`my_set`, slot 9 of the data) before `all_con_hr`, and the slot 36 of a set
-//! g node (0x269640) gives its members. The walk of the port reads no offset list (+192).
+//! g node (0x269640) gives its members. The offset list (+192) gives the offsets of a node, and an offset node also gives
+//! the root of its offset tree (`DCM2_offset_g_node_data::all_connected`, 0x769c90).
 //! An r node has no variable (+128), and a d node has no equal size (+288). Slot 82 of a plain d node
 //! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
 //! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
@@ -950,7 +951,8 @@ impl<F: Application> System<F> {
     /// gives nothing. A node with no flag gets the flag and `g_hit`. If `g_hit` gives `false`, slot 2
     /// (`extraordinary_propagation`) runs, which is the empty base function of the three data classes. If `g_hit`
     /// gives `true`, `all_con_hn`, the split children, the split parent, the position-only partner, the computing
-    /// object, `all_con_hr`, the renormalised bonds, and the cf list run, in that sequence. The other steps of the
+    /// object, `all_con_hr`, the renormalised bonds, the offset list, and the cf list run, in that sequence. An offset
+    /// node then gives its offsets again and the root of its offset tree. The other steps of the
     /// original read fields that the walk of the port does not read (refer to the module documentation). A resolved
     /// set has its own slot 36 ([`Self::set_all_connected`]).
     ///
@@ -960,6 +962,28 @@ impl<F: Application> System<F> {
     /// [`Self::plain_walk_node`] or [`Self::is_variable_g`] (task B.5): the port has no node data of such a node and
     /// no set list.
     fn g_all_connected(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        self.g_data_all_connected(g, caller, walk, next);
+        // `DCM2_offset_g_node_data::all_connected` (0x769c90) of an offset node: after the base function, also for a
+        // node with the flag of the data, each offset of the list +192 from its head with slot 18 of the data
+        // (0x269ae0, `true` in the nine data classes), then the root of the offset tree (slot 13 of the node data of
+        // the parent, `offset_base`) with the caller node.
+        if self.g_nodes[g].offset_parent.is_some() {
+            for &o in self.g_nodes[g].offsets.iter().rev() {
+                next.push((WalkNode::G(o), None));
+            }
+            next.push((WalkNode::G(self.offset_root(g)), caller));
+        }
+    }
+
+    /// The base `DCM2_g_node_data::all_connected` (0x5df9b0) and the slot 36 functions of the other node classes for
+    /// [`Self::g_all_connected`]. O(b + r) in the bonds and the radius bonds of `g`.
+    fn g_data_all_connected(
+        &mut self,
+        g: Id<GNode>,
+        caller: Option<Caller>,
+        walk: &mut Walk<'_>,
+        next: &mut NextNodes,
+    ) {
         if walk.marked.contains(&g) {
             return;
         }
@@ -1026,6 +1050,11 @@ impl<F: Application> System<F> {
             }
         }
         self.walk_renormalised_radii(g, walk, next);
+        // The offset list (+192) from the head, each offset with slot 18 of the data (0x269ae0, `true` in the nine
+        // data classes, measured with `gdb` in the vtables).
+        for &o in self.g_nodes[g].offsets.iter().rev() {
+            next.push((WalkNode::G(o), None));
+        }
         // The cf list (+344) from the head: slot 8 (`v_hit`) of the data with the cf node, then `next(v_node)` of the
         // owner (+56) of the cf node, with no caller node.
         for (owner, passive) in self.cf_list(g) {

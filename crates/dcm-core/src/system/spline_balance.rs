@@ -76,8 +76,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline: a periodic spline and a control point that is a system node (task B.3). A conic takes
-    /// `conic_balance`.
+    /// For a periodic spline (task B.3). A conic takes `conic_balance`.
     pub(crate) fn regenerated_parametric_balance(&self, g: Id<GNode>, freedoms: i32) -> (i32, i32) {
         let d = self.n_dependees(g);
         let rows = if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -109,15 +108,15 @@ impl<F: Application> System<F> {
         let n = i32::try_from(spline.control_nodes.len()).expect("the number of control points fits in an i32");
         let (mut rows, mut more) = (rows, 0_i32);
         for i in 0..spline.control_nodes.len() {
-            match self.control_point(g, i) {
-                None => {
-                    rows = rows.wrapping_add(2);
-                    more = more.wrapping_add(2);
-                }
-                Some(cp) => assert!(
-                    !self.system_node(self.split_original(cp)),
-                    "a system control point in sum_constraints (0x62f320) comes with task B.3"
-                ),
+            // A null control point, or one whose original (slot 62) is a system node (slot 55) that is not unmovable
+            // (slot 94, `unmovable(null)`): the internal point of `process_spline`.
+            let free = self.control_point(g, i).is_none_or(|cp| {
+                let original = self.split_original(cp);
+                self.system_node(original) && !self.unmovable(original)
+            });
+            if free {
+                rows = rows.wrapping_add(2);
+                more = more.wrapping_add(2);
             }
         }
         if spline.dependence == 1 {

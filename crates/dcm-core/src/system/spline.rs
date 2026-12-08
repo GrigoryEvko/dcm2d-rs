@@ -1197,6 +1197,16 @@ impl<F: Application> System<F> {
             !self.geometry_internal(cp),
             "update_spline (0x99c9f0) of an internal control point comes with task B.3"
         );
+        self.control_point_cache(cp)
+    }
+
+    /// The cached point of a control g node (slot 50 or 169 with `false` of its root geometry), also of an internal
+    /// point of `process_spline`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the cache of the node is not a point.
+    pub(crate) fn control_point_cache(&self, cp: Id<GNode>) -> [f64; 2] {
         match self.cached_value(cp) {
             Some(GeometryValue::Point { position }) => [position.x, position.y],
             other => panic!("the control g node of a spline has the cache {other:?}, not a point"),

@@ -912,7 +912,7 @@ impl<F: Application> System<F> {
     /// For each d node of `dimension_list`, from the head:
     ///
     /// 1. `imply_from_half_space` (0x85b5d0): refer to `check_imply_from_half_space`.
-    /// 2. `imply_pp_from_other_aligned_types` (0x85b7a0): refer to `check_imply_pp_from_other_aligned_types`.
+    /// 2. `imply_pp_from_other_aligned_types` (0x85b7a0): refer to `imply_pp_from_other_aligned_types`.
     /// 3. A rigid ANGLE (bit 0 of +232 and the type 1) becomes a PARALLEL or a PERPENDICULAR: refer to
     ///    `replace_rigid_angle`. The test has no passive test.
     ///
@@ -925,13 +925,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a line-line distance with two half spaces, for the two cases of `imply_pp_from_other_aligned_types` that
-    /// make a PARALLEL, and for the branches of a rigid ANGLE that the four scenarios do not reach (task L.3).
+    /// For a line-line distance with two half spaces, and for the constraint loops of the kind 2 (task L.3).
     pub fn preprocess_pp_aligned(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.check_imply_from_half_space(d);
-            self.check_imply_pp_from_other_aligned_types(d);
+            self.imply_pp_from_other_aligned_types(p, d);
             let node = &self.d_nodes[d];
             if node.rigid && node.kind == ConstraintKind::ANGLE {
                 self.replace_rigid_angle(p, d);
@@ -964,37 +963,59 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The test of `imply_pp_from_other_aligned_types(d)` (0x85b7a0). O(1).
+    /// `imply_pp_from_other_aligned_types(d)` (0x85b7a0) in the partition `p`. O(1), plus the update of the type
+    /// classes.
     ///
-    /// 1. A COINCIDENT between two ellipses always gets a new PARALLEL with the cached pp alignment (dimension data
-    ///    +72) in `system_dimension_list`.
-    /// 2. Else, if [`Self::imply_aligned_parallel`] is true and the cached pp alignment is not 0, the original also
-    ///    makes a PARALLEL and a constraint loop.
+    /// 1. A COINCIDENT between two ellipses always gets a new PARALLEL between its two geometries (the node of the
+    ///    bond +120 and the node of its pair) in `system_dimension_list`, with the cached pp alignment of `d`
+    ///    (dimension data +72) through `initialise_pp_alignment` ([`Self::initialise_pp_alignment`]).
+    /// 2. Else, if [`Self::imply_aligned_parallel`] is true and the cached pp alignment is not 0, the same PARALLEL,
+    ///    then `collect_constraint_loops(2)`.
     ///
-    /// Each other d node does not change.
+    /// The PARALLEL comes from `make_constraint(g1, g2, PARALLEL, system_dimension_list, null, 1, null, 1,
+    /// NOT_SPECIFIED, 3, 0)` (0x5f0ff0), whose initialise calls slot 258 (`set_alignment`) and slot 210, as in
+    /// `replace_rigid_angle`. Each other d node does not change.
     ///
     /// # Panics
     ///
-    /// For the two cases that make a PARALLEL: `make_constraint`, `initialise_pp_alignment` (0x85b8b0), and the
-    /// constraint loop come with task L.3.
-    fn check_imply_pp_from_other_aligned_types(&self, d: Id<DNode>) {
+    /// For a constraint loop of the kind 2 in step 2 (task L.3).
+    fn imply_pp_from_other_aligned_types(&mut self, p: Id<Partition>, d: Id<DNode>) {
         let node = &self.d_nodes[d];
         let ellipses = node
             .bonds
             .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::ELLIPSE);
-        if node.kind == ConstraintKind::COINCIDENT && ellipses == [true, true] {
+        let alignment = node.data.pp_alignment();
+        let coincident = node.kind == ConstraintKind::COINCIDENT && ellipses == [true, true];
+        if !coincident && (!self.imply_aligned_parallel(d) || alignment == 0) {
+            return;
+        }
+        let [h1, _] = self.d_nodes[d].bonds;
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let list = self.partitions[p].system_dimensions;
+        let parallel = self.make_constraint(g1, g2, ConstraintKind::PARALLEL, list);
+        self.set_alignment(parallel);
+        self.update_type_classes_of_new_d(p, parallel);
+        self.initialise_pp_alignment(parallel, alignment);
+        if !coincident && self.collect_constraint_loops(self.partition_of_d(parallel), 2) {
             not_in_slice(
-                "imply_pp_from_other_aligned_types of a COINCIDENT between two ellipses",
+                "the constraint loop imply_pp_from_other_aligned_types",
                 0x85_b7a0,
                 "L.3",
             );
         }
-        if self.imply_aligned_parallel(d) && node.data.pp_alignment() != 0 {
-            not_in_slice(
-                "imply_pp_from_other_aligned_types of a d node with an aligned parallel",
-                0x85_b7a0,
-                "L.3",
-            );
+    }
+
+    /// `DCM2_d_node::initialise_pp_alignment(a)` (0x85b520): the dimension data +72 gets `a`, the logicals of
+    /// `set_logicals_from_pp_alignment` change, and each alignment other than `NOT_SPECIFIED` (0) adds 1 to the pp
+    /// counter (global data +172) of the partition of `d`. O(1).
+    pub(crate) fn initialise_pp_alignment(&mut self, d: Id<DNode>, a: i32) {
+        let data = &mut self.d_nodes[d].data;
+        data.alignments[0] = a;
+        data.set_pp_alignment_logicals(a);
+        if a != 0 {
+            let q = self.partition_of_d(d);
+            self.partitions[q].global_data.alignments.pp += 1;
         }
     }
 
@@ -1023,7 +1044,8 @@ impl<F: Application> System<F> {
     /// of the type classes.
     ///
     /// 1. The value m is `map_to_period(v, relative, 2π, 0)` with v = slot 95 ([`Self::solved_value`]) and `relative`
-    ///    the manager globals +104. Then [`rigid_angle_replacement`] with the angular resolution (+96).
+    ///    the manager globals +104. Then [`rigid_angle_replacement`] with the angular resolution (+96). A value that
+    ///    is not near a multiple of π/2 changes nothing.
     /// 2. `make_constraint(g1, g2, kind, system_dimension_list, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0),
     ///    with g1 the node of the bond +120 and g2 the node of its pair (+64). The initialise of the new d node calls
     ///    slot 258 (`set_alignment`) and then slot 210 (`update_type_classes(true, true)`). The partition +2544 holds no
@@ -1044,25 +1066,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the alignments `ANTI_ALIGN` (3) and `CLOCKWISE` (4), for a value that is not near a multiple of π/2, and
-    /// for a constraint loop of the kind 2: the four scenarios do not get to these branches (task L.3).
+    /// For a constraint loop of the kind 2: the four scenarios do not get to this branch (task L.3).
     fn replace_rigid_angle(&mut self, p: Id<Partition>, d: Id<DNode>) {
         let resolutions = self.globals.resolutions;
         let m = map_to_period(self.solved_value(d), resolutions.relative, TWO_PI, 0.0);
         let Some((alignment, kind)) = rigid_angle_replacement(m, resolutions.angular) else {
-            not_in_slice(
-                "preprocess_pp_aligned of a rigid ANGLE with a value that is not near a multiple of pi/2",
-                0x85_b970,
-                "L.3",
-            );
+            // The branch to the next d node (`goto LABEL_11`, 0x85bc0d): the ANGLE stays.
+            return;
         };
-        if matches!(alignment, ANTI_ALIGN | CLOCKWISE) {
-            not_in_slice(
-                &format!("preprocess_pp_aligned of a rigid ANGLE with the alignment {alignment}"),
-                0x85_b970,
-                "L.3",
-            );
-        }
         let [h1, _] = self.d_nodes[d].bonds;
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -1429,29 +1440,47 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "with an aligned parallel (0x85b7a0) comes with task L.3")]
-    fn an_aligned_coincident_of_two_lines_stops() {
-        let (mut s, _, [angle, _]) = rigid_angles(0.0);
+    fn an_aligned_coincident_of_two_lines_implies_a_parallel() {
+        let (mut s, g, [angle, _]) = rigid_angles(0.0);
         s.d_nodes[angle].kind = ConstraintKind::COINCIDENT;
         s.d_nodes[angle].data.alignments[0] = ALIGN;
         let main = s.main;
         s.preprocess_pp_aligned(main);
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        let parallel = system
+            .into_iter()
+            .find(|&d| s.d_nodes[d].kind == ConstraintKind::PARALLEL)
+            .expect("a parallel");
+        assert_eq!(s.d_nodes[parallel].data.pp_alignment(), ALIGN);
+        assert_eq!(s.d_nodes[parallel].bonds.map(|h| s.bonds[h].g_node), [g[0], g[1]]);
+        // The PARALLEL and the PERPENDICULAR of the second rigid ANGLE.
+        assert_eq!(s.partitions[main].global_data.alignments.pp, 2);
     }
 
     #[test]
-    #[should_panic(expected = "a rigid ANGLE with the alignment 3 (0x85b970) comes with task L.3")]
-    fn a_rigid_angle_of_the_value_pi_stops() {
-        let (mut s, _, _) = rigid_angles(PI);
+    fn a_rigid_angle_of_the_value_pi_becomes_an_anti_aligned_parallel() {
+        let (mut s, g, [angle, _]) = rigid_angles(PI);
         let main = s.main;
         s.preprocess_pp_aligned(main);
+        assert!(s.d_passive(angle));
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        let parallel = system
+            .into_iter()
+            .find(|&d| s.d_nodes[d].kind == ConstraintKind::PARALLEL)
+            .expect("a parallel");
+        assert_eq!(s.d_nodes[parallel].data.pp_alignment(), ANTI_ALIGN);
+        assert_eq!(s.d_nodes[parallel].bonds.map(|h| s.bonds[h].g_node), [g[0], g[1]]);
     }
 
     #[test]
-    #[should_panic(expected = "not near a multiple of pi/2 (0x85b970) comes with task L.3")]
-    fn a_rigid_angle_of_a_different_value_stops() {
-        let (mut s, _, _) = rigid_angles(1.0);
+    fn a_rigid_angle_of_a_different_value_stays() {
+        let (mut s, _, [angle, _]) = rigid_angles(1.0);
         let main = s.main;
         s.preprocess_pp_aligned(main);
+        assert!(!s.d_passive(angle));
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        assert_eq!(system.len(), 1);
+        assert_eq!(s.partitions[main].global_data.alignments.pp, 1);
     }
 
     #[test]

@@ -192,8 +192,8 @@ impl<F: Application> System<F> {
     ///    array (refer to [`Self::make_control_point_dependence`]). A repeated control g node gets the bond of its
     ///    first info. A `DCM2_flag` marks the nodes during the loop.
     /// 3. The loop over the control points stops at the first null control point for the control point type 0, and for
-    ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (task B.3). A spline
-    ///    with control vectors has only null control points.
+    ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (refer to
+    ///    [`Self::new_internal_control_point`]). A spline with control vectors has only null control points.
     /// 4. `internal_refresh(true)` (refer to [`Self::spline_internal_refresh`]), then
     ///    [`Self::add_implied_control_point_cois`].
     /// 5. The steps of the label 11: refer to [`Self::process_spline_conditions`]. For the dependence `CP`,
@@ -207,9 +207,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline with t nodes, for a periodic spline, for a null control point, and for the stops of the called
+    /// For a spline with t nodes, for a periodic spline, and for the stops of the called
     /// functions (task B.3). The port has no rigid set, thus the arm of a spline in a rigid set does not occur.
-    fn process_spline(&mut self, g: Id<GNode>, _a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
+    fn process_spline(&mut self, g: Id<GNode>, a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         let p = self.partition_of(g);
         let spline = self.spline(g);
         let (mask, dependence, limited) = (spline.mask, spline.dependence, spline.limits.limited);
@@ -227,6 +227,10 @@ impl<F: Application> System<F> {
         if mask & super::spline::bits::CP_G_NODES != 0 {
             self.make_dependence_bonds(g, d);
         }
+        // v124 (0x9a083c): a rigid or fixed spline with no control g nodes fixes or freezes its internal control points.
+        let rigid = self.spline(g).rigidity == RIGID;
+        let fixed = self.g_nodes[g].fixed;
+        let fix_points = (rigid || fixed == FixedState::FIXED) && mask & super::spline::bits::CP_G_NODES == 0;
         let n = self.spline(g).control_nodes.len();
         for i in 0..n {
             if self.control_point(g, i).is_some() {
@@ -236,10 +240,7 @@ impl<F: Application> System<F> {
             if cp_type == 0 || (cp_type == 1 && i > 0) {
                 break;
             }
-            panic!(
-                "the internal control point {i} of process_spline (0x9a07a0) with the control point type {cp_type} \
-                 comes with task B.3"
-            );
+            self.new_internal_control_point(g, i, a1, d, fix_points.then_some(fixed));
         }
         self.spline_internal_refresh(g);
         self.add_implied_control_point_cois(g, d);
@@ -516,6 +517,76 @@ impl<F: Application> System<F> {
         self.d_nodes[node].bonds[0]
     }
 
+    /// The internal control point `i` of the spline `g` in `process_spline` (0x9a07a0, from 0x9a0e5a): a control point
+    /// info with no g node gets a new internal point and its DEPENDENCE. O(1).
+    ///
+    /// 1. P is slot 142 of the spline (`spline_control_point(i, false, false)`): (w x, w y) / w if w > 0, else (0, 0),
+    ///    with no transform.
+    /// 2. A `DCM2_point` at P, and its g node of the type 0 (0x5e4ee0, internal) at the head of `list`: the point gets
+    ///    the next creation number, then slot 194 (`initialise`). The identity class (+144) is the partition counter
+    ///    +2508 after its increment.
+    /// 3. A DEPENDENCE between the spline and the point at the head of `d` (the d node constructor, `just_constructed`,
+    ///    and slot 51 `initialise(0, true, false)`). The bit 0x200 of +228 is for the constraint loops only.
+    /// 4. The info gets the first bond of the DEPENDENCE (+8). With `fix` (a rigid or fixed spline with no control g
+    ///    nodes), the fixed state 0 of the spline gives slot 86 (`fix`) and the state 1 gives slot 91 (`freeze(true)`)
+    ///    of the point: the short paths of a system node write the state and call slot 93. Then the info gets the
+    ///    point (+0).
+    /// 5. `DCM2_geometry::store_in_cache` (0x8251c0) of the point, which needs no positions cache of the PGM.
+    ///
+    /// # Panics
+    ///
+    /// For a spline in a set (the prune of the DEPENDENCE and `add_to_set`, task B.3), and with the positions caches
+    /// of the PGM.
+    fn new_internal_control_point(
+        &mut self,
+        g: Id<GNode>,
+        i: usize,
+        list: Id<NodeList<GNode>>,
+        d: Id<NodeList<DNode>>,
+        fix: Option<FixedState>,
+    ) {
+        use crate::model::geometry::GeometryValue;
+        use crate::model::list::move_to_list;
+        use crate::system::nodes::Geometry;
+        assert!(
+            self.my_set(g).is_none(),
+            "the internal control point of process_spline (0x9a07a0) of a spline in a set comes with task B.3"
+        );
+        let [wx, wy, w] = self.spline(g).curve.points[i];
+        let position = if w > 0.0 {
+            d3u::geom::Vec2::new(wx / w, wy / w)
+        } else {
+            d3u::geom::Vec2::ZERO
+        };
+        let mut geometry = Geometry::new(GeometryKind::POINT, dcm_types::AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Point { position });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let cp = self.insert_g_node(geometry, bonds);
+        self.set_creation_number(cp);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, cp, Some(list), None);
+        let p = self.partition_of(g);
+        self.initialise_g_node(p, cp);
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        self.g_nodes[cp].identity_class = plan.identity_count;
+        let node = self.make_unpruned_constraint(g, cp, ConstraintKind::DEPENDENCE, d);
+        let bond = self.d_nodes[node].bonds[0];
+        let n = self.spline(g).control_nodes.len();
+        let bonds = &mut self.spline_mut(g).control_bonds;
+        if bonds.len() < n {
+            bonds.resize(n, None);
+        }
+        bonds[i] = Some(bond);
+        match fix {
+            Some(FixedState::FIXED) => self.set_fixed_state(cp, FixedState::FIXED, 0),
+            Some(FixedState::FROZEN) => self.set_fixed_state(cp, FixedState::FROZEN, 1),
+            _ => {}
+        }
+        self.spline_mut(g).control_nodes[i] = Some(cp);
+        self.assert_no_positions_cache("DCM2_geometry::store_in_cache (0x8251c0) of an internal control point");
+    }
+
     /// `DCM2_spline_g_node_data::control_point_type()` (0x98c390) of the spline `g`: 2 if the spline has a free
     /// control point, else 1 if a COINCIDENT bond goes to a spline, else 0. O(n + b) for n control points and b
     /// bonds.
@@ -523,13 +594,14 @@ impl<F: Application> System<F> {
     /// 1. A spline that is not rigid (`+36` is not 0) and not in a rigid set gives 2 if it is not fixed (+140).
     /// 2. The interpolation conditions (+344) can give 2: the port stops for a spline with conditions.
     /// 3. With the mask bit `CP_G_NODES`, a control point that is not null gives 2.
-    /// 4. Each bond of the spline: a COINCIDENT to a spline that is not rigid and not fixed gives 2, and to each other
-    ///    spline the result 1. The star types 40, 42, 62, 64, 73, 75, 76, 77, and 80 to a spline give 2.
+    /// 4. Each active bond of the spline (the count +16 from the head): a COINCIDENT to a spline that is not rigid and
+    ///    not fixed gives 2, and to each other spline the result 1. A bond of the star types 40, 42, 62, 64, 73, 75,
+    ///    76, 77, and 80 whose star partner (`DCM2_h_node::star_partner`) is a spline gives 2.
     ///
     /// # Panics
     ///
-    /// For a bond of a star type of step 4 (`star_partner`, task B.3), and for a rigid or fixed spline with
-    /// interpolation conditions (step 2, task B.3).
+    /// For a star bond with no star g node, and for a rigid or fixed spline with interpolation conditions (step 2,
+    /// task B.3).
     #[must_use]
     pub(crate) fn control_point_type(&self, g: Id<GNode>) -> i32 {
         let spline = self.spline(g);
@@ -546,8 +618,9 @@ impl<F: Application> System<F> {
             return 2;
         }
         let mut result = 0;
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            let kind = self.d_nodes[self.bonds[h].d_node].kind;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
             if kind == ConstraintKind::COINCIDENT {
                 let other = self.other_node(h);
                 if self.geometry(other).kind == GeometryKind::SPLINE {
@@ -557,14 +630,30 @@ impl<F: Application> System<F> {
                     result = 1;
                 }
             } else {
-                let star = kind.0.checked_sub(40).is_some_and(|v| {
-                    v <= 0x28 && ((1_u64 << v) & 0x13A_0000_0000 != 0 || (1_u64 << v) & 0x140_0005 != 0)
-                });
-                assert!(
-                    !star,
-                    "star_partner of the type {} in control_point_type (0x98c390) comes with task B.3",
-                    kind.0
-                );
+                // `v17 − 40` as an unsigned value (0x98c4f6): a type less than 40 is not a star type.
+                let star = u32::try_from(kind.0)
+                    .ok()
+                    .and_then(|k| k.checked_sub(40))
+                    .is_some_and(|v| {
+                        v <= 0x28 && ((1_u64 << v) & 0x13A_0000_0000 != 0 || (1_u64 << v) & 0x140_0005 != 0)
+                    });
+                if !star {
+                    continue;
+                }
+                // `DCM2_h_node::star_partner` of the bond: a spline partner gives 2.
+                let partner = self
+                    .star_of_d(d)
+                    .and_then(|s| self.star_partner_of(s, g))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "star_partner of the type {} with no star in control_point_type (0x98c390) comes with \
+                             task B.3",
+                            kind.0
+                        )
+                    });
+                if self.geometry(partner).kind == GeometryKind::SPLINE {
+                    return 2;
+                }
             }
         }
         result
@@ -766,9 +855,11 @@ mod tests {
     use dcm_types::AppPtr;
 
     use super::*;
+    use crate::model::geometry::GeometryValue;
     use crate::system::spline::SplineInput;
     use crate::system::spline::bits::{CP_G_NODES, KNOT_VECTOR};
     use crate::system::test_app::{Shape, TestApp};
+    use d3u::geom::Vec2;
 
     /// The cubic knots of `b3_comsol_spline`: the two ends are clamped.
     const CLAMPED: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
@@ -1244,12 +1335,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "the internal control point 0 of process_spline (0x9a07a0) with the control point type 2"
-    )]
-    fn a_free_flexible_spline_with_control_vectors_needs_internal_points() {
-        let (mut s, p, _) = vectors(3);
-        s.process_spline_g_nodes(p);
+    fn a_free_flexible_spline_with_control_vectors_gets_internal_points() {
+        let (mut s, p, g) = vectors(3);
+        assert!(s.process_spline_g_nodes(p));
+        let n = s.spline(g).control_nodes.len();
+        for i in 0..n {
+            let cp = s.control_point(g, i).expect("an internal control point");
+            assert!(s.geometry_internal(cp));
+            assert_eq!(s.g_nodes[cp].fixed, FixedState::FREE);
+            let [wx, wy, w] = s.spline(g).curve.points[i];
+            assert_eq!(
+                s.cached_value(cp),
+                Some(GeometryValue::Point {
+                    position: Vec2::new(wx / w, wy / w)
+                })
+            );
+            assert!(s.spline(g).control_bonds[i].is_some());
+        }
     }
 
     #[test]
