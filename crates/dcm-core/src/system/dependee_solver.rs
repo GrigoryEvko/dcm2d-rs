@@ -573,10 +573,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types other than a point, a line, and a circle.
+    /// For the types other than a point, a line, a circle, and a spline ([`Self::ds_copy_spline`]).
     fn ds_copy(&mut self, id: Id<DependeeSolver>, master: Id<GNode>) -> Id<GNode> {
         let ds = self.ds_system(id);
         let kind = self.geometry(master).kind;
+        if kind == GeometryKind::SPLINE {
+            let copy = self.ds_copy_spline(id, master);
+            return self.ds_copy_end(id, copy);
+        }
         let view = self.bond_globals().view;
         let value = {
             let gb = self.bond_geometry(master);
@@ -597,7 +601,6 @@ impl<F: Application> System<F> {
                     "DCM2_dependee_solver::copy_parametric or copy_copy_parametric",
                     0x35_5210,
                 ),
-                5 => not_ported("DCM2_dependee_solver::copy_spline", 0x35_4730),
                 6 => not_ported("DCM2_dependee_solver::copy_conic", 0x35_3fb0),
                 18..=21 => not_ported("DCM2_dependee_solver::copy of an offset curve", 0x35_5cc0),
                 _ => not_ported("DCM2_dependee_solver::copy of a type with no copy function", 0x35_3dd0),
@@ -616,22 +619,144 @@ impl<F: Application> System<F> {
         // `copy_point`, `copy_line`, and `copy_circle` call `store_in_cache` after the g node constructor. The second
         // call at the end of `copy` finds the entry.
         self.store_in_cache(copy);
+        self.ds_copy_end(id, copy)
+    }
+
+    /// The end of `DCM2_dependee_solver::copy(g)` (0x353dd0) for the new copy `copy`: slot 194, `ds_update` of a
+    /// geometry, and the next identity class of the counter of the `DCM2_ds_data`. O(1) for a point, a line, or a
+    /// circle, O(n) in the control points of a spline.
+    fn ds_copy_end(&mut self, id: Id<DependeeSolver>, copy: Id<GNode>) -> Id<GNode> {
+        let ds = self.ds_system(id);
         self.initialise_g_node(ds, copy);
         if !self.geometry(copy).is_not_geometry() {
             self.ds_update(copy);
         }
-        let counter = &mut self.partitions[self.dependee_solvers[id].data].ds.copies;
-        *counter += 1;
-        self.g_nodes[copy].identity_class = *counter;
+        self.ds_next_identity_class(id, copy);
         copy
     }
 
-    /// `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy` that is not a regenerated parametric:
+    /// The counter of the copies (+16 of the `DCM2_ds_data`) increases by 1, and `g` gets its value as its identity
+    /// class (+144). O(1).
+    fn ds_next_identity_class(&mut self, id: Id<DependeeSolver>, g: Id<GNode>) {
+        let counter = &mut self.partitions[self.dependee_solvers[id].data].ds.copies;
+        *counter += 1;
+        self.g_nodes[g].identity_class = *counter;
+    }
+
+    /// `DCM2_dependee_solver::copy_spline(g, list)` (0x354730) of the spline `master` into the unknown list of the ds
+    /// system of the solver `id`. O(n) in the control points.
+    ///
+    /// 1. The `DCM_bs_data` of the copy: the mask `RIGIDITY`, `RATIONALITY`, `DEGREE`, `KNOT_VECTOR`, `CP_N`,
+    ///    `CP_G_NODES`, and `CP_WEIGHTS`; the rigidity 3 (`FLEXIBLE`); the rational flag of the spline (slot 139); the
+    ///    degree (the order of slot 140, minus 1); the n + order knots (slot 144) and the n weights (slot 143) of the
+    ///    curve, for the n control points of the node data (+328).
+    /// 2. Each control point i: a control g node gets its copy of the unknown list, else a new copy
+    ///    ([`Self::ds_copy`]). A control vector gets a new internal point at the control point (slot 142 with
+    ///    `(i, false, true)`: (w·x / w, w·y / w), or (0, 0) for w ≤ 0) at the head of the unknown list, with no
+    ///    original, `store_in_cache`, slot 194, and the next identity class.
+    /// 3. A copy of the `DCM2_spline` of `master` (the curve, its copies, and its limits) in a new `DCM2_ds_g_node` of
+    ///    the type 5 at the head of the unknown list, with `master` at +528. The spline of an application has no
+    ///    extension, thus the copy has none.
+    /// 4. The node data `DCM2_spline_g_node_data(g, data, status)` ([`Self::write_spline_data`]), and
+    ///    `store_in_cache`.
+    /// 5. A DEPENDENCE (the type 15) from the copy to each control point (slot 33 of the new node data), in the
+    ///    sequence of the control points, at the head of the system dimension list of the ds system, each with slot
+    ///    51.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, and for the stops of [`Self::write_spline_data`].
+    fn ds_copy_spline(&mut self, id: Id<DependeeSolver>, master: Id<GNode>) -> Id<GNode> {
+        use super::spline::bits::{CP_G_NODES, CP_N, CP_WEIGHTS, DEGREE, KNOT_VECTOR, RATIONALITY, RIGIDITY};
+        let ds = self.ds_system(id);
+        let unknown = self.partitions[ds].unknown;
+        let source = self.spline(master).clone();
+        if source.periodic {
+            not_ported("DCM2_dependee_solver::copy_spline of a periodic spline", 0x35_4730);
+        }
+        let n = source.control_nodes.len();
+        let degree = source.curve.degree;
+        let knots: Vec<f64> = source.curve.knots[..n + degree + 1].to_vec();
+        let weights: Vec<f64> = source.curve.points[..n].iter().map(|p| p[2]).collect();
+        let mut nodes: Vec<Option<Id<GNode>>> = Vec::with_capacity(n);
+        for i in 0..n {
+            let copy = match self.control_point(master, i) {
+                Some(cp) => match self.ds_find_copy(id, cp) {
+                    Some(c) => c,
+                    None => self.ds_copy(id, cp),
+                },
+                None => {
+                    let [x, y, w] = source.curve.points[i];
+                    let position = if w > 0.0 {
+                        d3u::geom::Vec2::new(x / w, y / w)
+                    } else {
+                        d3u::geom::Vec2::ZERO
+                    };
+                    let mut geometry = Geometry::new(GeometryKind::POINT, AppPtr::NULL, true);
+                    geometry.cached = Some(GeometryValue::Point { position });
+                    geometry.internal = true;
+                    let bonds = self.bond_lists.insert(NodeList::new());
+                    let point = self.insert_g_node(geometry, bonds);
+                    move_to_list(&mut self.g_nodes, &mut self.g_lists, point, Some(unknown), None);
+                    self.store_in_cache(point);
+                    self.initialise_g_node(ds, point);
+                    self.ds_next_identity_class(id, point);
+                    point
+                }
+            };
+            nodes.push(Some(copy));
+        }
+        let mut spline = super::spline::SplineGeometry::new(0);
+        spline.curve = source.curve.clone();
+        spline.periodic = source.periodic;
+        spline.rational = source.rational;
+        spline.limits = source.limits;
+        spline.previous = source.previous.clone();
+        spline.inter = source.inter.clone();
+        spline.computed = source.computed.clone();
+        let mut geometry = Geometry::new(GeometryKind::SPLINE, AppPtr::NULL, true);
+        geometry.spline = Some(Box::new(spline));
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let copy = self.insert_g_node(geometry, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, copy, Some(unknown), None);
+        self.g_nodes[copy].ds_master = Some(master);
+        let mask = RIGIDITY | RATIONALITY | DEGREE | KNOT_VECTOR | CP_N | CP_G_NODES | CP_WEIGHTS;
+        let data = super::spline::SplineInput {
+            mask,
+            given: KNOT_VECTOR | CP_G_NODES | CP_WEIGHTS,
+            rigidity: 3,
+            rationality: i32::from(source.rational),
+            degree: i32::try_from(degree).expect("a degree of less than 2^31"),
+            cp_n: i32::try_from(n).expect("fewer than 2^31 control points"),
+            knots: &knots,
+            cp_g_nodes: &nodes,
+            cp_weights: &weights,
+            ..super::spline::SplineInput::default()
+        };
+        self.write_spline_data(copy, &data, super::spline_replace::DataChange::Add);
+        self.store_in_cache(copy);
+        let list = self.partitions[ds].system_dimensions;
+        for i in 0..n {
+            let cp = self
+                .control_point(copy, i)
+                .expect("each control point of the copy has a g node");
+            let d = self.make_constraint(copy, cp, ConstraintKind::DEPENDENCE, list);
+            self.initialise_new_d_node(d);
+        }
+        copy
+    }
+
+    /// `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy`. A copy that is not a regenerated parametric:
     /// `DCM2_gm_make_identical(copy, original, true, false)` ([`Self::ds_make_identical`]), and for a line
-    /// `then_translate(q − p, false)` with p
-    /// and q the base points of the copy and of the original (slot 51). O(1).
+    /// `then_translate(q − p, false)` with p and q the base points of the copy and of the original (slot 51). A
+    /// regenerated parametric goes to [`Self::ds_update_regenerated`]. O(1), O(n + b) for a spline.
     pub(super) fn ds_update(&mut self, copy: Id<GNode>) {
         let master = self.g_nodes[copy].ds_master.expect("a copy has its original");
+        if self.a_regenerated_parametric(copy, false) {
+            self.ds_update_regenerated(copy, master);
+            return;
+        }
         self.ds_make_identical(copy, master);
         if self.geometry(copy).kind == GeometryKind::LINE {
             let view = self.bond_globals().view;
@@ -640,6 +765,97 @@ impl<F: Application> System<F> {
             let state = self.globals.apply_state;
             self.geometry_mut(copy).slots.slots[state.slot()].then_translate(q - p);
         }
+    }
+
+    /// The regenerated parametric path of `DCM2_g_node::ds_update()` (0x350e30) of the copy `copy` of `master`.
+    /// O(n + b) in the control points and the bonds.
+    ///
+    /// 1. Slot 175 of the geometry with `true`: the refresh of an internal geometry reads nothing.
+    /// 2. Each bond of `copy` from the head (all bonds) whose bond or other bond is active: the help parameter of its
+    ///    d node on the copy, if it has one, gets `set_value` (slot 30) of `parameter(true)` in the limits of slot 66
+    ///    (more than hi gives hi, else `maxsd(lo, t)`).
+    /// 3. A spline: each control point i gets the control point i of the curve of `master` (slot 142 with
+    ///    `(i, false, true)`) in the curve of the copy (slot 145), and its g node moves by the translation from its
+    ///    position (slot 50) to that point (slot 38, `apply_transform(T, false)`). Then the knots (slot 144 of
+    ///    `master`, `update_knot_vector`) and the weights (slot 143, `spline_update_weights`) of `master`.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic curve (`DCM2_g_misc::map_to_period`), for a conic (the second loop of the function), for a
+    /// parametric curve, and for weights that differ from the weights of the copy (`spline_update_weights` has no
+    /// port).
+    fn ds_update_regenerated(&mut self, copy: Id<GNode>, master: Id<GNode>) {
+        const ADDRESS: u32 = 0x35_0e30;
+        let kind = self.geometry(copy).kind.0;
+        if kind != 5 {
+            not_ported(
+                "DCM2_g_node::ds_update of a regenerated parametric copy that is not a spline",
+                ADDRESS,
+            );
+        }
+        let limits = self.curve_limits(copy);
+        let state = self.globals.apply_state;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[copy].bonds) {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            if self.bonds[h].passive && self.bonds[pair].passive {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let Some(end) = self.d_nodes[d].bonds.iter().position(|&b| self.bonds[b].g_node == copy) else {
+                continue;
+            };
+            let Some(e) = self.d_nodes[d].data.parameters[end].as_mut() else {
+                continue;
+            };
+            if !limits.limited {
+                not_ported(
+                    "DCM2_g_node::ds_update of a periodic copy (DCM2_g_misc::map_to_period)",
+                    ADDRESS,
+                );
+            }
+            let t = e.help.parameter(state, true);
+            let t = if t > limits.hi {
+                limits.hi
+            } else {
+                crate::branch::maxsd(limits.lo, t)
+            };
+            e.help.set_value(state, t);
+        }
+        let source = self.spline(master).curve.clone();
+        let n = self.spline(copy).control_nodes.len();
+        for i in 0..n {
+            let cp = self.control_point(copy, i);
+            let [x, y, w] = source.points[i];
+            let v = if w > 0.0 {
+                d3u::geom::Vec2::new(x / w, y / w)
+            } else {
+                d3u::geom::Vec2::ZERO
+            };
+            self.spline_update_control_point(copy, i, [v.x, v.y]);
+            if let Some(cp) = cp {
+                let view = self.bond_globals().view;
+                let p = self.bond_geometry(cp).value(&view);
+                let mut t = crate::model::transform::Transform2d::IDENTITY;
+                t.then_translate(v - p);
+                self.gm_transform(cp, &t);
+            }
+        }
+        let order = self.spline(copy).curve.degree + 1;
+        let knots = source.knots[..n + order].to_vec();
+        let weights: Vec<f64> = source.points[..n].iter().map(|p| p[2]).collect();
+        let curve = &mut self.spline_mut(copy).curve;
+        if curve
+            .points
+            .iter()
+            .zip(&weights)
+            .any(|(p, &w)| p[2].to_bits() != w.to_bits())
+        {
+            not_ported(
+                "spline_update_weights of a copy with other weights in DCM2_g_node::ds_update",
+                ADDRESS,
+            );
+        }
+        curve.knots[..n + order].copy_from_slice(&knots);
     }
 
     /// `DCM2_dependee_solver::constrain_to_edges(copy, flag)` (0x3561a0): for each identical of the original of the
@@ -700,17 +916,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With a help point (a `DCM2_ds_d_node` with a `DCM2_help_point_dimension`) and for an ellipse (a help point at
-    /// the parameter of `DCM2_ellipse_near_point`).
+    /// For an ellipse with no help point (a help point at the parameter of `DCM2_ellipse_near_point`). A help point of
+    /// the original COINCIDENT on the curve goes to [`Self::ds_make_coincident_with_help`].
     fn ds_make_coincident(&mut self, id: Id<DependeeSolver>, curve: Id<GNode>, point: Id<GNode>, h: Id<Bond>) {
         let ds = self.ds_system(id);
         let master_d = self.bonds[h].d_node;
         let master_curve = self.g_nodes[curve].ds_master.expect("a copy has its original");
         if self.d_help_point_on(master_d, master_curve) {
-            not_ported(
-                "DCM2_dependee_solver::make_coincident with a help point of the original COINCIDENT (a DCM2_ds_d_node)",
-                0x35_8c10,
-            );
+            self.ds_make_coincident_with_help(id, curve, point, master_d, master_curve);
+            return;
         }
         let root = self.offset_root(curve);
         if self.geometry(root).kind == GeometryKind::ELLIPSE {
@@ -721,6 +935,56 @@ impl<F: Application> System<F> {
         }
         let list = self.partitions[ds].system_dimensions;
         let d = self.make_constraint(curve, point, ConstraintKind::COINCIDENT, list);
+        self.initialise_new_d_node(d);
+    }
+
+    /// The help point branch of `make_coincident` (0x358c10): the original COINCIDENT `master_d` has a help point on
+    /// the original `master_curve` of the curve copy `curve`. O(1).
+    ///
+    /// A new help point on the copy (`DCM2_help_point(geometry, false)`) gets the value of the help point of the
+    /// original (`new_value`: a help parameter gets `parameter(true)`, a help vector `vector(true)`). A
+    /// `DCM2_help_point_dimension` of the type 6 holds it as its help point 1 on the curve. A `DCM2_ds_d_node` of the
+    /// type 6 between the curve copy and the point copy (at the head of the system dimension list of the ds system)
+    /// gets that dimension and `master_d` at +312 ([`DependeeSolver::d_masters`]). Then slot 39 (`just_constructed`)
+    /// and slot 51 (`initialise(0, 1, 0)`).
+    fn ds_make_coincident_with_help(
+        &mut self,
+        id: Id<DependeeSolver>,
+        curve: Id<GNode>,
+        point: Id<GNode>,
+        master_d: Id<DNode>,
+        master_curve: Id<GNode>,
+    ) {
+        let ds = self.ds_system(id);
+        let list = self.partitions[ds].system_dimensions;
+        let state = self.globals.apply_state;
+        let master = &self.d_nodes[master_d];
+        let end = master
+            .bonds
+            .iter()
+            .position(|&b| self.bonds[b].g_node == master_curve)
+            .expect("the help point is on an end of the d node");
+        let parameter = master.data.parameters[end].map(|e| e.help.parameter(state, true));
+        let vector = master.data.vectors[end].as_ref().map(|e| e.vector(state, true));
+        let d = self.construct_plain_d_node(curve, point, ConstraintKind::COINCIDENT, list);
+        let kind = self.geometry(curve).kind;
+        let data = &mut self.d_nodes[d].data;
+        data.help_points[0] = true;
+        if let Some(t) = parameter {
+            let mut help = crate::model::help_parameter::HelpParameter::new(false);
+            help.base = t;
+            let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+            end.help = help;
+            data.parameters[0] = Some(end);
+            data.help_point_source[0] = Some(help);
+        } else if let Some(v) = vector {
+            let mut source = crate::model::help_vector::VectorEnd::new(kind).expect("a curve with a help vector");
+            source.new_vector(v);
+            data.vectors[0] = crate::model::help_vector::VectorEnd::new(kind);
+            data.vector_source[0] = Some(source);
+        }
+        self.dependee_solvers[id].d_masters.insert(d, master_d);
+        self.just_constructed(d);
         self.initialise_new_d_node(d);
     }
 

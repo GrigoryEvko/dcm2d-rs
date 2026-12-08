@@ -381,7 +381,14 @@ impl<F: Application> System<F> {
                 self.update_g_cache(cp, true, 0);
                 self.add_application_g_node(g, cp);
                 self.add_application_g_node(cp, g);
-                *vector = self.control_point_position(cp);
+                *vector = if self.system_node(cp) {
+                    // Slot 50 (`point_value(true)`) of an internal point: the step 9 writes the vector into it.
+                    let view = self.bond_globals().view;
+                    let p = self.bond_geometry(cp).value(&view);
+                    [p.x, p.y]
+                } else {
+                    self.control_point_position(cp)
+                };
             }
             if old.curve.points.len() == n {
                 for (vector, &[wx, wy, w]) in vectors.iter_mut().zip(&old.curve.points) {
@@ -395,7 +402,19 @@ impl<F: Application> System<F> {
             spline.mask | m
         };
         spline.update_spline_geometry(degree, knots, &vectors, &weights, kind == DataChange::Add);
+        let nodes = spline.control_nodes.clone();
         self.geometry_mut(g).spline = Some(Box::new(spline));
+        // Each control g node for which slot 55 (`system(false)`) is true gets its vector: a `DCM2_point` of the
+        // vector and slot 176 of the geometry (`DCM2_point::new_value`, 0x5b0780, the cached point +392).
+        for (i, cp) in nodes.into_iter().enumerate() {
+            let Some(cp) = cp else { continue };
+            if self.system_node(cp) {
+                let [x, y] = vectors[i];
+                self.geometry_mut(cp).cached = Some(crate::model::geometry::GeometryValue::Point {
+                    position: d3u::geom::Vec2::new(x, y),
+                });
+            }
+        }
     }
 
     /// `DCM_spline_parameter_limits(ds, g, min, max)` (0x39a720): the C++ method (0x39e350), the manager (0x68de80), and

@@ -20,7 +20,7 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::dependee_solver::DependeeSolver;
-use super::nodes::GNode;
+use super::nodes::{DNode, GNode};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
@@ -52,7 +52,7 @@ impl<F: Application> System<F> {
     /// 2. Each copy with an original gets the substitute of the original in the partition of the owner
     ///    (`DCM2_idimension_system::find_substitute`, 0x63bfb0) as its new original (`set_master_gnode`, slot 192).
     /// 3. Each d node of the solver whose original has a help point on the geometry of the original of its first
-    ///    g node copies that help point (no port, refer to the panics).
+    ///    g node copies that help point ([`Self::ds_copy_help_value`]).
     /// 4. The apply-transforms state of the ds system becomes the state of the owner.
     /// 5. `ds_compute`: each copy with an original that is a geometry gets `ds_update` (a copy is not a rigid copy
     ///    base, slot 304, thus the second loop of the original does nothing). Then each copy gets slot 193
@@ -60,7 +60,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a copied d node with a help point, and for the stops of [`Self::ds_compute_copy`].
+    /// For the stops of [`Self::ds_update`] and [`Self::ds_compute_copy`].
     pub(crate) fn compute_dependees(&mut self, id: Id<DependeeSolver>) -> bool {
         let owner = self.dependee_solvers[id].owner;
         let p = self.partition_of(owner);
@@ -79,10 +79,7 @@ impl<F: Application> System<F> {
             if let Some(master) = self.g_nodes[first].ds_master
                 && self.d_help_point_on(master_d, master)
             {
-                not_ported(
-                    "the copy of a help point in DCM2_dependee_solver::compute_dependees",
-                    0x35_66a0,
-                );
+                self.ds_copy_help_value(d, first, master_d, master);
             }
         }
         // `set_apply_transforms` of the g2 globals of the ds system with the state of the owner: the port has one
@@ -103,11 +100,11 @@ impl<F: Application> System<F> {
     /// `DCM2_dependee_solver::update_originals_from_copies()` (0x352a30) of the solver `id`: each original that is
     /// not a regenerated parametric becomes identical to its copy (`DCM2_gm_make_identical(original, copy, true,
     /// false)`), from the head of the list. Then each regenerated parametric original gets
-    /// `regenerate_during_compute`. O(n).
+    /// `regenerate_during_compute(false, false)` ([`Self::regenerate_during_compute`]). O(n).
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric original.
+    /// For the stops of [`Self::regenerate_during_compute`].
     pub(crate) fn update_originals_from_copies(&mut self, id: Id<DependeeSolver>) {
         let copies = nodes_of(&self.g_nodes, &self.g_lists, self.dependee_solvers[id].nodes);
         for &c in &copies {
@@ -118,15 +115,43 @@ impl<F: Application> System<F> {
             }
         }
         for &c in &copies {
-            if self.g_nodes[c]
-                .ds_master
-                .is_some_and(|m| self.a_regenerated_parametric(m, false))
+            if let Some(master) = self.g_nodes[c].ds_master
+                && self.a_regenerated_parametric(master, false)
             {
-                not_ported(
-                    "regenerate_during_compute of a regenerated parametric original in update_originals_from_copies",
-                    0x35_2a30,
-                );
+                let _ = self.regenerate_during_compute(master, false, false);
             }
+        }
+    }
+
+    /// The copy of a help point in `compute_dependees` (0x3566a0): the help point of the original d node `master_d` on
+    /// the geometry of `master` (the original of the first g node `first` of the copy `d`), and the help point of `d`
+    /// on the geometry of `first`. If `d` has one, it gets the g2 globals of the owner (the port has one state) and
+    /// `set_value` of the help point of the original (slot 28: a help parameter gets `set_value(parameter(true))`, a
+    /// help vector `set_value(vector(true))`). O(1).
+    fn ds_copy_help_value(&mut self, d: Id<DNode>, first: Id<GNode>, master_d: Id<DNode>, master: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let node = &self.d_nodes[master_d];
+        let Some(end) = node.bonds.iter().position(|&b| self.bonds[b].g_node == master) else {
+            return;
+        };
+        let parameter = node.data.parameters[end].map(|e| e.help.parameter(state, true));
+        let vector = node.data.vectors[end].as_ref().map(|e| e.vector(state, true));
+        let Some(own) = self.d_nodes[d]
+            .bonds
+            .iter()
+            .position(|&b| self.bonds[b].g_node == first)
+        else {
+            return;
+        };
+        let data = &mut self.d_nodes[d].data;
+        if let Some(e) = data.parameters[own].as_mut() {
+            if let Some(t) = parameter {
+                e.help.set_value(state, t);
+            }
+        } else if let Some(e) = data.vectors[own].as_mut()
+            && let Some(v) = vector
+        {
+            e.set_value(state, v);
         }
     }
 
@@ -198,19 +223,19 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].root_number == -1 {
             return true;
         }
-        let partners: Vec<Id<GNode>> = self
+        let partner_bonds: Vec<Id<crate::system::nodes::Bond>> = self
             .active_bonds(g)
             .into_iter()
             .filter(|&h| !matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 15 | 24))
-            .map(|h| self.other_node(h))
             .collect();
+        let partners: Vec<Id<GNode>> = partner_bonds.iter().map(|&h| self.other_node(h)).collect();
         let view = self.bond_globals().view;
         let kind = self.geometry(g).kind;
         let position = |s: &Self, x: Id<GNode>| s.bond_geometry(x).value(&view);
         match partners[..] {
             [] => {
                 if self.a_regenerated_parametric(g, false) {
-                    not_ported("regenerate_during_compute in DCM2_g_node::ds_compute", ADDRESS);
+                    let _ = self.regenerate_during_compute(g, true, false);
                 }
                 true
             }
@@ -253,15 +278,22 @@ impl<F: Application> System<F> {
                                 let r = geometry.radius(&view);
                                 (c + (p - c).normalised() * r) - p
                             }
-                            3..=6 | 18..=21 => not_ported(
-                                "DCM2_g_node::ds_compute of a point on an ellipse or a parametric curve",
-                                ADDRESS,
-                            ),
+                            3 => not_ported("DCM2_g_node::ds_compute of a point on an ellipse", ADDRESS),
+                            4..=6 | 18..=21 => {
+                                let h = partner_bonds[0];
+                                let d = self.bonds[h].d_node;
+                                return self.ds_project_onto_curve(d, g, partner, false);
+                            }
                             _ => return false,
                         }
                     }
+                    4..=6 => {
+                        let d = self.bonds[partner_bonds[0]].d_node;
+                        return self.ds_project_onto_curve(d, partner, g, true);
+                    }
                     _ => not_ported(
-                        "DCM2_g_node::ds_compute of a copy that is not a point, a line, or a circle",
+                        "DCM2_g_node::ds_compute of a copy that is not a point, a line, a circle, or a parametric \
+                         curve",
                         ADDRESS,
                     ),
                 };
@@ -310,6 +342,69 @@ impl<F: Application> System<F> {
                 }
             }
         }
+    }
+
+    /// A point and a parametric curve with one COINCIDENT `d` in `DCM2_g_node::ds_compute` (0x357310): the point copy
+    /// on a curve (the label 80 of the decompiled function, the cases 4 thru 21), or the curve copy through a point
+    /// (`move_curve`, the label 46). The result is `false` if `d` has no help parameter on the curve. O(k) in the
+    /// iterations of the projection.
+    ///
+    /// With p the position of the point (slot 50) and t the help parameter (`parameter(true)`),
+    /// `DCM2_parametric_projected_point(p, t, curve, &P, &t′, nr_info)` gives P and t′. A failure gives t′ = lo if
+    /// `hit_minimum`, hi if `hit_maximum` (the limits of slot 66), else t, and P from slot 61 at t′ (the side 2). The
+    /// help parameter gets `set_value(t′)` (slot 30). Then the point moves by P − p, or the curve by p − P
+    /// (`then_translate(v, false)`).
+    fn ds_project_onto_curve(
+        &mut self,
+        d: Id<crate::system::nodes::DNode>,
+        point: Id<GNode>,
+        curve: Id<GNode>,
+        move_curve: bool,
+    ) -> bool {
+        let state = self.globals.apply_state;
+        let Some(end) = self.d_nodes[d]
+            .bonds
+            .iter()
+            .position(|&b| self.bonds[b].g_node == curve)
+        else {
+            return false;
+        };
+        let Some(e) = self.d_nodes[d].data.parameters[end] else {
+            return false;
+        };
+        let globals = self.bond_globals();
+        let p = self.bond_geometry(point).value(&globals.view);
+        let t0 = e.help.parameter(state, true);
+        let limits = self.curve_limits(curve);
+        let (q, t) = {
+            let geometry = self.bond_geometry(curve);
+            let (ok, q, t, info) =
+                crate::construct::spline_root::parametric_projected_point_with_info(p, t0, &geometry, &globals);
+            if ok {
+                (q, t)
+            } else {
+                let accuracy = crate::construct::turning_bounds::parametric_accuracy(&geometry, &globals);
+                let nr = crate::numeric::fixed_hp::NrInfo::of_solve(info);
+                let t = if nr.hit_minimum(limits, accuracy) {
+                    limits.lo
+                } else if nr.hit_maximum(limits, accuracy) {
+                    limits.hi
+                } else {
+                    t0
+                };
+                let q = crate::construct::spline_root::parametric_point_only(&geometry, &globals.view, t, 2);
+                (q, t)
+            }
+        };
+        if let Some(e) = self.d_nodes[d].data.parameters[end].as_mut() {
+            e.help.set_value(state, t);
+        }
+        if move_curve {
+            self.ds_translate(curve, p - q);
+        } else {
+            self.ds_translate(point, q - p);
+        }
+        true
     }
 
     /// The point `g` on the two partners `first` and `second` in `DCM2_g_node::ds_compute` (0x357310, decompiled lines

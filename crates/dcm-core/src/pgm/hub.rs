@@ -564,6 +564,21 @@ pub(crate) mod tests {
         assert!(nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions).is_empty());
     }
 
+    /// `DCM2_set_g_node::resolvable` (0x95f4e0) gives 0 for a member on the spoke of a hub that is not resolved
+    /// (`actively_constrained_by_hub_but_not_centroid`, 0x60ae60). `gdb` measured the internal rigid set of the spline
+    /// of the PGM model of the seed 114: each call gives 0 until the hub resolves.
+    #[test]
+    fn a_rigid_set_with_a_rim_member_of_an_unresolved_hub_is_not_resolvable() {
+        let (mut s, g, _) = loop_system(&[Shape::Circle([0.0, 0.0], 2.0)], &[], (None, 0, None));
+        let unknown = s.partitions[s.main].unknown;
+        let set = s.new_internal_set(unknown);
+        s.add_to_set(g[0], set);
+        assert_ne!(s.rigid_set_resolvable(set), 0, "no hub: the free member with no bond");
+        s.process_pgm_loop_dimensions();
+        assert!(s.actively_constrained_by_hub_node(g[0]));
+        assert_eq!(s.rigid_set_resolvable(set), 0);
+    }
+
     #[test]
     fn a_line_with_two_coincident_rim_points_gets_a_dependee_solver() {
         let shapes = [

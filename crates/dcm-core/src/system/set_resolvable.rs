@@ -95,16 +95,17 @@ impl<F: Application> System<F> {
     /// `DCM2_set_g_node::resolvable` (0x95f4e0) of the rigid set `set` with members, with no alt and no stack. The
     /// result is the code. O(m · b) in the members and their bonds.
     ///
-    /// For each member m, from the head (the port has no hub, and slots 304 and 306 are the base
-    /// `rigid_copy_base`, which gives null):
+    /// For each member m, from the head (slots 304 and 306 are the base `rigid_copy_base`, which gives null):
     ///
-    /// 1. Unresolved offsets of m (`unresolved_offsets`) give 0. A regenerated parametric whose fixed shapes are not
-    ///    resolved sets the flag R.
+    /// 1. A spoke of a hub that is not resolved on m (`actively_constrained_by_hub_but_not_centroid`, 0x60ae60) gives
+    ///    0, and unresolved offsets of m (`unresolved_offsets`) give 0. A regenerated parametric whose fixed shapes are
+    ///    not resolved sets the flag R.
     /// 2. A globally free member (`global_fixed_state` 2) with no active bond and no active radius bond goes to the
     ///    next member. Let S be `true` if m is not globally free and the set is free (+140 is 2).
     /// 3. Each active bond of m, from the head, with no bit 1 of +296: the type 66 gives 0 if m is its dependee. Else a
     ///    set that is not free gives 0. A non-rigid bond (`non_rigid_bond`) gives 0 with no t nodes (the manager
-    ///    globals byte +19 is 0), and with no S it counts as non-rigid. Else an unresolvable renormalised bond (a
+    ///    globals byte +19 is 0), and with no S it counts as non-rigid. Else a partner on a spoke of a hub that is not
+    ///    resolved (`actively_constrained_by_hub_node`, 0x60adb0) gives 0. Else an unresolvable renormalised bond (a
     ///    directed d node in the set, the renormalised d nodes of a two-point split) gives 0 if the byte +528 of its
     ///    marker is clear, else it counts as renormalised. Else a bond whose two graph nodes are the same gives 0, an
     ///    angle (slot 204, `angle(false)`) counts as an angle, and each other bond needs
@@ -127,7 +128,7 @@ impl<F: Application> System<F> {
             ..Counts::default()
         };
         for m in self.set_members(set) {
-            if self.unresolved_offsets(m) {
+            if self.actively_constrained_by_hub_but_not_centroid(m).0 || self.unresolved_offsets(m) {
                 return 0;
             }
             if self.a_regenerated_parametric(m, false) && !self.all_fixed_shapes_resolved(m) {
@@ -162,6 +163,9 @@ impl<F: Application> System<F> {
                         c.non_rigid += 1;
                         continue;
                     }
+                }
+                if self.actively_constrained_by_hub_node(self.other_node(h)) {
+                    return 0;
                 }
                 if self.unresolvable_renormalised_bond(d) {
                     // The byte +528 of the marker (+328) of the renormalised d node: the angle flag of the split.
