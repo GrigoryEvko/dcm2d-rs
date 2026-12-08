@@ -123,6 +123,10 @@ pub struct DimensionData {
     /// the constraint on the same geometry: the help point of a circle in the support d nodes of a NORMAL. `None` for
     /// an end with no help vector in such a source.
     pub vector_source: [Option<super::help_vector::VectorEnd>; 2],
+    /// `true` for a `DCM2_single_geometry_dimension_data` (vtable 0xdb6358, constructor 0x383ff0): the data of a d
+    /// node with its two ends on one geometry (`DCM2_d_node::new_dd_from_hps`, 0x405580). Slot 6 (`single_geometry`,
+    /// 0x388eb0) gives 1, and the help point slots 1 and 13 thru 21 are the functions of that class
+    pub single_geometry: bool,
 }
 
 impl DimensionData {
@@ -182,6 +186,7 @@ impl DimensionData {
             vectors: [None, None],
             help_point_source: [None, None],
             vector_source: [None, None],
+            single_geometry: false,
         };
         let distance_like = kind == ConstraintKind::DISTANCE || kind == ConstraintKind::EQUAL;
         let curve = |g: GeometryKind| u32::try_from(g.0).is_ok_and(|t| t < 32 && CURVE_DISTANCE_TYPES & (1 << t) != 0);

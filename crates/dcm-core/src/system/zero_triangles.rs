@@ -1154,6 +1154,13 @@ impl<F: Application> System<F> {
                 let mut sides: [std::collections::HashSet<Result<i32, Id<GNode>>>; 2] = Default::default();
                 for &x in &points {
                     if on(x, c) && on(x, line) {
+                        // The walk of the original reads the direction of the line for such a point (slot 172 in
+                        // `circle_line_point_stacks`): a part child sends callbacks that the guard does not have.
+                        assert!(
+                            !self.geometry(line).frustum_reads,
+                            "the reads of a part child line in strip_zero_circle_line_point_triangle (0xa3d260) with \
+                             types tables that are not complete come with task B.5, part t"
+                        );
                         let class = self.g_nodes[x].identity_class;
                         let identity = if class > 0 { Ok(class) } else { Err(x) };
                         sides[intersection_side(centre, self.position_value(x), direction)].insert(identity);

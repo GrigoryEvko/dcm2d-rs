@@ -15,9 +15,9 @@
 //! | 403, 666, 2013 | `DCM2_move_passive_in_set` and `DCM2_process_scalable_sets` | +104 thru +116 more than 0 | the guards of the module `scalable_prune` |
 //! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | `assert_counted_geometry` (module `prepare`) |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
-//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | its guard (`guard_identities_implied_by_equal_distances`): the three cases need an internal equal distance with a line at an end, which the shape guard `assert_measured_equal_size` also stops. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
-//! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
-//! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | the shape guard `assert_measured_equal_size`. Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025), which the shape guard stops. Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | port of the cases 19 and 26 (module `identities_implied`, task C.1nh), and a guard of the case 21. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
+//! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0, and `use_type_classes` (option 10510 is 1 by default) | none. Task C.1nh removed the shape guard of the equal sizes: a `gdb` probe of 31 gated `matrix` models (task C.1ne) found no act of the rule, and the measure of the eight profiles gave no difference |
+//! | 1102 | `DCM2_rewrite_singular_cases_2` (0x92a5a0) | an equal size (slot 270, `equal_dist`) | its guard (`guard_rewrite_singular_cases_2`). Its `process_equal_distance` (0x929450) makes an EQUAL_DISTANCE only for hes nodes between a point and a line (`get_ed_stacks`, 0x9279e0, the components 512 and 1025). Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios, and the result is `true` in the same 11 |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
 //! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
@@ -48,7 +48,7 @@
 //! | Line | Rule | State |
 //! |---|---|---|
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | port (the module `graph_rules::align_imply`): the result is `true` in 33 scenarios. The port gets to the rule in none of them, because it stops before |
-//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | guard (`guard_identities_implied_by_equal_distances`) |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | port (the module `identities_implied`), with a guard of `imply_ed_constraints_case_21` (0x8c8940) |
 //! | 834 | `DCM2_equivalent_and_patterned` (0x7f1ea0) | port (the module `graph_rules::equivalent_patterned`, task C.1md) with `coi_to_centre_from_closed_value_1` (0x7f1b10). The result is `true` in 12 scenarios (the makes at 0x7f2832, 0x7f294e, 0x7f2b4e, 0x7f2b9a, and 0x7f2d9c). The rule also gives the status 2 and prunes pattern star d nodes (slot 58) with no result `true`. Its body runs in 16,131 CAD models that agree. The constraint loops "equivalent_and_lpatterned" and "equivalent_and_cpatterned" are named stops |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | port (the module `graph_rules::collapsed_linear`, task C.1mf) with the static `imply_collapsed_linear_pattern` (0x7c6f70), `DCM2_pattern_node::collapse` (0x7a4680), and `zero_r_node` (0x7a0610). The result is `true` in the seed 748: checked with `gdb` (in the prunes 1, 6, 9, and later, the collapse makes the zero r node and three IDENTICAL d nodes, and prunes four star d nodes) |
 //! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | port (the module `graph_rules::pin_identical`) of `id_from_equal_mult` (its make runs in 13 scenarios) and of the pin loop. The result is `true` in 118 scenarios. Port of `DCM2_determine_closed_circular_patterns` (0x7d68a0, the module `graph_rules::closed_patterns`, task C.1md): its processor runs in 263 of the 800 scenarios, `set_closed_circular` in 34, `collapse_pattern_bonds_from` (0x7d63fd) in 89, and `set_not_resolvable` in 41 and 10. Checked with `gdb` in the seeds 8, 32, and 124. `DCM2_pattern_node::collapse`, `collapse_points_coi_to_lines`, and two calls of `collapse_pattern_bonds_from` get no hit. They have a port (tasks C.1mf and C.1mi), with the two constraint loops of the processor. With the count +540, `determine_sense` has the port of `pattern_sense_general`, `pattern_sense_from_two`, and `pattern_sense_closed_circular`, and the loader of a pattern d node has the `DCM2_r_oc_*` roots |
@@ -378,7 +378,7 @@
 //! | 1885 to 1911 | `prune_symmetry_loops` (0xa9d470), `prune_symmetry_fans` (0xa9ab80), `prune_set_symmetry_cases` (0xa67ec0), `prune_implied_concentric_circles` (0xa36eb0), `prune_tangents_extra` (0xa19ae0) | 0 | 0 | 0 | port of `prune_symmetry_fans` (`graph_rules::symmetry_fans`, slot 267 in CAD 12848 and 23573), none for the others |
 //! | 1915, 1923, 1931, 1937 | the part symmetries, the fixed rt nodes, `pattern_implies_coincident`, the part pins | 1: 39645 (line 1915) | 0 | 0 | port |
 //! | 1927 | `DCM2_prune_rt` (0x94e6d0) | 0 | 0 | 0 | none |
-//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | 0 | 0 | none |
+//! | 1945 to 1965 | `prune_pins_between_sets` (0x84bb80), `prune_constraints_to_pseudo_fixed_lines` (0x9eb830), `prune_rigid` (0x938170), `prune_hotdogs` (0xa0e5c0), `prune_fixed_spline_parallels` (0xa12480) | 0 | 0 | 0 | port of the walk of `prune_hotdogs` (module `rigid_hotdogs`: its measures read the geometries with no cache), with a named stop where it acts; none for the others |
 //! | 1971, 1995, 2036 | `prune_equivalent` after a `true` of the line 1965, 1989, or 2030 | 0 | 0 | 0 | none |
 //! | 1981 | `DCM2_prune_spline_and_conic_coi` (0xa07620) | 0 | 0 | 0 | none |
 //! | 1989, 2005, 2009, 2013, 2030 | `process_non_rigid_sets` (0x738130), `prune_non_rigid_sets` (0x73ba80), `prune_conic_constraint_cases` (0x30f300), `process_scalable_sets(.., 0)` (0x93d270), `process_rigid_sets` (0x9383d0) | 0 | 0 | 0 | none |
@@ -688,38 +688,37 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_identities_implied_by_equal_distances(unknown_list, system_dimension_list, global data)`
-    /// (0x8c9180, decompiled line 789 of `prune_overconstrained`). O(d).
+    /// The guard of `DCM2_rewrite_singular_cases_2(system)` (0x92a5a0, decompiled line 1102 of
+    /// `prune_overconstrained`). O(n·h) in the nodes of the unknown list and the hes nodes.
     ///
-    /// The rule returns at once if the EQUAL_DISTANCE count (global data +60) is 0. Its three cases need a line at an
-    /// end of an internal equal distance (`DCM2_d_node::an_internal_equal_distance`, a DISTANCE with an equal distance
-    /// handler):
-    ///
-    /// - `imply_ed_case_19` (0x8c16f0) on the two bonds of each such d node with an active first bond: the first end
-    ///   is a free line and the second end a fixed line. It can make an IDENTICAL of two lines (0x8c1c7c).
-    /// - `imply_ed_constraints_case_21` (0x8c8940): the count +92 is more than 1, and a line has two internal equal
-    ///   distances to lines.
-    /// - `imply_ed_case_26` (0x8bffd0), with the count +60 more than 1: a line and a point at the ends.
-    ///
-    /// Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lz): the make of
-    /// case 19 runs in the seeds 260, 515, and 748, and the make of case 26 in 427. Case 21 makes no d node.
+    /// The rule walks the unknown list and calls `DCM2_rewrite_singular::process_equal_distance` (0x929450) for each
+    /// equal size (slot 270, `equal_dist`). That function acts only with two active hes nodes or more, and
+    /// `get_ed_stacks` (0x9279e0) takes only hes nodes between a point (the component 512) and a line (1025), in
+    /// pairs. Measured with `callgrind` (task C.1lw): the make (0x9296af) runs in 11 of 793 `matrix` scenarios.
     ///
     /// # Panics
     ///
-    /// For an internal equal distance with a line at an end: the three cases come with task C.1lz.
-    pub(crate) fn guard_identities_implied_by_equal_distances(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.equal_distances == 0 {
-            return;
-        }
-        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
-            if !self.an_internal_equal_distance(d) {
+    /// For an equal size with two active hes nodes or more between a point and a line: the rule comes with task B.4.
+    pub(crate) fn guard_rewrite_singular_cases_2(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.is_equal_dist(g) {
                 continue;
             }
-            let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+            let es = self.equal_size(g);
+            let point_line = es.hes[..es.active]
+                .iter()
+                .filter(|&&d| {
+                    let kinds = self.d_nodes[d].bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
+                    matches!(
+                        kinds,
+                        [GeometryKind::POINT, GeometryKind::LINE] | [GeometryKind::LINE, GeometryKind::POINT]
+                    )
+                })
+                .count();
             assert!(
-                ends.iter().all(|&g| self.geometry(g).kind != GeometryKind::LINE),
-                "DCM2_identities_implied_by_equal_distances (0x8c9180) for an internal equal distance of a line comes \
-                 with task C.1lz"
+                point_line < 2,
+                "DCM2_rewrite_singular::process_equal_distance (0x929450) of an equal size with hes nodes between a \
+                 point and a line comes with task B.4"
             );
         }
     }

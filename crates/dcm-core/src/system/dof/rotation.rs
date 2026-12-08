@@ -166,8 +166,8 @@ impl<F: Application> System<F> {
     /// q0 and u0, and in the jiggled state q1 and u1 ([`Self::parameter_data`]); a bond with no help parameter is
     /// skipped. The result is `true` for the first bond with L > ||(q0 − p0) × d0| − |(q1 − p1) × d1|| and A >
     /// ||u0 × d0| − |u1 × d1||, with L and A the linear (+88) and angular (+96) resolutions of the manager globals
-    /// (`comisd` with `jbe`: a NaN does not match). Slot 6 of the dimension data (`single_geometry`) is `false` for the
-    /// data of the port. O(s·b) for s supports and b bonds of each support.
+    /// (`comisd` with `jbe`: a NaN does not match). A bond whose dimension data gives 1 for slot 6 (`single_geometry`)
+    /// is skipped. O(s·b) for s supports and b bonds of each support.
     ///
     /// # Panics
     ///
@@ -192,6 +192,9 @@ impl<F: Application> System<F> {
             let mut stack = Vec::new();
             self.store_all_bonds_of_node(s, None, &mut stack);
             stack.into_iter().rev().any(|h| {
+                if self.d_nodes[self.bonds[h].d_node].data.single_geometry {
+                    return false;
+                }
                 let Some(a) = self.parameter_data(h, normal) else {
                     return false;
                 };

@@ -69,8 +69,8 @@ use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
 ///
 /// # Panics
 ///
-/// - For a partner that is not a spline or an ellipse, and for a bond with no dimension data (the original reads a
-///   null dimension end).
+/// - For a partner that is not a spline, a conic, a parametric curve, or an ellipse, and for a bond with no dimension
+///   data (the original reads a null dimension end).
 /// - For the panics of [`dm_get_parameter`], [`current_parameter_f`], and of the evaluator (a spline with a side other
 ///   than 2 stops at `discon_evaluator`). An ellipse partner stops at the turning point of an ellipse and a line
 ///   (task B.3).
@@ -80,12 +80,14 @@ pub fn r_l_pa(b: &mut BondData) -> i32 {
     let p = b.gm_value();
     let direction = b.gm_direction();
     let curve = *b.fixed();
-    // The conic partner stays a stop: after it, the feat seed 3902 gets to `tc_implied_circle_on_curve_2` (0x9f1720,
-    // a rule that the port skips), whose `DCM2_st_circle_on_curve_case_2` reads a line with no cache.
     assert!(
         matches!(
             curve.kind,
-            GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::OFFSET_ELLIPSE
+            GeometryKind::ELLIPSE
+                | GeometryKind::PARAMETRIC
+                | GeometryKind::SPLINE
+                | GeometryKind::OFFSET_ELLIPSE
+                | GeometryKind::CONIC
         ),
         "DCM2_r_l_pa (0x78a6e0) of the partner type {} comes with task G.7",
         curve.kind.0

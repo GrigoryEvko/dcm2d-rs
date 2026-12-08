@@ -159,7 +159,8 @@ impl<F: Application> System<F> {
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
-    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15),
+    /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_MAJOR_RADIUS (44), EQUAL_MINOR_RADIUS (45),
+    /// EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15),
     /// SIMPLE_DEPENDENCE (24), PATTERNED_2D (26) of two points, EQUAL_RELATIVE_TRANSFORM (30,
     /// [`Self::equal_relative_transform_satisfied`]), the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
     /// pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]), DIRECTED_DISTANCE (43,
@@ -177,8 +178,8 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 30 | 40 | 41 | 42 | 43 | 46 | 47
-            | 48 | 63 | 66 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 30 | 40 | 41 | 42 | 43 | 44 | 45
+            | 46 | 47 | 48 | 63 | 66 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -198,6 +199,7 @@ impl<F: Application> System<F> {
     /// | PARALLEL | \|d1 × d2\| | A > m, then slot 183 |
     /// | PERPENDICULAR | \|d1 · d2\| | A > m, then slot 183 |
     /// | EQUAL_RADIUS | \|r1 − r2\| | L > m |
+    /// | EQUAL_MAJOR_RADIUS, EQUAL_MINOR_RADIUS | \|a1 − a2\|, \|b1 − b2\| (slots 57 and 58) | L > m |
     /// | DISTANCE, COINCIDENT, TANGENT | refer to [`Self::distance_satisfied`] | L > \|\|m\| − \|t\|\| |
     /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
@@ -456,6 +458,10 @@ impl<F: Application> System<F> {
                 self.pp_alignment_satisfied(d)
             }
             12 => linear > (g1.radius(&view) - g2.radius(&view)).abs(),
+            // `measure_dimension` (0x415c38 and 0x416130): |slot 57 of g1 − slot 57 of g2| for an EQUAL_MAJOR_RADIUS,
+            // and the same with slot 58 for an EQUAL_MINOR_RADIUS, each with `true`.
+            44 => linear > (g1.ellipse_major_radius(&view, true) - g2.ellipse_major_radius(&view, true)).abs(),
+            45 => linear > (g1.ellipse_minor_radius(&view, true) - g2.ellipse_minor_radius(&view, true)).abs(),
             _ => self.distance_satisfied_correct(d, t, option != 1),
         }
     }

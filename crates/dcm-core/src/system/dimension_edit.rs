@@ -209,20 +209,20 @@ impl<F: Application> System<F> {
     ///
     /// 1. A null `ad` gives `None`. The callback `dimension_type`, then `DCM2_dm_allowed(type, g, null)` (0x38b500,
     ///    [`crate::measure::allowed::allowed_one`]): a refused type gives `None`.
-    /// 2. A CURVE_LENGTH (25) makes a `DCM2_curve_length_d_node` (0x2f4b70): the d node constructor with the two bonds
-    ///    on g, a `DCM2_single_geometry_dimension_data` (0x383ff0) with the help points of the type 25 at the two
-    ///    ends (no callback), and a null solve object (+312). Then slot 39 (`just_constructed`), slot 52
-    ///    (`activate(true)`), and slot 50 (`update_d_cache(true)`), whose refresh of the help parameters asks the
-    ///    callback `dimension_parameters` (`update_my_hp_cache`, 0x386c40).
+    /// 2. A CURVE_LENGTH (25) makes a `DCM2_curve_length_d_node` (0x2f4b70), and an equal derivative (the types 19
+    ///    thru 22 and 36) a `DCM2_equal_derivative_d_node` (0x45ed50): the d node constructor with the two bonds on g
+    ///    and a `DCM2_single_geometry_dimension_data` (`new_single_geometry_d_node`, no callback). The solve
+    ///    object of a curve length d node (+312) is null. Then slot 39 (`just_constructed`), whose
+    ///    `reset_help_points` asks `dimension_parameters` (`update_my_hp_cache`, 0x386c40), slot 52 (`activate(true)`),
+    ///    and slot 50 (`update_d_cache(true)`), whose `update_cached_help_points` (0x383190) asks it again.
     /// 3. +2428 (`balance_valid`) becomes 0, and g gets the d node in its list of application d nodes. The positioner
     ///    (manager globals +400) is null in the port.
     ///
     /// # Panics
     ///
-    /// For a CURVE_LENGTH: the port has no single geometry dimension data and no curve length d node (task B.3). For
-    /// a partition with t nodes (`DCM2_make_t_curve_length_d_node` and `DCM2_make_t_equal_derivative_d_node`, task
-    /// C.1ml), for an equal derivative of one geometry (the types 19 thru 22 and 36, `DCM2_equal_derivative_d_node`,
-    /// task B.3), and for the other types (`BUG()` in the original).
+    /// For a partition with t nodes (`DCM2_make_t_curve_length_d_node` and `DCM2_make_t_equal_derivative_d_node`, task
+    /// C.1ml), for the other types (`BUG()` in the original), and for the stops of `new_single_geometry_d_node` (a
+    /// geometry with no class pointer or with no help parameter, task B.3).
     pub fn add_d_one(&mut self, p: Id<Partition>, ad: AppPtr, g: Id<GNode>) -> Option<Id<DNode>> {
         if ad.is_null() {
             return None;
@@ -238,21 +238,25 @@ impl<F: Application> System<F> {
              DCM2_make_t_equal_derivative_d_node, 0xaf4fc0)",
             0x63_1200,
         );
-        match kind.0 {
-            // Measured in `feat_4920_12` (step 14): with the d node of the port and its plain dimension data, the
-            // full refresh of `update_d_cache` asks `ellipse_dimension_parameter` where the original asks
-            // `dimension_parameters` (the help parameters of the two ends, `update_my_hp_cache`, 0x386c40).
-            25 => panic!(
-                "the DCM2_curve_length_d_node (0x2f4b70) of add_d with one geometry (0x631200): its \
-                 DCM2_single_geometry_dimension_data (0x383ff0, update_my_hp_cache 0x386c40 with the callback \
-                 dimension_parameters) and its solve object (initialise, 0x2f4dc0) come with task B.3"
-            ),
-            19..=22 | 36 => panic!(
-                "the equal derivative d node of one geometry (DCM2_equal_derivative_d_node in add_d, 0x631200) comes \
-                 with task B.3"
-            ),
+        let equal_derivative = match kind.0 {
+            25 => false,
+            19..=22 | 36 => true,
             t => panic!("add_d with one geometry (0x631200) of the type {t} is BUG() in the original"),
+        };
+        let d = self.new_single_geometry_d_node(p, ad, g, kind);
+        if equal_derivative {
+            // The constructor 0x45ed50 after the base constructor: +320 is null, and the bytes +312 thru +314 are 1.
+            self.d_nodes[d].equal_derivative = Some(Default::default());
         }
+        self.just_constructed(d);
+        self.activate(d);
+        self.update_d_cache(d, true);
+        self.partitions[p].balance_valid = false;
+        let list = &mut self.g_nodes[g].app_d_nodes;
+        if !list.contains(&d) {
+            list.push(d);
+        }
+        Some(d)
     }
 
     /// The d node constructor (0x405980) with its two bonds (0x61dae0) and `make_dimension_data` (0x405700).
@@ -302,6 +306,63 @@ impl<F: Application> System<F> {
                 data.vectors[i] = self.new_vector_end(g);
             }
         }
+        self.insert_d_node(list, ad, g1, g2, kind, data)
+    }
+
+    /// The d node constructor (0x405980) of a d node with its two ends on `g` (`DCM2_curve_length_d_node`, 0x2f4b70,
+    /// and `DCM2_equal_derivative_d_node`, 0x45ed50), at the head of the dimension list of the partition `p`.
+    ///
+    /// `make_dimension_data` (0x405700) goes to `new_dd_from_hps` (0x405580) with the application pointer, which
+    /// makes a `DCM2_single_geometry_dimension_data` (0x383ff0) with no callback: the flags
+    /// [`flags::NOT_NEGATIVE`], and two ends on the geometry, each with `DCM2_new_help_point(g, t == 25)`. Then
+    /// `just_constructed` of the data (0x384a60). Slot 33 of the geometry (`pgm_loop_parametric`) is the base function
+    /// in the port, which has no profile frustum, thus the PGM loop bit (0x200000) does not occur. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with a bit of the mask 0xA703800 at +28 (`make_dimension_data` takes it as null), and for a
+    /// geometry with no help object (the two ends of the port need one): task B.3.
+    pub(super) fn new_single_geometry_d_node(
+        &mut self,
+        p: Id<Partition>,
+        ad: AppPtr,
+        g: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Id<DNode> {
+        let geometry = self.geometry(g);
+        assert!(
+            geometry.type_bit & 0x0A70_3800 == 0,
+            "the single geometry dimension data (0x383ff0) of a geometry with no class pointer (the mask 0xA703800, \
+             make_dimension_data 0x405700) comes with task B.3"
+        );
+        let mut data = DimensionData::new(kind, true, 0.0, 0, None, None);
+        data.single_geometry = true;
+        for i in 0..2 {
+            data.parameters[i] = self.new_parameter_end(kind, g);
+            data.vectors[i] = self.new_vector_end(g);
+            data.help_points[i] = data.parameters[i].is_some() || data.vectors[i].is_some();
+        }
+        assert!(
+            data.help_points == [true, true],
+            "a single geometry dimension data (0x383ff0) on the geometry type {} with no help object comes with task \
+             B.3",
+            self.geometry(g).kind.0
+        );
+        let list = self.partitions[p].dimensions;
+        self.insert_d_node(list, ad, g, g, kind, data)
+    }
+
+    /// The part of the d node constructor (0x405980) after `make_dimension_data`: the creation number, the two bonds
+    /// (0x61dae0), and the d node at the head of the list `list`. O(1).
+    fn insert_d_node(
+        &mut self,
+        list: Id<NodeList<DNode>>,
+        ad: AppPtr,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        data: DimensionData,
+    ) -> Id<DNode> {
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);
         let creation_number = self.globals.node_counter;
         // The d node needs its bond ids, and each bond needs the d node id: the arena gives the next ids in order.
@@ -550,6 +611,10 @@ impl<F: Application> System<F> {
     /// derivative handler (+288, its slot 6) takes the rows of
     /// [`Self::equal_derivative_handler_set_n_constraints`].
     pub(crate) fn set_n_constraints(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH {
+            self.curve_length_set_n_constraints(d);
+            return;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let rows = n_constraints(self.d_nodes[d].kind, &self.facts(g1), &self.facts(g2));
@@ -1358,8 +1423,8 @@ impl<F: Application> System<F> {
     /// `DCM2_constraint_solvability_computer::global_state(g)` (0x540d00) with no drag: 3 for bit 27 of +488 or a free
     /// node, 2 for a frozen node, and for a fixed node 1 if a lock fixes it (only with the graph 0), else 0. O(1).
     ///
-    /// The fixed state is `global_fixed_state` (0x5e6490), or `effective_fixed_state` (0x5e63a0) with the graph 2
-    /// ([`Self::effective_fixed_state`]).
+    /// The fixed state is `global_fixed_state` (0x5e6490, with the fixed state of the set of a member), or
+    /// `effective_fixed_state` (0x5e63a0) with the graph 2 ([`Self::effective_fixed_state`]).
     #[must_use]
     pub fn solvability_global_state(&self, g: Id<GNode>, graph: i32) -> i32 {
         /// Bit 27 of the g node flag word +488 (bit 3 of byte +491).
@@ -1368,12 +1433,12 @@ impl<F: Application> System<F> {
         if node.flags & UNSOLVABLE != 0 {
             return 3;
         }
+        // `global_fixed_state` reads the fixed state of the set of a member: a free member of a fixed set is fixed
+        // (the seed 293 of the `matrix` profile, the state 3 of a DISTANCE between two members of a fixed set).
         let fixed = if graph == 2 {
             FixedState(self.effective_fixed_state(g))
-        } else if node.flags_492 & 8 != 0 {
-            FixedState::FREE
         } else {
-            node.fixed
+            FixedState(self.global_fixed_state(g))
         };
         match fixed {
             FixedState::FROZEN => 2,

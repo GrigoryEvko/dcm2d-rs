@@ -305,6 +305,78 @@ impl<F: Application> System<F> {
         self.ctf_solve_bond(g, identicals, &t, kind, make, component, Some(d))
     }
 
+    /// The ellipse case of `analyse_tangent` (LABEL_42, 0x4eb0d0 thru 0x4eb5c0): the ellipse `g` that is not fixed,
+    /// TANGENT to the fixed geometry o. O(b²) in the COINCIDENT bonds of the concentric point and of its lines.
+    ///
+    /// 1. With no centre of `g` (the components 3): 6.
+    /// 2. A line o parallel to `g` (`DCM2_g_node::parallel`): r = |(c − b) × d| with c the centre of `g` (slot 55), b
+    ///    and d the base point and the direction of o (slots 51 and 52), and m the minor radius of `g` (slot 58). With
+    ///    the minor radius (the components 0x21): 2 if L > |r − m| (`comisd` with `jbe`, thus 5 for a NaN), else 5.
+    ///    Else T with the offset 1 (the first double, also for the minor radius) r − m, `transform_stack(identicals,
+    ///    T)`, the equivalences with the equal minor radii and the component 32, `mark_single_bond_used(d)`, and 1.
+    /// 3. A line o perpendicular to `g`: the same with the major radius (slot 57, the components 0x11), the equal
+    ///    major radii, and the component 16.
+    /// 4. Else o must be a circle (the types 2 and 12), or an ellipse parallel or perpendicular to `g`, else 6. Then
+    ///    the concentric point P of o (`concentric_point(false)`) must exist, else 6. With 10 of
+    ///    [`Self::ctf_p_defines_ellipse_radius`] (`g`, P) and the major radius of `g`, or 11 and the minor radius, the
+    ///    result is 2 if `satisfied_with_parameter_constraints(d)`, else 5. Each other case gives 6.
+    fn ctf_tangent_ellipse(&mut self, g: Id<GNode>, h: Id<Bond>, o: Id<GNode>, identicals: &[Id<GNode>]) -> BondResult {
+        let d = self.bonds[h].d_node;
+        let number = self.g_nodes[g].number;
+        if number & 3 == 0 {
+            return BondResult::Simultaneous;
+        }
+        let kind = self.geometry(o).kind;
+        if kind == GeometryKind::LINE {
+            let parallel = self.g_parallel(g, o);
+            if parallel || self.perpendicular(g, o) {
+                let view = self.bond_globals().view;
+                let ellipse = self.bond_geometry(g);
+                let centre = ellipse.ellipse_centre(&view, true);
+                let line = self.bond_geometry(o);
+                let base = line.line_base_point(&view);
+                let direction = line.line_direction(&view, true, true);
+                let r = (centre - base).cross(direction).abs();
+                let (radius, mask, kind, make, component) = if parallel {
+                    let m = ellipse.ellipse_minor_radius(&view, true);
+                    (m, 0x21, bond_type::MINOR_RADII, Make::MinorRadiiEqual, 32)
+                } else {
+                    let m = ellipse.ellipse_major_radius(&view, true);
+                    (m, 0x11, bond_type::MAJOR_RADII, Make::MajorRadiiEqual, 16)
+                };
+                let difference = r - radius;
+                if number & mask != 0 {
+                    // LABEL_83: `comisd` with `jbe` to the result 5.
+                    return if self.globals.resolutions.linear <= difference.abs() {
+                        BondResult::Inconsistent
+                    } else {
+                        BondResult::Prune
+                    };
+                }
+                let mut t = Transform2d::IDENTITY;
+                t.offset_1 = difference;
+                return self.ctf_solve_bond(g, identicals, &t, kind, make, component, Some(d));
+            }
+        }
+        let circle = matches!(kind.0, 2 | 12);
+        if !circle && (kind != GeometryKind::ELLIPSE || !(self.g_parallel(o, g) || self.perpendicular(o, g))) {
+            return BondResult::Simultaneous;
+        }
+        let Some(point) = self.concentric_point(o, false) else {
+            return BondResult::Simultaneous;
+        };
+        let defined = match self.ctf_p_defines_ellipse_radius(g, point) {
+            10 => number & 0x11 != 0,
+            11 => number & 0x21 != 0,
+            _ => false,
+        };
+        if defined {
+            self.ctf_satisfied_result(d)
+        } else {
+            BondResult::Simultaneous
+        }
+    }
+
     /// `DCM2_constrained_to_fixed::p_defines_ellipse_radius(e, p)` (0x4e6850): 10 if the point `p` is on the major
     /// axis of the ellipse `e`, 11 if it is on the minor axis, else 0. O(b²) in the COINCIDENT bonds.
     ///
@@ -429,13 +501,12 @@ impl<F: Application> System<F> {
     /// 2. A line g with the components 5: `DCM2_rigid_set_g_compute(h, 0, false, true, T)` moves the line, the
     ///    equivalences follow with the identity and the component 64, and the result is 1 (5 for a failure). A line
     ///    with none of them gives 6. A circle g with the centre: as in [`Self::ctf_analyse_coincident`] (5 for a
-    ///    failure of `DCM2_t_c_cp_1d`, 0x4eb0c1), else 6. The parametric curves (the types 4 thru 6) give 6, and the
-    ///    other types 0.
+    ///    failure of `DCM2_t_c_cp_1d`, 0x4eb0c1), else 6. An ellipse goes to [`Self::ctf_tangent_ellipse`]. The
+    ///    parametric curves (the types 4 thru 6) give 6, and the other types 0.
     ///
     /// # Panics
     ///
-    /// For an ellipse (0x4eb0d0), and for a line with "use best code" or a t node at the other bond and a curve o (the
-    /// type bits 0xF0078): task K.3.
+    /// For a line with "use best code" or a t node at the other bond and a curve o (the type bits 0xF0078): task K.3.
     pub(super) fn ctf_analyse_tangent(
         &mut self,
         g: Id<GNode>,
@@ -472,11 +543,7 @@ impl<F: Application> System<F> {
                 };
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
             }
-            // The port of the ellipse (`number & 3 == 0` gives 6, then the parallel and perpendicular lines and the
-            // concentric points) moves the matrix seed 2041 to a difference: after the result 6, the reads of the
-            // fixed line around `old_fix_scaling_freedom` (0xaaea60) of the resolve do not agree (the original reads
-            // the base point and then the direction three times, the port reads the base point two times).
-            3 => not_ported("the ellipse of analyse_tangent", 0x4e_b0d0),
+            3 => self.ctf_tangent_ellipse(g, h, o, identicals),
             4..=6 => BondResult::Simultaneous,
             _ => BondResult::Nothing,
         }

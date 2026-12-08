@@ -707,6 +707,8 @@ impl<F: Application> System<F> {
     /// code 4. Each other result gives the code 0. O(n + m) and the cost of the rank test.
     fn scalable_set_numeric_test(&mut self, set: Id<GNode>) -> i32 {
         let mut s = crate::numeric::subdiagram::Subdiagram::new(set, true).with_simplex(self.simplex());
+        // The base constructor (0xabd7d0) sets the byte +156 of the global data.
+        self.note_subdiagram();
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
         let _ = self.process_members(&mut s);

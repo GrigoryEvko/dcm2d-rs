@@ -120,8 +120,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The positions of `g` (slot 169) in the normal state (p0, also the first read of the function) and in the
     ///    jiggled state (p1).
-    /// 2. `store_all_bonds(S, stack, null)`, read from the top. Slot 6 of the dimension data (`single_geometry`)
-    ///    is `false` for the data of the port. `DCM2_parameter_data(h, normal)` gives q0, the direction u0, and t, and
+    /// 2. `store_all_bonds(S, stack, null)`, read from the top. A bond whose dimension data gives 1 for slot 6
+    ///    (`single_geometry`) is skipped. `DCM2_parameter_data(h, normal)` gives q0, the direction u0, and t, and
     ///    `DCM2_parameter_data(h, jiggled)` gives q1 and u1. A bond with no help parameter is skipped.
     /// 3. The bond matches if L > |(|p0 − q0|) − (|p1 − q1|)| and L > |(|(p0 − q0) × u0|) − (|(p1 − q1) × u1|)|, with L
     ///    the linear resolution of the manager globals (+88), `comisd` with `jbe` (a NaN does not match).
@@ -143,6 +143,9 @@ impl<F: Application> System<F> {
             let mut stack = Vec::new();
             self.store_all_bonds_of_node(s, None, &mut stack);
             let found = stack.into_iter().rev().find_map(|h| {
+                if self.d_nodes[self.bonds[h].d_node].data.single_geometry {
+                    return None;
+                }
                 let a = self.parameter_data(h, normal)?;
                 let b = self.parameter_data(h, jiggled)?;
                 let (e0, e1) = (p0 - a.position, p1 - b.position);

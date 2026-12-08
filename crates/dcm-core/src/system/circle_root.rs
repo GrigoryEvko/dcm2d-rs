@@ -48,7 +48,8 @@ pub(super) fn write_unless_locked(locked: bool, slot: &mut i32, value: i32) -> i
 ///   `comisd` with `ja`, thus a NaN gives c.
 ///
 /// `DCM2_gm_near_point` (0x5ccef0) runs before the turning point, but the turning point writes the help point of
-/// this end again in each of these two cases. The help point keeps the vector without a change
+/// this end again in each of these two cases. For a line with c nearer than L, the two functions read the direction
+/// one more time each (measured with `gdb` in the feat session of the seed 1747). The help point keeps the vector without a change
 /// (`DCM2_help_point::new_vector`, then `vector(true)`): an assumption, because the inner object of the help point is
 /// not read.
 ///
@@ -66,12 +67,20 @@ fn turning_point(own: &BondGeometry, circle: &BondGeometry, view: &ViewContext, 
             // application at each read (measured with `gdb` in the wide model of the seed 2029, size 30).
             let _ = own.value(view);
             let _ = own.value(view);
-            let _ = ln_projected_point(c, own, view);
+            // `circle_near_point` (0x5cdca0, the case 1) reads the direction of the line only if the projection of c
+            // is nearer than L to c (`comisd` with `jbe` to the far branch: a NaN reads it).
+            let near = ln_projected_point(c, own, view);
+            if !crate::branch::jbe(linear, (near - c).length()) {
+                let _ = own.line_direction(view, true, true);
+            }
             let d = own.line_direction(view, true, true);
             let b = own.line_base_point(view);
             if (c - b).cross(d).abs() > linear {
                 ln_projected_point(c, own, view)
             } else {
+                // The near branch of `circle_turning_point` (0x5ce3b0) reads the direction again for the turning
+                // point of the circle.
+                let _ = own.line_direction(view, true, true);
                 c
             }
         }

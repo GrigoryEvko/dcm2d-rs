@@ -115,7 +115,8 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// 1. Slot 17 of the dimension data (+136, `reset_help_points(false, a1)`, 0x37fe20, read from the relocations of
-    ///    the vtable 0xDB6468): [`Self::reset_end_help_points`] on end 0, then end 1.
+    ///    the vtable 0xDB6468): [`Self::reset_help_points`], which calls [`Self::reset_end_help_points`] on end 0,
+    ///    then end 1, for the base class.
     /// 2. If `a1` is `false` and [`Self::use_t_nodes`] is `false`: slot 20 (+160, `reset_all_locked_help`, 0x37ffc0),
     ///    [`Self::reset_all_locked_help`].
     ///
@@ -129,9 +130,7 @@ impl<F: Application> System<F> {
     /// For the stops of [`Self::reset_end_help_points`] and [`Self::reset_all_locked_help`].
     pub(crate) fn reset_dimension_help_points(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         let v = VNode::D(d);
-        for i in 0..2 {
-            self.reset_end_help_points(v, i, false, a1);
-        }
+        self.reset_help_points(v, false, a1);
         if !a1 && !self.use_t_nodes(p) {
             self.reset_all_locked_help(v);
         }
@@ -304,7 +303,17 @@ impl<F: Application> System<F> {
         } && available == [true, false]
             && data.parameters[0].is_some();
         if curve_line {
-            self.update_curve_line_help_points(d, a1, a2);
+            self.update_curve_line_help_points(d, 0, a1, a2);
+            return;
+        }
+        // A line and an ellipse with the help parameter at end 1: the functions of the ellipse find the end of the
+        // ellipse (`ellipse_end`), thus the steps are the steps of `curve_line` for end 1.
+        let line_ellipse = bg1.kind == GeometryKind::LINE
+            && bg2.kind == GeometryKind::ELLIPSE
+            && available == [false, true]
+            && data.parameters[1].is_some();
+        if line_ellipse {
+            self.update_curve_line_help_points(d, 1, a1, a2);
             return;
         }
         if !a1 {
@@ -379,7 +388,8 @@ impl<F: Application> System<F> {
     }
 
     /// Step 4 and step 5 of [`Self::update_help_data`] for a spline or an ellipse g1 with a help parameter at end 0 and
-    /// a line g2 with no help object, or an ellipse g1 and a point g2. O(k) in the iterations of the solve.
+    /// a line g2 with no help object, an ellipse g1 and a point g2, or a line g1 with no help object and an ellipse g2
+    /// with a help parameter at end 1. `end` is the end of the help parameter. O(k) in the iterations of the solve.
     ///
     /// - Without `a1`: `failed_dimension_points` (0x38fd90) is `DCM2_get_dimension_points` (0x38dea0) for two ends
     ///   with no radius. A result other than 0 writes the help parameter into end 0, and a result 0 changes nothing.
@@ -396,7 +406,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the four functions.
-    fn update_curve_line_help_points(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
+    fn update_curve_line_help_points(&mut self, d: Id<DNode>, end: usize, a1: bool, a2: f64) {
         use crate::construct::ellipse::{point_ellipse_correct_dimension_points, point_ellipse_dimension_points};
         use crate::construct::spline_root::{spline_line_correct_dimension_points, spline_line_dimension_points};
         use crate::model::kinds::GeometryKind;
@@ -405,7 +415,7 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let help = {
             let (curve, other) = (self.bond_geometry(g1), self.bond_geometry(g2));
-            let ellipse = curve.kind == GeometryKind::ELLIPSE;
+            let ellipse = curve.kind == GeometryKind::ELLIPSE || other.kind == GeometryKind::ELLIPSE;
             let points = || {
                 if ellipse {
                     (
@@ -430,7 +440,7 @@ impl<F: Application> System<F> {
             }
         };
         if let Some(help) = help {
-            self.set_end_help_parameter(d, 0, &help);
+            self.set_end_help_parameter(d, end, &help);
         }
     }
 

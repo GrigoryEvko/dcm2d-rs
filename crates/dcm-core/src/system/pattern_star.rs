@@ -403,12 +403,12 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
         let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        let circles = matches!(self.geometry(g1).kind.0, 2 | 12);
+        let circles = matches!(self.geometry(g1).kind.0, 2 | 3 | 12);
         self.make_patterned_equal_radii(d);
         if looped {
             let mut members = vec![d, ds[2]];
             if circles && self.collect_constraint_loops(p, 2) {
-                members.extend(self.symmetric_equal_radii.get(&d).and_then(|r| r[0]));
+                members.extend(self.symmetric_equal_radii.get(&d).into_iter().flatten().flatten());
             }
             self.partitions[p].plan.symmetry_star_loops.push(members);
         }
@@ -436,24 +436,27 @@ impl<F: Application> System<F> {
     /// `modify_type_classes` (0xb32240) gives false. `prune_identity_class` (0x48d470) and `process_new_constraint`
     /// (0x85d640) do not occur. `collect_constraint_loops(2)` gives false, and the loop of step 4 of
     /// [`Self::prepare_patterned_for_resolve`] is not null. The solves 7 to 10 give the same path (c394, c551, c678).
-    /// The type 12 goes to the same block as the type 2: the port of the type 12 is from the disassembly only.
-    ///
-    /// # Panics
-    ///
-    /// For two ellipses: task B.4. No scenario gives them.
+    /// The type 12 goes to the same block as the type 2: the port of the type 12 and of two ellipses is from the
+    /// decompiled code only.
     fn make_patterned_equal_radii(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        match self.geometry(g1).kind.0 {
-            2 | 12 => {}
-            3 => panic!(
-                "EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS of patterned_d_node::prepare_for_resolve (0x7bde80) for two \
-                 ellipses come with task B.4"
-            ),
-            _ => return,
+        let kind = self.geometry(g1).kind.0;
+        if !matches!(kind, 2 | 3 | 12) {
+            return;
         }
         let p = self.partition_of_d(d);
         let list = self.partitions[p].system_dimensions;
+        if kind == 3 {
+            // Two ellipses (0x7bde80): EQUAL_MAJOR_RADIUS at +328, then EQUAL_MINOR_RADIUS at +336, each with the
+            // arguments of the EQUAL_RADIUS.
+            let major = self.make_constraint(g1, g2, ConstraintKind::EQUAL_MAJOR_RADIUS, list);
+            self.update_type_classes_of_new_d(p, major);
+            let minor = self.make_constraint(g1, g2, ConstraintKind::EQUAL_MINOR_RADIUS, list);
+            self.update_type_classes_of_new_d(p, minor);
+            self.symmetric_equal_radii.insert(d, [Some(major), Some(minor)]);
+            return;
+        }
         let radius = self.make_constraint(g1, g2, ConstraintKind::EQUAL_RADIUS, list);
         self.update_type_classes_of_new_d(p, radius);
         self.symmetric_equal_radii.insert(d, [Some(radius), None]);

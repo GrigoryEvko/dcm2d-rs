@@ -411,7 +411,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a p node (task C.1ex), for a help point on a geometry that is not an ellipse or a spline, or on a copy
+    /// For a p node (task C.1ex), for a help point on a geometry that is not an ellipse, a spline, a parametric curve
+    /// of the application, or a conic, or on a copy
     /// geometry (task B.3), and for the
     /// panics of [`Self::equal_derivative_end_parameter`].
     fn make_equal_derivative(
@@ -439,6 +440,8 @@ impl<F: Application> System<F> {
             let limits = match geometry.kind {
                 GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
                 GeometryKind::SPLINE => self.spline(g).limits,
+                // Slot 66 (`parametric_limits`) of a parametric curve of the application and of a conic.
+                GeometryKind::PARAMETRIC | GeometryKind::CONIC => self.curve_limits(g),
                 kind => panic!(
                     "the help point of make_equal_derivative (0x45f670) on the geometry type {} comes with task B.3",
                     kind.0
@@ -563,8 +566,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a help vector at the end (task G.7), for a locked end (its parameter comes from
-    /// `DCM2_dim_end::help_parameter`, a callback, task C.1ex), and for a curve that is not an ellipse or a spline (task
-    /// B.3).
+    /// `DCM2_dim_end::help_parameter`, a callback, task C.1ex), and for a curve that is not an ellipse, a spline, a
+    /// parametric curve of the application, or a conic (task B.3).
     #[must_use]
     pub fn derivative_end_help_point(&self, d: Id<DNode>, i: usize, curve: &BondGeometry<'_>) -> HelpParameter {
         let data = &self.d_nodes[d].data;
@@ -579,7 +582,7 @@ impl<F: Application> System<F> {
         );
         let limits = match curve.kind {
             GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
-            GeometryKind::SPLINE => curve.spline_limits(),
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC => curve.spline_limits(),
             kind => panic!(
                 "dm_help_point (0x38c340) of the geometry type {} of an equal derivative comes with task B.3",
                 kind.0
