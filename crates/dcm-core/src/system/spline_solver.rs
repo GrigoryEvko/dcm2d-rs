@@ -134,7 +134,10 @@ pub fn unknowns(freedoms: &[i32], classes: &[usize]) -> Unknowns {
     }
 }
 
-/// A row of the type `COI` or `G_COI`: `DCM2_spline_coi_row` (0x1c8 bytes, vtable 0xD8CF70).
+/// A row of the types `COI` and `G_COI` (`DCM2_spline_coi_row`, 0x1c8 bytes, vtable 0xD8CF70), `DERIV1` (2,
+/// `DCM2_spline_deriv1_row`, 0x1d0 bytes, vtable 0xD8D050), or `DERIV2` (3, `DCM2_spline_deriv2_row`, 0x1d8 bytes): the
+/// derivative of the order 0, 1, or 2 of the curve at the parameter, with a target vector. Each of these rows is
+/// linear in the control points.
 #[derive(Clone, PartialEq, Debug)]
 pub struct CoiRow {
     /// The index of the first equation (+8)
@@ -145,12 +148,19 @@ pub struct CoiRow {
     pub first: usize,
     /// The span (+36): the last control point
     pub span: usize,
-    /// The target point (+264)
+    /// The target vector (+264)
     pub target: [f64; 2],
-    /// The values of the basis functions at the parameter (+432)
+    /// The order of the derivative: 0 for `COI` and `G_COI`, 1 for `DERIV1`, and 2 for `DERIV2`
+    pub order: usize,
+    /// The values of the basis functions at the parameter (+432): the p + 1 values of each derivative of the order 0
+    /// thru [`Self::order`], one row after the other
     pub basis: Vec<f64>,
-    /// The weight of the curve at the parameter (+448): the sum of basis × weight from 0.0
+    /// The weight W of the curve at the parameter (+448 of a `COI` row): the sum of basis × weight from 0.0
     pub weight: f64,
+    /// The factors of the derivative rows (+448 thru +464): the factor of N, N′, and N″ in the derivative of the
+    /// rational basis function. For `DERIV1`, −W′ / W² and 1 / W. For `DERIV2`, (2W′·W′ − W″·W) / W³,
+    /// −(2W·W′) / W³, and W² / W³. Zero for a `COI` row.
+    pub factors: [f64; 3],
 }
 
 impl CoiRow {
@@ -162,42 +172,90 @@ impl CoiRow {
     /// `DCM2_bs2_curve::evaluate` into a `DCM2_bs2_wvec`, 0x2c7e30). O(p) for the degree p.
     #[must_use]
     pub fn new(row: usize, curve: &BsCurve, parameter: f64, target: [f64; 2]) -> Self {
+        Self::with_order(row, curve, parameter, target, 0)
+    }
+
+    /// The constructor of the row of the derivative of the order `order`: [`Self::new`] for 0,
+    /// `DCM2_spline_deriv1_row(row, curve, t, vector)` (0x2cdb70) for 1, and `DCM2_spline_deriv2_row` (0x2ce520) for
+    /// 2. O(p) for the degree p.
+    ///
+    /// The span of `t` (the side `Lower`), the basis functions with the derivatives thru `order`
+    /// (`DCM2_bs2_basis_funcs::evaluate`), and the weights W, W′, and W″ of the curve: the third value of each
+    /// derivative of `DCM2_bs2_curve::evaluate` into a `DCM2_bs2_wvec` (0x2c7e30), each the sum of basis × weight in
+    /// the sequence of the control points, from 0.0. Then the factors ([`Self::factors`]): for the order 2, i = 1 / (W·W·W),
+    /// ((W′ + W′)·W′ − W″·W)·i, (W + W)·W′·(−i), and W·W·i, in this order of operations.
+    #[must_use]
+    pub fn with_order(row: usize, curve: &BsCurve, parameter: f64, target: [f64; 2], order: usize) -> Self {
         let p = curve.degree;
         let span = curve.span_index(parameter, Side::Lower);
-        let basis = curve.basis(span, parameter, 0)[..=p].to_vec();
-        let mut weight = 0.0;
-        for (b, cp) in basis.iter().zip(&curve.points[span - p..=span]) {
-            weight += b * cp[2];
-        }
+        let basis = curve.basis(span, parameter, order);
+        let points = &curve.points[span - p..=span];
+        let weights: Vec<f64> = basis
+            .chunks_exact(p + 1)
+            .map(|row| {
+                let mut sum = 0.0;
+                for (b, cp) in row.iter().zip(points) {
+                    sum += b * cp[2];
+                }
+                sum
+            })
+            .collect();
+        let weight = weights[0];
+        let factors = match order {
+            0 => [0.0; 3],
+            1 => [-weights[1] / (weight * weight), 1.0 / weight, 0.0],
+            _ => {
+                let (w, w1, w2) = (weight, weights[1], weights[2]);
+                let inv = 1.0 / (w * w * w);
+                [((w1 + w1) * w1 - w2 * w) * inv, (w + w) * w1 * -inv, w * w * inv]
+            }
+        };
         Self {
             row,
             parameter,
             first: span - p,
             span,
             target,
+            order,
             basis,
             weight,
+            factors,
         }
     }
 
-    /// `write_residual(residuals, globals)` (0x2c88c0): the point of the curve at the parameter minus the target.
-    /// O(p).
+    /// `write_residual(residuals, globals)` (0x2c88c0 of a `COI`, 0x2c8a90 of a `DERIV1`, 0x2c8bc0 of a `DERIV2`): the
+    /// derivative of the order of the row of the curve at the parameter (`DCM2_bs2_curve::evaluate` into a
+    /// `DCM2_bs2_evec`), minus the target. O(p²).
     pub fn write_residual(&self, curve: &BsCurve, residuals: &mut [f64]) {
-        let [point] = curve.evaluate(self.span, self.parameter, 0)[..] else {
-            unreachable!("the evaluation with no derivative gives one point")
-        };
+        let values = curve.evaluate(self.span, self.parameter, self.order);
+        let point = values[self.order];
         residuals[self.row] = point[0] - self.target[0];
         residuals[self.row + 1] = point[1] - self.target[1];
     }
 
-    /// `write_derivative_terms(accuracy, globals)` (0x2c8cf0): the 2 × 2(p + 1) matrix of the row (+40, in column
-    /// order). The value of the control point k is (w_k / W) N_k at the rows 0 and 1 of the columns 2k and 2k + 1.
-    /// O(p²).
+    /// `write_derivative_terms(accuracy, globals)` (0x2c8cf0 of a `COI`, 0x2c9d40 of a `DERIV1`, 0x2ca8c0 of a
+    /// `DERIV2`): the 2 × 2(p + 1) matrix of the row (+40, in column order). The value v_k of the control point k is
+    /// at the rows 0 and 1 of the columns 2k and 2k + 1, with w_k the weight of the control point:
+    ///
+    /// - `COI`: (w_k / W)·N_k
+    /// - `DERIV1`: (N_k·f0 + N′_k·f1)·w_k
+    /// - `DERIV2`: ((f0·N_k + f1·N′_k) + f2·N″_k)·w_k
+    ///
+    /// The matrix of a row has two rows, thus the original takes the branch of the general row count (the scalar
+    /// loop and its vector form compute the same products). O(p²).
     fn derivative_terms(&self, curve: &BsCurve) -> Vec<f64> {
         let p = self.span - self.first;
-        let mut terms = vec![0.0; 2 * 2 * (p + 1)];
-        for (k, b) in self.basis.iter().enumerate() {
-            let value = curve.points[self.first + k][2] / self.weight * b;
+        let n = p + 1;
+        let f = self.factors;
+        let mut terms = vec![0.0; 2 * 2 * n];
+        for k in 0..n {
+            let w = curve.points[self.first + k][2];
+            let b = &self.basis;
+            let value = match self.order {
+                0 => w / self.weight * b[k],
+                1 => (b[k] * f[0] + b[n + k] * f[1]) * w,
+                _ => (f[0] * b[k] + f[1] * b[n + k] + f[2] * b[2 * n + k]) * w,
+            };
             terms[4 * k] = value;
             terms[4 * k + 3] = value;
         }
@@ -259,8 +317,8 @@ fn curve(order: usize, knots: &[f64], points: &[[f64; 3]]) -> BsCurve {
     BsCurve::new(order - 1, knots.to_vec(), points.to_vec())
 }
 
-/// `DCM2_spline_solver::solve` (0x2cf930) for a spline that is not periodic, with the rows of the types `COI` and
-/// `G_COI`. `points` holds the control points: the first points at the call, the result after a solve with the
+/// `DCM2_spline_solver::solve` (0x2cf930) for a spline that is not periodic, with the rows of the types `COI`,
+/// `G_COI`, `DERIV1`, and `DERIV2` ([`CoiRow`]). `points` holds the control points: the first points at the call, the result after a solve with the
 /// result [`SOLVED`]. O(s m n²) for s Newton steps, m conditions, and n control points.
 ///
 /// 1. The unknowns ([`unknowns`]), and the curve with the points (w x, w y, w) of the first point of each class.
@@ -279,7 +337,7 @@ fn curve(order: usize, knots: &[f64], points: &[[f64; 3]]) -> BsCurve {
 ///
 /// # Panics
 ///
-/// For the branches that the measured adds do not reach (task B.3): a periodic spline, the rows of the types 2 thru 6,
+/// For the branches that the measured adds do not reach (task B.3): a periodic spline, the rows of the types 4 thru 6,
 /// a system that is not square (`solve_general`), and no knots.
 #[must_use]
 pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
@@ -309,11 +367,19 @@ pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
     let mut equations = 0;
     for condition in input.conditions.iter().filter(|c| !c.skip) {
         match condition.kind {
-            0 | 1 => {
-                rows.push(CoiRow::new(equations, &bs, condition.parameter, condition.vector));
+            0..=3 => {
+                // The types 0 and 1 give a `COI` row, 2 a `DERIV1` row, and 3 a `DERIV2` row.
+                let order = usize::try_from(condition.kind).map_or(0, |k| k.saturating_sub(1));
+                rows.push(CoiRow::with_order(
+                    equations,
+                    &bs,
+                    condition.parameter,
+                    condition.vector,
+                    order,
+                ));
                 equations += CoiRow::EQUATIONS;
             }
-            2..=6 => panic!(
+            4..=6 => panic!(
                 "the spline solver row of the condition type {} (0x2cf930) comes with task B.3",
                 condition.kind
             ),
@@ -622,12 +688,58 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the spline solver row of the condition type 2 (0x2cf930)")]
-    fn a_derivative_condition_stops() {
+    #[should_panic(expected = "the spline solver row of the condition type 4 (0x2cf930)")]
+    fn a_curvature_condition_stops() {
         let conditions = [SolverCondition {
-            kind: 2,
+            kind: 4,
             ..coi(0.0, [1.0, 0.0])
         }];
         let _ = solve(&bezier_input(&conditions, &[0; 4]), &mut [[0.0; 2]; 4]);
+    }
+
+    #[test]
+    fn the_derivative_rows_of_a_bezier_have_the_derivatives_of_the_curve() {
+        let points = vec![[0.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [4.0, 0.0, 1.0]];
+        let bs = curve(4, &[0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], &points);
+        // C′(0) = 3(P1 − P0) = (3, 6), and C″(0) = 6(P2 − 2P1 + P0) = (6, −12).
+        let first = CoiRow::with_order(0, &bs, 0.0, [3.0, 5.0], 1);
+        assert_eq!((first.first, first.span, first.order), (0, 3, 1));
+        assert_eq!((first.factors[1], first.factors[2]), (1.0, 0.0));
+        let second = CoiRow::with_order(2, &bs, 0.0, [6.0, -12.0], 2);
+        assert_eq!(second.factors, [0.0, -0.0, 1.0]);
+        let mut residuals = [0.0; 4];
+        first.write_residual(&bs, &mut residuals);
+        second.write_residual(&bs, &mut residuals);
+        assert_eq!(residuals, [0.0, 1.0, 0.0, 0.0]);
+        // The terms of the first derivative at t = 0 are N′ = (−3, 3, 0, 0) for each control point.
+        let terms = first.derivative_terms(&bs);
+        assert_eq!(
+            (terms[0], terms[3], terms[4], terms[7], terms[8]),
+            (-3.0, -3.0, 3.0, 3.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn the_end_points_and_the_end_derivatives_give_the_hermite_bezier() {
+        let deriv = |t: f64, v: [f64; 2]| SolverCondition { kind: 2, ..coi(t, v) };
+        let conditions = [
+            coi(0.0, [0.0, 0.0]),
+            deriv(0.0, [3.0, 3.0]),
+            deriv(1.0, [3.0, -3.0]),
+            coi(1.0, [3.0, 0.0]),
+        ];
+        let mut points = [[0.0, 0.0]; 4];
+        let input = SolveInput {
+            linear: true,
+            ..bezier_input(&conditions, &[0; 4])
+        };
+        assert_eq!(solve(&input, &mut points).result, SOLVED);
+        // P1 = P0 + C′(0) / 3 and P2 = P3 − C′(1) / 3.
+        for (p, q) in points.iter().zip([[0.0, 0.0], [1.0, 1.0], [2.0, 1.0], [3.0, 0.0]]) {
+            assert!(
+                (p[0] - q[0]).abs() < 1.0e-12 && (p[1] - q[1]).abs() < 1.0e-12,
+                "{points:?}"
+            );
+        }
     }
 }

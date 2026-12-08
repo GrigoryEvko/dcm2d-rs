@@ -360,9 +360,10 @@ impl<F: Application> System<F> {
     /// 5. The worse t status of the two g nodes of the d node, each the worse of +216 and the t status of the slot of
     ///    `at` (2 for `at` = 0). The status 1 or `f` gives τ = (L / (10.0 · Lg)) · τ, with L the linear resolution of
     ///    the manager globals (+88) and Lg the linear accuracy of the g2 globals (+88), in that order of operations.
-    /// 6. Slot 6 of the dimension data (`single_geometry`) is `false` for the data of the port. Thus v1 is slot 198
-    ///    (`enquire_computed_help_parameter`, 0x400930) in the state `at` (`DCM2_apply_transforms`), and v0 is slot 198
-    ///    in the present state.
+    /// 6. If slot 6 of the dimension data (`single_geometry`) is 0, v1 is slot 198 (`enquire_computed_help_parameter`,
+    ///    0x400930) in the state `at` (`DCM2_apply_transforms`), and v0 is slot 198 in the present state. Else v1 and v0
+    ///    are `enquire_computed_help_parameter(active_end, v)` (0x407760): `parameter(true)` of the end 0 for the bond
+    ///    +120 of the d node, else of the end 1.
     /// 7. The result is |v0 − v1| > τ (`comisd` with `setnbe`, thus a NaN gives `false`).
     ///
     /// The bits of τ agree with `gdb` for the four p nodes of the first solves of `b3_comsol_spline` and
@@ -455,6 +456,19 @@ impl<F: Application> System<F> {
         if worse(h1).worse(worse(h2)) == TStatus::Resolution || f {
             // 0x853860: `divsd` of L by 10·Lg, then `mulsd` with τ (a product of two values is commutative).
             tolerance *= r.linear / (TOLERANCE_FACTOR * lg);
+        }
+        if self.d_nodes[d].data.single_geometry {
+            // `enquire_computed_help_parameter(active_end(h), v)` (0x407760) of the d node: the end 0 for the bond
+            // +120 of the d node, else the end 1.
+            let i = usize::from(self.p_nodes.nodes[p].bond != h1);
+            let Some(end) = self.d_nodes[d].data.parameters[i] else {
+                panic!("DCM2_dim_end::parameter_value (0x389830) of an end with no help parameter")
+            };
+            let (then, now) = (
+                end.help.parameter(at, true),
+                end.help.parameter(self.globals.apply_state, true),
+            );
+            return (now - then).abs() > tolerance;
         }
         let then = self.computed_help_parameter(d, g, at);
         let now = self.computed_help_parameter(d, g, self.globals.apply_state);

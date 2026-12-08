@@ -647,9 +647,7 @@ impl<F: Application> System<F> {
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             if self.d_nodes[d].number != 0 {
-                for end in 0..2 {
-                    self.reset_end_help_points(VNode::D(d), end, false, false);
-                }
+                self.reset_help_points(VNode::D(d), false, false);
                 self.d_nodes[d].number = 0;
             }
         }

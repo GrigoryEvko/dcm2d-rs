@@ -328,10 +328,10 @@ impl<F: Application> System<F> {
     /// 1. Without the bit 3 of +184 and with no p node at +152 (no function of the port makes one), a parametric end
     ///    (+216) that is not 0 writes a limit of the geometry into the help point of the source (the dimension data
     ///    +136).
-    /// 2. `single_geometry` (slot 6 of the dimension data) is `false` for the data of the port. Thus slot 21,
-    ///    `DCM2_dimension_data::reset_locked_help(active_end)` (0x37ff90): [`Self::reset_locked_help_end`] on the end
-    ///    0 if the bond of `p` is the first bond of its d node (`DCM2_h_node::active_end`, 0x61dc60), else on the end
-    ///    1.
+    /// 2. If `single_geometry` (slot 6 of the dimension data) gives 1, slot 20 (`reset_all_locked_help`). Else slot
+    ///    21, `DCM2_dimension_data::reset_locked_help(active_end)` (0x37ff90): [`Self::reset_locked_help_end`] on the
+    ///    end 0 if the bond of `p` is the first bond of its d node (`DCM2_h_node::active_end`, 0x61dc60), else on the
+    ///    end 1.
     /// 3. Slot 207 (`normal_constraint`, 0x287620) gives 0: the port has no `DCM2_normal_d_node`.
     ///
     /// `gdb` measured each call of `b3_comsol_spline`: +184 is 0x10, +152 is null, +216 is 0, slot 6 is
@@ -351,6 +351,11 @@ impl<F: Application> System<F> {
         }
         let h: Id<Bond> = node.bond;
         let d = self.bonds[h].d_node;
+        if self.d_nodes[d].data.single_geometry {
+            // Slot 20 (`reset_all_locked_help`, 0x3833f0) of the single geometry data.
+            self.reset_all_locked_help(VNode::D(d));
+            return;
+        }
         let end = usize::from(self.d_nodes[d].bonds[0] != h);
         self.reset_locked_help_end(VNode::D(d), end);
     }
@@ -541,7 +546,7 @@ impl<F: Application> System<F> {
     /// With `a1`, only an end on a geometry of the types 4 thru 6 gets `DCM2_dim_end::update_parameters(a2)`
     /// (0x389aa0). Without `a1`, the two ends get it. The end 0 comes first. `DCM2_dim_end::update_parameters` calls
     /// [`Self::update_hp_cache`]`(a2)` for an end with a help object, no bit 3 of +36, and, with `a2`, a help object
-    /// that is not locked.
+    /// that is not locked. A single geometry data has its own slot ([`Self::single_update_parameters`]).
     ///
     /// # Panics
     ///
@@ -550,6 +555,10 @@ impl<F: Application> System<F> {
         let VNode::D(d) = v else {
             not_ported("DCM2_dimension_data::update_parameters of an r node", 0x38_1fb0);
         };
+        if self.d_nodes[d].data.single_geometry {
+            self.single_update_parameters(d, a1, a2);
+            return;
+        }
         for i in 0..2 {
             let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
             if a1 && !parametric_type(self.geometry(g).kind) {

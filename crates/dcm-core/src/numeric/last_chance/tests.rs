@@ -165,6 +165,26 @@ fn enter_lc_subdiag_rejects_a_fixed_or_not_consistent_root() {
     assert!(lc.members.is_empty());
 }
 
+/// An application set root (0x670e80) enters its members, and its first member becomes the seed. A set with no
+/// member gives `false`, and the set itself never goes onto the members.
+#[test]
+fn an_application_set_root_enters_its_members() {
+    let (mut s, [_, _, c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    let unknown = s.partitions[s.main].unknown;
+    let set = s.new_internal_set(unknown);
+    let mut lc = LastChance::new(set);
+    assert!(!s.enter_lc_subdiag(set, &mut lc, true));
+    assert!(lc.members.is_empty());
+    s.add_to_set(c, set);
+    s.add_to_set(e, set);
+    let members = s.set_members(set);
+    let mut lc = LastChance::new(set);
+    assert!(s.enter_lc_subdiag(set, &mut lc, true));
+    assert_eq!(lc.members, members);
+    assert_eq!(lc.sub.seed, members[0]);
+}
+
 #[test]
 fn a_free_resolved_support_is_illegal_and_stops_the_collect() {
     let (mut s, [a, _, c], _) = o4();

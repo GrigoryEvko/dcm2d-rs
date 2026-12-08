@@ -664,9 +664,7 @@ impl<F: Application> System<F> {
         }
         for h in stack {
             let d = self.bonds[h].d_node;
-            for end in 0..2 {
-                self.reset_end_help_points(VNode::D(d), end, false, false);
-            }
+            self.reset_help_points(VNode::D(d), false, false);
         }
         if root == -1 {
             return None;
