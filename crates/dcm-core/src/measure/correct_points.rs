@@ -561,13 +561,12 @@ fn curve_dm_distance(
     );
     let ctx = &globals.view;
     let state = ctx.state;
-    let (curve_point, point_curve, curve_line) = (
+    let (curve_point, point_curve, curve_line, line_curve) = (
         is_curve_end(g1.kind) && g2.kind == GeometryKind::POINT,
         g1.kind == GeometryKind::POINT && is_curve_end(g2.kind),
         is_curve_end(g1.kind) && g2.kind == GeometryKind::LINE,
+        g1.kind == GeometryKind::LINE && is_curve_end(g2.kind),
     );
-    let line_curve =
-        g1.kind == GeometryKind::LINE && matches!(g2.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC);
     let circle = |kind: GeometryKind| matches!(kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
     let spline_or_parametric = |kind: GeometryKind| matches!(kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC);
     let circle_end = match (g1.kind, g2.kind) {

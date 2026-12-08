@@ -2757,7 +2757,8 @@ impl<F: Application> System<F> {
         unknown: Id<NodeList<GNode>>,
     ) -> Option<Id<GNode>> {
         // `DCM2_pgm_loop_hub_g_node::move_now_resolvable_to_unknown_list` (slot 177, 0x82bb70) gives 0.
-        if self.g_nodes[node].pgm_hub.is_some() || self.g_status(node) == RESOLVED {
+        // `DCM2_s_node::resolved` (0x9d6ff0): the statuses 6 thru 15.
+        if self.g_nodes[node].pgm_hub.is_some() || self.g_resolved(node) {
             return None;
         }
         // The alt is the node itself, the head of a set for the code 6, or the end of a chain of a ladder.
@@ -2782,6 +2783,9 @@ impl<F: Application> System<F> {
         self.move_to_unknown_list(p, alt, unknown);
         self.g_nodes[alt].flags &= !S_INDEX_SET;
         // In a localised mode, the alternative resolve of the node also goes to U (decompiled lines 52 thru 64).
+        // Measured with `gdb` in the ineq session 759: after the resolve of the point app#3, `move_supports` moves the
+        // point app#2 and then the circle app#8 (0x9095c8), the alternative resolve of app#2. Thus the circle resolves
+        // before the point app#7.
         if matches!(self.partitions[p].mode, 4 | 5)
             && let Some(other) = self.find_alternative_resolve(p, node)
         {
@@ -3452,6 +3456,7 @@ impl<F: Application> System<F> {
         // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
         // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
         // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position.
+        // `mapped` is the index of the bond that holds the copies of `map_set_resolve_bond`.
         let mut mapped = None;
         if correct && node.resolvable_type == 6 {
             let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
@@ -3515,9 +3520,16 @@ impl<F: Application> System<F> {
             && s.value.partial_cmp(&crate::resolve::s_index::BAD_BUT_ALLOWED) != Some(std::cmp::Ordering::Less)
             && let Some(shallow) = self.disconnector_shallow_supports(g, &[h1, h2])
         {
-            let mut solver = solver.detached("DCM2_g_node::disconnector_s_index", 0x90_ab70, "B.3");
-            let owners = [writes[0].owner, writes[1].owner];
-            if let Some(v) = self.disconnector_s_index(g, &[h1, h2], &shallow, &owners, mapped, &mut solver) {
+            // A result with no construction needs no copy of the solver, which a spline geometry does not permit.
+            let v = match self.disconnector_without_solver(g, &shallow, solver.apply) {
+                Some(v) => v,
+                None => {
+                    let mut solver = solver.detached("DCM2_g_node::disconnector_s_index", 0x90_ab70, "B.3");
+                    let owners = [writes[0].owner, writes[1].owner];
+                    self.disconnector_s_index(g, &[h1, h2], &shallow, &owners, mapped, &mut solver)
+                }
+            };
+            if let Some(v) = v {
                 s.value = v;
                 s.set_case_from_value();
                 s.set_case_from_value();
