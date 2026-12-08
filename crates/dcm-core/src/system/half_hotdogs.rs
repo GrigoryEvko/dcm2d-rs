@@ -241,7 +241,7 @@ impl<F: Application> System<F> {
 
     /// The class of the other item of the d node of the item `t` (+80, then its class), or `None` for an item with no
     /// other item. O(1).
-    fn item_partner_class(&self, t: Id<super::type_classes::TcItem>) -> Option<Id<TypeClass>> {
+    pub(super) fn item_partner_class(&self, t: Id<super::type_classes::TcItem>) -> Option<Id<TypeClass>> {
         let partner = self.type_classes.items[t].partner?;
         self.type_classes.items.get(partner).map(|o| o.class)
     }
@@ -259,7 +259,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_type_class::internal_freedom(RADIUS)` (0xb35230) of the class `c`: the radius freedom of the first
     /// member of `c`. O(1).
-    fn class_internal_freedom(&self, c: Id<TypeClass>) -> Option<Id<InternalFreedom>> {
+    pub(super) fn class_internal_freedom(&self, c: Id<TypeClass>) -> Option<Id<InternalFreedom>> {
         let class = self.type_classes.class(c);
         let &first = class.members.first()?;
         self.internal_freedom_of(first, RADIUS, class.tt)

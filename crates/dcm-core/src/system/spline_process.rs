@@ -176,6 +176,12 @@ impl<F: Application> System<F> {
             let Some(cp) = self.control_point(g, i) else {
                 continue;
             };
+            // An internal control point of `process_spline` is a system node: the clean up of the list erased it
+            // before this call in the port, and the original writes null for it.
+            if !self.g_nodes.contains(cp) {
+                self.spline_mut(g).control_nodes[i] = None;
+                continue;
+            }
             let original = self.split_original(cp);
             let keep = !self.system_node(original);
             self.spline_mut(g).control_nodes[i] = keep.then_some(original);

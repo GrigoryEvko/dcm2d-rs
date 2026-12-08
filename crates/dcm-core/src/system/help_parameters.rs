@@ -140,15 +140,40 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of [`Self::reset_end_help_points`].
     pub(crate) fn initialise_dimension_ends(&mut self, v: VNode, a2: bool) {
-        for i in 0..2 {
-            self.reset_end_help_points(v, i, true, a2);
-        }
+        self.reset_help_points(v, true, a2);
         let data = self.data_mut(v);
         for end in data.parameters.iter_mut().flatten() {
             end.initialise();
         }
         for end in data.vectors.iter_mut().flatten() {
             end.initialise();
+        }
+    }
+
+    /// Slot 17 of the dimension data of `v`, `reset_help_points(a1, a2)`. O(1).
+    ///
+    /// The base class (0x37fe20) calls [`Self::reset_end_help_points`] on end 0, then on end 1. A
+    /// `DCM2_single_geometry_dimension_data` has its own slot ([`Self::single_reset_help_points`]).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::reset_end_help_points`].
+    pub(crate) fn reset_help_points(&mut self, v: VNode, a1: bool, a2: bool) {
+        if let Some(d) = self.single_geometry_d(v) {
+            self.single_reset_help_points(d, a1, a2);
+            return;
+        }
+        for i in 0..2 {
+            self.reset_end_help_points(v, i, a1, a2);
+        }
+    }
+
+    /// Return the d node of `v` if its dimension data is a `DCM2_single_geometry_dimension_data` (slot 6,
+    /// `single_geometry`, gives 1). O(1).
+    pub(crate) fn single_geometry_d(&self, v: VNode) -> Option<Id<DNode>> {
+        match v {
+            VNode::D(d) if self.d_nodes[d].data.single_geometry => Some(d),
+            _ => None,
         }
     }
 
@@ -211,6 +236,10 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of [`Self::update_hp_cache`].
     pub(crate) fn reset_all_locked_help(&mut self, v: VNode) {
+        if let Some(d) = self.single_geometry_d(v) {
+            self.single_reset_all_locked_help(d);
+            return;
+        }
         for i in 0..2 {
             self.reset_locked_help_end(v, i);
         }
@@ -227,6 +256,10 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of [`Self::update_hp_cache`].
     pub(crate) fn reset_locked_help_end(&mut self, v: VNode, i: usize) {
+        if let Some(d) = self.single_geometry_d(v) {
+            self.single_reset_locked_help(d, i == 0);
+            return;
+        }
         let data = self.data(v);
         let locked = data.parameters[i].is_some_and(|end| end.help.locked())
             || data.vectors[i].as_ref().is_some_and(VectorEnd::locked);
@@ -255,6 +288,10 @@ impl<F: Application> System<F> {
     /// [`Self::update_hp_cache`].
     pub(crate) fn update_cached_help_points(&mut self, v: VNode) {
         if !self.globals.options.flag(INCREMENTAL_HP_UPDATE) {
+            return;
+        }
+        if let Some(d) = self.single_geometry_d(v) {
+            self.single_update_cached_help_points(d);
             return;
         }
         for i in 0..2 {
@@ -289,6 +326,10 @@ impl<F: Application> System<F> {
     /// parameter from `dimension_point` (task B.3).
     /// A geometry with `requires_parameter` goes to `System::update_curve_hp_cache` before these stops.
     pub(crate) fn update_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
+        if let Some(d) = self.single_geometry_d(v) {
+            self.single_update_hp_cache(d, i, a2);
+            return;
+        }
         let data = self.data(v);
         let (mask, locked) = match (data.parameters[i], data.vectors[i]) {
             (Some(end), _) => (end.mask, end.help.locked()),
@@ -471,6 +512,11 @@ impl<F: Application> System<F> {
     /// For an end with no help parameter (task G.7), an internal directed source (task B.2), and the paths of
     /// [`Self::update_hp_cache`] that come with task B.3 (a spline, the PGM frustum, and the answer `VECTOR`).
     pub(crate) fn output_parameter_end(&mut self, v: VNode, i: usize) {
+        assert!(
+            self.single_geometry_d(v).is_none(),
+            "DCM2_dim_end::output (0x389650) of one end of a single geometry dimension data (slot 14, 0x3800b0) comes \
+             with task B.3"
+        );
         let state = self.globals.apply_state;
         let Some(end) = self.data_mut(v).parameters[i].as_mut() else {
             panic!("DCM2_dim_end::output (0x389650) of a help point comes with task G.7")
@@ -570,6 +616,17 @@ impl<F: Application> System<F> {
         let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
         for list in lists {
             for d in crate::model::list::nodes_of(&self.d_nodes, &self.d_lists, list) {
+                if self.d_nodes[d].data.single_geometry {
+                    // Slot 14 of a `DCM2_single_geometry_dimension_data` (0x3800b0) outputs the two ends together.
+                    // Its data has no object at +136, thus slot 21 of that object does not occur.
+                    assert!(
+                        self.d_nodes[d].data.internal_source.is_none(),
+                        "an internal dimension (+136) of a single geometry dimension data in output (0x3800b0) comes \
+                         with task B.3"
+                    );
+                    self.single_output(d);
+                    continue;
+                }
                 for i in 0..2 {
                     let data = &self.d_nodes[d].data;
                     if data.parameters[i].is_some() {

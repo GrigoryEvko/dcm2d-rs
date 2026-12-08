@@ -48,8 +48,9 @@ impl<F: Application> System<F> {
     /// the manager (0x692b90). That function takes the dimension data of the node (slot 40, also for an r node) and
     /// writes `dimension_parameter(true)` (0x384810), then `dimension_parameter(false)`. Each one is slot 15 of the data
     /// (`DCM2_dimension_data::help_parameter`, 0x37fdf0) on the dim end +32 (true, the end 0 of the port) or +40
-    /// (false, the end 1). The result is slot 6 of the data (`single_geometry`), which is 0 for `DCM2_dimension_data`
-    /// (0x3124f0). The port makes no `DCM2_single_geometry_dimension_data`, thus the result is always 0.
+    /// (false, the end 1). The result is slot 6 of the data (`single_geometry`): 0 for `DCM2_dimension_data`
+    /// (0x3124f0), and 1 for `DCM2_single_geometry_dimension_data` (0x388eb0), whose slot 15 (0x37fbe0) also gives
+    /// slot 4 of the help object when the byte +146 is clear.
     ///
     /// A dim end with a help object gives `DCM2_dim_end::help_parameter` (0x389800), thus
     /// `frustum_dimension_parameter` (0x386340). The manager globals byte +146 is set only while the journal or the
@@ -72,6 +73,6 @@ impl<F: Application> System<F> {
             (None, Some(_)) => Some(0.0),
             (None, None) => None,
         };
-        (0, [value(0), value(1)])
+        (i32::from(data.single_geometry), [value(0), value(1)])
     }
 }

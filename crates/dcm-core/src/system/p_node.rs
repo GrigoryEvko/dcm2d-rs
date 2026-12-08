@@ -558,26 +558,35 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::parameter_node(app, d, end, false)` (0x857c60): the p node of the end `end` of the d
     /// node `d`. O(1).
     ///
-    /// The original first asks slot 48 (`single_geometry`) of the dimension data of `d`. `DCM2_dimension_data` gives
-    /// 0 (0x3124f0). Only `DCM2_single_geometry_dimension_data` (vtable 0xdb6358) gives a different value, and
-    /// `DCM2_d_node::new_dd_from_hps` (0x405580) makes it for a d node with one geometry two times. The port has no
-    /// d node of the type `DCM_CURVE_LENGTH`. Thus a d node between two geometries gives null. Then the end selects
-    /// the h node (0: the first, 1: the second, else null), and a new p node goes into the p node list of its g node.
-    ///
-    /// # Panics
-    ///
-    /// For a d node with one geometry two times: task B.2 (part p).
-    #[must_use]
-    pub fn p_node_at_end(&self, ap: AppPtr, d: Id<DNode>, end: i32) -> Option<Id<PNode>> {
-        let _ = (ap, end);
-        let [g1, g2] = self.d_node_geometries(d);
-        if g1 != g2 {
+    /// 1. Slot 6 (`single_geometry`) of the dimension data of `d` that gives 0 gives null: only a
+    ///    `DCM2_single_geometry_dimension_data` (0x388eb0) gives 1.
+    /// 2. The end selects the h node: 0 the first (+120), 1 its pair (+64), and each other value gives null.
+    /// 3. `DCM2_g_node::parameter_node(g, h)` (0x854f50, [`Self::parameter_node_of_bond`]) on the g node of the first
+    ///    h node finds a p node from before. Else a new p node (0x856ec0, `new_p_node`) in the p node list of the g
+    ///    node, with the inline `DCM2_p_node::initialise` (refer to [`Self::initialise_p_node`]). The original makes no
+    ///    `DCM2_combination_ok_for_p_node` test here.
+    /// 4. The application pointer +192, the bit 0 of +184 (and the bit 6 cleared for a pointer that is not null), and
+    ///    the bit 3 of +184.
+    pub fn p_node_at_end(&mut self, ap: AppPtr, d: Id<DNode>, end: i32) -> Option<Id<PNode>> {
+        if !self.d_nodes[d].data.single_geometry {
             return None;
         }
-        not_ported(
-            "parameter_node at an end of a d node with single-geometry dimension data",
-            0x85_7c60,
-        )
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let h = match end {
+            0 => h1,
+            1 => h2,
+            _ => return None,
+        };
+        let g = self.bonds[h1].g_node;
+        let p = if let Some(p) = self.parameter_node_of_bond(g, h) {
+            p
+        } else {
+            let p = self.new_p_node(h);
+            self.initialise_p_node(p);
+            p
+        };
+        self.set_p_node_application(p, ap);
+        Some(p)
     }
 
     /// `DCM2_idim_sys_manager::status(DCM2_p_node *)` (0x692990): the public status +256 of the p node

@@ -134,7 +134,20 @@ impl ProfileManager for PortManager {
         let (status, evaluation) = itf.internal_evaluate(nodes, pgm_mode, args);
         self.itf_return(70, vec![Value::Int(evaluation.into())], status);
         self.itf_simple(110, &[], || itf.plain_slot(110));
-        itf.slot_without_port(73)
+        self.itf_call(73, &[0]);
+        let (status, satisfied) = itf.are_external_constraints_satisfied(0);
+        self.itf_return(73, vec![Value::Int(satisfied.into())], status);
+        self.itf_simple(74, &[0], || itf.check_constraints_satisfied(0));
+        for index in [75, 76, 77] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        for index in [78, 79] {
+            self.itf_simple(index, &[1, 0], || itf.cache_transforms_slot(index, true, false));
+        }
+        for index in [58, 59, 81] {
+            self.itf_simple(index, &[], || itf.plain_slot(index));
+        }
+        itf.slot_without_port(82)
     }
 
     /// Slot 20: the mock answers 0 (`query::<20>`).

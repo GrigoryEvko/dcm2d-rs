@@ -335,6 +335,11 @@ pub fn axis_angle_sym_ll(
     let view = g.view;
     let (ang, eps) = (g.angular, g.epsilon);
     let d0 = axis.direction(&view);
+    // The original reads slot 172 of the axis, `a`, and `b`, then of `a` and `b` again (the decompiled lines 49 thru
+    // 57): a geometry with no cache calls the application at each read (measured with `gdb` in the feat session of
+    // the seed 2686).
+    let _ = a.direction(&view);
+    let _ = b.direction(&view);
     let da = a.direction(&view);
     let db = b.direction(&view);
     let (pa, pb) = (a.value(&view), b.value(&view));

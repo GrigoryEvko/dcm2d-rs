@@ -9,8 +9,8 @@
 //! the counts and the freedoms of the set select the code: 4 for a set that the resolve can treat as one body, the
 //! codes 16 thru 19 and 21 for the split cases, 23 for a numeric test with the estimate 0, or 0.
 //!
-//! The port has no hub node (`actively_constrained_by_hub_node`, 0x60adb0, reads the hub count of the global data
-//! +120, which is 0) and no `DCM2_interp_d_node` (slot 254, `an_interp_d_node`, gives `false`). The bit 0 of the v node
+//! A member on a spoke of a hub that is not resolved (`actively_constrained_by_hub_node`, 0x60adb0) gives 0. The port
+//! has no `DCM2_interp_d_node` (slot 254, `an_interp_d_node`, gives `false`). The bit 0 of the v node
 //! flag word +228 of a d node is set only by the inequalities and by a directed d node of an inequality
 //! (`DCM2_directed_d_node::initialise`, 0x414ae0), which the port does not have. Thus the tests of that bit give
 //! `false`.
@@ -160,8 +160,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. More than one active radius bond (+176) gives 0. Else the active radius bond count is the start of the
     ///    internal count I. C is the scaling centre test ([`Self::scaling_centre_set`]).
-    /// 2. For each member m, from the head: unresolved offsets give 0. A member with no work goes to the next
-    ///    member. The flag S (the member is a part) starts as "m is not globally free and the set is free".
+    /// 2. For each member m, from the head: unresolved offsets give 0, and a spoke of a hub that is not resolved on m
+    ///    (`actively_constrained_by_hub_node`) gives 0. A member with no work goes to the next member. The flag S (the
+    ///    member is a part) starts as "m is not globally free and the set is free".
     /// 3. Each active bond of m whose d node was not seen, has no bit 1 of +296, and is not on a curve length: the
     ///    types 66, 15, and 24 with m as the dependee give 0, and a set that is not free gives 0. The type 49 is an
     ///    angle. A d node within the set (slot 263), or with a hes node (slot 76) and the same graph nodes, adds 1 to
@@ -200,7 +201,7 @@ impl<F: Application> System<F> {
         let members = self.set_members(set);
         let mut seen = HashSet::new();
         for &m in &members {
-            if self.unresolved_offsets(m) {
+            if self.unresolved_offsets(m) || self.actively_constrained_by_hub_node(m) {
                 return 0;
             }
             if self.member_skipped(m) {
@@ -443,8 +444,9 @@ impl<F: Application> System<F> {
     /// `DCM2_ani_scalable_set_g_node::resolvable(alt, stack, want, stack2)` (0x276190) of the uni- or bi-scalable set
     /// `set` with members. The result is the code. O(m · b) in the members and their bonds.
     ///
-    /// 1. The equal size walk ([`Self::ani_set_equal_sizes_inside`]): an equal size whose active hes nodes all have a
-    ///    d node on the members gives 0.
+    /// 1. A member on a spoke of a hub that is not resolved (`actively_constrained_by_hub_node`) gives 0. Then the
+    ///    equal size walk ([`Self::ani_set_equal_sizes_inside`]): an equal size whose active hes nodes all have a d
+    ///    node on the members gives 0.
     /// 2. For each member m, from the head: unresolved offsets give 0, and a member with no work goes to the next
     ///    member. S starts as "m is not globally free and the set is free".
     /// 3. Each active bond of m whose d node was not seen, has no bit 1 of +296, and is not on a curve length: the
@@ -468,8 +470,11 @@ impl<F: Application> System<F> {
     pub(crate) fn ani_scalable_set_resolvable(&mut self, set: Id<GNode>) -> i32 {
         const ADDRESS: u32 = 0x27_6190;
         self.stop_at_marked_partition(set, "DCM2_ani_scalable_set_g_node::resolvable", ADDRESS);
-        let centre = self.scaling_centre_set(set, ADDRESS);
         let members = self.set_members(set);
+        if members.iter().any(|&m| self.actively_constrained_by_hub_node(m)) {
+            return 0;
+        }
+        let centre = self.scaling_centre_set(set, ADDRESS);
         if self.ani_set_equal_sizes_inside(&members) {
             return 0;
         }
@@ -702,6 +707,8 @@ impl<F: Application> System<F> {
     /// code 4. Each other result gives the code 0. O(n + m) and the cost of the rank test.
     fn scalable_set_numeric_test(&mut self, set: Id<GNode>) -> i32 {
         let mut s = crate::numeric::subdiagram::Subdiagram::new(set, true).with_simplex(self.simplex());
+        // The base constructor (0xabd7d0) sets the byte +156 of the global data.
+        self.note_subdiagram();
         s.scalable_set = true;
         self.collect_scalable_set_members(&mut s);
         let _ = self.process_members(&mut s);

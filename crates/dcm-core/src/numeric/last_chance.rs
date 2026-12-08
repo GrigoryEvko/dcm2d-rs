@@ -1603,7 +1603,8 @@ impl<F: Application> System<F> {
     ///
     /// With `seed`, a node that goes onto the members becomes the seed of the subdiagram (the third argument, +40).
     ///
-    /// A resolved set has its own slot 221 ([`Self::lc_enter_resolved_set`]). A two-point marker has its own slot 221
+    /// A resolved set has its own slot 221 ([`Self::lc_enter_resolved_set`]), and so has an application set
+    /// ([`Self::lc_enter_app_set`]). A two-point marker has its own slot 221
     /// too (`DCM2_two_point_marker::enter_lc_subdiag`, 0x6711c0): slot 221 of its split child. A one-point marker has
     /// the base slot 221, and the type 23 of its geometry makes `ok_for_last_chance_subdiag` give `false`.
     ///
@@ -1626,6 +1627,9 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
+        }
+        if self.is_app_set(g) {
+            return self.lc_enter_app_set(g, lc);
         }
         if let Some(m) = self.split_nodes.markers.get(&g) {
             // `DCM2_two_point_marker::enter_lc_subdiag` (0x6711c0) is slot 221 of slot 373 (`get_child_node`,
@@ -1712,6 +1716,30 @@ impl<F: Application> System<F> {
         supports
             .iter()
             .all(|&h| self.enter_lc_subdiag(self.bonds[h].g_node, lc, false))
+    }
+
+    /// `DCM2_set_g_node::enter_lc_subdiag(flag, stack, seed)` (0x670e80) of the application set `set`: slot 221 of the
+    /// rigid, scalable, uni-scalable, and bi-scalable set g nodes (vtables 0xe16490, 0xdf7820, 0xdf83f0, and
+    /// 0xda2228). O(m) in the members, plus slot 221 of each member.
+    ///
+    /// A set with no member (the list +536 is empty) gives `false`. Else the first member becomes the seed, then
+    /// slot 221 of each member from the head of the list, with no seed. The first `false` gives `false`. The original
+    /// writes the seed through the pointer argument with no test of null, thus the port writes it for each caller,
+    /// as [`Self::lc_enter_supports`] does.
+    ///
+    /// Measured with `gdb` in feat 2807 (the bi-scalable set after `scale_disallowed`): the subdiagram of the first
+    /// compute has one g record, two v records, and one fixed record.
+    ///
+    /// # Panics
+    ///
+    /// Where slot 221 of a member panics.
+    fn lc_enter_app_set(&mut self, set: Id<GNode>, lc: &mut LastChance) -> bool {
+        let members = self.set_members(set);
+        let Some(&first) = members.first() else {
+            return false;
+        };
+        lc.sub.seed = first;
+        members.into_iter().all(|m| self.enter_lc_subdiag(m, lc, false))
     }
 
     /// The loop of `DCM2_symmetric_pair::enter_lc_subdiag` (0x670b30) and `DCM2_ladder_resolved_set::enter_lc_subdiag`

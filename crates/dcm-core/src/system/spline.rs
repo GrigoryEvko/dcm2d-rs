@@ -280,7 +280,7 @@ impl SplineGeometry {
     /// The node data of the constructor `DCM2_spline_g_node_data(g, data, status)` (0x99f730) before
     /// `update_spline`: the mask of the data, the rigidity 3, the dependence 0, the solving mode 0, and the
     /// parameterisation 1. The spline has no control point.
-    fn new(mask: u32) -> Self {
+    pub(crate) fn new(mask: u32) -> Self {
         Self {
             curve: BsCurve::new(0, Vec::new(), Vec::new()),
             periodic: false,
@@ -1188,25 +1188,15 @@ impl<F: Application> System<F> {
     /// `value` (0x5b7520) call slot 50 or slot 169 of the original (+392) with `false`. The caller applies the
     /// transform of the copy. Thus the result is the cache of the root geometry ([`Self::cached_value`]).
     ///
+    /// An internal point (a `DCM2_point`, for example the point of a control vector in the copy of
+    /// `DCM2_dependee_solver::copy_spline`, 0x354730) has the same reader: `DCM2_point::value(true)` (0x5b7a20) reads
+    /// the cached point +392. `update_spline` (0x99c9f0) writes the vector of the curve into it
+    /// ([`Self::write_spline_data`]).
+    ///
     /// # Panics
     ///
-    /// If the cache of the node is not a point (`check_data` gives a point), or if the root geometry is internal: slot
-    /// 55 (`system(false)`) is true, and `update_spline` writes the curve point into it (task B.3).
+    /// If the cache of the node is not a point (`check_data` gives a point).
     pub(crate) fn control_point_position(&self, cp: Id<GNode>) -> [f64; 2] {
-        assert!(
-            !self.geometry_internal(cp),
-            "update_spline (0x99c9f0) of an internal control point comes with task B.3"
-        );
-        self.control_point_cache(cp)
-    }
-
-    /// The cached point of a control g node (slot 50 or 169 with `false` of its root geometry), also of an internal
-    /// point of `process_spline`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If the cache of the node is not a point.
-    pub(crate) fn control_point_cache(&self, cp: Id<GNode>) -> [f64; 2] {
         match self.cached_value(cp) {
             Some(GeometryValue::Point { position }) => [position.x, position.y],
             other => panic!("the control g node of a spline has the cache {other:?}, not a point"),
