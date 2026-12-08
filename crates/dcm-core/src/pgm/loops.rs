@@ -287,7 +287,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_high_level_pgm_d_node::update_cache_for_PGM(full)` (0x80e160). O(1).
-    fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
+    pub(crate) fn update_cache_for_pgm(&mut self, h: Id<HighLevelD>, full: bool) {
         let node = &self.pgm.nodes[h];
         if matches!(node.kind, LoopKind::Centroid(_)) {
             return;
@@ -361,6 +361,55 @@ impl<F: Application> System<F> {
             if iteration == 1 {
                 node.previous_status = [node.status; 2];
             }
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::toggle_status()` (0x80df40) for `which` 0 and `toggle_to_inter_status()`
+    /// (0x80df80) for `which` 1 on the high-level list (+2392) of the partition `p`: `DCM2_v_node::toggle_status`
+    /// (0xb860b0) or `toggle_to_inter_status` (0xb86100) of each node, from the head. The internal status of the state
+    /// and the stored status (+84 for 0, +88 for 1) change places, then +216 changes places with +224 (0) or +220 (1).
+    /// O(n) in the nodes.
+    pub(crate) fn high_level_toggle_status(
+        &mut self,
+        p: crate::model::arena::Id<crate::system::Partition>,
+        which: usize,
+    ) {
+        if p != self.main {
+            return;
+        }
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        for h in self.pgm.order.clone() {
+            let node = &mut self.pgm.nodes[h];
+            std::mem::swap(&mut node.s_status[k], &mut node.stored_status[which]);
+            std::mem::swap(&mut node.status, &mut node.previous_status[1 - which]);
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::activate()` (0x80dc80) on the high-level list (+2392) of the partition `p`:
+    /// `DCM2_high_level_pgm_d_node::activate(true)` (0x80dc00) of each node, from the head. Slot 157
+    /// (`set_n_constraints`) is the empty base function, slot 29 (`set_status(1, false)`) writes 1 into the slot of
+    /// the state, and slot 33 (`copy_status_to_computing_slots`) copies it into each slot. O(n) in the nodes.
+    pub(crate) fn activate_high_level_nodes(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        if p != self.main {
+            return;
+        }
+        for h in self.pgm.order.clone() {
+            self.pgm.nodes[h].s_status = [1; 3];
+        }
+    }
+
+    /// `DCM2_high_level_pgm_d_node_list::inter_eq_current()` (0x80dfc0) on the high-level list (+2392) of the
+    /// partition `p`: `DCM2_v_node::inter_eq_current` (0xb86220) of each node, from the head. The stored status +88
+    /// gets the current status (`DCM2_s_node::current_status`, the slot 0), and +220 gets +216. The node has no
+    /// dimension data. O(n) in the nodes.
+    pub(crate) fn high_level_inter_eq_current(&mut self, p: crate::model::arena::Id<crate::system::Partition>) {
+        if p != self.main {
+            return;
+        }
+        for h in self.pgm.order.clone() {
+            let node = &mut self.pgm.nodes[h];
+            node.stored_status[1] = node.s_status[0];
+            node.previous_status[0] = node.status;
         }
     }
 

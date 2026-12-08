@@ -393,7 +393,20 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> EvaluationType {
         self.assert_no_frustum_reads();
-        self.pgm_solve_test(crate::pgm::Solve::ReEvaluate);
+        if partitions.is_none() {
+            let mode = dcm_types::ffi::DCM_solving_mode::from(mode).0;
+            if let Some(code) = self.pgm_re_evaluate(nodes, i32::from(flag), mode) {
+                self.send_frustum_reads();
+                return EvaluationType::try_from(dcm_types::ffi::DCM_evaluation_type(code)).unwrap_or_else(|_| {
+                    crate::pgm::not_ported(
+                        "the re_evaluate of an active PGM gives a value that is not a DCM_evaluation_type",
+                        0x3a_9dc0,
+                    )
+                });
+            }
+        } else {
+            self.pgm_solve_test(crate::pgm::Solve::ReEvaluate);
+        }
         self.solve_iteration = 1;
         let result = self.re_evaluate_internal(partitions, nodes, flag, mode);
         self.send_frustum_reads();

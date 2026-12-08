@@ -2576,11 +2576,22 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
-            Some(PortNode::L(_)) => {
-                return Err(format!(
-                    "DCM_status_d of a high-level PGM d node has no port (task {})",
-                    dcm_core::pgm::TASK
-                ));
+            Some(PortNode::L(Some(h))) => {
+                if self.system.app.journaller().options().0 & 1 != 0 {
+                    return Err(format!(
+                        "the journal line of DCM_status_d of a high-level PGM d node has no port (task {})",
+                        dcm_core::pgm::TASK
+                    ));
+                }
+                let args = vec![self.system.app.number(PortPointer::L(h))];
+                self.call("DCM_status_d", args);
+                let status = self.guarded(|system| system.status_high_level(h))?;
+                self.finish_return("DCM_status_d", Some(Value::Int(status.into())));
+                return Ok(());
+            }
+            Some(PortNode::L(None)) => {
+                self.not_done("status", format!("the library gave a null node for {id}"));
+                return Ok(());
             }
             Some(PortNode::G(None) | PortNode::D(None) | PortNode::R(None) | PortNode::E(None) | PortNode::P(None)) => {
                 self.not_done("status", format!("the library gave a null node for {id}"));

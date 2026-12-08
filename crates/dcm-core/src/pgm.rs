@@ -43,6 +43,7 @@ pub mod loop_row;
 pub mod loops;
 pub mod manager;
 pub mod positions;
+mod queries;
 mod slots;
 mod tail;
 
@@ -581,6 +582,16 @@ impl<F: dcm_frustum::app::Application> crate::system::System<F> {
             return None;
         }
         Some(manager.evaluate(self, nodes, mode))
+    }
+
+    /// `dimension_system::re_evaluate(n, list, flag, mode)` (0x3a9dc0) before the manager: as [`Self::pgm_evaluate`],
+    /// with slot 9 of the profile manager and the integer `flag` of the call. O(1) with no active PGM.
+    pub fn pgm_re_evaluate(&mut self, nodes: &[Id<crate::system::nodes::GNode>], flag: i32, mode: i32) -> Option<i32> {
+        let manager = self.pgm.shared_manager()?;
+        if !manager.is_active() {
+            return None;
+        }
+        Some(manager.re_evaluate(self, nodes, flag, mode))
     }
 }
 

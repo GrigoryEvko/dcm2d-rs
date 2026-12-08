@@ -130,7 +130,7 @@ const fn status(ok: bool) -> u8 {
 }
 
 /// Return the manager call of a `DCM2_evaluate_type` (`CSWTCH_1648` at 0xba3170 for the types 2 thru 7, else 0).
-const fn manager_call(kind: i32) -> ManagerCall {
+pub(crate) const fn manager_call(kind: i32) -> ManagerCall {
     ManagerCall(match kind {
         2 | 3 => 1,
         4 => 2,
@@ -204,22 +204,18 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::on_pgm_compute_start(type, &evaluation)` (0x81d540). O(n) in the nodes.
     ///
     /// The manager globals byte +370 becomes 1, then `partition()` (with an active PGM: the merge of all partitions)
-    /// and the stack of the partitions. The type 1 always solves: the reset of the manager (slot 13, `reset(true,
-    /// true)` 0x689710: the two checkers go, and each partition of the list gets `reset(true, false, true, true)`), the
-    /// evaluation type `DCM_FULL_EVAL`, `set_status_slots_from_current` (0x81d3e0) and
-    /// `erase_second_order_flip_nodes` (0x634900) on each partition. `check_all_flags_released` gives no change.
-    ///
-    /// # Panics
-    ///
-    /// For a type other than 1: the tests of the last evaluate type of each partition (+2800) have no port.
+    /// and the stack of the partitions. With no full evaluation (the same tests as
+    /// [`Self::pgm_full_evaluation_required`]), the result is `DCM_FULLY_INCREMENTAL_EVAL` with no other change. Else
+    /// the solve: the reset of
+    /// the manager (slot 13, `reset(true, true)` 0x689710: the two checkers go, and each partition of the list gets
+    /// `reset(true, false, true, true)`), the evaluation type `DCM_FULL_EVAL`, `set_status_slots_from_current`
+    /// (0x81d3e0) and `erase_second_order_flip_nodes` (0x634900) on each partition. `check_all_flags_released` gives no
+    /// change.
     fn on_pgm_compute_start(&mut self, kind: i32) -> EvaluationType {
         self.pgm.in_compute = true;
         self.partition();
-        if kind != 1 {
-            not_ported(
-                "on_pgm_compute_start of a type other than 1 (the last evaluate type +2800 of each partition)",
-                0x81_d540,
-            );
+        if !self.pgm_full_evaluation_required(kind) {
+            return EvaluationType::FullyIncrementalEval;
         }
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;

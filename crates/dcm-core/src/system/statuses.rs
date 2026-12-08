@@ -1161,9 +1161,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::inter_eq_current()` (0x638240): `inter_eq_current` on the unresolved, the resolved, and
     /// the unknown list, on the dimension list, on the radius list, and on the e node list (+184,
-    /// [`Self::e_list_inter_eq_current`]). O(n).
-    ///
-    /// The high-level PGM list (+2392) is empty in the slice.
+    /// [`Self::e_list_inter_eq_current`]), then on the high-level PGM list (+2392, `high_level_inter_eq_current`). O(n).
     pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
@@ -1188,6 +1186,7 @@ impl<F: Application> System<F> {
             }
         }
         self.e_list_inter_eq_current(p);
+        self.high_level_inter_eq_current(p);
     }
 
     /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes

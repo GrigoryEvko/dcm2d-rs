@@ -485,6 +485,9 @@ pub(crate) mod tests {
         fn evaluate(&self, _: &mut dyn Interface, _: &[Id<GNode>], _: i32) -> i32 {
             unreachable!("the PGM of the test is not active")
         }
+        fn re_evaluate(&self, _: &mut dyn Interface, _: &[Id<GNode>], _: i32, _: i32) -> i32 {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }

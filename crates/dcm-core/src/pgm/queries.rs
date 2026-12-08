@@ -1,0 +1,421 @@
+//! The query slots of the interface that the generated sessions call as steps: 116
+//! (`get_high_level_value_from_app`), 134 thru 136 (the d node queries), and 140 thru 145 (the g node queries).
+
+use dcm_frustum::app::Application;
+
+use super::interface::DArg;
+use super::not_ported;
+use crate::model::arena::Id;
+use crate::system::System;
+use crate::system::edit::status_slot;
+use crate::system::nodes::{FixedState, GNode};
+
+/// `CSWTCH_282` (0xba3080): the internal status of the interface for the internal statuses 0 thru 16. The statuses 8
+/// and 9 give 8, and each status after 9 gives the status minus one. A status that is more than 16 (unsigned) gives 15.
+const PGM_STATUS: [i32; 17] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 8, 9, 10, 11, 12, 13, 14, 15];
+
+/// Return the internal status of the interface (`CSWTCH_282`) of the internal status `status`. O(1).
+fn pgm_status(status: i32) -> i32 {
+    usize::try_from(status)
+        .ok()
+        .and_then(|i| PGM_STATUS.get(i))
+        .copied()
+        .unwrap_or(15)
+}
+
+impl<F: Application> System<F> {
+    /// The internal status of the d node argument `d` (`DCM2_s_node::status`): a d node of a partition in the apply
+    /// state of the g2 globals of its partition, a high-level node in that of the main partition. O(1).
+    fn d_arg_status(&self, d: DArg) -> i32 {
+        match d {
+            DArg::Loop(h) => self.high_level_status(h),
+            DArg::D(d) => {
+                let p = self.partition_of_d(d);
+                self.d_nodes[d].s_status[status_slot(self.partition_g2(p).apply_state.0)]
+            }
+        }
+    }
+
+    /// Slot 116 `get_high_level_value_from_app(d, &value)` (0x811700) of the high-level node `h`:
+    /// `update_cache_for_PGM(full)` (0x80e160) with `full` for the `e_status` (+2788) 0 of the main partition, then
+    /// the value (+336). The status is 0. O(1).
+    pub fn pgm_high_level_value(&mut self, h: Id<super::loops::HighLevelD>) -> f64 {
+        let full = self.partitions[self.main].e_status == 0;
+        self.update_cache_for_pgm(h, full);
+        self.pgm.nodes[h].value
+    }
+
+    /// Slot 116 for a d node of a partition: slot 169 (`get_pgm_high_level_d_node`) gives null, and the original reads
+    /// a null pointer.
+    ///
+    /// # Panics
+    ///
+    /// Always.
+    pub fn pgm_high_level_value_of_d(&self) -> ! {
+        not_ported(
+            "get_high_level_value_from_app of a d node that is not a high-level node (a null pointer)",
+            0x81_1700,
+        )
+    }
+
+    /// Slot 134 `variable_dimension(d)` (0x80ebd0): 1 for a loop node (slot 121) with a variable g node (+400), else
+    /// 0. O(1).
+    #[must_use]
+    pub fn pgm_variable_dimension(&self, d: Option<DArg>) -> i32 {
+        match d {
+            Some(DArg::Loop(h)) => i32::from(self.pgm.nodes[h].variable.is_some()),
+            _ => 0,
+        }
+    }
+
+    /// Slot 135 `d_internal_status(d)` (0x811c50): `CSWTCH_282` of the internal status, or 15 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_d_internal_status(&self, d: Option<DArg>) -> i32 {
+        d.map_or(15, |d| pgm_status(self.d_arg_status(d)))
+    }
+
+    /// Slot 136 `d_has_good_solved_internal_status(d)` (0x811d30): `DCM2_v_node::good_solved_internal_status`
+    /// (0xb86140), the internal status 11 thru 15 (an unsigned compare). `false` for a null node. O(1).
+    #[must_use]
+    pub fn pgm_d_good_solved(&self, d: Option<DArg>) -> bool {
+        d.is_some_and(|d| (self.d_arg_status(d) as u32).wrapping_sub(11) <= 4)
+    }
+
+    /// The internal status of the g node `g` in the apply state of the g2 globals of its partition. O(1).
+    fn g_arg_status(&self, g: Id<GNode>) -> i32 {
+        let p = self.partition_of(g);
+        self.g_nodes[g].s_status[status_slot(self.partition_g2(p).apply_state.0)]
+    }
+
+    /// Slot 140 `g_identify(g)` (0x811ee0, `DCM2_idim_sys_manager::g_identify` 0x817860): the geometry type (+24), or
+    /// 4 for an offset node (slot 12 of the node data). 0 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_g_identify(&self, g: Option<Id<GNode>>) -> i32 {
+        let Some(g) = g else {
+            return 0;
+        };
+        if self.g_nodes[g].offset_parent.is_some() {
+            return 4;
+        }
+        self.geometry(g).kind.0
+    }
+
+    /// Slot 141 `g_external_status(g)` (0x80e930): the public status (+496), or 0 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_g_external_status(&self, g: Option<Id<GNode>>) -> i32 {
+        g.map_or(0, |g| self.g_nodes[g].status)
+    }
+
+    /// Slot 142 `g_internal_status(g)` (0x811cc0): `CSWTCH_282` of the internal status, or 15 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_g_internal_status(&self, g: Option<Id<GNode>>) -> i32 {
+        g.map_or(15, |g| pgm_status(self.g_arg_status(g)))
+    }
+
+    /// Slot 143 `g_has_good_solved_internal_status(g)` (0x811f50): `true` for a fixed node (+140 is 0), else
+    /// `DCM2_g_node_util::good_solved_internal_status` (0x603c20), the internal status 11 thru 13. `false` for a null
+    /// node. O(1).
+    #[must_use]
+    pub fn pgm_g_good_solved(&self, g: Option<Id<GNode>>) -> bool {
+        g.is_some_and(|g| {
+            self.g_nodes[g].fixed == FixedState::FIXED || (self.g_arg_status(g) as u32).wrapping_sub(11) <= 2
+        })
+    }
+
+    /// Slot 144 `is_fixed(g)` (0x80e980): +140 is 0. `false` for a null node. O(1).
+    #[must_use]
+    pub fn pgm_is_fixed(&self, g: Option<Id<GNode>>) -> bool {
+        g.is_some_and(|g| self.g_nodes[g].fixed == FixedState::FIXED)
+    }
+
+    /// Slot 17 `get_loop_d_value(app, &value)` (0x80f120, `DCM2_idim_sys_manager::get_loop_d_value` 0x68f4a0): the
+    /// frustum function `dimension_value` of the pointer `app` (`DCM2_idimension_system::get_loop_d_value`, 0x829ce0,
+    /// on the main partition), then the two checkers go. `None` (the status 2) for a null pointer, with the checkers
+    /// gone too. O(1).
+    pub fn pgm_loop_value_of_pointer(&mut self, app: dcm_types::AppPtr) -> Option<f64> {
+        let value = (!app.is_null()).then(|| self.app.dimension_value(app));
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        value
+    }
+
+    /// Slot 117 `can_update_rigid_offset_value(d, type)` (0x813d40): `true` with the option 10430
+    /// (`INCREMENTAL_RIGID_DIMENSION_UPDATE`). Else for the type 0 the `e_status` (+2788) of the partition of `d` is
+    /// not 1, and for another type `do_full_update` (0x63a8f0) of that partition with the manager call of the type
+    /// (`manager_call`, 0x689190). O(1).
+    pub fn pgm_can_update_rigid_offset_value(&self, d: DArg, kind: i32) -> bool {
+        if self.globals.options.get(10_430) != 0 {
+            return true;
+        }
+        let p = match d {
+            DArg::Loop(_) => self.main,
+            DArg::D(d) => self.partition_of_d(d),
+        };
+        if kind == 0 {
+            return self.partitions[p].e_status != 1;
+        }
+        self.do_full_update(p, super::interface::manager_call(kind))
+    }
+
+    /// Slot 137 `d_satisfied(d)` (0x811d90): slot 107 (`satisfied(0, 0, false)`) of `d`, or 0 for a null node. O(1),
+    /// plus the measure.
+    pub fn pgm_d_satisfied(&mut self, d: Option<DArg>) -> bool {
+        match d {
+            None => false,
+            Some(DArg::Loop(h)) => self.loop_node_satisfied(h),
+            Some(DArg::D(d)) => self.d_node_satisfied(d),
+        }
+    }
+
+    /// Slot 146 `is_copy(g)` (0x80e4d0): slot 304 (`rigid_copy_base`) of `g`, which is 0 for each node that is not a
+    /// copy node (0x31d7c0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a copy node: `DCM2_copy_g_node::rigid_copy_base` (0x31d4d0) has no port.
+    #[must_use]
+    pub fn pgm_is_copy(&self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].copy_of.is_some() {
+            not_ported("is_copy of a copy node (DCM2_copy_g_node::rigid_copy_base)", 0x31_d4d0);
+        }
+        false
+    }
+
+    /// Slot 147 `has_application_bonds_onto(g)` (0x812070): `false` for a null node. `true` for a node with the fixed
+    /// state 0 or 1 (+140), or with a drag status (`being_dragged_directly(false)`, 0x42ecb0). Else `true` if a bond
+    /// of `g` (+168, from the head) has a d node with no bit 11 of +296 (`pgm_redundant_bond`) whose dimension data has
+    /// no bit 0x20 of +120. O(b) in the bonds.
+    #[must_use]
+    pub fn pgm_has_application_bonds_onto(&self, g: Option<Id<GNode>>) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        if (self.g_nodes[g].fixed.0 as u32) <= 1 || self.drag_status(g) != 0 {
+            return true;
+        }
+        crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let d = &self.d_nodes[self.bonds[h].d_node];
+                d.flags & 0x800 == 0 && d.data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0
+            })
+    }
+
+    /// Slot 149 `extended(g)` (0x813b50): for a geometry with none of the type bits 0xA703800, slot 108
+    /// (`parametric_lower_extension`) or slot 109 (`parametric_upper_extension`) is not null. Only a parametric curve
+    /// of the application keeps extensions in the port. `false` for a null node. O(1).
+    #[must_use]
+    pub fn pgm_extended(&self, g: Option<Id<GNode>>) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        let geometry = self.geometry(g);
+        if geometry.type_bit & 0x0A70_3800 != 0 {
+            return false;
+        }
+        geometry
+            .parametric
+            .as_deref()
+            .is_some_and(|p| p.lower.is_some() || p.upper.is_some())
+    }
+
+    /// Slot 150 `share_offset_tree(a, b)` (0x812120): `false` if a node is null or not a geometry (the type bits
+    /// 0xA703800), else [`Self::shares_offset_tree`]. O(k) in the depth of the offset tree.
+    #[must_use]
+    pub fn pgm_share_offset_tree(&self, a: Option<Id<GNode>>, b: Option<Id<GNode>>) -> bool {
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let geometry = |g: Id<GNode>| self.geometry(g).type_bit & 0x0A70_3800 == 0;
+        geometry(a) && geometry(b) && self.shares_offset_tree(a, b)
+    }
+
+    /// Slot 139 `pgm_pointer(d)` (0x811e70, `DCM2_idim_sys_manager::pgm_pointer` 0x817500): the application pointer
+    /// (+312) of a high-level node (slot 168), else null. O(1).
+    #[must_use]
+    pub fn pgm_d_pointer(&self, d: Option<DArg>) -> dcm_types::AppPtr {
+        match d {
+            Some(DArg::Loop(h)) => self.pgm.nodes[h].app,
+            _ => dcm_types::AppPtr::NULL,
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::full_evaluation_required(stack, type)` (0x817a50) of slot 223 and of
+    /// `on_pgm_compute_start`: `true` for the type 1. Else `false` for an empty stack, and if the last command (+2800)
+    /// of each partition of the stack is 1, 2, or 6 for the types 2 and 3, 4 or 7 for the type 6, and 3 or 5 for the
+    /// types 4 and 5. Each other type gives `true`. O(p).
+    #[must_use]
+    pub fn pgm_full_evaluation_required(&self, kind: i32) -> bool {
+        if kind == 1 {
+            return true;
+        }
+        let stack = self.stack_partitions();
+        if stack.is_empty() {
+            return false;
+        }
+        let all = |ok: &dyn Fn(i32) -> bool| stack.iter().all(|&p| ok(self.partitions[p].last_command));
+        match kind {
+            2 | 3 => !all(&|c| matches!(c, 1 | 2 | 6)),
+            6 => !all(&|c| matches!(c, 4 | 7)),
+            4 | 5 => !all(&|c| matches!(c, 3 | 5)),
+            _ => true,
+        }
+    }
+
+    /// The entry of the geometry of `g` in the geometry positions cache (manager globals +352), or `None` with no
+    /// cache, for a node that is not a geometry (the type bits 0xA703800), or for a geometry with no entry (+384). O(1).
+    fn solved_cache_entry(&self, g: Id<GNode>) -> Option<usize> {
+        self.pgm.positions.as_ref()?;
+        let geometry = self.geometry(g);
+        if geometry.type_bit & 0x0A70_3800 != 0 {
+            return None;
+        }
+        geometry.position_cache.and_then(|i| usize::try_from(i).ok())
+    }
+
+    /// Slot 107 `solved_cache(g)` (0x80ec40): the byte +48 (`solved`) of the entry of the geometry of `g` in the
+    /// geometry positions cache, or `false` (refer to `solved_cache_entry`). O(1).
+    #[must_use]
+    pub fn pgm_solved_cache(&self, g: Id<GNode>) -> bool {
+        self.solved_cache_entry(g)
+            .and_then(|i| self.pgm.positions.as_ref()?.geometry.get(i))
+            .is_some_and(|entry| entry.solved)
+    }
+
+    /// Slot 108 `set_solved_cache(g, solved)` (0x80ecc0): the byte +48 of the entry of the geometry of `g` gets
+    /// `solved`. No change without an entry. O(1).
+    pub fn pgm_set_solved_cache(&mut self, g: Id<GNode>, solved: bool) {
+        let Some(i) = self.solved_cache_entry(g) else {
+            return;
+        };
+        if let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(i)) {
+            entry.solved = solved;
+        }
+    }
+
+    /// Slot 94 `needs_undo(mode, &out)` (0x8110d0, `DCM2_idim_sys_manager::needs_undo` 0x817940): `true` if a
+    /// partition of the list, from the head, needs the undo of the mode ([`Self::needs_undo`]). The walk stops at the
+    /// first. O(p).
+    #[must_use]
+    pub fn pgm_needs_undo(&self, mode: dcm_types::enums::UndoMode) -> bool {
+        self.partition_list.iter().any(|&p| self.needs_undo(p, mode))
+    }
+
+    /// `DCM_status_d` of the high-level node `h` (`DCM2_idim_sys_manager::status(DCM2_d_node *)`, 0x6926a0): the
+    /// public status +216 with the two conversions of the status version, as [`Self::status_d`]. O(1).
+    #[must_use]
+    pub fn status_high_level(&self, h: Id<super::loops::HighLevelD>) -> i32 {
+        self.version_d_status(self.pgm.nodes[h].status)
+    }
+
+    /// The geometry reads of the slots 172 thru 176 (`point_point` 0x8128b0, `line_point` 0x812930, `line_direction`
+    /// 0x8129b0, `circle_centre` 0x812a20, and `circle_radius` 0x812aa0), with the manager functions 0x816470 thru
+    /// 0x816740: the substitute of `g` (`DCM2_idimension_system::find_substitute`, which reads the stack +2408, and
+    /// the dependee solver +2864) gives the geometry, then slot 50, 51, 52 (`(true, true)`, normalised as a
+    /// `D3U_dir2`), 53, or 54 with `true`. The two stacks of the substitutes exist only during the solve of a
+    /// partition, thus the geometry is that of `g`. The result is the pair of coordinates (the radius in the first).
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// In a compute of the PGM (the manager globals byte +370), where the substitutes can exist.
+    #[must_use]
+    pub fn pgm_geometry_read(&self, index: usize, g: Id<GNode>) -> [f64; 2] {
+        if self.pgm.in_compute {
+            not_ported(
+                "a geometry read of the interface in a compute of the PGM (find_substitute with the stack +2408)",
+                0x81_6470,
+            );
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let v = match index {
+            172 | 175 => geometry.value(&view),
+            173 => geometry.line_base_point(&view),
+            174 => geometry.line_direction(&view, true, true).normalised(),
+            _ => return [geometry.radius(&view), 0.0],
+        };
+        [v.x, v.y]
+    }
+
+    /// Slot 158 `get_r_of_g(g, n, rs)` (0x812370): `DCM2_idim_sys_manager::get_r_of_g(g, 0, null, null)` (0x697990,
+    /// [`Self::get_r_of_g`]) gives the count k. With k > 0, a second call writes the k r nodes, and the r nodes that
+    /// are not locks (slot 153 `lock_r_node` is null) go into `rs`, at most `n`. The result is the count written. O(k).
+    #[must_use]
+    pub fn pgm_get_r_of_g(&self, g: Id<GNode>, n: i32) -> Vec<Id<crate::system::nodes::RNode>> {
+        let count = self.get_r_of_g(g, 0).count;
+        if count <= 0 || n <= 0 {
+            return Vec::new();
+        }
+        let limit = usize::try_from(n).unwrap_or(0);
+        self.get_r_of_g(g, count)
+            .written
+            .into_iter()
+            .filter_map(|(_, node, _)| match node {
+                crate::system::queries::Walked::R(r) if self.r_nodes[r].lock.is_none() => Some(r),
+                _ => None,
+            })
+            .take(limit)
+            .collect()
+    }
+
+    /// Slot 155 `get_solved_value(r)` (0x80e520): slot 95 of the r node (`DCM2_r_node::solved_value`,
+    /// `r_solved_value`), or 0.0 for a null node. O(1).
+    #[must_use]
+    pub fn pgm_get_solved_value(&self, r: Option<Id<crate::system::nodes::RNode>>) -> f64 {
+        r.map_or(0.0, |r| self.r_solved_value(r))
+    }
+
+    /// Slot 162 `is_onto(type, g)` (0x812480): `true` if a node of `DCM2_g_node::stack_all_identicals(g)` has a bond
+    /// (+168, each bond) whose d node has the type word `kind` (+236). `false` for a null node. O(n·b) in the
+    /// identical nodes and their bonds.
+    #[must_use]
+    pub fn pgm_is_onto_type(&self, kind: i32, g: Option<Id<GNode>>) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        self.stack_all_identicals(g).into_iter().any(|x| {
+            crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds)
+                .into_iter()
+                .any(|h| self.d_nodes[self.bonds[h].d_node].kind.0 == kind)
+        })
+    }
+
+    /// Slot 194 `root_base_curve(g)` (0x8140f0): slot 13 of the node data (`offset_base`), the root of the offset
+    /// tree of `g` ([`Self::offset_root`]), or `None` for a null node. O(k) in the depth of the tree.
+    #[must_use]
+    pub fn pgm_root_base_curve(&self, g: Option<Id<GNode>>) -> Option<Id<GNode>> {
+        g.map(|g| self.offset_root(g))
+    }
+
+    /// Slot 145 `is_in_set(g)` (0x812010): `DCM2_g_node_util::find_child_in_any_set(g, null)` (0x604740) is not
+    /// null: `g` or one of its split children (`DCM2_g_node::child(i)` from 0) is in a set (`my_set`). `false` for a
+    /// null node. O(c) in the split children.
+    #[must_use]
+    pub fn pgm_is_in_set(&self, g: Option<Id<GNode>>) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        if self.my_set(g).is_some() {
+            return true;
+        }
+        self.split_nodes
+            .children
+            .get(&g)
+            .is_some_and(|children| children.iter().any(|&c| self.my_set(c).is_some()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_interface_status_maps_8_and_9_to_8_and_shifts_the_others() {
+        assert_eq!(pgm_status(7), 7);
+        assert_eq!(pgm_status(9), 8);
+        assert_eq!(pgm_status(16), 15);
+        assert_eq!(pgm_status(17), 15);
+        assert_eq!(pgm_status(-1), 15);
+    }
+}

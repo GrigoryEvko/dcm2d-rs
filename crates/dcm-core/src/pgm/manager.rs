@@ -18,6 +18,10 @@ pub trait ProfileManager {
     /// `DCM_evaluate`), and `mode` is the `DCM_solving_mode` of the call.
     fn evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], mode: i32) -> i32;
 
+    /// Slot 9: `re_evaluate(n, gs, flag, mode)` of an active PGM (`dimension_system::re_evaluate`, 0x3a9dc0). As
+    /// [`Self::evaluate`], with the integer `flag` of the call.
+    fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
+
     /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
