@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;
+use dcm_types::ffi;
 
 use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
@@ -47,6 +48,18 @@ const SPLIT_REFUSED_FIRST: u64 = 0x0FBF_EFF8;
 
 /// The kinds of the second end that `DCM2_d_node::splitting_equivalence` refuses (the bit set 0x7BFEFF8).
 const SPLIT_REFUSED_SECOND: u64 = 0x07BF_EFF8;
+
+/// `D3U_vec2::normalise()` (0xb5f710) in place: `v / |v|` (`divpd`) with the scaled length ([`Vec2::length`]), or
+/// (1, 0) for a length that is not more than 1e-20 (the decompiler prints this double as 9.999999999999999e-21). A NaN
+/// length gives the division. O(1).
+fn normalise_in_place(v: Vec2) -> Vec2 {
+    let len = v.length();
+    if len <= 1.0e-20 {
+        Vec2::new(1.0, 0.0)
+    } else {
+        Vec2::new(v.x / len, v.y / len)
+    }
+}
 
 /// The incremental compute statuses of +2816 (`DCM2_incremental_compute_status`) that `drag` writes.
 pub mod incremental {
@@ -234,8 +247,8 @@ impl<F: Application> System<F> {
     ///    - `make_transform2` (0xb2a610): the offset `((md·s)·size)·1.92837465` with s = factor + 1, and the
     ///      transform of `make_transform1`.
     ///    - [`Self::set_scale_if_trf_too_big`]: if it gives a new size, `make_transform2` runs again with that size.
-    ///    - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
-    ///      (`coi_to_discontinuity`, 0x60abf0) and on the point members of a rigid set (the type 10).
+    ///    - [`Self::adjust_translation_direction`] acts only on a point with a COINCIDENT bond to a parametric
+    ///      curve of the application at a discontinuity, and on the point members of a rigid set (the type 10).
     ///
     /// A direction class (`DCM2_g_node::direction_class`, 0xb37320) with the fixed state 3 (`fc_state`, 0xb327a0)
     /// stops the rotation. Measured with `gdb` in the CAD model of the seed 8839 (a line parallel to a line with a
@@ -243,8 +256,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the scale drag (type 6), a point (or a point member of a rigid set) with a COINCIDENT bond to a spline, and
-    /// a direction class in types tables that the make did not complete.
+    /// For the scale drag (type 6), for a direction class in types tables that the make did not complete, and for the
+    /// panics of [`Self::adjust_translation_direction`].
     pub(crate) fn transform_for_jiggled_drag(
         &self,
         p: Id<Partition>,
@@ -263,26 +276,6 @@ impl<F: Application> System<F> {
             "the scale drag in transform_for_jiggled_drag (0x436b60) comes with task K.5"
         );
         let geometry = self.geometry(g);
-        let points: Vec<Id<GNode>> = match geometry.kind.0 {
-            0 => vec![g],
-            10 => self
-                .set_members(g)
-                .into_iter()
-                .filter(|&m| self.geometry(m).kind.0 == 0)
-                .collect(),
-            _ => Vec::new(),
-        };
-        for point in points {
-            for h in self.active_bonds(point) {
-                let d = self.bonds[h].d_node;
-                let spline =
-                    self.d_nodes[d].kind == ConstraintKind::COINCIDENT && self.geometry(self.partner(h)).kind.0 == 4;
-                assert!(
-                    !spline,
-                    "adjust_translation_direction (0x602280) of a point on a spline comes with task B.3"
-                );
-            }
-        }
         // The node whose slot 90 gives the freedoms: the set itself, or the set of a member.
         let owner = if geometry.type_bit & SET_TYPE_BITS != 0 {
             Some(g)
@@ -321,7 +314,144 @@ impl<F: Application> System<F> {
             generator.size = size;
             (t, offset) = make_transform2(&generator);
         }
+        self.adjust_translation_direction(g, &mut t);
         Some((t, offset, freedoms))
+    }
+
+    /// `DCM2_gnode_perturbation_generator::adjust_translation_direction(g, T)` (0x602280). O(b) in the bonds of `g`,
+    /// or of the members of a rigid set, plus the discontinuities of their curves.
+    ///
+    /// 1. A point (the type 0): each active bond (the count +16 of the list +168) of the split original of `g` (slot
+    ///    66, `split_original`) goes to [`Self::coi_to_discontinuity`]. A second bond that gives `true` ends the
+    ///    function with no change.
+    /// 2. A rigid set (the type 10): each point member of the member list (slot 26), from the head, does the same with
+    ///    its split original. A member with two such bonds gives no bond. A second member with one such bond ends the
+    ///    function with no change.
+    /// 3. With one bond, u = `D3U_vec2::normalise` of the translation of T and the vector v of the last call of
+    ///    `coi_to_discontinuity` (each call that finds the discontinuity writes v, also when it then gives `false`): if
+    ///    −L (manager globals +88) > u % v, the translation of T becomes its negative (`set_translation`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::coi_to_discontinuity`].
+    fn adjust_translation_direction(&self, g: Id<GNode>, t: &mut Transform2d) {
+        let mut v = Vec2::ZERO;
+        let mut chosen = None;
+        match self.geometry(g).kind.0 {
+            0 => {
+                for h in self.active_bonds(self.split_original(g)) {
+                    if self.coi_to_discontinuity(h, &mut v) {
+                        if chosen.is_some() {
+                            return;
+                        }
+                        chosen = Some(h);
+                    }
+                }
+            }
+            10 => {
+                for m in self.set_members(g) {
+                    if self.geometry(m).kind.0 != 0 {
+                        continue;
+                    }
+                    let mut found = None;
+                    let mut twice = false;
+                    for h in self.active_bonds(self.split_original(m)) {
+                        if self.coi_to_discontinuity(h, &mut v) {
+                            if found.is_some() {
+                                twice = true;
+                                break;
+                            }
+                            found = Some(h);
+                        }
+                    }
+                    if twice {
+                        continue;
+                    }
+                    if let Some(h) = found {
+                        if chosen.is_some() {
+                            return;
+                        }
+                        chosen = Some(h);
+                    }
+                }
+            }
+            _ => return,
+        }
+        if chosen.is_none() {
+            return;
+        }
+        let translation = t.translation();
+        let u = normalise_in_place(translation);
+        if -self.globals.resolutions.linear > u.dot(v) {
+            t.set_translation(Vec2::new(-translation.x, -translation.y));
+        }
+    }
+
+    /// `DCM2_g_node_util::coi_to_discontinuity(h, &v)` (0x60abf0): `true` if the d node of the bond `h` is a
+    /// COINCIDENT (+236 is 6) whose other end is a parametric curve of the application (the type 4) at a
+    /// discontinuity. O(n) in the discontinuities of the curve, with the callbacks of their curve data.
+    ///
+    /// 1. t is the help parameter of the d node on the curve (slot 197, [`Self::enquire_help_parameter`]).
+    /// 2. For each discontinuity i from 1 thru `parametric_n_discons` (slot 73): slot 74 (`parametric_discon_data`,
+    ///    0x7723c0) gives the parameter, the point, and the first derivative of the lower side, with the transform.
+    ///    If t and the parameter are equal (slot 85, [`Self::parameter_values_equal`]), slot 74 gives the point and
+    ///    the first derivative D of the upper side. Then v = normalise(D upper) − normalise(D lower). If L (manager
+    ///    globals +88) > |v|, the result is `false`. Else v becomes `D3U_vec2::normalise(v)` and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the help parameter, of the discontinuity map, and of `parameter_values_equal`.
+    fn coi_to_discontinuity(&self, h: Id<Bond>, v: &mut Vec2) -> bool {
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+            return false;
+        }
+        let curve = self.partner(h);
+        if self.geometry(curve).kind.0 != 4 {
+            return false;
+        }
+        let t = self.enquire_help_parameter(d, curve);
+        let n = self.parametric_curve(curve).n_discons();
+        for i in 1..=n {
+            let lower = ffi::DCM_discontinuity_side::DCM_DS_LOWER;
+            let parameter = self.parametric_curve(curve).discontinuities.parameter(i, false);
+            let [_, lower_first] = self.transformed_discon_data(curve, i, lower);
+            if !self.parameter_values_equal(curve, t, parameter) {
+                continue;
+            }
+            let upper = ffi::DCM_discontinuity_side::DCM_DS_UPPER;
+            let [_, upper_first] = self.transformed_discon_data(curve, i, upper);
+            *v = normalise_in_place(upper_first) - normalise_in_place(lower_first);
+            if self.globals.resolutions.linear > v.length() {
+                return false;
+            }
+            *v = normalise_in_place(*v);
+            return true;
+        }
+        false
+    }
+
+    /// The point and the first derivative of the side `side` of the discontinuity `index` of the curve of `g`: slot 74
+    /// (`DCM2_parametric::parametric_discon_data`, 0x7723c0) with `transformed`. In an apply state that is not 0, a
+    /// transform T of the geometry that is not the identity (to E and Lg) moves the point (`apply` with E), and the
+    /// derivative gets only the rotation of T: (y·s + x·c, y·c + x·(−s)). O(1), and one callback at most.
+    fn transformed_discon_data(&self, g: Id<GNode>, index: usize, side: ffi::DCM_discontinuity_side) -> [Vec2; 2] {
+        let [point, first, _] = self.discontinuity_curve_data(g, index, side, [true, true, false]);
+        let mut point = point.unwrap_or(Vec2::ZERO);
+        let mut first = first.unwrap_or(Vec2::ZERO);
+        let globals = self.bond_globals();
+        let view = globals.view;
+        if view.state.0 != 0 {
+            let tr = self.bond_geometry(g).transform(&view);
+            if !tr.am_i_identity(view.epsilon, globals.accuracy) {
+                point = tr.apply_with_tolerance(point, view.epsilon);
+                first = Vec2::new(
+                    (first.y * tr.s) + (first.x * tr.c),
+                    (first.y * tr.c) + (first.x * -tr.s),
+                );
+            }
+        }
+        [point, first]
     }
 
     /// `DCM2_gnode_perturbation_generator::gnode_find_centre(g)` (0x601a00): (0, 0), or for a set g node (slot 228,
