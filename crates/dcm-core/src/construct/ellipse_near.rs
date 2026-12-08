@@ -137,6 +137,46 @@ pub fn ellipse_near_point(
     }
 }
 
+/// `DCM2_dim_end::dm_parametric_dimension_point(&t, curve, other)` (0x395140) of an end with no help object (+24): the
+/// value t. O(k) in the iterations of the projection.
+///
+/// 1. If `other` has a bit of the type bits 0xF0078 (a parametric curve or an offset), the value comes from
+///    `dm_get_parameters` (0x394180).
+/// 2. Else two help points with `unmapped` of their ends (0 for an end with no help object) go to
+///    `DCM2_ellipse_near_point(curve, other, hc, ho, null)` ([`ellipse_near_point`]). A result other than 0 gives
+///    `parameter(true)` of hc in the apply state `state`, else the value is 0. A curve that is not an ellipse gives
+///    0.0.
+///
+/// # Panics
+///
+/// For the step 1 (task N.3), for an offset ellipse `curve` (the type 19, slot 114, task G.7), and for the panics of
+/// [`ellipse_near_point`].
+#[must_use]
+pub fn dimension_point_without_help(
+    curve: &BondGeometry,
+    other: &BondGeometry,
+    globals: &BondGlobals,
+    state: crate::model::view::ApplyState,
+) -> f64 {
+    use crate::model::kinds::GeometryKind;
+    assert!(
+        other.type_bit() & 0xF_0078 == 0,
+        "dm_get_parameters (0x394180) of dm_parametric_dimension_point (0x395140) comes with task N.3"
+    );
+    if curve.kind != GeometryKind::ELLIPSE {
+        assert!(
+            curve.kind != GeometryKind::OFFSET_ELLIPSE,
+            "dm_parametric_dimension_point (0x395140) of an offset ellipse comes with task G.7"
+        );
+        return 0.0;
+    }
+    let mut help = HelpParameter::new(false);
+    if ellipse_near_point(curve, other, &mut help, globals) == 0 {
+        return 0.0;
+    }
+    help.parameter(state, true)
+}
+
 /// The case 1 (a line `g`) of `DCM2_ellipse_near_point` (0x446980): d = `line_direction(true, true)` (slot 52), b =
 /// `line_base_point(true)` (slot 51), and `he.new_parameter(ellipse_parameter_line(b, d))`. The result is the
 /// projection of `he.vector(true)` onto the line (`DCM2_gm_projected_point`, with no flag), the point of `hg`. O(1).

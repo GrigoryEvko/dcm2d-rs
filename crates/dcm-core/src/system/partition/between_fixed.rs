@@ -894,11 +894,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a parametric curve, or a variable
-    /// (task K.3).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a conic, a parametric curve, or a
+    /// variable (task K.3).
     fn assert_between_fixed_kinds(&self, list: &[Id<GNode>]) {
-        // A fixed conic (the type 6) stays a stop: after it, the feat seed 3900 gets to `tc_implied_circle_on_curve_2`
-        // (0x9f1720, a rule that the port skips), whose `DCM2_st_circle_on_curve_case_2` reads a line with no cache.
         for &g in list {
             let kind = self.geometry(g).kind;
             assert!(
@@ -909,6 +907,7 @@ impl<F: Application> System<F> {
                         | GeometryKind::CIRCLE
                         | GeometryKind::ELLIPSE
                         | GeometryKind::SPLINE
+                        | GeometryKind::CONIC
                         | GeometryKind::PARAMETRIC
                         | GeometryKind::NUMBER
                 ),
