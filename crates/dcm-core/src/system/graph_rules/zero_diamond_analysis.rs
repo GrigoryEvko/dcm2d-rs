@@ -800,7 +800,7 @@ impl<F: Application> System<F> {
     /// 3. Without `v19`: two concentric circles with a radius bond, each tangent to one of the two lines (refer to
     ///    [`Self::concentric_tangent_circles`]), give `v19` true and `LABEL_118`. Then with the fixed sets of the two
     ///    lines: `LABEL_118`. With one fixed set F of a line: the first COINCIDENT of the other line to a point with a
-    ///    fixed set P, from the first push of the stack (`store_all_active`). If
+    ///    fixed set P, from the top of the stack (`store_all_active`). If
     ///    [`Self::zero_distance_to_point`] of F and P is `false`, `v206` and `v19` become true, `v212` null, and
     ///    `inserted` 2, and the steps of `LABEL_52` follow.
     /// 4. `LABEL_50`: two parallel lines give `inserted` 1. Then `solve_to_fixed` of the two lines
@@ -847,14 +847,18 @@ impl<F: Application> System<F> {
                     (Some(f), _) => (a7, f),
                     (None, f) => (a5, f.expect("one of the two lines has a fixed set")),
                 };
-                let mut stack = Vec::new();
-                self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut stack);
-                // The original reads the stack from the index 0 (decompiled line 1486), the first push.
-                let point = stack.iter().map(|&h| self.other_node(h)).find_map(|g| {
-                    (self.geometry(g).kind == GeometryKind::POINT)
-                        .then(|| self.fixed_set_node(g, None))
-                        .flatten()
-                });
+                // The original reads the stack from the index 0 of the top pointer (+8 of the stack, decompiled line
+                // 1486): the last push first. Measured with `gdb` in the api session of the seed 341: the points of the
+                // COINCIDENT bonds of the line come in the opposite order of the pushes.
+                let point = self
+                    .top_first(line, ConstraintKind::COINCIDENT)
+                    .into_iter()
+                    .map(|h| self.other_node(h))
+                    .find_map(|g| {
+                        (self.geometry(g).kind == GeometryKind::POINT)
+                            .then(|| self.fixed_set_node(g, None))
+                            .flatten()
+                    });
                 if let Some(point) = point
                     && !self.zero_distance_to_point(fixed, point)
                 {

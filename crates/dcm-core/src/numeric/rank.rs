@@ -868,7 +868,7 @@ impl<F: Application> System<F> {
     ///
     /// For an offset geometry: `DCM2_numeric_geometry::offset_derivatives` (0x74efd0) gives a component of the offset
     /// (task N.3). Also for the panics of [`System::curve_end_point`] and of `radii_derivatives`.
-    fn curve_end(&self, d: Id<DNode>, r: [&NumericG; 2], first: bool) -> CurveEnd {
+    pub(super) fn curve_end(&self, d: Id<DNode>, r: [&NumericG; 2], first: bool) -> CurveEnd {
         let ends = r.map(|x| x.node);
         let at = self.curve_end_point(d, ends, first);
         let end = self.parametric_end(if first { r[0] } else { r[1] });
