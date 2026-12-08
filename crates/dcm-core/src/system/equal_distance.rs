@@ -11,12 +11,14 @@
 //! (`DCM2_equal_scalar::set_start_size`, 0x480070), 377 (`DCM2_equal_scalar::size`, 0x480350), and 194
 //! (`DCM2_equal_dist::initialise`, 0x489070).
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{DNode, FixedState, GNode, Geometry};
-use super::type_classes::GComp;
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
+use super::type_classes::{ClassFlavour, GComp, TypeClass};
 use super::{Partition, System};
 use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
@@ -39,26 +41,6 @@ const MAKE_INTERNAL_SET: u32 = 0x2000_0000;
 /// The types of `make_internal` that do not change the flag word: the set bits of the mask −3082 (0xF3F6) for the
 /// types 0 thru 11.
 const MAKE_INTERNAL_KEEP: u64 = 0xF3F6;
-/// The number of different ends of an equal size of two pairs with no shared end, in the guard of the prune.
-const FOUR_ENDS: usize = 4;
-/// The number of different ends of an equal size of two pairs with one shared end, in the guard of the prune.
-const SHARED_ENDS: usize = 3;
-/// The maximum number of equal sizes of a partition in the measured configurations of the guard of the prune.
-const MEASURED_SIZES: usize = 5;
-/// The number of hes nodes of an equal size after `merge_equal_size_classes` of two equal sizes of two pairs that
-/// share one pair, in the guard of the prune.
-const MERGED_HES: usize = 4;
-/// The number of different pairs of the hes nodes of a merged equal size, in the guard of the prune.
-const MERGED_PAIRS: usize = 3;
-/// The minimum number of different ends of a merged equal size in the measured configurations of the guard.
-const MERGED_ENDS_MIN: usize = 5;
-/// The maximum number of different ends of a merged equal size in the measured configurations of the guard.
-const MERGED_ENDS_MAX: usize = 6;
-/// The number of different pairs of the hes nodes of an equal size after the merge of `imply_ed_case_5`
-/// (0x8c4aa0), in the guard of the prune.
-const RECTANGLE_PAIRS: usize = 4;
-/// The number of different ends of an equal size after the merge of `imply_ed_case_5`, in the guard of the prune.
-const RECTANGLE_ENDS: usize = 8;
 /// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
 const RADIUS_BITS: u32 = 0x404;
 
@@ -643,6 +625,144 @@ impl<F: Application> System<F> {
         Some(self.d_nodes[found].data.value())
     }
 
+    /// Slot 49 of the type class of the line `g1` (`rigid_distance_path(C2, &v, &stack)`), with C2 the type class of
+    /// the line `g2`, in `sensible_value` (0x483de0, decompiled lines 117 thru 128): the distance of a path of rigid
+    /// DISTANCE d nodes between the two classes, or `None` (the result 0). O(c·i) in the classes and their items.
+    ///
+    /// The base slot (`DCM2_type_class::rigid_distance_path`, 0xb30220) gives 0. The slot of a position class
+    /// (`DCM2_pos_type_class::rigid_distance_path`, 0xb31b20):
+    ///
+    /// 1. A is the first member of C1 (the list +80, from the head) whose component (`DCM2_g_node::g_comp`) is the
+    ///    component of the table of C1. With no such member, A is the first member with the smallest component that is
+    ///    less than 0x30000, or null.
+    /// 2. `find_rigid_distance_path_recurse(C1, C2, flags, stack, A)` (0xb31280,
+    ///    [`Self::find_rigid_distance_path`]) gives the path in the stack.
+    /// 3. For each bond h of the path, in the sequence of the pushes: v = slot 95 of its d node (`solved_value`). The
+    ///    signs (s1, s2) are (1, −1) if h is the first bond of the d node, else (−1, 1), exchanged if the root of
+    ///    chirality 1 of the dimension data is not 1. The sum gets v·s1 if `relative_alignment_sign(A, G)` (0x3b98b0)
+    ///    is −1, with G the g node of the pair of h, else v·s2. The result is |sum|.
+    ///
+    /// # Panics
+    ///
+    /// For a direction alignment table with a case that the port does not have (`relative_alignment`).
+    fn rigid_distance_path(&self, g1: Id<GNode>, g2: Id<GNode>) -> Option<f64> {
+        let class = |g: Id<GNode>| self.node_class(g, GComp::of_kind(self.geometry(g).kind));
+        let (c1, c2) = (class(g1)?, class(g2)?);
+        if self.type_classes.class(c1).flavour != ClassFlavour::Pos {
+            return None;
+        }
+        let comp = self.type_classes.class(c1).kind().0;
+        let members = &self.type_classes.class(c1).members;
+        let component = |g: Id<GNode>| GComp::of_kind(self.geometry(g).kind).0;
+        let anchor = members.iter().copied().find(|&m| component(m) == comp).or_else(|| {
+            let mut best: (Option<Id<GNode>>, u32) = (None, 0x30000);
+            for &m in members {
+                if component(m) < best.1 {
+                    best = (Some(m), component(m));
+                }
+            }
+            best.0
+        });
+        let mut flagged = HashSet::new();
+        let mut stack = Vec::new();
+        if !self.find_rigid_distance_path(c1, c2, &mut flagged, &mut stack, anchor) {
+            return None;
+        }
+        let p = self.partition_of(g1);
+        let mut sum = 0.0;
+        for &h in &stack {
+            let d = self.bonds[h].d_node;
+            let v = self.solved_value(d);
+            let (mut s1, mut s2) = if self.d_nodes[d].bonds[0] == h {
+                (1.0, -1.0)
+            } else {
+                (-1.0, 1.0)
+            };
+            if self.d_nodes[d].data.root(1) != 1 {
+                std::mem::swap(&mut s1, &mut s2);
+            }
+            let other = self.other_node(h);
+            let sign = anchor.map_or(0, |a| self.relative_alignment_sign(p, a, other));
+            sum += v * if sign == -1 { s1 } else { s2 };
+        }
+        Some(sum.abs())
+    }
+
+    /// The static `find_rigid_distance_path_recurse(C, target, flags, stack, A)` (0xb31280): `true` if a path of
+    /// rigid DISTANCE d nodes goes from the class `c` to `target`. The path is the bonds of `stack`, in the sequence of
+    /// the pushes. O(c·i) in the classes and their items.
+    ///
+    /// If `c` is flagged, the result is `false`. Else `c` gets the flag, and the walk reads each item of `c` (the list
+    /// +104, from the head) that is active (+52 is 0), whose d node (the bond +64 → +56) has the type 0 (DISTANCE), no
+    /// variable (+128), the rigid bit (bit 0 of +232), and the class number 0 (`DCM2_d_node::class_number`), and whose
+    /// partner item (+80) is in a class P of the component 1025 (a line) that is not contradicted (+112 → +32 is not 5).
+    /// Also `relative_alignment(G, A)` (0x3b9700) of the g node G of the bond and of the g node of the partner bond must
+    /// not be 0. Then the bond goes onto the stack. If P is `target`, the result is `true`. If P is flagged, the bond
+    /// comes off the stack. Else the walk calls itself on P: `true` gives `true`, else the bond comes off the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a direction alignment table with a case that the port does not have (`relative_alignment`).
+    fn find_rigid_distance_path(
+        &self,
+        c: Id<TypeClass>,
+        target: Id<TypeClass>,
+        flagged: &mut HashSet<Id<TypeClass>>,
+        stack: &mut Vec<Id<Bond>>,
+        anchor: Option<Id<GNode>>,
+    ) -> bool {
+        if !flagged.insert(c) {
+            return false;
+        }
+        let aligned = |g: Id<GNode>| {
+            let Some(a) = anchor else {
+                return false;
+            };
+            let p = self.partition_of(g);
+            match self.relative_alignment(p, self.active_tt(p), g, a) {
+                Ok(alignment) => alignment != 0,
+                Err(e) => panic!("{e} in find_rigid_distance_path_recurse (0xb31280) comes with task B.4"),
+            }
+        };
+        for t in self.type_classes.class(c).items.clone() {
+            let Some(item) = self.type_classes.item(t) else {
+                continue;
+            };
+            if item.passive {
+                continue;
+            }
+            let h = item.bond;
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            if node.kind != ConstraintKind::DISTANCE || self.has_variable(d) || !node.rigid || self.class_number(d) != 0
+            {
+                continue;
+            }
+            let Some(partner) = item.partner.and_then(|q| self.type_classes.item(q)) else {
+                continue;
+            };
+            let next = partner.class;
+            let next_class = self.type_classes.class(next);
+            if next_class.kind() != GComp::LINE
+                || next_class.includes_contradiction()
+                || !aligned(self.bonds[h].g_node)
+                || !aligned(self.bonds[partner.bond].g_node)
+            {
+                continue;
+            }
+            stack.push(h);
+            if next == target {
+                return true;
+            }
+            if flagged.contains(&next) || !self.find_rigid_distance_path(next, target, flagged, stack, anchor) {
+                stack.pop();
+            } else {
+                return true;
+            }
+        }
+        false
+    }
+
     /// The walk of [`Self::distance_between_classes`] with each geometry its own class: the first bond of `g1`, from
     /// the head, to `g2` whose d node is a DISTANCE with its two bonds active, no equal size, and no variable. O(b) in
     /// the bonds of `g1`.
@@ -1008,7 +1128,9 @@ impl<F: Application> System<F> {
     /// a group got a vote, the result is the value of the first group with the most votes (more than 1). Else it is
     /// the mean of the |m|.
     ///
-    /// The port measures m with [`dm_measured_value`] of the two ends. The original makes a
+    /// The port measures m with slot 93 of the d node (`measure_undirected_distance`, 0x40a310, with
+    /// `DCM2_dm_distance`, 0x395570), thus a part child with no cache sends the reads of the original (the seed 418 of
+    /// the `matrix` profile: the direction of the line before its point). The original makes a
     /// `DCM2_temp_view_model_mode(0, true)` (0xb848b0) at the start, thus the measures read the state 11, and the
     /// destructor (0xb849a0) puts the old state back at the end. This function and
     /// [`Self::initialise_equal_dist_value`] set that state for the walk. Measured with `gdb` in the generated CAD
@@ -1016,8 +1138,7 @@ impl<F: Application> System<F> {
     /// (0x3ff6666666666667), the distances of the state 11. The distances of the dragged state give
     /// 0x3ff66666801f621e. Measured with `gdb` in `wide_3453_30` (the evaluate 10, `solve_external_equal_dists`): the
     /// measures of the internal distances of a size of the application are its start value 0x3fedc3001b5a6f21, not
-    /// the moved distance. The original measures through `measure_undirected_distance` (0x40a310) and
-    /// `DCM2_dm_distance` (0x395570), whose last bits the port does not have (`DCM2_m_1d`).
+    /// the moved distance.
     ///
     /// # Panics
     ///
@@ -1038,12 +1159,12 @@ impl<F: Application> System<F> {
     /// With the type classes (decompiled lines 78 thru 108), the walk looks in the bond list (+104) of the type class
     /// of g1 for a DISTANCE d node to the type class of g2, with its two bonds active (+52 is 0), no equal size (slot
     /// 77), and no variable (+128). If it finds one, its value (`DCM2_dimension_data::value`) is m, with 10 votes.
-    /// Else slot 93 measures m, with 1 vote. The vote of a new group is 10 only for a found value.
+    /// Else slot 93 measures m, with 1 vote. The vote of a new group is 10 only for a found value. Then, for two line
+    /// ends, slot 49 of the type class of g1 (`rigid_distance_path`) can give the rigid result.
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::equal_dist_sensible_value`], and for two line ends (slot 49 of the type class, task
-    /// B.4).
+    /// For the stops of [`Self::equal_dist_sensible_value`], of slot 93, and of `rigid_distance_path`.
     #[must_use]
     pub fn equal_dist_sensible_value_with(&self, g: Id<GNode>, type_classes: bool) -> f64 {
         let linear = self.globals.resolutions.linear;
@@ -1068,26 +1189,32 @@ impl<F: Application> System<F> {
             );
             let [g1, g2] = self.equal_ends(d);
             let found = if type_classes {
-                assert!(
-                    [g1, g2].iter().any(|&x| self.geometry(x).kind != GeometryKind::LINE),
-                    "slot 49 of the type class of two line ends in DCM2_equal_dist::sensible_value (0x483de0) comes \
-                     with task B.4"
-                );
                 self.distance_between_classes(g1, g2)
             } else {
                 None
             };
-            let (m, weight) = if let Some(value) = found {
+            let (mut m, weight) = if let Some(value) = found {
                 (value, 10)
             } else {
-                let ends = [g1, g2].map(|x| self.view_value(x));
-                let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular) else {
+                // Slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`, 0x415ac0).
+                let Some(m) = self.measure_undirected_distance(d) else {
                     continue;
                 };
                 (m, 1)
             };
-            // Slot 147 (`between_rigid(true)`, 0x4008d0) of the d node.
-            if self.d_between_rigid(d, true) {
+            // With a type class of g1 (LABEL_48): slot 49 of the type class of two line ends. Its path value is the
+            // rigid result, and slot 147 does not run.
+            let lines = [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::LINE);
+            let path = if type_classes && lines {
+                self.rigid_distance_path(g1, g2)
+            } else {
+                None
+            };
+            if let Some(v) = path {
+                m = v;
+                rigid = Some(m);
+            } else if self.d_between_rigid(d, true) {
+                // Slot 147 (`between_rigid(true)`, 0x4008d0) of the d node.
                 rigid = Some(m);
             }
             let v = m.abs();
@@ -1467,19 +1594,23 @@ impl<F: Application> System<F> {
     /// `imply_ed_constraints_case_*`, `DCM2_prune_equal_distance_consistencies`), but the port does not read them:
     /// they act on no node of the measured configuration.
     ///
-    /// # Panics
-    ///
-    /// For an equal size whose configuration is not the measured one (refer to [`Self::assert_measured_equal_size`]).
+    /// Until task C.1nh, a guard stopped each equal size that was not in the family of the earlier `gdb` measures (one
+    /// to five equal sizes of two DISTANCE hes nodes of points, and the merged and rectangle sizes). Task C.1nh ported
+    /// the rules that a probe of the gated `matrix` models found active (refer to the modules
+    /// `equal_distance_symmetric` and `implied_by_midstars`, and `imply_ed_case_12`), and the guard went. The
+    /// measure of the eight profiles then gave no new difference.
     ///
     /// Slot 375 of a `DCM2_equal_dir`, `DCM2_equal_cur`, and `DCM2_equal_cur_d` is
-    /// [`Self::equal_scalar_initialise_value`], of a `DCM2_equal_first` and a `DCM2_equal_second`
-    /// [`Self::equal_der_initialise_value`], and the guard does not count them: the equal distance rules test slot
-    /// 270 (`equal_dist`), which is null for these classes.
+    /// [`Self::equal_scalar_initialise_value`], and of a `DCM2_equal_first` and a `DCM2_equal_second`
+    /// [`Self::equal_der_initialise_value`].
+    ///
+    /// # Panics
+    ///
+    /// For the stops of slot 375.
     pub fn equal_sizes_at_prune_start(&mut self, p: Id<Partition>) {
         for g in self.equal_sizes_of(p) {
             match self.equal_size(g).kind {
                 EqualSizeKind::Dist => {
-                    self.assert_measured_equal_size(g);
                     self.initialise_equal_dist_value_with(g, true);
                 }
                 // Slot 375 of a `DCM2_equal_para` is also `DCM2_equal_scalar::initialise_value`.
@@ -1517,245 +1648,6 @@ impl<F: Application> System<F> {
         size.start_value = v;
         size.set_value_in(state, v);
         size.size = v;
-    }
-
-    /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(s·h) in the equal
-    /// sizes of the partition and their hes nodes.
-    ///
-    /// The measured family: a partition has one to five equal sizes, each equal size has two hes nodes, each
-    /// hes node is a DISTANCE of two points, and the two pairs have three or four different ends (no pair of the same
-    /// two points). The rules that act in this family have their own ports: refer to the crate function
-    /// `imply_ed_constraints_case_1`.
-    ///
-    /// The measure of the generated models (task T.2) with `gdb` puts a breakpoint on each of 596 functions whose
-    /// name has an equal distance word, on 37 graph functions, and on the results of the rules that 0x644410 calls.
-    /// Its window is each call of 0x644410 in the solve where the port stopped at this guard. The 3525 models of the
-    /// 20000 seeds of each profile (`comsol` 2920, `cad` 605) that stopped here make 181 and 88 groups by the
-    /// configuration of their equal sizes (the count, the shared ends, the fixed ends, and the bonds between the ends).
-    /// The probe of the smallest model and of two random models of each of the 60 largest `comsol` groups and the 30
-    /// largest `cad` groups (242 models, with one, two, and three equal sizes, and three and four ends) finds no change
-    /// of the graph from an equal distance rule and no rule result that is not 0 in 241 models. In the model of the
-    /// `comsol` seed 6863, `DCM2_prune_equal_distance_case_1` (0x8728f0) prunes an equal distance. The probe of all the
-    /// solves of each model that gave a difference after the guard took the family finds the same rule and
-    /// `imply_ed_constraints_case_1` in 10 models. A last probe of all the solves of the 3525 models, with breakpoints
-    /// on the 13 equal distance rules that 0x644410 calls and on the graph functions, finds 107 models where a rule
-    /// acts. The port stops by name in each of them, in that solve or before it.
-    ///
-    /// The four and five equal sizes: the 35 `comsol` models of the 20000 seeds that stopped here with four equal sizes
-    /// (each with two DISTANCE hes nodes of two points, and three or four different ends) get a probe of all their
-    /// solves with `gdb`. Two of them (the seeds 13110 and 13267) have a later prune with five equal sizes. It reads the result of each of the 24 equal distance rules at its return site in 0x644410, and the
-    /// stack of each graph change (the d node and g node constructors and destructors, `make_passive`, `make_active`,
-    /// `DCM2_d_node::prune`, `DCM2_g_node::set_status`, `DCM2_h_node::passify`, the three `make_constraint`
-    /// functions, `merge_type_classes`, `merge_equal_size_classes`, `new_equal_size_class`, and `mark_unresolvable`)
-    /// under 0x644410 with an equal distance frame. In 32 models no rule gives a result that is not 0, and the only
-    /// graph changes come from `mark_unresolvable_equal_distances`. In the models of the seeds 5981, 9843, and 13267,
-    /// `imply_ed_constraints_case_1` (in `DCM2_constraints_implied_by_equal_distances`) makes a constraint and
-    /// `DCM2_prune_equal_distance_case_1` (in `DCM2_prune_equal_distance_consistencies`) prunes a d node, with the
-    /// result 1. The two rules have ports.
-    ///
-    /// The configurations of the earlier measures follow. Each measured configuration has two hes nodes for each equal
-    /// size, and each hes node is a DISTANCE of two points. A partition with one equal size has one of these
-    /// configurations:
-    ///
-    /// - The two fixed configurations: exactly one fixed or frozen end in each pair, and no bond of the type COINCIDENT
-    ///   (6) or CONCENTRIC (2) on an end, thus no merged type class. The ends are four different points
-    ///   (`b4_equal_distance` and `b4e_comsol_equal_lengths`), or three different points with the fixed end in the two
-    ///   pairs (`b4_comsol`, the pairs (1, 2) and (1, 4)).
-    /// - The free configuration: four different free points, and each point is the end of a segment. This is the
-    ///   EQUAL_DISTANCE 30 of `x2_comsol_polygon` on the pairs (4, 8) and
-    ///   (2, 16) of a closed polygon of five segments, in the steps 362 and 448. The point 2 also has a COINCIDENT to
-    ///   the point 20 and to the fixed point 23. The other constraints of the polygon are on its lines.
-    ///
-    /// A partition with two equal sizes has the pair configuration of the step 538 of `x2_comsol_polygon`. The first
-    /// equal size has the free configuration (the EQUAL_DISTANCE 30). The second equal size (the EQUAL_DISTANCE 32) is
-    /// on the pairs (8, 12) and (12, 16), with the shared free end 12. Its two other ends are ends of the first one.
-    /// Each end is a free segment end. The pair configuration can also have one end distance: the DISTANCE 33 of the
-    /// step 633 on the points 2 and 4, which are ends of the two pairs of the EQUAL_DISTANCE 30 and of no other equal
-    /// size.
-    ///
-    /// The measure of `b4_comsol` with `gdb` puts a breakpoint on the entry of each of the 554 functions whose name
-    /// has an equal distance word, and on each constructor of a d node or a g node, `make_passive`, `set_status`, and
-    /// `passify` in the prune. The prune calls 133 of the functions, and they make no change. Only these functions are
-    /// new with respect to `b4_equal_distance`:
-    ///
-    /// - `DCM2_g_node::any_equal_distances(g)` (0x4649b0) in `create_lines_between_equal_dist_ends` (0x4785a0)
-    /// - `imply_ed_case_4` (0x8beb60) in `imply_ed_constraints_case_2` (0x8ce850). Its gate is an active COINCIDENT
-    ///   bond on the node (decompiled line 51). The fixed configurations have no such bond on an end. The free
-    ///   configuration has such bonds, and in `x2_comsol_polygon` the function runs and makes no change.
-    /// - `DCM2_prune_equal_distance_case_6` (0x874570) and `_case_16` (0x877e80), for the line 8
-    /// - `imply_equal_distance_symmetries` (0xa6b2d0) and `equal_distance_coincident_points_` (0xa59750), for the
-    ///   SYMMETRIC.
-    ///
-    /// The measure of `x2_comsol_polygon` with `gdb` uses the same breakpoints, also the two destructors of a d node
-    /// and of a g node, `DCM2_d_node::prune` (0x4145f0), the three `make_constraint` functions, the constructor of a
-    /// `DCM2_constraint_loop` (0x317620), and the node counter (`DCM2_io_handled`, 0x663950). Its window is the steps
-    /// 362 thru 521. The two calls of 0x644410 (in the steps 362 and 448, each with two passes) call 150 of the
-    /// functions, and all the equal distance rules give `false` at their call sites. Each change of the graph comes
-    /// from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
-    /// `DCM2_add_implied_line_point_coincidences` (0x9f2340), `zero_triangle`, and the d node lists at the end. A
-    /// second probe on the functions that merge or make type classes, identity classes, and equal size classes sees
-    /// no call from an equal distance rule. `zero_value` gives `false`. These functions are new with respect to
-    /// `b4_comsol`:
-    ///
-    /// - `DCM2_prune_equal_distance_case_1` (0x8728f0), `_case_3` (0x8735b0), `_case_15` (0x877790), `_case_20`
-    ///   (0x879840), `_case_25` (0x88e380), and `DCM2_find_equal_distance_case_5_halves` (0x874090) in
-    ///   `DCM2_prune_equal_distance_consistencies`, with `DCM2_g_node::equal_distance_class` (0x464fe0)
-    /// - `get_next_ref_unit` (0x871640) in `_case_13`, and `prune_ed_case_p87` (0x8866d0) in `_case_p87`
-    /// - The copy constructor of `DCM2_equal_size_util` (0x488970) in `imply_ed_constraints_case_1` and `_case_6`
-    /// - `DCM2_prune_repeated_equal_distance` (0x8e62a0) and `DCM2_repeating_constraint::prune_equal_distance`
-    ///   (0x8e5dc0), from `analyse_symmetry_ladders` of `DCM2_prune_constrained_to_fixed`.
-    ///
-    /// The measure of the pair configuration with `gdb` has its window in the one call of 0x644410 of the step 538
-    /// (the seventh `re_evaluate`, the abort counts 2363 thru 2628). It uses the breakpoints of the measure of the
-    /// steps 362 and 448, also `DCM2_d_node::make_active` (0x3ff160), `DCM2_g_node::set_status` (0x930f20),
-    /// `DCM2_ap_node::passify` (0x61da80), the type class functions (0x27aa10, 0x27d5c0, 0x27d600, 0x27d660,
-    /// 0x2802a0, 0xb32920, and 0xb33250), `merge_equal_size_classes` (0x4822b0), and `new_equal_size_class`
-    /// (0x634ad0). Each change of the graph comes from a rule that is not an equal distance rule, as in the steps 362
-    /// and 448. Each call of a type class function comes from `initialise_type_classes` or from the `initialise` of a
-    /// d node of `make_constraint`, and no call comes from an equal distance rule. A list of the flags (+296), the
-    /// statuses, the values, the roots, and the data flags of each d node, and of the classes of each g node, at the
-    /// start and at the end of the prune shows only the changes of these rules. The two equal sizes keep their sizes,
-    /// their classes (+544), and their two active hes nodes. They get the zero mark `false` (+548 0, +549 1).
-    ///
-    /// A breakpoint on each function whose name has an equal distance word (1035 breakpoints) finds 162 functions in
-    /// the prune. These six functions are new with respect to the steps 362 and 448:
-    ///
-    /// - `DCM2_equal_dist::should_merge` (0x488440), from `DCM2_merge_equal_distance` (0x8b6a80) at the lines 1368 and
-    ///   1501. Each of the two calls tests one pair: the equal size of the class 3 (the EQUAL_DISTANCE 32) and the
-    ///   equal size of the class 2. `causes_tc_contradiction` gives 0, and slot 94 (`unmovable`) of the first gives 0.
-    ///   Each of the four pairs of hes d nodes gets the relative result 2 from
-    ///   `DCM2_equal_distance_handler::calculate_relative_measuring_definition` (0x46f820), thus the result is 0 and
-    ///   the rule does not merge
-    /// - `calculate_relative_measuring_definition` (0x46f820), `DCM2_equal_distance_handler::equivalent_bond`
-    ///   (0x46f6d0), `DCM2_d_node::equal_distance_handler` (0x40b740), and
-    ///   `DCM2_equal_distance_handler::equal_distance_handler` (0x4713b0), eight calls each, from `should_merge` and
-    ///   the functions that it calls
-    /// - `imply_ed_case_26` (0x8bffd0), eight calls. It makes a constraint only with `make_constraint`, which gets no
-    ///   call from it.
-    ///
-    /// The midpoint configuration of `x2_comsol_mirror` (the steps 960 thru 2183, refer to the private function
-    /// `midpoint_equal_size`) has one equal size, the EQUAL_DISTANCE 80 on the pairs (35, 6) and (35, 9). The
-    /// three free points are on the line 7, and the points 6 and 9 have a SYMMETRIC to the points 44 and 46. The step
-    /// 1441 adds the DISTANCE 85 of the points 6 and 9, and the step 2183 adds the DISTANCE 89 of the point 35 and the
-    /// circle 12. The measure with `gdb` puts 2376 breakpoints on the functions whose name has an equal distance word or
-    /// a symmetry word, and on the graph functions of the measure of the step 538. Its windows are the 12 calls of
-    /// 0x644410 from the step 960 (the abort counts 3398 thru 8432). In the first call, 221 breakpoints on names with an
-    /// equal distance word and 49 on names with a symmetry word get a hit (some names have the two words, and the two
-    /// constructors of a class count two times). A second probe
-    /// gives the callers of each hit of the d node constructor, `make_passive`, `set_status` of a d node,
-    /// `DCM2_h_node::passify`, `DCM2_d_node::prune`, the `make_constraint` functions, the constructor of a
-    /// `DCM2_constraint_loop`, the node counter, `merge_type_classes`, and `DCM2_bond_data::set_root`. Each change of
-    /// the graph in the first call comes from a rule that is not an equal distance rule: `add_point_curve_coincidents`,
-    /// `add_angular_constraints` of `add_equivalents`, `DCM2_d_node::add_implied_parallel`,
-    /// `DCM2_add_implied_line_point_coincidences`, two `zero_triangle` calls, and the passive "d_fixed_ne" at the end.
-    /// Each call of `merge_type_classes` comes from `initialise_type_classes` or from the `initialise` of a d node of
-    /// `make_constraint`. The callers of the other root, status, and type class writes are not traced. The other 11
-    /// calls call no function that the first call does not call, except in the steps 1931 and 2183. There the symmetry
-    /// ladder acts (refer to the notes of 0xa810c0 in the module `prune_rules`), and these functions run one time each
-    /// with no change of the graph: `DCM2_prune_equal_distance_case_7` (0x874690), `_case_50` (0x889280), and
-    /// `_case_91` (0x8aca70).
-    ///
-    /// The measure of the end distance of the step 633 of `x2_comsol_polygon` (the eighth `re_evaluate`, the eleventh
-    /// call of 0x644410) with `gdb` puts a breakpoint on each of 596 functions whose name (not the types of its
-    /// arguments) has an equal distance word, on 37 graph functions (the functions of the measure of the step 538 and
-    /// the root writes), and on `set_start_size` (0x480070), slot 276 (0x3ffe90), `distance_in_parallel` (0x6041b0),
-    /// and `zero_value` (0x4832b0). The same probe in the step 538 gives the comparison. The prune of the step 633
-    /// calls the same 144 of these functions as the prune of the step 538,
-    /// with the same number of calls, except three accessors of a d node. Each rule with an equal distance word that
-    /// 0x644410 calls gives 0. Each change of the graph comes from the same rules as in the step 538: no stack of a
-    /// change has an equal distance function. The only other difference is one more call of `update_type_classes`
-    /// from `initialise_type_classes`, for the DISTANCE 33. In the two passes, `set_start_size` gives the
-    /// EQUAL_DISTANCE 30 the size 0x3ff23e2896280f23 and the EQUAL_DISTANCE 32 the size 0x3ff0f5703146e10a. In
-    /// `mark_unresolvable`, slot 276 gives 4 and `distance_in_parallel` gives null for each of the four hes nodes, and
-    /// `zero_value` gives 0 for the two equal sizes.
-    ///
-    /// The merged configuration (task C.1if): `merge_equal_size_classes` (0x4822b0) of two equal sizes whose
-    /// EQUAL_DISTANCE constraints share one pair gives one equal size with four hes nodes on three different pairs of
-    /// points, with five or six different ends (refer to the module `equal_merge`). The 43 generated models of the
-    /// baseline d0cc9a95 that stopped here (`cad` 12, `comsol` 26, `wide` 2, `api` 3) each have one such equal size.
-    /// The probe of all the solves of each model with `gdb` puts a breakpoint on the d node constructor and
-    /// destructor, `make_passive`, `make_active`, `DCM2_d_node::prune`, `DCM2_equal_dimension_handler::prune`, the
-    /// `set_status` of a d node and of a g node, `DCM2_ap_node::passify`, the `make_constraint` functions,
-    /// `merge_type_classes`, `DCM2_bond_data::set_root`, `merge_equal_size_classes`, `new_equal_size_class`,
-    /// `mark_unresolvable`, the constructor of a `DCM2_constraint_loop`, and the g node destructor. It records the
-    /// stack of each hit under 0x644410 with an equal distance frame. In the 1487 calls of 0x644410, each such change
-    /// comes from a rule that the port has: `mark_unresolvable_equal_distances` (755 hits),
-    /// `imply_ed_constraints_case_1` and `imply_ed_case_18` (697), and `DCM2_prune_equal_distance_case_1` (645, with
-    /// `equal_bond_pruned`). With this family, 39 of the 43 models agree, and the 4 others stop at named points of
-    /// other tasks.
-    ///
-    /// The rectangle configuration (task C.1jh): `imply_ed_case_5` (0x8c4aa0, refer to the module
-    /// `equal_distance_case_5`) merges two equal sizes of two pairs each into one equal size with four hes nodes on
-    /// four different pairs of points, with eight different ends. The same probe of all the solves of the COMSOL model
-    /// of the seed 21173 with `gdb` finds two sources of change with an equal distance frame under 0x644410:
-    /// `imply_ed_case_5` (the destructor of the merged equal size in `DCM2_equal_dist::make_equal`, 4 hits) and
-    /// `DCM2_prune_equal_distance_case_1` (`DCM2_d_node::prune`, 4 hits). The port has the two rules.
-    ///
-    /// # Panics
-    ///
-    /// For a configuration that is not in the measured family, for example six equal sizes in a partition, or a hes
-    /// node that is not a DISTANCE of two points: the rules of the prune for it come with task B.4.
-    pub fn assert_measured_equal_size(&self, g: Id<GNode>) {
-        let p = self.equal_size(g).hes.first().map(|&d| self.partition_of_d(d));
-        assert!(
-            p.is_some_and(|p| self.measured_equal_size(p, g)),
-            "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (more \
-             than five equal sizes in a partition, or an equal size that does not have two DISTANCE hes nodes of two \
-             points with three or four different ends, or four on three pairs with five or six ends, or four on four \
-             pairs with eight ends) come with task B.4"
-        );
-    }
-
-    /// `true` if the equal size `g` of the partition `p` is in the measured family of
-    /// [`Self::assert_measured_equal_size`]. O(s·h²) in the equal sizes of `p` and their hes nodes.
-    fn measured_equal_size(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
-        let sizes: Vec<Id<GNode>> = (self.equal_sizes_of(p).into_iter())
-            .filter(|&e| self.equal_size(e).kind == EqualSizeKind::Dist)
-            .collect();
-        let point_pairs = |e: Id<GNode>| {
-            let hes = &self.equal_size(e).hes;
-            let Some(ends) = self.point_pair_ends(e) else {
-                return false;
-            };
-            match hes.len() {
-                2 => (SHARED_ENDS..=FOUR_ENDS).contains(&ends.len()),
-                MERGED_HES => {
-                    let mut pairs: Vec<[Id<GNode>; 2]> = Vec::with_capacity(MERGED_HES);
-                    for &d in hes {
-                        let [a, b] = self.equal_ends(d);
-                        if a == b {
-                            return false;
-                        }
-                        if !pairs.contains(&[a, b]) && !pairs.contains(&[b, a]) {
-                            pairs.push([a, b]);
-                        }
-                    }
-                    (pairs.len() == MERGED_PAIRS && (MERGED_ENDS_MIN..=MERGED_ENDS_MAX).contains(&ends.len()))
-                        || (pairs.len() == RECTANGLE_PAIRS && ends.len() == RECTANGLE_ENDS)
-                }
-                _ => false,
-            }
-        };
-        sizes.contains(&g) && sizes.len() <= MEASURED_SIZES && sizes.iter().all(|&e| point_pairs(e))
-    }
-
-    /// The different ends of the hes nodes of the equal size `g`, in the sequence of the hes list, if each hes node is
-    /// a DISTANCE of two points. `None` for a different shape. O(h²).
-    fn point_pair_ends(&self, g: Id<GNode>) -> Option<Vec<Id<GNode>>> {
-        let hes = &self.equal_size(g).hes;
-        let ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
-        let points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
-        let distances = hes.iter().all(|&d| self.d_nodes[d].kind == ConstraintKind::DISTANCE);
-        if !points || !distances {
-            return None;
-        }
-        let mut unique = Vec::with_capacity(ends.len());
-        for x in ends {
-            if !unique.contains(&x) {
-                unique.push(x);
-            }
-        }
-        Some(unique)
     }
 
     /// The end that the first two hes nodes of the equal size `g` share, if they share exactly one end. O(h).
@@ -2282,61 +2174,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Five equal sizes of point pairs in a partition are in the measured family, and a sixth equal size stops.
-    #[test]
-    fn the_guard_takes_five_equal_sizes_and_stops_at_six() {
-        let (mut s, g, _, d) = model(B4, &[]);
-        let main = s.main;
-        let mut sizes = Vec::new();
-        for class in 9..15 {
-            let size = s.new_equal_dist(main, class);
-            for [a, b] in [[0, 1], [2, 3]] {
-                s.new_internal_distance(main, g[a], g[b], size, d);
-            }
-            sizes.push(size);
-            if sizes.len() == super::MEASURED_SIZES {
-                s.assert_measured_equal_size(size);
-            }
-        }
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.assert_measured_equal_size(sizes[0])));
-        assert!(stop.is_err(), "six equal sizes stop by name");
-    }
-
-    #[test]
-    #[should_panic(expected = "a configuration that is not measured")]
-    fn the_guard_stops_at_an_equal_size_with_three_hes_nodes() {
-        let (mut s, g, _, d) = model(B4, &[]);
-        let main = s.main;
-        let size = s.new_equal_dist(main, 9);
-        for [a, b] in [[0, 1], [2, 3], [0, 2]] {
-            s.new_internal_distance(main, g[a], g[b], size, d);
-        }
-        s.assert_measured_equal_size(size);
-    }
-
-    /// The merged equal size of `merge_equal_size_classes`: four hes nodes on three different pairs of points with five
-    /// or six ends are in the measured family. Four different pairs, or four ends, stop.
-    #[test]
-    fn the_guard_takes_a_merged_equal_size_of_three_pairs() {
-        let take = |pairs: [[usize; 2]; 4]| {
-            let (mut s, mut g, _, d) = model(B4, &[]);
-            for (k, p) in [[7.0, 1.0], [6.0, 4.0]].into_iter().enumerate() {
-                s.app.shapes.insert(k + 5, Shape::Point(p));
-                g.push(s.add_g(AppPtr::from_addr(k + 5)).unwrap());
-            }
-            let main = s.main;
-            let size = s.new_equal_dist(main, 9);
-            for [a, b] in pairs {
-                s.new_internal_distance(main, g[a], g[b], size, d);
-            }
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.assert_measured_equal_size(size))).is_ok()
-        };
-        assert!(take([[0, 1], [2, 3], [4, 5], [2, 3]]), "six ends");
-        assert!(take([[0, 1], [1, 2], [3, 4], [1, 2]]), "five ends");
-        assert!(!take([[0, 1], [2, 3], [4, 5], [1, 2]]), "four different pairs");
-        assert!(!take([[0, 1], [2, 3], [0, 2], [2, 3]]), "four ends");
-    }
-
     /// The equal distance 30 of `x2_comsol_polygon` before the step 362: the free points 1 thru 4 at the positions of
     /// the points 4, 8, 2, and 16 of the polygon, the line 5 through 1 and 2, the line 6 through 3 and 4, a COINCIDENT
     /// of each point and its line, and the equal distance 30 of the pairs (1, 2) and (3, 4).
@@ -2374,7 +2211,7 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         let size = s.equal_size_of_d(d).unwrap();
-        let ends = s.point_pair_ends(size).expect("two pairs of points");
+        let ends: Vec<Id<GNode>> = s.equal_size(size).hes.iter().flat_map(|&x| s.equal_ends(x)).collect();
         assert!(ends.len() == 4 && g[..4].iter().all(|x| ends.contains(x)));
         s.equal_sizes_at_prune_start(main);
         // The two calls of `set_start_size` (0x480070) in the prune of the step 362 of `x2_comsol_polygon`, measured

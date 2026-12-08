@@ -171,7 +171,7 @@ impl<F: Application> System<F> {
         let circle_first = is_circle(self.geometry(g1).kind);
         let (circle_bond, line, circle) = if circle_first { (b1, g2, g1) } else { (b2, g1, g2) };
         let Some(hc) = self.circle_end_help_point(circle_bond) else {
-            panic!("get_help_points (0x73fa20) of a circle end with no help point comes with task B.4");
+            return self.normal_help_points_without_help(d, relax, circle_first, line, circle);
         };
         let globals = self.bond_globals();
         let view = &globals.view;
@@ -220,6 +220,64 @@ impl<F: Application> System<F> {
             }
         };
         (if circle_first { [hc, hl] } else { [hl, hc] }, None)
+    }
+
+    /// [`Self::normal_help_points`] of a line and a circle whose two ends have no help point (no help object at the
+    /// dim end +24): the path of `get_help_points` (0x73fa20) to `LABEL_16`. O(1).
+    ///
+    /// 1. The help point of the first end gets the position (slot 169 with `true`) of its geometry, then the help
+    ///    point of the second end the position of its geometry: the centre of the circle and the base point of the
+    ///    line.
+    /// 2. Without `relax` and `normal_rotation`: `DCM2_gm_normal_np(g1, g2, h1, h2)` (0x5d1650), which calls the
+    ///    static `circle_normal_np(circle, line, hc, hl)` (0x5d0970) in each sequence of the bonds. With c the centre
+    ///    (slot 53), r the radius (slot 54), and d the direction of the line (slot 52 with `(true, true)`), the help
+    ///    point of the circle is p = c + r·d, and the help point of the line is the projection of p onto the line
+    ///    (`DCM2_ln_projected_point`). The result is 1.
+    ///
+    /// # Panics
+    ///
+    /// For `relax` with `normal_rotation` (`DCM2_gm_intersection_point`, 0x5c5c40), and for a help point of the line
+    /// end with no help point of the circle end: task B.4.
+    fn normal_help_points_without_help(
+        &self,
+        d: Id<DNode>,
+        relax: bool,
+        circle_first: bool,
+        line: Id<GNode>,
+        circle: Id<GNode>,
+    ) -> ([Vec2; 2], Option<bool>) {
+        assert!(
+            !self.d_nodes[d].data.help_points.contains(&true),
+            "get_help_points (0x73fa20) of a circle end with no help point and a line end with a help point comes \
+             with task B.4"
+        );
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let (gl, gc) = (self.bond_geometry(line), self.bond_geometry(circle));
+        // The positions of the two ends in the sequence of the bonds. `gm_normal_np` replaces them.
+        if circle_first {
+            let _ = gc.value(view);
+            let _ = gl.value(view);
+        } else {
+            let _ = gl.value(view);
+            let _ = gc.value(view);
+        }
+        // `DCM2_gm_intersection_point(g1, h1, g2, h2, h1, h2, nr)` (0x5c5c40) with `relax` and `normal_rotation`:
+        // `DCM2_circ_line_intersection` with the help point of the circle, its position, and with no intersection
+        // `DCM2_gm_near_point(&q, g1, g2)`. The port has the steps, but the 676 `matrix` models of this path then reach
+        // reads of `DCM2_dir_type_class::satisfied` in `tidy_perpendiculars` and of `strip_zero_circle_line_point_triangle`
+        // that the port does not send (the seeds 1017, 1132, 3738, and 3987), thus the path stops by name.
+        assert!(
+            !(relax && self.normal_rotation(d)),
+            "DCM2_gm_intersection_point (0x5c5c40) of get_help_points (0x73fa20) for two ends with no help point \
+             comes with task B.4"
+        );
+        let c = gc.value(view);
+        let r = gc.radius(view);
+        let direction = gl.line_direction(view, true, true);
+        let p = c + direction * r;
+        let projected = super::compute::ln_projected_point(p, &gl, view);
+        (if circle_first { [p, projected] } else { [projected, p] }, Some(true))
     }
 
     /// `DCM2_normal_d_node::prepare_for_resolve(true, null, null)` (slot 89, 0x743750) of the normal d node `d` of a
@@ -833,6 +891,27 @@ mod tests {
             s.d_nodes[supports[1].expect("the COINCIDENT")].data.help_points,
             [true, false]
         );
+    }
+
+    /// With no help point at the two ends (`circle_normal_np`, 0x5d0970), the help point of the circle is c + r·d with
+    /// d the direction of the line, and the help point of the line is its projection onto the line. Without `relax`,
+    /// `normal_rotation` does not apply.
+    #[test]
+    fn a_circle_and_a_line_with_no_help_point_get_the_normal_points_of_the_line_direction() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([-3.0, 0.5], [1.0, 0.0])),
+            (2, Shape::Circle([1.0, 2.0], 2.0)),
+        ]);
+        app.dimensions.insert(9, (DType::Normal, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let circle = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let d = s.add_d(AppPtr::from_addr(9), line, circle).expect("a NORMAL");
+        let (points, result) = s.normal_help_points(d, false);
+        // c + r·d = (1, 2) + 2·(1, 0), and its projection onto the line y = 0.5.
+        assert_eq!(points, [Vec2::new(3.0, 0.5), Vec2::new(3.0, 2.0)]);
+        assert_eq!(result, Some(true));
     }
 
     #[test]

@@ -177,7 +177,7 @@ impl<F: Application> System<F> {
     /// distance of the pair. The size has three hes nodes, each a DISTANCE of two points, and two of them are
     /// active. The 29 generated `wide` models of the baseline d0cc9a95 that stopped here each have this shape. The
     /// probe of all their solves with `gdb` (1861 calls of 0x644410, with the breakpoints of the measure of
-    /// [`Self::assert_measured_equal_size`]) finds each graph change with an equal distance frame in a rule that the
+    /// the equal size guard of `prune_overconstrained`, removed in task C.1nh) finds each graph change with an equal distance frame in a rule that the
     /// port has: `DCM2_prune_equal_distance_case_2` (3066 hits, with `make_equal` and the loop),
     /// `mark_unresolvable_equal_distances` (893), `imply_ed_constraints_case_1` (65), `DCM2_prune_equal_distance_case_1`
     /// (65), and the equal parameter prunes of `DCM2_prune_identical` and `process_normal_constraints`. No change comes

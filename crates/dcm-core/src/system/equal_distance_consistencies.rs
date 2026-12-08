@@ -23,6 +23,13 @@
 //! | `DCM2_prune_equal_distance_case_14` (0x881a50) | the same | 92 reads in `trace_poly` (8 `cad`) | [`System::ed_case_14`], a stop at `trace_poly` |
 //! | `DCM2_prune_equal_distance_case_p96` (0x8b2e90) | each point | 20 reads (3 `cad`) | [`System::ed_case_p96`] |
 //! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | [`System::ed_between_parallel_lines`] |
+//! | `DCM2_prune_equal_distance_case_6` (0x874570) | each line | the `matrix` seeds 19, 57, 73, 74, 78, and 89 (task C.1ne) | `ed_case_6` (module `equal_distance_symmetric`) |
+//! | `DCM2_prune_equal_distance_case_94` (0x89eda0) | each circle with a COINCIDENT bond | a `matrix` model of task C.1ne | `ed_case_94` (the same module) |
+//! | `DCM2_prune_equal_distance_case_28` (0x88f160) | each circle | a `matrix` model of task C.1ne | `ed_case_28` (the same module) |
+//! | `DCM2_prune_equivalent_equal_distances` (0x8c5a60) | at the start | the `matrix` seed 106 (task C.1ne) | `prune_equivalent_equal_distances` (module `equal_distance_equivalent`) |
+//!
+//! The `gdb` probe of task C.1ne also found `_case_12` and `prune_eq_dist_from_eq_rad` active in the `matrix` seeds 70
+//! and 74. The port has no body for them. These models stop at named points before these rules (task C.1nh).
 //!
 //! The rules that no measured model reaches with a change or a read, in the sequence of the function (the ported
 //! rules and the rules of the table are in the list also):
@@ -115,7 +122,9 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.equal_distances == 0 || unknown.is_empty() {
             return false;
         }
-        let mut sum = 0;
+        // `DCM2_prune_equivalent_equal_distances` (0x8c5a60) at the start. `_case_26` and `_case_83` come next: the
+        // port has no body for them.
+        let mut sum = self.prune_equivalent_equal_distances(p);
         let mut flagged = HashSet::new();
         for &g in &unknown {
             if flagged.contains(&g) {
@@ -129,7 +138,12 @@ impl<F: Application> System<F> {
                 if stack.len() > 1 {
                     sum += self.ed_case_1(g, &stack);
                 }
+                sum += self.ed_case_6(g);
             } else if matches!(kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE) {
+                if !self.active_stack(g, ConstraintKind::COINCIDENT).is_empty() {
+                    sum += self.ed_case_94(g);
+                }
+                sum += self.ed_case_28(g);
                 sum += self.ed_case_29(g);
             } else if !matches!(kind, GeometryKind::POINT | GeometryKind::LINE | GeometryKind::ELLIPSE)
                 && self.g_nodes[g].equal_size.is_some()

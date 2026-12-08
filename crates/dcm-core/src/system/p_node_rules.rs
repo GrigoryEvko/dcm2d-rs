@@ -412,7 +412,12 @@ impl<F: Application> System<F> {
             return true;
         }
         let _ = self.process_equal_para_fixed_norm(p);
-        tests(self, 6)
+        // `DCM2_prune_implied_by_midstars` (line 2172) after the first of the six tests.
+        if tests(self, 1) {
+            return true;
+        }
+        let _ = self.prune_implied_by_midstars(p);
+        tests(self, 5)
     }
 
     /// Return the active bonds of `g` with the constraint type `kind` from the top of the stack (the last push first):
