@@ -3756,6 +3756,7 @@ const fn walked_pointer(node: Walked) -> PortPointer {
         Walked::D(d) => PortPointer::D(d),
         Walked::R(r) => PortPointer::R(r),
         Walked::E(e) => PortPointer::E(e),
+        Walked::P(p) => PortPointer::P(p),
     }
 }
 
@@ -4096,9 +4097,9 @@ fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name
         ('g', PortPointer::E(e)) => system.get_g_of_e(e, n),
         ('g', PortPointer::G(g)) => system.get_g_of_g(g, n),
         ('g', PortPointer::R(r)) => system.get_g_of_r(r),
-        ('p', PortPointer::D(d)) => system.get_p_of_d(d),
-        ('p', PortPointer::E(e)) => system.get_p_of_e(e),
-        ('p', PortPointer::G(g)) => system.get_p_of_g(g),
+        ('p', PortPointer::D(d)) => system.get_p_of_d(d, n),
+        ('p', PortPointer::E(e)) => system.get_p_of_e(e, n),
+        ('p', PortPointer::G(g)) => system.get_p_of_g(g, n),
         ('r', PortPointer::G(g)) => system.get_r_of_g(g, n),
         ('r', PortPointer::V(v)) => system.get_r_of_v(v),
         ('s', PortPointer::G(g)) => system.get_s_of_g(g),
@@ -4327,7 +4328,7 @@ impl PortPlay {
             Some(Walked::R(_)) => "DCM_set_r_label",
             Some(Walked::V(_)) => "DCM_set_v_label",
             Some(Walked::E(_)) => "DCM_set_e_label",
-            None => "DCM_set_p_label",
+            Some(Walked::P(_)) | None => "DCM_set_p_label",
         };
         // `dimension_system::set_label` (0x3a28d0 thru 0x3a3010): `( %node "text" )` (`quote`, `NULL` for no text),
         // then the node and the label after the call (`text_label`, slot 2 of the node, `NULL` for no label). The form
@@ -4416,7 +4417,7 @@ impl PortPlay {
             'v' => system.list_of_v_nodes(n),
             'd' => system.list_of_d_nodes(n),
             'r' => system.list_of_r_nodes(n),
-            _ => system.list_of_p_nodes(),
+            _ => system.list_of_p_nodes(n),
         };
         let walk = self.guarded(|system| match entry {
             Some(entry) => list_journal(system, entry, n, arrays, with_variables, run),

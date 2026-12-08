@@ -33,6 +33,7 @@ const fn node_id(walked: Walked) -> NodeId {
         Walked::D(d) => NodeId::D(d),
         Walked::R(r) => NodeId::R(r),
         Walked::E(e) => NodeId::E(e),
+        Walked::P(p) => NodeId::P(p),
     }
 }
 
@@ -256,10 +257,9 @@ pub unsafe extern "C" fn DCM_list_p_nodes(
     pns: *mut *mut ffi::p_node,
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
-    let _ = n;
     let arrays = [pns.cast(), core::ptr::null_mut(), app_ptrs];
     // SAFETY: the caller obeys the contract of the helper.
-    unsafe { list(ds, "DCM_list_p_nodes", arrays, |s| s.list_of_p_nodes()) }
+    unsafe { list(ds, "DCM_list_p_nodes", arrays, |s| s.list_of_p_nodes(n)) }
 }
 
 /// The work of the walks from a p node: the manager reads the node with no check, thus a pointer that is not a live p
@@ -545,11 +545,10 @@ pub unsafe extern "C" fn DCM_get_p_of_d(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_d";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, dn.cast(), &[is_d], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_d(d_of(NAME, id))
+            s.get_p_of_d(d_of(NAME, id), n)
         })
     }
 }
@@ -569,11 +568,10 @@ pub unsafe extern "C" fn DCM_get_p_of_e(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_e";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, en.cast(), &[is_e], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_e(e_of(NAME, id))
+            s.get_p_of_e(e_of(NAME, id), n)
         })
     }
 }
@@ -593,11 +591,10 @@ pub unsafe extern "C" fn DCM_get_p_of_g(
     app_ptrs: *mut *mut c_void,
 ) -> c_int {
     const NAME: &str = "DCM_get_p_of_g";
-    let _ = n;
     // SAFETY: the caller obeys the contract of the helper.
     unsafe {
         walk(ds, NAME, gn.cast(), &[is_g, is_v], [pns.cast(), app_ptrs], |s, id| {
-            s.get_p_of_g(g_of(NAME, id))
+            s.get_p_of_g(g_of(NAME, id), n)
         })
     }
 }

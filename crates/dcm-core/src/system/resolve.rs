@@ -2781,6 +2781,13 @@ impl<F: Application> System<F> {
         }
         self.move_to_unknown_list(p, alt, unknown);
         self.g_nodes[alt].flags &= !S_INDEX_SET;
+        // In a localised mode, the alternative resolve of the node also goes to U (decompiled lines 52 thru 64).
+        if matches!(self.partitions[p].mode, 4 | 5)
+            && let Some(other) = self.find_alternative_resolve(p, node)
+        {
+            self.move_to_unknown_list(p, other, unknown);
+            self.g_nodes[other].flags &= !S_INDEX_SET;
+        }
         // `LABEL_5` (decompiled lines 139 thru 176): with `use_t_nodes`, `stack_dependents` (0x796ac0) of the node and
         // slot 202 of each dependent that `locally_numerical_resolvable(0)` accepts.
         self.stop_with_t_nodes(
@@ -2789,6 +2796,73 @@ impl<F: Application> System<F> {
             0x90_9200,
         );
         Some(alt)
+    }
+
+    /// `DCM2_g_node::find_alternative_resolve()` (0x903600): in a localised mode, a node that can resolve in place of
+    /// `g`, or `None`. `p` is the partition of `g` (slot 28). O(b + m) in the bonds of `g` and the members of its type class, plus their resolvable tests.
+    ///
+    /// 1. `g` must have an active bond at the head of its bond list (+168). Each active bond from the head must have
+    ///    a d node that is an equivalence ([`Self::equivalence`]), and its other end must be one partner Q that is in
+    ///    no set (`my_set(false)`). The components of `equivalence_constraining(false)` of the d nodes make the mask C.
+    /// 2. If `g` has a type class for C (slot 334, `type_class`, in the active tt of the global data): each member X
+    ///    of the class (the list +72, from the head) that is not `g`, is in no set, and is not resolved, and whose
+    ///    resolvable code (slot 165 with no alt and no stack) is not 0 and not its resolvable type (+288), is a
+    ///    candidate. The result is the candidate with the smallest depth (+272), then the smallest key (+264), the
+    ///    first one for equal values. A class with no member gives Q in the step 3.
+    /// 3. With no class: Q if its resolvable code is not 0 and not its resolvable type.
+    ///
+    /// Measured with `gdb` in the `api` session of the seed 1782: the localised `re_evaluate_partitions` moves the
+    /// point 7 with the ellipse 5 and the point 10 with the point 12 into U, and both resolve as sets.
+    fn find_alternative_resolve(&mut self, p: Id<Partition>, g: Id<GNode>) -> Option<Id<GNode>> {
+        if !matches!(self.partitions[p].mode, 4 | 5) {
+            return None;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        if bonds.first().is_none_or(|&h| self.bonds[h].passive) {
+            return None;
+        }
+        let mut comp = 0;
+        let mut partner = None;
+        for &h in bonds.iter().take_while(|&&h| !self.bonds[h].passive) {
+            let d = self.bonds[h].d_node;
+            if !self.equivalence(d) {
+                return None;
+            }
+            comp |= self.equivalence_constraining(d, false).map_or(0, |c| c.0);
+            let other = self.bonds[self.bonds[h].pair?].g_node;
+            match partner {
+                Some(q) if q != other => return None,
+                Some(_) => {}
+                None if self.my_set(other).is_some() => return None,
+                None => partner = Some(other),
+            }
+        }
+        let partner = partner?;
+        let tt = self.active_tt(p);
+        let members = self
+            .type_classes
+            .type_class(g, super::type_classes::GComp(comp), tt)
+            .map(|c| self.type_classes.class(c).members.clone())
+            .unwrap_or_default();
+        if !members.is_empty() {
+            let mut best: Option<(Id<GNode>, i32, f64)> = None;
+            for x in members {
+                if x == g || self.my_set(x).is_some() || self.g_resolved(x) {
+                    continue;
+                }
+                let (code, _, _) = self.resolvable_with(x, true, false, false);
+                if code == 0 || code == self.g_nodes[x].resolvable_type {
+                    continue;
+                }
+                let (depth, key) = (self.g_nodes[x].depth, self.g_nodes[x].heap_key);
+                if best.is_none_or(|(_, d, k)| depth < d || (depth == d && k > key)) {
+                    best = Some((x, depth, key));
+                }
+            }
+            return best.map(|(x, _, _)| x);
+        }
+        let (code, _, _) = self.resolvable_with(partner, true, false, false);
+        (code != 0 && code != self.g_nodes[partner].resolvable_type).then_some(partner)
     }
 
     /// The bond loop of `move_now_resolvable_to_unknown_list` (0x909200, decompiled lines 96 thru 135) for a node `g`
@@ -3378,16 +3452,16 @@ impl<F: Application> System<F> {
         // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): for the code 6, `map_set_resolve_bond`
         // (0x90f7b0) maps the bond h2 into the frame of the bond h1 if the partner of h2 has a position (the type
         // bits 0xF047F), else the bond h1 into the frame of h2 if the partner of h1 has a position.
-        let mut mapped = false;
+        let mut mapped = None;
         if correct && node.resolvable_type == 6 {
             let position = |h: Id<Bond>| self.geometry(self.other_node(h)).type_bit & 0xF_047F != 0;
             let [b1, b2] = &mut bonds;
             if position(h2) {
                 self.map_set_resolve_bond(b1, b2);
-                mapped = true;
+                mapped = Some(1);
             } else if position(h1) {
                 self.map_set_resolve_bond(b2, b1);
-                mapped = true;
+                mapped = Some(0);
             }
         }
         // `add_support_relationships(h1, h2, b1, b2)` (0x904cf0): b1 gets the entry for b2, then b2 for b1. The keys

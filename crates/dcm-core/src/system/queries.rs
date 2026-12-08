@@ -19,9 +19,6 @@ use super::nodes::{DNode, GNode, RNode, VNode};
 use super::p_node::PNode;
 use crate::model::arena::Id;
 
-/// The task of the walks of the p nodes (refer to `super::p_node`).
-const P_NODES: &str = "B.2 (part p, the walks of the p nodes)";
-
 /// The task of the walks that this module does not port.
 const WALKS: &str = "X.1 (part r)";
 
@@ -42,6 +39,8 @@ pub enum Walked {
     R(Id<RNode>),
     /// An e node
     E(Id<ENode>),
+    /// A p node
+    P(Id<super::p_node::PNode>),
 }
 
 /// The kind of the nodes of a list function of a partition, and of the backdoors `DCM2_get_part_X_of_node`.
@@ -617,53 +616,84 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idim_sys_manager::get_p_of_g(g, n, ...)` (0x697b70): `DCM2_g_node::get_p` (0x289420) gives the p nodes of
-    /// the list +184 with bit 0 of +184. With no p node in the list, the result is 0. O(n) in the p nodes of `g`.
-    ///
-    /// # Panics
-    ///
-    /// If `g` is stale, or if its list has a p node: the walk of the list comes with task B.2 (part p).
-    #[must_use]
-    pub fn get_p_of_g(&self, g: Id<GNode>) -> Walk {
-        let _ = &self.g_nodes[g];
-        let list = self.p_nodes.by_g.get(&g);
-        if list.is_some_and(|&l| !self.p_nodes.lists[l].is_empty()) {
-            not_ported("DCM2_g_node::get_p of a g node with p nodes", 0x28_9420, P_NODES);
-        }
-        Walk::default()
+    /// Return the entry of the p node `p`: the node and its application pointer (+192). O(1).
+    fn p_entry(&self, p: Id<PNode>) -> (Walked, AppPtr) {
+        (Walked::P(p), self.p_nodes.nodes[p].app)
     }
 
-    /// `DCM2_idim_sys_manager::get_p_of_d(d, n, ...)` (0x697c90): `DCM2_d_node::get_p` (0x28a350) gives the p node of
-    /// each of the two bonds (+88), if it has one. With no p node on the bonds, the result is 0. O(1).
+    /// `DCM2_idim_sys_manager::get_p_of_g(g, n, ...)` (0x697b70): slot 160 of `g` in its partition
+    /// (`DCM2_g_node::get_p`, 0x289420) gives the p nodes of the list +184, from the head, with the application bit
+    /// (bit 0 of +184). The original writes the entry k if k < n, and counts all. O(n) in the p nodes of `g`.
     ///
     /// # Panics
     ///
-    /// If `d` is stale, or if a bond has a p node: the walk comes with task B.2 (part p).
+    /// If `g` is stale.
     #[must_use]
-    pub fn get_p_of_d(&self, d: Id<DNode>) -> Walk {
-        if self.d_nodes[d]
-            .bonds
-            .iter()
-            .any(|h| self.p_nodes.by_bond.contains_key(h))
-        {
-            not_ported("DCM2_d_node::get_p of a d node with a p node", 0x28_a350, P_NODES);
-        }
-        Walk::default()
+    pub fn get_p_of_g(&self, g: Id<GNode>, n: i32) -> Walk {
+        let _ = &self.g_nodes[g];
+        let entries = (self.p_nodes_of_g(g).into_iter())
+            .filter(|&p| self.p_nodes.nodes[p].flags & super::p_node::APPLICATION != 0)
+            .map(|p| self.p_entry(p))
+            .collect();
+        Walk::first(entries, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_p_of_d(d, n, ...)` (0x697c90): slot 309 of `d` in its partition. The original writes
+    /// the entry k if k < n, and counts all. O(1).
+    ///
+    /// - `DCM2_d_node::get_p` (0x28a350): the p node of the first bond (+88), then of the second bond, if the bond has
+    ///   one and `DCM2_p_node::system_for_PGM(false)` (0x853160) gives `false`: bit 3 of +184 (a p node of
+    ///   `parameter_node`) is set.
+    /// - `DCM2_equal_parameter_d_node::get_p` (0x28a5c0) of an EQUAL_PARAMETER of `DCM_add_dp`: its two p nodes (+328
+    ///   and +336) that have the application bit (bit 0 of +184).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is stale.
+    #[must_use]
+    pub fn get_p_of_d(&self, d: Id<DNode>, n: i32) -> Walk {
+        let entries = if let Some(equal) = self.p_nodes.equal_parameters.get(&d) {
+            (equal.p_nodes.iter())
+                .filter(|&&p| self.p_nodes.nodes[p].flags & super::p_node::APPLICATION != 0)
+                .map(|&p| self.p_entry(p))
+                .collect()
+        } else {
+            (self.d_nodes[d].bonds.iter())
+                .filter_map(|h| self.p_nodes.by_bond.get(h).copied())
+                .filter(|&p| self.p_nodes.nodes[p].flags & super::p_node::ASKED != 0)
+                .map(|p| self.p_entry(p))
+                .collect()
+        };
+        Walk::first(entries, n)
     }
 
     /// `DCM2_idim_sys_manager::get_p_of_e(e, n, ...)` (0x697e40): `DCM2_e_node::get_p` (0x28ae50) gives the p nodes of
-    /// the terms. With no p node term, the result is 0. O(1).
+    /// the terms (the stack +248, from its top: the newest term first). The original writes the entry k if k < n, and
+    /// counts all. O(t²) in the terms.
+    ///
+    /// A term gives its p node if the d node of the bond of the p node (+112, its +56) is not a system d node (slot
+    /// 129 with `false`), the g node of the p node (`parametric`) is not a system node (slot 55 with `false`), the p
+    /// node has the application bit (bit 0 of +184), and it has no flag: a p node of two terms gives one entry.
     ///
     /// # Panics
     ///
-    /// If `e` is stale, or if it has a p node term: the walk comes with task B.2 (part p).
+    /// If `e` is stale.
     #[must_use]
-    pub fn get_p_of_e(&self, e: Id<ENode>) -> Walk {
+    pub fn get_p_of_e(&self, e: Id<ENode>, n: i32) -> Walk {
         let _ = &self.e_nodes[e];
-        if self.p_nodes.e_terms.get(&e).is_some_and(|terms| !terms.is_empty()) {
-            not_ported("DCM2_e_node::get_p of an e node with p node terms", 0x28_ae50, P_NODES);
+        let mut flagged: Vec<Id<PNode>> = Vec::new();
+        for &p in self.p_nodes.e_terms.get(&e).map_or(&[][..], Vec::as_slice) {
+            let node = &self.p_nodes.nodes[p];
+            if self.d_system(self.bonds[node.bond].d_node)
+                || self.system_node(self.parametric(p))
+                || node.flags & super::p_node::APPLICATION == 0
+                || flagged.contains(&p)
+            {
+                continue;
+            }
+            flagged.push(p);
         }
-        Walk::default()
+        Walk::first(flagged.into_iter().map(|p| self.p_entry(p)).collect(), n)
     }
 
     /// Return the g lists of the partition `p` in the sequence of the list walks: the lists +56 thru +96. The port
@@ -876,18 +906,33 @@ impl<F: Application> System<F> {
         Walk::first(self.all_partition_entries(PartKind::E), n)
     }
 
-    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the p nodes of the g nodes of the lists. With no p
-    /// node, the result is 0. O(1).
+    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the application p nodes of the curves of each
+    /// partition, from the head of the list of the manager. The original writes the entry k if k < n. O(n) in the g
+    /// nodes and the p nodes.
     ///
-    /// # Panics
+    /// `DCM2_idimension_system::list_p_nodes` (0x278cf0) calls `list_p_nodes_in_list` (0x278860) for the six g lists
+    /// +56 thru +96 (`listed_g_nodes`: the lists +64 and +88 are empty outside a solve). Each list gives its
+    /// nodes from the head, then the members of each set of the list (the type bits 0x4000380, slot 26). A node gives
+    /// the p nodes of its p node list (+184, `list_p_nodes_on_g_node` 0x2786e0) with the application bit (bit 0 of
+    /// +184), from the head, if it is not a system node (slot 55 with `false`) and its type bit has no bit of
+    /// 0xA703800 and a bit of 0xF0078 (a curve). A `DCM2_t_of_p_node` (slot 56, `faked_external_p_node`) gives the p
+    /// node of its t node, but the port makes no t node of a p node.
     ///
-    /// If the system has a p node: the walk comes with task B.2 (part p).
+    /// The manager moves the two arrays by the count of each partition, and n down by it: thus the index of an entry is
+    /// its index in the sequence of all the partitions.
     #[must_use]
-    pub fn list_of_p_nodes(&self) -> Walk {
-        if self.p_nodes.nodes.iter().next().is_some() {
-            not_ported("DCM2_idim_sys_manager::list_p_nodes with p nodes", 0x69_4020, P_NODES);
-        }
-        Walk::default()
+    pub fn list_of_p_nodes(&self, n: i32) -> Walk {
+        let entries = (self.partition_list.iter())
+            .flat_map(|&p| self.listed_g_nodes(p))
+            .filter(|&g| {
+                let bits = self.geometry(g).type_bit;
+                !self.system_node(g) && bits & 0xA70_3800 == 0 && bits & 0xF_0078 != 0
+            })
+            .flat_map(|g| self.p_nodes_of_g(g))
+            .filter(|&q| self.p_nodes.nodes[q].flags & super::p_node::APPLICATION != 0)
+            .map(|q| (Walked::P(q), self.p_nodes.nodes[q].app))
+            .collect();
+        Walk::first(entries, n)
     }
 
     /// `DCM2_idim_sys_manager::set_label(node, text)` (0x6924e0 thru 0x6925a0): `D3U_text_label::set_text_label`
@@ -941,6 +986,7 @@ impl<F: Application> System<F> {
                 let list = (self.e_nodes[e].links.list_field()).expect("an application e node is in a list");
                 self.e_owner[&list]
             }
+            Walked::P(p) => self.partition_of_p(p),
         }
     }
 
@@ -983,6 +1029,7 @@ impl<F: Application> System<F> {
             Walked::D(d) => self.changed_d(d, longevity),
             Walked::R(r) => self.changed_r(r, longevity),
             Walked::E(e) => self.changed_e_node(e, longevity),
+            Walked::P(_) => panic!("DCM2_idim_sys_manager::changed has no form for a p node (0x6937c0)"),
         }
     }
 
@@ -1098,7 +1145,8 @@ mod tests {
         for walk in [
             s.get_e_of_g(g[0], 8),
             s.get_s_of_g(g[0]),
-            s.get_p_of_g(g[0]),
+            s.get_p_of_g(g[0], 8),
+            s.get_p_of_d(d[0], 8),
             s.get_v_of_d(d[0]),
         ] {
             assert_eq!(walk, Walk::default());
@@ -1126,7 +1174,7 @@ mod tests {
         assert_eq!(nodes(&s.list_of_r_nodes(8)), [Walked::R(r)]);
         assert_eq!(s.list_of_e_nodes(8), Walk::default());
         assert_eq!(s.list_of_v_nodes(8), Walk::default());
-        assert_eq!(s.list_of_p_nodes(), Walk::default());
+        assert_eq!(s.list_of_p_nodes(8), Walk::default());
     }
 
     #[test]
@@ -1313,22 +1361,26 @@ mod tests {
     }
 
     #[test]
-    fn the_walks_to_the_p_nodes_give_zero_only_with_no_p_node() {
-        let (s, g, _, _) = system_with_p_node();
+    fn the_walks_to_the_p_nodes_give_the_p_node_of_the_ellipse() {
+        let (s, g, d, p) = system_with_p_node();
         // The point has no p node.
-        assert_eq!(s.get_p_of_g(g[1]), Walk::default());
-        let stops = [
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.get_p_of_g(g[0]))).is_err(),
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.list_of_p_nodes())).is_err(),
-        ];
-        assert_eq!(stops, [true, true]);
+        assert_eq!(s.get_p_of_g(g[1], 4), Walk::default());
+        let entry = vec![(0, Walked::P(p), AppPtr::from_addr(20))];
+        assert_eq!(s.get_p_of_g(g[0], 4).written, entry);
+        assert_eq!(s.get_p_of_d(d, 4).written, entry);
+        let walk = s.get_p_of_d(d, 0);
+        assert_eq!((walk.count, walk.written.len()), (1, 0));
     }
 
+    /// The list of the p nodes gives the application p node of the ellipse, and counts it also with no room.
     #[test]
-    #[should_panic(expected = "DCM2_d_node::get_p of a d node with a p node (0x28a350)")]
-    fn the_walk_from_a_d_node_with_a_p_node_stops() {
-        let (s, _, d, _) = system_with_p_node();
-        let _ = s.get_p_of_d(d);
+    fn the_list_of_the_p_nodes_gives_the_p_node_of_the_curve() {
+        let (s, _, _, p) = system_with_p_node();
+        let walk = s.list_of_p_nodes(4);
+        assert_eq!(walk.count, 1);
+        assert_eq!(walk.written, vec![(0, Walked::P(p), AppPtr::from_addr(20))]);
+        let walk = s.list_of_p_nodes(0);
+        assert_eq!((walk.count, walk.written.len()), (1, 0));
     }
 
     #[test]
