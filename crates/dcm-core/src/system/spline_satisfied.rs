@@ -202,6 +202,14 @@ impl<F: Application> System<F> {
         if tangent_line {
             return self.spline_line_tangent_satisfied(d, t, correct);
         }
+        let circle = |k: GeometryKind| matches!(k, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+        let tangent_circle = node.kind == ConstraintKind::TANGENT
+            && ((curve(kinds[0]) && circle(kinds[1])) || (circle(kinds[0]) && curve(kinds[1])))
+            && node.flags & 1 == 0
+            && node.data.flags & DATA_HELP_POINTS == 0;
+        if tangent_circle {
+            return self.curve_circle_tangent_satisfied(d, t, correct);
+        }
         assert!(
             (node.kind == ConstraintKind::COINCIDENT || (distance && kinds.contains(&GeometryKind::PARAMETRIC)))
                 && (spline_first || (kinds[0] == GeometryKind::POINT && curve(kinds[1])))
@@ -289,6 +297,41 @@ impl<F: Application> System<F> {
             (h2.vector(ctx.state, true) - help_parameter_point(&spline, &h1, ctx)).length()
         };
         globals.linear > (m.abs() - t.abs()).abs()
+    }
+
+    /// The TANGENT case of [`Self::spline_coincident_satisfied`] for the TANGENT `d` of a spline or a parametric curve and
+    /// a circle, in the two orders, with the value t (slot 95). O(k) in the iterations of the solves.
+    ///
+    /// Slot 93 (`measure_dimension`, 0x415ac0) of a TANGENT calls `DCM2_dm_distance` (0x395570) with the target 0.0, the
+    /// circle root of the d node, and the correction
+    /// ([`crate::measure::correct_points::dm_distance_with_globals`]): a correction other than 0
+    /// (`curve_circle_correct_dimension_points`) gives m = 0.0, else m comes from the dimension points of the curve and
+    /// the circle. A failed measure gives `false`. Then `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) gives `true`
+    /// with no alignment flag (+120 bit 0x40), and the result is L > ||m| − |t||.
+    ///
+    /// # Panics
+    ///
+    /// For the alignment flag of the TANGENT (task S.3), and for the panics of the measure.
+    fn curve_circle_tangent_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.data.flags & ALIGNMENT_SPECIFIED == 0,
+            "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
+        );
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let globals = self.bond_globals();
+        let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let (measured, m) = crate::measure::correct_points::dm_distance_with_globals(
+            &first,
+            &second,
+            &node.data,
+            node.circle_roots[1],
+            correct,
+            0.0,
+            &globals,
+            self.point_tolerances(),
+        );
+        measured && globals.linear > (m.abs() - t.abs()).abs()
     }
 
     /// The measure of `DCM2_dm_distance` (0x395570) after a correction with the result 0, for a spline and a point in

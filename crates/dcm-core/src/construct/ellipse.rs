@@ -1234,7 +1234,7 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
         .dimension
         .is_some_and(|d| help_point_available_at(&d, b.order, b.moving().kind));
     if b.moving_kind.0 != 0 && !help_point_available {
-        not_ported("t_p_pa_minimum", 0x78_c7e0, "B.3");
+        return t_p_pa_minimum(b, t);
     }
     let globals = b.globals;
     let ctx = globals.view;
@@ -1280,6 +1280,87 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
         (point - b.gm_value()) + normal
     };
     t.then_translate(translation);
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, partner_first, curve.kind, parameter, ctx.state);
+    }
+    TStatus::Exact
+}
+
+/// The maximum number of the iterations of [`t_p_pa_minimum`] (the counter 40 at 0x78c8d8).
+const T_P_PA_MINIMUM_ITERATIONS: u32 = 40;
+
+/// The static `t_p_pa_minimum(b, T)` (0x78c7e0) of `DCM2_t_p_pa` (0x78cc00): a geometry that moves and is not a point
+/// (+140 not 0), with no help point available, moves along the normal of the parametric partner. The result is
+/// [`TStatus::Exact`], or [`TStatus::Failed`] for a tangent shorter than ε₁₀ or for 40 iterations with no success.
+/// O(k) in the iterations, each with the projection of `dm_get_parameter`.
+///
+/// 1. A copy of the geometry that moves (`DCM2_copy_geometry`), and a copy of the bond with the copy loaded
+///    (`load_geom(copy, false)`). With v = +64: a specified alignment gives |v| and the sign −1 for the alignment byte
+///    (+240), else 1. Without it, the sign is 1 for the root 1 ([`BondData::kept_root`]), else −1.
+/// 2. The accumulated transform A starts as the identity. Each iteration: p = `value(true)` of the copy, t of
+///    [`dm_get_parameter`] on the end of the partner (the curve is the partner, the other geometry is the copy), and
+///    P, P′ of the partner at t (slot 61 with `true` and the side of [`pn_discon_side_f`] of `b`). If ε₁₀ > |P′|, the
+///    result is [`TStatus::Failed`]. Else u = P′/|P′|, `A.then_translate((P − p) + (s·v)·(u.y, −u.x))`, and
+///    `DCM2_gm_transform(A, copy)` (the copy gets the accumulated transform A again).
+/// 3. The iterations stop when the root argument (+44) is not a minimum-distance root, or when
+///    `measures_ok(false)` of the copy of the bond is true. Else, after 40 iterations, the result is
+///    [`TStatus::Failed`].
+/// 4. T becomes A ∘ T (`DCM2_transform_2d::apply`, with the angular resolution and ε₁₀), and
+///    `DCM2_dm_set_help_parameter` writes t into the end of the partner. The result is [`TStatus::Exact`].
+///
+/// Measured in the feat sessions of the task C.1nk: 451 sessions reach this function after the near point of
+/// `dm_parametric_dimension_point` for a DISTANCE with no help object.
+///
+/// # Panics
+///
+/// For a bond with no dimension data (the original reads a null end), and for the panics of [`dm_get_parameter`] and
+/// [`crate::construct::circle_centre::measures_ok`].
+fn t_p_pa_minimum(b: &mut BondData, t: &mut Transform2d) -> TStatus {
+    let globals = b.globals;
+    let ctx = globals.view;
+    let curve = *b.fixed();
+    let data = b
+        .dimension
+        .expect("t_p_pa_minimum (0x78c7e0) of a bond with no dimension data reads a null dimension end");
+    let partner_first = !b.order;
+    let (magnitude, sign) = if b.alignment_specified() {
+        (b.value.abs(), if b.alignment { -1 } else { 1 })
+    } else {
+        (b.value, if b.kept_root() == 1 { 1 } else { -1 })
+    };
+    let side = pn_discon_side_f(b);
+    let minimum = crate::measure::roots::CircleRoot(b.root_argument).is_minimum_distance();
+    let mut copy = BondGeometry {
+        copy: true,
+        ..*b.moving()
+    };
+    let mut bond = *b;
+    bond.load_geom(copy, false);
+    let mut accumulated = Transform2d::IDENTITY;
+    let mut parameter;
+    let mut left = T_P_PA_MINIMUM_ITERATIONS;
+    loop {
+        let p = copy.value(&ctx);
+        parameter = dm_get_parameter(&data, partner_first, &curve, &copy, &globals).1;
+        let (point, first) = super::spline_root::parametric_point(&curve, &ctx, parameter, side);
+        let len = first.length();
+        if globals.epsilon > len {
+            return TStatus::Failed;
+        }
+        let u = div(first, len);
+        let normal = Vec2::new(u.y, -u.x) * (f64::from(sign) * magnitude);
+        accumulated.then_translate((point - p) + normal);
+        copy.apply_transform(&accumulated, &ctx);
+        bond.load_geom(copy, false);
+        if !minimum || crate::construct::circle_centre::measures_ok(&bond, false) {
+            break;
+        }
+        left -= 1;
+        if left == 0 {
+            return TStatus::Failed;
+        }
+    }
+    accumulated.compose_onto(t, globals.angular, globals.epsilon, false);
     if let Some(d) = b.dimension.as_mut() {
         dm_set_help_parameter(d, partner_first, curve.kind, parameter, ctx.state);
     }
@@ -1450,6 +1531,9 @@ fn point_ellipse_dimension_points_at(
 ) -> (i32, Vec2, Vec2, HelpParameter) {
     let end = ellipse_end(g1, g2);
     let (ellipse, other) = if end == 1 { (g2, g1) } else { (g1, g2) };
+    if !help_point_available_at(data, end == 0, ellipse.kind) && !help_point_available_at(data, end == 1, other.kind) {
+        return near_dimension_points(g1, g2, ellipse, end, globals, circle_help);
+    }
     if is_circle(other) {
         let globals = globals.unwrap_or_else(|| {
             panic!("DCM2_get_dimension_points (0x38dea0) of an ellipse and a circle with no globals of the bonds")
@@ -1497,6 +1581,67 @@ fn point_ellipse_dimension_points_at(
         (3, projected, on_ellipse, help)
     } else {
         (3, on_ellipse, projected, help)
+    }
+}
+
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) of an ellipse end with no help object and an
+/// other end with no help point: `help_point_available` (0x386220) gives `false` for the two ends, thus the original
+/// takes the path of the decompiled lines 287 thru 357 with the near points. O(k) in the iterations of the near point.
+///
+/// `DCM2_gm_near_point(&p, &q, g2, g1, &failed)` gives p on g1 and q on g2, and the help points get `new_vector` of
+/// them ([`crate::measure::dimension_points::plain_dimension_points`]). The root 0 gives 3, or 0 for a failure. An
+/// other root gives 0 for a failure, else 3 or 2 from the circle signs of the root and of
+/// `DCM2_dm_build_min_dist_root`. The help parameter of the ellipse gets the base of `new_vector` (slot 7, 0x61a140,
+/// [`help_parameter_of_vector`]), and its point is the point of the ellipse at that parameter.
+///
+/// Measured with `gdb` in the feat session of the seed 337 (`post_solve_satisfied`, 0x63b640, after the jiggled
+/// compute): a DISTANCE of 3.16 with no help object between the circle 2 and the ellipse 3 calls `DCM2_gm_near_point`
+/// in `DCM2_get_dimension_points`, whose result is 3, and `DCM2_correct_dimension_points` gives 1 (m = 3.16). The
+/// start parameter 0.0 of the turning point gave the far side of the ellipse (m = 6.156) instead.
+///
+/// # Panics
+///
+/// With no `globals` or no circle root of the caller (the root of `DCM2_dm_distance` that the port does not know), and
+/// for the panics of the near point.
+fn near_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    ellipse: &BondGeometry,
+    end: usize,
+    globals: Option<&BondGlobals>,
+    circle_help: Option<(i32, PointTolerances)>,
+) -> (i32, Vec2, Vec2, HelpParameter) {
+    let (Some(globals), Some((root, _))) = (globals, circle_help) else {
+        not_ported(
+            "DCM2_get_dimension_points of an ellipse end with no help object, with no globals or no \
+             circle root of the caller",
+            0x38_dea0,
+            "G.7",
+        )
+    };
+    let ctx = &globals.view;
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let result = crate::measure::dimension_points::plain_dimension_points(
+        g1,
+        g2,
+        root,
+        &mut h1,
+        &mut h2,
+        ctx,
+        globals.linear,
+        Some(globals),
+    );
+    let (on_ellipse, on_other) = if end == 1 { (&h2, &h1) } else { (&h1, &h2) };
+    let mut help = HelpParameter::new(false);
+    if let Some(base) = help_parameter_of_vector(ellipse, on_ellipse.base, globals) {
+        help.base = base;
+    }
+    let w_ellipse = help_parameter_point(ellipse, &help, ctx);
+    let w_other = on_other.vector(ctx.state, true);
+    if end == 1 {
+        (result, w_other, w_ellipse, help)
+    } else {
+        (result, w_ellipse, w_other, help)
     }
 }
 
@@ -1886,23 +2031,10 @@ fn ellipse_circle_correct_dimension_points(
     let end = ellipse_end(g1, g2);
     let (points, w1, w2, help) = point_ellipse_dimension_points_at(g1, g2, data, ctx, Some(globals), Some(circle_help));
     if points != 0 {
-        let mut sign = if points == 2 { -1 } else { 1 };
-        if agrees((w1 - w2).length() * f64::from(sign)) {
+        if let Some(sign) = crate::measure::correct_points::correct_circle_dimension_points(
+            g1, g2, root, points, w1, w2, target, ctx, tol,
+        ) {
             return (sign, help);
-        }
-        let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
-        h1.new_vector(w1);
-        h2.new_vector(w2);
-        for case in 1..8 {
-            match find_help_points(g1, g2, root, &mut h1, &mut h2, case, ctx, tol) {
-                2 => sign = -1,
-                3 => sign = 1,
-                _ => continue,
-            }
-            let length = (h1.vector(ctx.state, true) - h2.vector(ctx.state, true)).length();
-            if agrees(length * f64::from(sign)) {
-                return (sign, help);
-            }
         }
         // An offset ellipse (the type 19) has a type bit of the mask 0xD0070, which skips the near points.
         let near_types = (g1.type_bit() | g2.type_bit()) & 0xD_0070 == 0;
@@ -2629,6 +2761,34 @@ mod tests {
     }
 
     #[test]
+    fn a_distance_with_no_help_object_measures_the_near_points_of_the_original() {
+        // Measured with gdb in the feat session of the seed 337 (the first `re_evaluate`): `DCM2_dm_distance` of the
+        // DISTANCE 3.16 between the circle 2 and the ellipse 3, with no help object, the root 1, and the correction.
+        // The correction fails, and m comes from the near points of `DCM2_gm_near_point`.
+        let c = crate::construct::bond::tests::circle(100.0, -24.8, 1.150_000_000_000_000_1);
+        let e = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(103.0, -25.150_000_000_000_002),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 1.5,
+                minor_radius: 0.8,
+            },
+        );
+        let data = data(ConstraintKind::DISTANCE, 3.16);
+        let g = globals();
+        let tol = PointTolerances {
+            linear: g.linear,
+            accuracy: g.accuracy,
+            prepare_undone: false,
+            circle_help_points: true,
+        };
+        let (ok, m) = point_ellipse_dm_distance_at(&c, &e, &data, true, 3.16, &g, Some((1, tol)));
+        assert!(ok);
+        assert_eq!(m.to_bits(), 0.381_492_778_257_051_63_f64.to_bits());
+    }
+
+    #[test]
     fn t_p_pa_gives_the_translation_and_the_help_parameter_of_the_original() {
         // Measured with gdb in `b3_point_ellipse_distance` (the second call of the first `re_evaluate`): t, then the
         // translation (P − p) + (s·v)·(u.y, −u.x).
@@ -2973,19 +3133,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "t_p_pa_minimum (0x78c7e0)")]
-    fn a_moving_geometry_that_is_not_a_point_with_no_help_point_stops() {
+    fn a_circle_with_no_help_point_moves_along_the_normal_of_the_partner() {
+        // `t_p_pa_minimum` (0x78c7e0) with a root that is not a minimum-distance root (bit 6, 0x40): one iteration.
         let mut b = bond(ConstraintKind::DISTANCE);
-        b.moving_kind = GeometryKind::LINE;
-        b.moving = Some(BondGeometry::new(
-            GeometryKind::LINE,
-            GeometryValue::Line {
-                point: Vec2::ZERO,
-                direction: Vec2::new(1.0, 0.0),
-            },
-        ));
+        b.moving_kind = GeometryKind::CIRCLE;
+        b.moving = Some(crate::construct::bond::tests::circle(0.0, 3.0, 0.5));
+        b.root_argument = 0x41;
         let mut t = Transform2d::IDENTITY;
-        let _ = t_p_pa(&mut b, &mut t);
+        assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+        let end = b.dimension.expect("dimension data").parameters[1].expect("an end");
+        let g = globals();
+        let e = ellipse().ellipse_evaluator(&g.view, end.help.parameter(g.view.state, true), true);
+        let moved = Vec2::new(0.0, 3.0) + Vec2::new(t.tx, t.ty);
+        let tangent = div(e.first, e.first.length());
+        // The centre is on the normal of the ellipse at the help parameter, at the distance |v| from the ellipse.
+        assert!((moved - e.point).dot(tangent).abs() < 1.0e-12);
+        assert!(((moved - e.point).length() - b.value.abs()).abs() < 1.0e-12);
     }
 
     #[test]
