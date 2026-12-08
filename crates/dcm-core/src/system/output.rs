@@ -102,11 +102,22 @@ impl<F: Application> System<F> {
                 }
                 continue;
             }
-            self.geometry_mut(g).revert_inversion_flag();
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-                let d = self.bonds[h].d_node;
-                self.d_dynamic_root_update(d);
-            }
+            self.discard_inversions(g);
+        }
+    }
+
+    /// `DCM2_discard_inversions(g)` (0x461910): `DCM2_geometry::revert_inversion_flag` (0x663710), then
+    /// `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]) of the d node of each bond (+168), from the head.
+    /// O(b) in the bonds, plus the root updates.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::d_dynamic_root_update`].
+    pub(crate) fn discard_inversions(&mut self, g: Id<GNode>) {
+        self.geometry_mut(g).revert_inversion_flag();
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            self.d_dynamic_root_update(d);
         }
     }
 

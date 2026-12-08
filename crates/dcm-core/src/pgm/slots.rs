@@ -2,7 +2,9 @@
 //! evaluate: 69 (`ensure_dcm_internal_bonds`), 67 (`reset_geometry_transforms`), 68 (`reset_output_statuses`), 89
 //! (`activate_lock_bonds`), 112 (`dynamically_update_roots`), 114 (`set_all_bond_roots`), and 109
 //! (`store_temporary_node_statuses`), and the slots 110 (`restore_temporary_node_statuses`) and 85
-//! (`regenerate_parametrics_and_splines`) after the internal evaluate.
+//! (`regenerate_parametrics_and_splines`) after the internal evaluate. After slot 110, the script calls 73
+//! (`are_external_constraints_satisfied`), 74 (`check_constraints_satisfied`), 75 thru 79 (the caches, partly in
+//! the module `positions`), 58 (`fix_inverted_roots`), 59 (`output_inversions`), and 81 (`set_statuses`).
 //!
 //! The slots 69, 67, 68, and 85 run in the scope of a `DCM2_internal_evaluate_manager(globals, true)` (0x553080): the
 //! manager globals byte +33 is set during the call if the geometry positions cache exists
@@ -10,14 +12,14 @@
 
 use dcm_frustum::app::Application;
 
-use super::{NodeInfo, not_ported};
+use super::{InfoEntry, InfoNode, NodeInfo, not_ported};
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::System;
 use crate::system::edit::status_slot;
 use crate::system::nodes::GNode;
+use crate::system::{Partition, System};
 
 impl<F: Application> System<F> {
     /// Run `work` in the scope of `DCM2_internal_evaluate_manager(globals, true)` (0x553080, the destructor 0x5530b0).
@@ -261,93 +263,300 @@ impl<F: Application> System<F> {
         let mut seen = std::collections::HashSet::new();
         for p in self.partition_list.clone() {
             let k = status_slot(self.partition_g2(p).apply_state.0);
-            let q = &self.partitions[p];
-            let g_lists = [
-                Some(q.unknown),
-                q.plan.level_1_list,
-                Some(q.resolved),
-                Some(q.unresolved),
-            ];
-            for list in g_lists.into_iter().flatten() {
-                self.cache_g_list_info(list, k, &mut seen, &mut cache);
-            }
-            let q = &self.partitions[p];
-            for list in [q.dimensions, q.system_dimensions] {
-                for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                    let node = &self.d_nodes[d];
-                    cache.push(NodeInfo::D {
-                        d,
-                        status: node.s_status[k],
-                        public: node.status,
-                    });
-                }
-            }
-            for list in [q.system_radii, q.radii].into_iter().flatten() {
-                for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
-                    let node = &self.r_nodes[r];
-                    cache.push(NodeInfo::R {
-                        r,
-                        status: node.s_status[k],
-                        public: node.status,
-                    });
-                }
-            }
-            if let Some(list) = q.equations {
-                for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
-                    let node = &self.e_nodes[e];
-                    cache.push(NodeInfo::E {
-                        e,
-                        status: node.s_status[k],
-                        public: node.status,
-                    });
-                }
-            }
-            if p == self.main {
-                for &h in &self.pgm.order {
-                    cache.push(NodeInfo::HighLevel {
+            for node in self.cache_node_walk(p, &mut seen) {
+                cache.push(match node {
+                    InfoNode::G(g) => {
+                        let node = &self.g_nodes[g];
+                        NodeInfo::G {
+                            g,
+                            status: node.s_status[k],
+                            public: node.status,
+                            underdefined: node.underdefined,
+                        }
+                    }
+                    InfoNode::D(d) => {
+                        let node = &self.d_nodes[d];
+                        NodeInfo::D {
+                            d,
+                            status: node.s_status[k],
+                            public: node.status,
+                        }
+                    }
+                    InfoNode::R(r) => {
+                        let node = &self.r_nodes[r];
+                        NodeInfo::R {
+                            r,
+                            status: node.s_status[k],
+                            public: node.status,
+                        }
+                    }
+                    InfoNode::E(e) => {
+                        let node = &self.e_nodes[e];
+                        NodeInfo::E {
+                            e,
+                            status: node.s_status[k],
+                            public: node.status,
+                        }
+                    }
+                    InfoNode::P(q) => {
+                        let node = &self.p_nodes.nodes[q];
+                        NodeInfo::P {
+                            p: q,
+                            status: node.s_status[k],
+                            public: node.status,
+                        }
+                    }
+                    InfoNode::HighLevel(h) => NodeInfo::HighLevel {
                         h,
                         public: self.pgm.nodes[h].status,
-                    });
-                }
+                    },
+                });
             }
         }
         self.pgm.temporary_cache = Some(cache);
         true
     }
 
-    /// The g node part of `DCM2_s_node_list::cache_node_info` (0x9d70c0) on the list `list`, with the status slot `k`.
-    /// A node that has an entry (`seen`, the temporary cache pointer) gets no second one. O(n).
-    fn cache_g_list_info(
+    /// The nodes of `DCM2_idimension_system::cache_node_statuses(cache)` (0x815280) of the partition `p`, in the
+    /// sequence of their entries. O(n) in the nodes of the partition.
+    ///
+    /// `DCM2_s_node_list::cache_node_info` (0x9d70c0) walks each list from the head: the unknown, the level-1, the
+    /// resolved, and the unresolved list, the dimension list, the system dimension list, the system radius list, the
+    /// radius list, the equation list, and the high-level PGM list of the main partition. The lists +136, +176, and
+    /// +200 of the original have no node in the port. The member list of a set (slot 26) and the p node list of a g
+    /// node (slot 27) go before the node. A g node that has an entry (`seen`, the cache pointer of the s node) gets no
+    /// second one.
+    fn cache_node_walk(&self, p: Id<Partition>, seen: &mut std::collections::HashSet<Id<GNode>>) -> Vec<InfoNode> {
+        let mut out = Vec::new();
+        let q = &self.partitions[p];
+        let g_lists = [
+            Some(q.unknown),
+            q.plan.level_1_list,
+            Some(q.resolved),
+            Some(q.unresolved),
+        ];
+        for list in g_lists.into_iter().flatten() {
+            self.cache_g_list_walk(list, seen, &mut out);
+        }
+        for list in [q.dimensions, q.system_dimensions] {
+            out.extend(
+                nodes_of(&self.d_nodes, &self.d_lists, list)
+                    .into_iter()
+                    .map(InfoNode::D),
+            );
+        }
+        for list in [q.system_radii, q.radii].into_iter().flatten() {
+            out.extend(
+                nodes_of(&self.r_nodes, &self.r_lists, list)
+                    .into_iter()
+                    .map(InfoNode::R),
+            );
+        }
+        if let Some(list) = q.equations {
+            out.extend(
+                nodes_of(&self.e_nodes, &self.e_lists, list)
+                    .into_iter()
+                    .map(InfoNode::E),
+            );
+        }
+        if p == self.main {
+            out.extend(self.pgm.order.iter().copied().map(InfoNode::HighLevel));
+        }
+        out
+    }
+
+    /// The g node part of `DCM2_s_node_list::cache_node_info` (0x9d70c0) on the list `list`. O(n).
+    fn cache_g_list_walk(
         &self,
         list: Id<crate::model::list::NodeList<GNode>>,
-        k: usize,
         seen: &mut std::collections::HashSet<Id<GNode>>,
-        cache: &mut Vec<NodeInfo>,
+        out: &mut Vec<InfoNode>,
     ) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if let Some(data) = &self.g_nodes[g].app_set {
-                self.cache_g_list_info(data.members, k, seen, cache);
+                self.cache_g_list_walk(data.members, seen, out);
             }
             if let Some(&plist) = self.p_nodes.by_g.get(&g) {
-                for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, plist) {
-                    let node = &self.p_nodes.nodes[p];
-                    cache.push(NodeInfo::P {
-                        p,
-                        status: node.s_status[k],
-                        public: node.status,
-                    });
-                }
+                out.extend(
+                    nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, plist)
+                        .into_iter()
+                        .map(InfoNode::P),
+                );
             }
             if seen.insert(g) {
-                let node = &self.g_nodes[g];
-                cache.push(NodeInfo::G {
-                    g,
-                    status: node.s_status[k],
-                    public: node.status,
-                    underdefined: node.underdefined,
-                });
+                out.push(InfoNode::G(g));
             }
         }
+    }
+
+    /// The entries of the nodes info cache (manager +2464) of the partition `p`: `cache_node_statuses` (0x815280) in
+    /// `DCM2_idimension_system::cache_geometry_positions` (0x821400). O(n) in the nodes of the partition.
+    ///
+    /// Each entry gets the internal status of the node in the apply state of the g2 globals of `p` (+24) and the first
+    /// stored internal status (+28, the s node +84). A g node entry (0x724100) gets its public status (+496), its
+    /// second previous status (+504), its under-defined bit set (+508), and its second previous bit set (+516). A v
+    /// node entry (0x7241f0) gets the public status (+216) and the second previous status (+224). A p node entry
+    /// (0x7242c0) gets the public status (+256) and the first previous status (+252).
+    pub(crate) fn cache_node_statuses(
+        &self,
+        p: Id<Partition>,
+        seen: &mut std::collections::HashSet<Id<GNode>>,
+        cache: &mut Vec<InfoEntry>,
+    ) {
+        let k = status_slot(self.partition_g2(p).apply_state.0);
+        for node in self.cache_node_walk(p, seen) {
+            let (status, stored, words) = match node {
+                InfoNode::G(g) => {
+                    let n = &self.g_nodes[g];
+                    let words = [
+                        n.status,
+                        n.previous_status[1],
+                        n.underdefined,
+                        n.previous_underdefined[1],
+                    ];
+                    (n.s_status[k], n.stored_status[0], words)
+                }
+                InfoNode::D(d) => {
+                    let n = &self.d_nodes[d];
+                    (
+                        n.s_status[k],
+                        n.stored_status[0],
+                        [n.status, n.previous_status[1], 0, 0],
+                    )
+                }
+                InfoNode::R(r) => {
+                    let n = &self.r_nodes[r];
+                    (
+                        n.s_status[k],
+                        n.stored_status[0],
+                        [n.status, n.previous_status[1], 0, 0],
+                    )
+                }
+                InfoNode::E(e) => {
+                    let n = &self.e_nodes[e];
+                    (
+                        n.s_status[k],
+                        n.stored_status[0],
+                        [n.status, n.previous_status[1], 0, 0],
+                    )
+                }
+                InfoNode::P(q) => {
+                    let n = &self.p_nodes.nodes[q];
+                    (
+                        n.s_status[k],
+                        n.stored_status[0],
+                        [n.status, n.previous_status[0], 0, 0],
+                    )
+                }
+                InfoNode::HighLevel(h) => {
+                    let n = &self.pgm.nodes[h];
+                    (16, 16, [n.status, n.previous_status[1], 0, 0])
+                }
+            };
+            cache.push(InfoEntry {
+                node,
+                status,
+                stored,
+                words,
+            });
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::toggle_status_caches()` (0x818580) of slot 76 (0x8109f0): with a nodes info cache
+    /// (+2464), `toggle_status` of each entry with a node (`DCM2_nodes_info_cache::toggle_status_caches`, 0x7239b0).
+    /// The result is `true`. O(n) in the entries.
+    ///
+    /// A g node entry (0x7239f0) writes the public status (+496) into +44 and the under-defined bit set (+508) into
+    /// +52. A v node entry (0x723a10) writes the public status (+216) into +44, and a p node entry (0x723a70) the
+    /// public status (+256).
+    pub(crate) fn toggle_status_caches(&mut self) -> bool {
+        let Some(mut cache) = self.pgm.info_cache.take() else {
+            return true;
+        };
+        for entry in &mut cache {
+            let present = match entry.node {
+                InfoNode::G(g) => self.g_nodes.get(g).map(|n| (n.status, Some(n.underdefined))),
+                InfoNode::D(d) => self.d_nodes.get(d).map(|n| (n.status, None)),
+                InfoNode::R(r) => self.r_nodes.get(r).map(|n| (n.status, None)),
+                InfoNode::E(e) => self.e_nodes.get(e).map(|n| (n.status, None)),
+                InfoNode::P(q) => self.p_nodes.nodes.get(q).map(|n| (n.status, None)),
+                InfoNode::HighLevel(h) => self.pgm.nodes.get(h).map(|n| (n.status, None)),
+            };
+            if let Some((status, underdefined)) = present {
+                entry.words[1] = status;
+                if let Some(u) = underdefined {
+                    entry.words[3] = u;
+                }
+            }
+        }
+        self.pgm.info_cache = Some(cache);
+        true
+    }
+
+    /// `DCM2_idim_sys_manager::update_node_undo_statuses_from_internal_cache()` (0x8185a0) of slot 77 (0x810a40):
+    /// with a nodes info cache (+2464), `update_node_info_from_cache` of each entry with a node
+    /// (`DCM2_nodes_info_cache::update_node_info_from_cache`, 0x723f00), then the cache goes. The result is `true`
+    /// with no cache, else `false` if an entry gives `false` (an entry whose node is gone is passed). O(n) in the
+    /// entries, plus the root updates.
+    ///
+    /// Each entry writes its words back, then the two stored internal statuses: +84 gets the stored status of the
+    /// entry (+28), and +88 the internal status of the entry (+24).
+    ///
+    /// - A g node (0x723b00): the previous public statuses (+500, +504) get +40 and +44, and the previous bit sets
+    ///   (+512, +516) get +48 and +52. A circle (the types 2 and 12) with no good solved status, 11 thru 13
+    ///   (`DCM2_inversions_wanted`, 0x461a50), gets `DCM2_discard_inversions` ([`Self::discard_inversions`]).
+    /// - A v node (0x723b90): `set_finter_output_status` (+220) gets +40, and `set_fprevious_output_status` (+224)
+    ///   gets +44. The port keeps no stored status of a high-level node.
+    /// - A p node (0x723a80): +260 gets +40, and +252 gets +44.
+    pub(crate) fn update_node_undo_statuses_from_internal_cache(&mut self) -> bool {
+        let Some(cache) = self.pgm.info_cache.take() else {
+            return true;
+        };
+        for entry in cache {
+            let [a, b, c, d] = entry.words;
+            let stored = [entry.stored, entry.status];
+            match entry.node {
+                InfoNode::G(g) => {
+                    let Some(n) = self.g_nodes.get_mut(g) else { continue };
+                    n.previous_status = [a, b];
+                    n.previous_underdefined = [c, d];
+                    let kind = self.geometry(g).kind;
+                    let circle = kind == GeometryKind::CIRCLE || kind == GeometryKind::FIXED_RADIUS_CIRCLE;
+                    if circle && !matches!(self.s_status(g), 11..=13) {
+                        self.discard_inversions(g);
+                    }
+                    self.g_nodes[g].stored_status = stored;
+                }
+                InfoNode::D(d) => {
+                    let Some(n) = self.d_nodes.get_mut(d) else { continue };
+                    n.previous_status = [a, b];
+                    n.stored_status = stored;
+                }
+                InfoNode::R(r) => {
+                    let Some(n) = self.r_nodes.get_mut(r) else { continue };
+                    n.previous_status = [a, b];
+                    n.stored_status = stored;
+                }
+                InfoNode::E(e) => {
+                    let Some(n) = self.e_nodes.get_mut(e) else { continue };
+                    n.previous_status = [a, b];
+                    n.stored_status = stored;
+                }
+                InfoNode::P(q) => {
+                    let Some(n) = self.p_nodes.nodes.get_mut(q) else {
+                        continue;
+                    };
+                    n.previous_status = [b, a];
+                    n.stored_status = stored;
+                }
+                InfoNode::HighLevel(h) => {
+                    if let Some(n) = self.pgm.nodes.get_mut(h) {
+                        n.previous_status = [a, b];
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// `DCM2_idim_sys_manager::restore_temporary_node_statuses()` (0x818460) of slot 110
@@ -443,5 +652,208 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `DCM2_idim_sys_manager::are_external_constraints_satisfied(&satisfied, type)` (0x81e9d0) of slot 73
+    /// (0x8108e0): `true` if each partition of the list, from the head, passes
+    /// [`Self::external_constraints_satisfied_of`]. The walk stops at the first failure. O(n) in the nodes.
+    pub(crate) fn external_constraints_satisfied(&self, kind: i32) -> bool {
+        self.partition_list
+            .iter()
+            .all(|&p| self.external_constraints_satisfied_of(p, kind))
+    }
+
+    /// `DCM2_idimension_system::are_external_constraints_satisfied(type)` (0x81e770) of the partition `p`. O(n) in
+    /// the nodes of the partition.
+    ///
+    /// The option of slot 107 (`satisfied(option, 0, false)`) is 2 for the type 4, else 0. A node fails with the
+    /// internal status (`DCM2_s_node::status` in the apply state of the g2 globals of `p`) 0 thru 3, 6 thru 9
+    /// (`DCM2_not_consistent`, 0x7310c0), 10, or 16, and with the status 11 thru 15 if slot 107 gives `false`. The
+    /// other statuses pass. The walks go from the head:
+    ///
+    /// 1. Each d node of the dimension list (+104) with no bit 1 of +296 (between fixed geometries) and a status that
+    ///    is not 4.
+    /// 2. Each high-level node (+2392) for which slot 121 (`a loop node`) is true, with the test of the status 11
+    ///    thru 16 and slot 107 only.
+    /// 3. Each r node of the radius list (+160), then each e node of the equation list (+184).
+    ///
+    /// `gdb` measured the PGM model of the seed 3587: in each call, the first d node of the dimension list has the
+    /// status 1 or 8, and the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a high-level node of step 2: the port keeps no internal status of a high-level node.
+    fn external_constraints_satisfied_of(&self, p: Id<Partition>, kind: i32) -> bool {
+        let option = if kind == 4 { 2 } else { 0 };
+        let k = status_slot(self.partition_g2(p).apply_state.0);
+        let fails = |status: i32, satisfied: &mut dyn FnMut() -> bool| {
+            status <= 3 || (6..=10).contains(&status) || status == 16 || ((11..=15).contains(&status) && !satisfied())
+        };
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            let node = &self.d_nodes[d];
+            if node.flags & D_BETWEEN_FIXED != 0 || node.s_status[k] == 4 {
+                continue;
+            }
+            if fails(node.s_status[k], &mut || self.d_node_satisfied_option(d, option)) {
+                return false;
+            }
+        }
+        if p == self.main && !self.pgm.order.is_empty() {
+            not_ported(
+                "the high-level nodes of DCM2_idimension_system::are_external_constraints_satisfied (the internal \
+                 status of a loop node)",
+                0x81_e770,
+            );
+        }
+        let radii = self.partitions[p]
+            .radii
+            .map(|l| nodes_of(&self.r_nodes, &self.r_lists, l));
+        for r in radii.unwrap_or_default() {
+            if fails(self.r_nodes[r].s_status[k], &mut || self.r_node_satisfied(r)) {
+                return false;
+            }
+        }
+        let equations = self.partitions[p]
+            .equations
+            .map(|l| nodes_of(&self.e_nodes, &self.e_lists, l));
+        for e in equations.unwrap_or_default() {
+            if fails(self.e_nodes[e].s_status[k], &mut || self.e_node_satisfied(e)) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_idim_sys_manager::fix_inverted_roots()` (0x818240) of slot 58 (0x810020): [`Self::fix_inverted_roots`]
+    /// of each partition of the list, from the head. The slot gives 0. O(n) in the d nodes.
+    pub(crate) fn fix_inverted_roots_of_manager(&mut self) {
+        for p in self.partition_list.clone() {
+            self.use_g2(p);
+            self.fix_inverted_roots(p);
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::output_inversions()` (0x818280) of slot 59 (0x8102f0): on each partition of the list,
+    /// `DCM2_g_node_list::apply(DCM2_output_inversions)` (0x461890) on the resolved list (+72), which walks the members
+    /// of a set after the set. The slot gives 0. O(n + b) in the nodes and their bonds, plus the root updates.
+    ///
+    /// The function acts only on a circle (the types 2 and 12). With the internal status 11, 12, or 13,
+    /// `DCM2_apply_inversions` (0x461700) sends the inversion callbacks only if the manager globals byte +371 (the main
+    /// solving loop of the PGM) is clear: slot 106 sets it before this slot. Else `DCM2_discard_inversions`
+    /// ([`Self::discard_inversions`]).
+    ///
+    /// # Panics
+    ///
+    /// For a solved circle with the byte +371 clear: the callbacks to the PGM frustum have no port.
+    pub(crate) fn output_inversions_of_manager(&mut self) {
+        for p in self.partition_list.clone() {
+            self.use_g2(p);
+            for g in self.g_list_tree(self.partitions[p].resolved) {
+                let kind = self.geometry(g).kind;
+                if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
+                    continue;
+                }
+                if !matches!(self.s_status(g), 11..=13) {
+                    self.discard_inversions(g);
+                } else if !self.pgm.main_solving_loop {
+                    not_ported(
+                        "DCM2_apply_inversions of a solved circle outside the main solving loop of the PGM (the \
+                         callbacks to the PGM frustum)",
+                        0x46_1700,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::set_statuses()` (0x819630) of slot 81 (0x810bb0): [`Self::set_solved_statuses`] of
+    /// each partition of the stack (`stack_partitions`), with its g2 globals. The result is `false` if one gives
+    /// `false`. O(n) in the nodes.
+    pub(crate) fn set_statuses_of_manager(&mut self) -> bool {
+        let mut ok = true;
+        for p in self.stack_partitions() {
+            self.use_g2(p);
+            ok &= self.set_solved_statuses(p);
+        }
+        ok
+    }
+
+    /// `DCM2_idim_sys_manager::check_constraints_satisfied(type, true)` (0x698a40) of slot 74 (0x810940):
+    /// [`Self::check_constraints_satisfied`] of each partition of the list, from the head. The slot gives 0. O(p).
+    pub(crate) fn check_constraints_satisfied_of_manager(&mut self, kind: i32) {
+        for p in self.partition_list.clone() {
+            self.check_constraints_satisfied(p, kind, true, false);
+        }
+    }
+}
+
+/// The bit 1 of the d node flags +296: the d node is between fixed geometries.
+const D_BETWEEN_FIXED: u32 = 2;
+
+#[cfg(test)]
+mod tests {
+    use crate::pgm::InfoNode;
+    use crate::pgm::hub::tests::loop_system;
+    use crate::system::test_app::Shape;
+
+    /// A system with a point coincident with a circle, and a loop length of the circle.
+    fn system() -> (
+        crate::system::System<crate::system::test_app::TestApp>,
+        Vec<crate::model::arena::Id<crate::system::nodes::GNode>>,
+    ) {
+        let shapes = [Shape::Circle([0.0, 0.0], 2.0), Shape::Point([2.0, 0.0])];
+        let (s, g, _) = loop_system(&shapes, &[(0, 1)], (None, 0, None));
+        (s, g)
+    }
+
+    #[test]
+    fn the_nodes_info_cache_toggles_and_writes_back_the_statuses() {
+        let (mut s, g) = system();
+        let p = s.main;
+        s.g_nodes[g[1]].status = 11;
+        s.g_nodes[g[1]].previous_status = [5, 6];
+        s.g_nodes[g[1]].stored_status = [7, 8];
+        s.g_nodes[g[1]].s_status = [13, 16, 16];
+        let mut cache = Vec::new();
+        s.cache_node_statuses(p, &mut std::collections::HashSet::new(), &mut cache);
+        let entry = cache
+            .iter()
+            .find(|e| e.node == InfoNode::G(g[1]))
+            .copied()
+            .expect("the point has an entry");
+        assert_eq!(
+            (entry.status, entry.stored, entry.words[0], entry.words[1]),
+            (13, 7, 11, 6)
+        );
+        s.pgm.info_cache = Some(cache);
+        s.g_nodes[g[1]].status = 3;
+        assert!(s.toggle_status_caches());
+        assert!(s.update_node_undo_statuses_from_internal_cache());
+        assert!(s.pgm.info_cache.is_none(), "slot 77 deletes the cache");
+        let node = &s.g_nodes[g[1]];
+        assert_eq!(
+            node.previous_status,
+            [11, 3],
+            "+500 gets +40 and +504 the toggled status"
+        );
+        assert_eq!(
+            node.stored_status,
+            [7, 13],
+            "+84 gets +28 and +88 the cached internal status"
+        );
+    }
+
+    #[test]
+    fn the_external_constraints_fail_with_an_unsolved_dimension_and_pass_a_status_4() {
+        let (mut s, _) = system();
+        let d = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, s.partitions[s.main].dimensions)[0];
+        // `gdb` measured the PGM model of the seed 3587: the first d node has the status 1 or 8, and the result is 0.
+        s.d_nodes[d].s_status = [1, 16, 16];
+        s.pgm.order.clear();
+        assert!(!s.external_constraints_satisfied(0));
+        s.d_nodes[d].s_status = [8, 16, 16];
+        assert!(!s.external_constraints_satisfied(0));
+        s.d_nodes[d].s_status = [4, 16, 16];
+        assert!(s.external_constraints_satisfied(0));
     }
 }

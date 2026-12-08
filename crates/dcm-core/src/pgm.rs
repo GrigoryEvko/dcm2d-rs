@@ -391,6 +391,43 @@ pub enum NodeInfo {
     },
 }
 
+/// A node of the walk of `DCM2_idimension_system::cache_node_statuses` (0x815280), which makes the entries of the two
+/// nodes info caches.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InfoNode {
+    /// A g node
+    G(Id<crate::system::nodes::GNode>),
+    /// A d node
+    D(Id<crate::system::nodes::DNode>),
+    /// An r node
+    R(Id<crate::system::nodes::RNode>),
+    /// An e node
+    E(Id<crate::system::e_node::ENode>),
+    /// A p node
+    P(Id<crate::system::p_node::PNode>),
+    /// A high-level PGM d node
+    HighLevel(Id<HighLevelD>),
+}
+
+/// One entry of the nodes info cache (manager +2464): `DCM2_g_node_info_cache` (vtable 0xd970a8),
+/// `DCM2_v_node_info_cache` (0xd970e0), or `DCM2_p_node_info_cache` (0xd97118). Slot 51 makes the cache, slot 76
+/// toggles the entries, and slot 77 writes them back into their nodes and deletes the cache.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct InfoEntry {
+    /// The node (+8)
+    pub node: InfoNode,
+    /// The internal status at the time of the cache (+24, `DCM2_s_node::status`). The port keeps no internal status
+    /// of a high-level node: its entry has 16.
+    pub status: i32,
+    /// The first stored internal status at the time of the cache (+28, the s node +84)
+    pub stored: i32,
+    /// The words +40 thru +52. A g node: the public status (+496), the second previous public status (+504), the
+    /// under-defined bit set (+508), and the second previous bit set (+516). A v node: the public status (+216) and
+    /// the second previous public status (+224). A p node: the public status (+256) and the first previous public
+    /// status (+252). `toggle_status` writes the present public status into +44 (and the bit set into +52)
+    pub words: [i32; 4],
+}
+
 /// The PGM state of the manager: the profile manager of the application and the high-level PGM d nodes.
 #[derive(Default)]
 pub struct Pgm {
@@ -408,9 +445,15 @@ pub struct Pgm {
     pub geometry_update: bool,
     /// The positions caches of the PGM: the geometry positions cache (manager globals +352) and the help point
     /// positions cache (+360). Slot 51 (`cache_geometry_positions`) makes them, and they stay until the next slot 51.
-    /// The nodes info cache (manager +2464) has no content in the port. The readers and the writers of the caches
-    /// with no port stop while they exist (refer to `assert_no_positions_cache`)
+    /// The readers and the writers of the caches with no port stop while they exist (refer to
+    /// `assert_no_positions_cache`)
     pub positions: Option<positions::Caches>,
+    /// The nodes info cache (manager +2464): slot 51 (`cache_geometry_positions` with `a2` false) makes it, and slot
+    /// 77 (`update_node_undo_statuses_from_internal_cache`) reads and deletes it
+    pub info_cache: Option<Vec<InfoEntry>>,
+    /// The manager globals byte +34 (`set_help_points_in_computed_positions`, 0x5a6a00): slot 79
+    /// (`update_hp_transforms_from_internal_cache`) sets it
+    pub help_points_in_computed_positions: bool,
     /// The manager globals byte +24: an internal evaluate of the PGM (slot 70) is in progress
     pub internal_evaluate: bool,
     /// The entries of the temporary nodes info cache (manager +2472): slot 109 (`store_temporary_node_statuses`,
