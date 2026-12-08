@@ -19,8 +19,9 @@ use super::super::nodes::{GNode, VNode};
 use super::masks::{Mask, MaskDirection, MaskKind, SET_TYPE_BITS};
 use super::{AutodimRun, S_UNDERDEFINED};
 use crate::measure::dimension_points::gm_near_point;
-use crate::measure::generate_dimensions::HelpEnd;
+use crate::measure::generate_dimensions::{GeneratedHelp, HelpEnd};
 use crate::model::arena::Id;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, nodes_of};
 
@@ -41,6 +42,16 @@ const D_TYPES: [i32; 2] = [0, 1];
 
 /// The task of the paths of the auto-dimension that have no port yet.
 const TASK: &str = "C.1ff";
+
+/// A help point of a pair of `DCM2_gm_generate_dimensions` along a vector (0x5af950): the vector of a point or of a
+/// circle, or the help parameter of an ellipse.
+#[derive(Clone, Copy, Debug)]
+enum VectorHelp {
+    /// The help vector (slot 7, `new_vector`)
+    Vector(d3u::geom::Vec2),
+    /// The help parameter of an ellipse (slot 8, `new_parameter`)
+    Parameter(HelpParameter),
+}
 
 /// Stop with the name, the address, and the task of a path of the auto-dimension with no port.
 fn not_ported(function: &str, address: u32, part: &str) -> ! {
@@ -367,13 +378,13 @@ impl<F: Application + Automatic> System<F> {
     /// [`Self::check_and_add`].
     ///
     /// Other geometries get the pairs (h1, h2) of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector, 20)`
-    /// (0x5af950). Each pair gives a `DCM2_directed_hp_dimension(1, vector, |d|)` with d = (h1 − h2) · vector, and
-    /// the help point of each geometry with a type that is not 0. A point and a circle give two pairs: p, the
-    /// position of the point, and c ± r·u, with c the centre, r the radius (slot 54 with `true`), and u the vector.
+    /// (0x5af950, [`Self::vector_help_pairs`]). Each pair gives a `DCM2_directed_hp_dimension(1, vector, |d|)` with d =
+    /// (h1 − h2) · vector, and the help point of each geometry with a type that is not 0. The original reads slot 3
+    /// of the two help points (h2, then h1) in each pass of the loop, after the check of the last candidate.
     ///
     /// # Panics
     ///
-    /// For the other pairs of types: the other cases of 0x5af950 have no port.
+    /// For the panics of [`Self::vector_help_pairs`].
     fn create_candidate_vector_distances(
         &mut self,
         run: &mut AutodimRun,
@@ -384,14 +395,112 @@ impl<F: Application + Automatic> System<F> {
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
         let (g1, g2, t1, t2) = if t1 > t2 { (g2, g1, t2, t1) } else { (g1, g2, t1, t2) };
         let u = d3u::geom::Vec2::new(vector[0], vector[1]);
-        let view = self.bond_globals().view;
+        for (e1, e2) in self.vector_help_pairs(g1, g2, t1, t2, u) {
+            let view = self.bond_globals().view;
+            let end = |s: &Self, g: Id<GNode>, e: &VectorHelp| match e {
+                VectorHelp::Vector(v) => HelpEnd::vector(*v),
+                VectorHelp::Parameter(h) => HelpEnd::of(&GeneratedHelp::Parameter(*h), &s.bond_geometry(g), &view),
+            };
+            let h2 = end(self, g2, &e2);
+            let h1 = end(self, g1, &e1);
+            let (v1, v2) = (
+                d3u::geom::Vec2::new(h1.point[0], h1.point[1]),
+                d3u::geom::Vec2::new(h2.point[0], h2.point[1]),
+            );
+            let dimension = AutoDimension {
+                kind: ConstraintKind::DISTANCE,
+                value: (v1 - v2).dot(u).abs(),
+                direction: Some(vector),
+                help: [(t1 != 0).then_some(h1), (t2 != 0).then_some(h2)],
+            };
+            self.check_and_add(run, dimension, g1, Some(g2));
+        }
+    }
+
+    /// The pairs of help points of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector, 20)` (0x5af950) for the
+    /// candidate distances along the unit vector u, with the type t1 of G1 not more than the type t2 of G2. The
+    /// geometry values are in the present view (slots 50, 54, and 55 with `true`). O(1).
+    ///
+    /// An ellipse at an end has no extension (slots 108 and 109 are null in the port), thus it keeps the type 3. The
+    /// help parameter of an ellipse gets `new_parameter` (slot 8) of t or t + π, with t = `atan2(B·u, A·u)` and A and
+    /// B the vectors of `DCM2_ellipse_vectors` (0x43fbb0). A circle with the centre c and the radius r gives c + r·u
+    /// and c − r·u (`operator*(r, u)`).
+    ///
+    /// - A point and a point (the types 0 and 0): one pair of the two positions. The caller of the original makes a
+    ///   `DCM2_directed_dimension` with no help points, which the port also writes with no help ends.
+    /// - A point and a circle: (p, c + r·u) and (p, c − r·u).
+    /// - A point and an ellipse: (p, t) and (p, t + π).
+    /// - Two circles: (c1 + r1·u, c2 + r2·u), (c1 − r1·u, c2 + r2·u), (c1 + r1·u, c2 − r2·u), and (c1 − r1·u, c2 −
+    ///   r2·u).
+    /// - A circle and an ellipse: (c + r·u, t), (c − r·u, t), (c + r·u, t + π), and (c − r·u, t + π).
+    /// - Two ellipses: (t1, t2), (t1 + π, t2), (t1, t2 + π), and (t1 + π, t2 + π).
+    ///
+    /// # Panics
+    ///
+    /// For the other pairs of types: `generate_p_pa`, `generate_c_pa`, `generate_e_pa`, and `generate_pa_pa` of a
+    /// curve with a parameter (task C.1ff).
+    fn vector_help_pairs(
+        &self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        t1: i32,
+        t2: i32,
+        u: d3u::geom::Vec2,
+    ) -> Vec<(VectorHelp, VectorHelp)> {
+        use core::f64::consts::PI;
+        let globals = self.bond_globals();
+        let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        let p = b1.value(&view);
-        let pairs = match (t1, t2) {
-            (0, 0) => vec![[p, b2.value(&view)]],
+        let circle = |b: &crate::construct::geometry::BondGeometry| {
+            let (c, r) = (b.value(&view), b.radius(&view));
+            (c + u * r, c - u * r)
+        };
+        let angle = |b: &crate::construct::geometry::BondGeometry| {
+            let (a, b) = b.ellipse_vectors(&view);
+            d3u::maths::atan2(b.dot(u), a.dot(u))
+        };
+        let param = |t: f64| {
+            let mut h = HelpParameter::new(false);
+            h.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+            VectorHelp::Parameter(h)
+        };
+        let v = VectorHelp::Vector;
+        match (t1, t2) {
+            (0, 0) => vec![(v(b1.value(&view)), v(b2.value(&view)))],
             (0, 2 | 12) => {
-                let (c, r) = (b2.value(&view), b2.radius(&view));
-                vec![[p, c + u * r], [p, c - u * r]]
+                let p = b1.value(&view);
+                let (plus, minus) = circle(&b2);
+                vec![(v(p), v(plus)), (v(p), v(minus))]
+            }
+            (0, 3) => {
+                let p = b1.value(&view);
+                let t = angle(&b2);
+                vec![(v(p), param(t)), (v(p), param(t + PI))]
+            }
+            (2 | 12, 2 | 12) => {
+                let (p1, m1) = circle(&b1);
+                let (p2, m2) = circle(&b2);
+                vec![(v(p1), v(p2)), (v(m1), v(p2)), (v(p1), v(m2)), (v(m1), v(m2))]
+            }
+            (2 | 12, 3) => {
+                let (plus, minus) = circle(&b1);
+                let t = angle(&b2);
+                let s = t + PI;
+                vec![
+                    (v(plus), param(t)),
+                    (v(minus), param(t)),
+                    (v(plus), param(s)),
+                    (v(minus), param(s)),
+                ]
+            }
+            (3, 3) => {
+                let (x, y) = (angle(&b1), angle(&b2));
+                vec![
+                    (param(x), param(y)),
+                    (param(x + PI), param(y)),
+                    (param(x), param(y + PI)),
+                    (param(x + PI), param(y + PI)),
+                ]
             }
             _ => not_ported(
                 &format!(
@@ -400,16 +509,6 @@ impl<F: Application + Automatic> System<F> {
                 0x5a_f950,
                 "part c",
             ),
-        };
-        for [h1, h2] in pairs {
-            let help = |t: i32, h: d3u::geom::Vec2| (t != 0).then_some(HelpEnd::vector(h));
-            let dimension = AutoDimension {
-                kind: ConstraintKind::DISTANCE,
-                value: (h1 - h2).dot(u).abs(),
-                direction: Some(vector),
-                help: [help(t1, h1), help(t2, h2)],
-            };
-            self.check_and_add(run, dimension, g1, Some(g2));
         }
     }
 
@@ -551,7 +650,13 @@ impl<F: Application + Automatic> System<F> {
                 self.check_and_add(run, dimension, g1, Some(g2));
                 return;
             }
-            for [h1, h2] in self.gm_generate_dimensions(g1, g2) {
+            for (r1, r2) in self.gm_generate_dimensions(g1, g2) {
+                // The original reads slot 3 of the two help points (h2, then h1) in each pass of the loop, after the
+                // check of the last candidate: the check can regenerate a spline (`regenerate_for_check`, 0x2dad10).
+                let view = self.bond_globals().view;
+                let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+                let h2 = HelpEnd::of(&r2, &b2, &view);
+                let h1 = HelpEnd::of(&r1, &b1, &view);
                 let (v1, v2) = (h1.point, h2.point);
                 let difference = d3u::geom::Vec2::new(v1[0], v1[1]) - d3u::geom::Vec2::new(v2[0], v2[1]);
                 let dimension = AutoDimension {
@@ -574,20 +679,17 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// `DCM2_gm_generate_dimensions(G1, G2, h1, h2, 20, false)` (0x5aca50) of the candidate distances: the pairs of
-    /// help points (h1 on G1, h2 on G2), in the present view. The function is the one that the deduce and the
-    /// auto-constrain also call: refer to [`crate::measure::generate_dimensions::gm_generate_dimensions`]. O(1).
+    /// help objects (h1 on G1, h2 on G2), in the present view. The function is the one that the deduce and the
+    /// auto-constrain also call: refer to [`crate::measure::generate_dimensions::gm_generate_dimensions`]. The caller
+    /// reads the positions of the help points later. O(1).
     ///
     /// # Panics
     ///
     /// For the pairs of types that the shared function does not have (an ellipse, the curves with turning points).
-    fn gm_generate_dimensions(&self, g1: Id<GNode>, g2: Id<GNode>) -> Vec<[HelpEnd; 2]> {
+    fn gm_generate_dimensions(&self, g1: Id<GNode>, g2: Id<GNode>) -> Vec<(GeneratedHelp, GeneratedHelp)> {
         let globals = self.bond_globals();
-        let view = globals.view;
         let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         crate::measure::generate_dimensions::gm_generate_dimensions(&b1, &b2, 20, false, &globals)
-            .into_iter()
-            .map(|(h1, h2)| [HelpEnd::of(&h1, &b1, &view), HelpEnd::of(&h2, &b2, &view)])
-            .collect()
     }
 
     /// `DCM2_idimension_system::check_and_add(dimension, g1, g2)` (0x2a4300). O(n) plus the check.
