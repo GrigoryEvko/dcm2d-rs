@@ -500,7 +500,7 @@ impl PortPlay {
             | 114
             | 118
             | 120 => self.pgm_script_step(slot, index, args),
-            116 | 117 | 134..=137 | 139 => self.pgm_d_query(slot, index, args),
+            24 | 25 | 116 | 117 | 134..=137 | 139 => self.pgm_d_query(slot, index, args),
             140..=150 => self.pgm_g_query(slot, index, args),
             17 => {
                 let Some(Arg::App(id)) = args.first() else {
@@ -650,6 +650,131 @@ impl PortPlay {
                 self.pgm_return(slot, out, Some(Value::Int(count)));
                 Ok(())
             }
+            159 => {
+                let d = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::L(h) => DArg::Loop(h),
+                        PortPointer::D(d) => DArg::D(d),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for an r node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                let n = match inputs.get(1) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 159 has no count: {other:?}")),
+                };
+                self.pgm_call(slot, inputs);
+                let walk = self.guarded(|s| match d {
+                    DArg::Loop(h) => s.get_g_of_loop_d(h, n),
+                    DArg::D(d) => s.get_g_of_d(d, n),
+                })?;
+                let mut nodes = vec![Value::Null; pgm::LIST_BUFFER];
+                let mut apps = vec![Value::Null; pgm::LIST_BUFFER];
+                for &(i, node, _) in &walk.written {
+                    let object = match node {
+                        dcm_core::system::queries::Walked::G(g) => PortPointer::G(g),
+                        dcm_core::system::queries::Walked::V(g) => PortPointer::V(g),
+                        other => return Err(format!("get_g_of_d gave the node {other:?}")),
+                    };
+                    if i < pgm::LIST_BUFFER {
+                        nodes[i] = self.system.app.number(object);
+                    }
+                }
+                for &(i, _, app) in &walk.written {
+                    if i < pgm::LIST_BUFFER {
+                        apps[i] = self.system.app.app_value(app);
+                    }
+                }
+                nodes.extend(apps);
+                self.pgm_return(slot, nodes, Some(Value::Int(walk.count.into())));
+                Ok(())
+            }
+            111 => {
+                let d = match self.pgm_d_arg(index, args)? {
+                    Some(DArg::D(d)) => Some(d),
+                    None => None,
+                    Some(DArg::Loop(_)) => {
+                        return Err(dcm_core::pgm::slot_stop_text(index) + " for a loop d node");
+                    }
+                };
+                let g = |i: usize| -> Result<Option<Id<GNode>>, String> {
+                    match args.get(i) {
+                        Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                            PortPointer::G(g) | PortPointer::V(g) => Ok(Some(g)),
+                            _ => Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                        },
+                        _ => Ok(None),
+                    }
+                };
+                let (g1, g2) = (g(1)?, g(2)?);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let status = self.guarded(|s| s.change_chirality(d, g1, g2))?;
+                // `2 * (status == DCM_CHIRALITY_NO_CHANGE)`
+                let code = if status == dcm_types::enums::ChiralityStatus::NoChange {
+                    2
+                } else {
+                    0
+                };
+                self.pgm_return(slot, Vec::new(), byte(code));
+                Ok(())
+            }
+            126 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.system.pgm_reset_inversion_flag(g);
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            209 => {
+                let reset = matches!(args.first(), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let abort = self.guarded(|s| s.user_abort(reset))?;
+                self.pgm_return(slot, vec![Value::Int(abort.into())], byte(0));
+                Ok(())
+            }
+            210 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                let int = |i: usize| match inputs.get(i) {
+                    Some(Value::Int(value)) => i32::try_from(*value).map_err(|error| error.to_string()),
+                    other => Err(format!("the slot 210 has no integer input {i}: {other:?}")),
+                };
+                let (major, minor, patch) = (int(0)?, int(1)?, int(2)?);
+                self.pgm_call(slot, inputs);
+                let greater = self.system.pgm_current_version_greater_than(major, minor, patch);
+                self.pgm_return(slot, Vec::new(), byte(greater.into()));
+                Ok(())
+            }
+            98 | 99 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                if index == 98 {
+                    let set = self.guarded(|s| s.pgm_has_undo_for_dynamic_set(g))?;
+                    self.pgm_return(slot, vec![Value::Int(set.into())], byte(0));
+                } else {
+                    let (on, bonds) = (flag(1), flag(2));
+                    self.guarded(|s| s.pgm_set_undo_for_dynamic(g, on, bonds))?;
+                    self.pgm_return(slot, Vec::new(), byte(0));
+                }
+                Ok(())
+            }
             155 => {
                 let r = match args.first() {
                     Some(Arg::Node(id)) => match self.pgm_object(*id, 'r')? {
@@ -742,9 +867,9 @@ impl PortPlay {
                 self.pgm_return(slot, vec![Value::doubles(&[value])], byte(0));
                 Ok(())
             }
-            131..=133 | 199 => {
+            131..=133 | 199..=203 => {
                 let d = match args.first() {
-                    Some(Arg::Node(id)) if index != 199 => match self.pgm_object(*id, 'd')? {
+                    Some(Arg::Node(id)) if index < 199 => match self.pgm_object(*id, 'd')? {
                         PortPointer::L(h) => Some(DArg::Loop(h)),
                         PortPointer::D(d) => Some(DArg::D(d)),
                         _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for an r node"),
@@ -879,6 +1004,27 @@ impl PortPlay {
         };
         self.pgm_call(slot, inputs);
         match index {
+            24 | 25 => {
+                // The manager gives `false` (the status 2) for a null node. A loop d node is a crash state of the
+                // original (research task R.1).
+                let status = match d {
+                    None => 2,
+                    Some(DArg::D(d)) => {
+                        self.guarded(|s| {
+                            if index == 24 {
+                                s.pgm_remove_application_bond(d);
+                            } else {
+                                s.pgm_restore_application_bond(d);
+                            }
+                        })?;
+                        0
+                    }
+                    Some(DArg::Loop(_)) => {
+                        return Err(dcm_core::pgm::slot_stop_text(index) + " for a loop d node");
+                    }
+                };
+                self.pgm_return(slot, Vec::new(), byte(status));
+            }
             117 => {
                 let d = d.ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
                 let value = self.system.pgm_can_update_rigid_offset_value(d, kind);

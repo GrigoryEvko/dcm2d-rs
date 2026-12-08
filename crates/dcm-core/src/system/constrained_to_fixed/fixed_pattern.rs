@@ -79,7 +79,7 @@ pub(super) enum PatternComponent {
 }
 
 /// A temporary line `DCM2_line(point, direction)` (0x5c9c10) with identity transforms.
-fn temporary_line(point: Vec2, direction: Vec2) -> BondGeometry<'static> {
+pub(super) fn temporary_line(point: Vec2, direction: Vec2) -> BondGeometry<'static> {
     BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point, direction })
 }
 

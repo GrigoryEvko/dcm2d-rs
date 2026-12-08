@@ -62,7 +62,7 @@ impl<F: Application> System<F> {
     /// component 3. For the types 8 and 9, λ1 is `scale_transform1` (0x5b45f0) of the set geometry: if 1.0 > λ1
     /// (`comisd` with `jbe`), the component 3 gets l / `maxsd(E, λ1)`, with E the relative resolution (+104). The type 9
     /// does the same for the component 4 with λ2 (`scale_transform2`).
-    fn set_zero_derivatives(&self, set: &NumericG) -> GeometryDerivatives {
+    pub(crate) fn set_zero_derivatives(&self, set: &NumericG) -> GeometryDerivatives {
         let res = self.globals.resolutions;
         let limit = res.linear / res.angular;
         let mut d = GeometryDerivatives {

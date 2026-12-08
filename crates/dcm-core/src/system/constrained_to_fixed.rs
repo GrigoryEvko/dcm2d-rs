@@ -85,8 +85,10 @@
 //! - `make_major_radii_equal` and `make_minor_radii_equal` in the walks of the equal ellipse radii
 //! - `in_parallel_with_dependence`, the point at a fixed parameter of a symmetric parametric curve (0x4de7b1), and
 //!   `DCM2_geometries_symmetric` of two ellipses
-//! - In `analyse_set`: a scalable set, `solve_set_simultaneous_case` with bonds, and in `analyse_set_bond` the moves
-//!   of a free set, `find_concentric_path`, `analyse_set_identity`, `analyse_set_symmetry`, and `analyse_set_t_value`
+//! - In `analyse_set`: a scalable set, and in `analyse_set_bond` the moves of a free set, `find_concentric_path`,
+//!   `analyse_set_identity`, `analyse_set_symmetry`, and `analyse_set_t_value`
+//! - In `solve_set_simultaneous_case` (the module `set_simultaneous`): `sort_set_bonds_in_importance` of two or more
+//!   bonds, `remove_redundant_bonds`, and the construction of a set with sufficient rows
 //!
 //! ### The measured paths of step 2
 //!
@@ -272,6 +274,7 @@ mod fixed_pattern;
 mod node;
 mod pattern;
 mod set;
+mod set_simultaneous;
 mod simultaneous;
 mod symmetry;
 

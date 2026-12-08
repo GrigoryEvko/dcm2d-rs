@@ -389,6 +389,42 @@ impl<F: Application> System<F> {
         self.with_part_parents(Walk::first(entries, n))
     }
 
+    /// `DCM2_idim_sys_manager::get_g_of_d(d, n, ...)` (0x697be0) of the PGM loop d node `h`: slot 307 of the node
+    /// (`DCM2_pgm_loop_d_node::get_g`, 0x82adf0), then slot 316 (`part_parent`) replaces each written node, as in
+    /// [`Self::get_g_of_d`]. O(e) in the edges.
+    ///
+    /// `stack_unique_rim_gnodes` (0x82a8f0) walks the edges (+352) from the first: the start point (+16) if it has
+    /// one, the curve (+32), and the end point (+24) if it has one, each one time (a flag). The nodes come from the top
+    /// of the stack, thus in the reverse sequence, with their application pointers (`DCM2_g_node::my_app_ptr`). The
+    /// count is the count of the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a node with no edges (`DCM2_high_level_pgm_d_node::get_g`, 0x80db20, asks slot 120 of the profile
+    /// manager), and for an edge with no curve.
+    #[must_use]
+    pub fn get_g_of_loop_d(&self, h: Id<crate::pgm::loops::HighLevelD>, n: i32) -> Walk {
+        let edges = &self.pgm.node(h).edges;
+        assert!(
+            !edges.is_empty(),
+            "DCM2_high_level_pgm_d_node::get_g (0x80db20) of a loop d node with no edges (slot 120 of the profile \
+             manager) has no port (task C.1mg)"
+        );
+        let mut stack: Vec<Id<GNode>> = Vec::new();
+        for e in edges {
+            let curve = e
+                .curve
+                .expect("stack_unique_rim_gnodes (0x82a8f0) reads the curve (+32) of each edge with no test");
+            for g in [e.start, Some(curve), e.end].into_iter().flatten() {
+                if !stack.contains(&g) {
+                    stack.push(g);
+                }
+            }
+        }
+        let entries = stack.into_iter().rev().map(|g| self.g_entry(g)).collect();
+        self.with_part_parents(Walk::first(entries, n))
+    }
+
     /// Replace each written g node of a walk with its part parent (slot 316, 0x7974e0), as the managers of
     /// `get_g_of_d`, `get_g_of_e`, and `get_g_of_g` do. O(k) in the entries.
     fn with_part_parents(&self, mut walk: Walk) -> Walk {
