@@ -241,9 +241,8 @@ impl<F: Application> System<F> {
     ///    inequality variable gives `true`. Else `direction_irrelevant(h, C, false)` gives `true`, or the direction −1
     ///    of `d_towards_this` gives `true`.
     ///
-    /// The port has no inequality e node (`add_e` stops at the types 2 and 4), thus `inequality_variable` (0xb7e380)
-    /// gives `false`. The function reads the slots 82 and 106 of the d node, which are the base functions for each
-    /// class except the renormalised d node (read from the vtables of the file).
+    /// The function reads the slots 82 and 106 of the d node, which are the base functions for each class except the
+    /// renormalised d node (read from the vtables of the file).
     fn lg_d_hit(&self, h: Id<Bond>, sympatt: &BTreeSet<Id<DNode>>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -260,8 +259,15 @@ impl<F: Application> System<F> {
             return true;
         }
         let [first, second] = self.d_nodes[d].bonds;
-        if self.bonds[first].passive && self.bonds[second].passive {
+        let (p1, p2) = (self.bonds[first].passive, self.bonds[second].passive);
+        if p1 && p2 {
             return self.lc_double_passive_allowed(h, false);
+        }
+        // LABEL_11 and LABEL_17: two active bonds with a variable, or one passive bond with an inequality variable.
+        if let Some(v) = self.v_variable_g(VNode::D(d))
+            && ((!p1 && !p2) || self.inequality_variable(v))
+        {
+            return true;
         }
         self.lc_direction_irrelevant(h, sympatt, false) || self.d_towards_this(h) == -1
     }

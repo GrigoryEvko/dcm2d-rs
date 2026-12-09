@@ -1407,9 +1407,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::set_array_index(a)` (0x72b7c0): the array index (+312) of each node of a list becomes `a`.
-    /// No node of the slice has a member list. O(n).
+    /// The function also walks the member list (slot 26) of each node with one, after the node
+    /// ([`Self::g_list_tree`]). O(n) in the nodes and the members.
     fn set_array_index(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a: i32) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             self.g_nodes[g].array_index = a;
         }
     }

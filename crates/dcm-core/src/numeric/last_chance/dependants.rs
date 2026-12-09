@@ -316,11 +316,10 @@ impl<F: Application> System<F> {
     /// the byte +149 sets the byte `af` of the collect argument.
     ///
     /// A walk that sets the byte +144 makes the original give `false` at once (the walk data are deleted with no flag),
-    /// and then `collect` gives `false` and `execute` gives the code 3. The port stops there by name. A port that gave
-    /// `false` (task C.1nw) moved 3 `ineq` models to "agree" and 2 `ineq` and 4 `api` models to a difference (the `api`
-    /// seeds 606, 1374, 4145, and 4243, and the `ineq` seeds 226 and 3543): after the code 3, the callbacks of the
-    /// original continue with a different solve, and in the `ineq` seed 226 the journal line numbers show 20 more lines
-    /// of the original before the first journal file (calls of the maths frustum, for example `solve_general_linear`).
+    /// and then `collect` gives `false` and `execute` gives the code 3. The port stops there by name. Measured with
+    /// `gdb` in the `ineq` session 226 (a breakpoint after each of the two calls in `collect`, 0x67b9ad and 0x67c501):
+    /// the 130 calls of the original give `true`. The walk of the port set the byte +144 at an equally local pair,
+    /// which `g_hit` accepts at once in the original (refer to `lc_g_hit`).
     ///
     /// # Panics
     ///
@@ -908,10 +907,13 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// 1. A node with the flag B gives `false`.
-    /// 2. A resolved set (slot 120, 0x9136b0), a symmetric pair (slot 121, `my_symmetric_pair`, 0xae4d60), and a
-    ///    ladder resolved set (slot 122, `my_ladder_resolved_set`, 0xae7ef0) give `true` with no push. Each other
-    ///    class of the port has the base slots 120 thru 122 and 168 (`equally_local_pair`), which give null, and slot
-    ///    252 (`partial_resolve_node`, 0x799330) gives 0 (read from the vtables of the file).
+    /// 2. A resolved set (slot 120, 0x9136b0), a symmetric pair (slot 121, `my_symmetric_pair`, 0xae4d60), a
+    ///    ladder resolved set (slot 122, `my_ladder_resolved_set`, 0xae7ef0), and an equally local pair (slot 168,
+    ///    `DCM2_equally_local_pair::equally_local_pair`, 0x47c370, which gives the node) give `true` with no push.
+    ///    Each other class of the port has the base slots 120 thru 122 and 168, which give null, and slot 252
+    ///    (`partial_resolve_node`, 0x799330) gives 0 (read from the vtables of the file). Measured with `gdb` in the
+    ///    `ineq` session 226: no `add_dependants` of the original gives `false` (130 calls), and the walk of the port
+    ///    got to an equally local pair (the type 23), whose slot 222 is the base slot.
     /// 3. A node for which `ok_for_last_chance_subdiag` (slot 222) is `false`, or that is a fixed support
     ///    (`fixed_lc_support`) and an illegal support, sets the byte +144 and gives `false`.
     /// 4. A node with no flag A goes onto the fixed stack if `fixed_lc_support` gives `true` (an artificially fixed
@@ -924,7 +926,11 @@ impl<F: Application> System<F> {
             return false;
         }
         let node = &self.g_nodes[g];
-        if node.set.is_some() || node.symmetric_pair.is_some() || node.ladder_set.is_some() {
+        if node.set.is_some()
+            || node.symmetric_pair.is_some()
+            || node.ladder_set.is_some()
+            || node.equally_local_pair.is_some()
+        {
             return true;
         }
         let ok = self.lc_ok(g);
