@@ -804,30 +804,28 @@ impl<F: Application> System<F> {
     /// After the static function, the walk of the list from the head gives each circular pattern node (the type 17)
     /// slot 138 (the circular pattern node, which is the node itself) and slot 373 (`initialise_value`, 0x7a3fe0,
     /// [`Self::circular_pattern_initialise_value`]). Measured with `gdb` in the `matrix` session of the seed 18: 75
-    /// calls of 0x7a3fe0 from `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, 251 of
-    /// the 253 `matrix` sessions that stop here went to other stops, but the solves of the sessions 1799 and 2550 gave
-    /// different statuses (tasks C.1nj and C.1nm; in 2550 the original gives the six points of the pattern the
-    /// status 9 and the port solves them). Thus the walk stays a named stop. Task C.1np measured the status 9 of
-    /// 2550 with a `gdb` watchpoint on the public status (+496) of the point 1: `keep_worse_g_node_status` in
-    /// `set_list_output_statuses` of `process_g_node_statuses`, from the second call site of `process_statuses` in
-    /// `tidy_up` (0x648826), in the second `re_evaluate` of the session. In 1799 the first difference is the
-    /// d status of the NORMAL 26 (8 in the original, 9 in the port).
+    /// calls of 0x7a3fe0 from `DCM2_prune_identical_pins` on the one circular pattern node. The sessions 1799 and
+    /// 2550 gave different statuses with these calls (tasks C.1nj, C.1nm, and C.1np). Task C.1oc found the cause with
+    /// a `gdb` backtrace on `DCM2_g_node::set_status(10)` of the point 1 of 2550: `DCM2_g_node::not_changed` of
+    /// `post_solve_satisfied`, because slot 107 of the PATTERNED d nodes and of the PATTERN_VALUE of the circular
+    /// pattern gives `false`. The port had no measure of a circular pattern there. With the slots 179 and 180 of
+    /// `DCM2_circular_pattern` in `DCM2_geometries_patterned`, and `equal_values` (slot 372) for the PATTERN_VALUE r
+    /// node, the two sessions go to later stops.
     ///
     /// # Panics
     ///
-    /// For a pair of bonds that goes to slot 279, and for a circular pattern in the list: task B.4.
-    pub(crate) fn prune_identical_pins(&self, p: Id<Partition>) {
+    /// For a pair of bonds that goes to slot 279 (task B.4), and as [`Self::circular_pattern_initialise_value`].
+    pub(crate) fn prune_identical_pins(&mut self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
         if data.patterned <= 1 && data.type_30 <= 1 {
             return;
         }
         self.guard_identical_pin_pairs(p);
-        assert!(
-            nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
-                .iter()
-                .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
-            "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
-        );
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN {
+                self.circular_pattern_initialise_value(g);
+            }
+        }
     }
 
     /// The guard of the static `prune_identical_pins(list, flag)` (0x846310) in [`Self::prune_identical_pins`].
