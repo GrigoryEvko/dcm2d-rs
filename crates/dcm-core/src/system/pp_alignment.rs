@@ -285,7 +285,7 @@ impl<F: Application> System<F> {
             self.do_free_bonds(list, handler);
         }
         for list in lists {
-            self.set_roots(list);
+            self.set_roots(list, handler);
         }
         self.flag_od_loops(p, handler);
         for d in handler.flagged.clone().into_iter().rev() {
@@ -636,26 +636,50 @@ impl<F: Application> System<F> {
     ///
     /// Each of these d nodes then gets the root lock (0x85c9b4), also a specified d node with no flag 0x80.
     ///
-    /// # Panics
-    ///
-    /// For the type 9 and a circular pattern with the flags 0x40 and 0x80 (`set_root` at 0x85ca2d), and for an
-    /// identity of an ellipse with a class (0x85cab8). Measured, no recorded scenario has them.
-    fn set_roots(&mut self, list: Id<NodeList<DNode>>) {
+    /// A d node on the flagged list of the handler does not change. A SYMMETRIC (the type 9) or a circular pattern
+    /// (slot 5 of the dimension data) with the flags 0x40 and 0x80 gets `DCM2_dimension_data::set_root(r, true, 0)`
+    /// and the root lock of its dimension data: for the type 9, r is 1 with the measured side (0x10), else 2. For a
+    /// circular pattern, the root 1 with the measured side loses 1 if the root − 1 is odd, and without it gains 1 if
+    /// the root − 1 is even. An identity of an ellipse with a class gets the root 2 for the rotation 2, else 1, in its
+    /// dimension data (0x85cab8), and the root lock.
+    fn set_roots(&mut self, list: Id<NodeList<DNode>>, handler: &PpAlignmentHandler) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            if handler.flagged.contains(&d) {
+                continue;
+            }
             let data_flags = self.d_nodes[d].data.flags;
             let circular = self.patterned_d(d).is_some_and(|data| data.circular);
             if self.d_nodes[d].kind.0 == 9 || circular {
-                if data_flags & SPECIFIED_AND_LOCKED == SPECIFIED_AND_LOCKED {
-                    not_measured("set_roots of the type 9 or of a circular pattern", 0x85_ca2d);
+                if data_flags & SPECIFIED_AND_LOCKED != SPECIFIED_AND_LOCKED {
+                    continue;
                 }
+                let root = if self.d_nodes[d].kind.0 == 9 {
+                    if data_flags & flags::MEASURED_SIDE != 0 { 1 } else { 2 }
+                } else {
+                    let r = self.d_nodes[d].data.root(1);
+                    let odd = (r - 1) & 1 != 0;
+                    if data_flags & flags::MEASURED_SIDE != 0 {
+                        r - i32::from(odd)
+                    } else {
+                        r + i32::from(!odd)
+                    }
+                };
+                let data = &mut self.d_nodes[d].data;
+                data.set_root(root, true, 0);
+                data.flags |= flags::ROOT_LOCK;
                 continue;
             }
             let [g1, g2] = self.pp_ends(d);
             let (mut c1, mut c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
             if self.ellipse_ellipse_coi(d) {
-                if c1 | c2 != 0 {
-                    not_measured("set_roots of an identity of an ellipse", 0x85_cab8);
+                if c1 | c2 == 0 {
+                    continue;
                 }
+                // 0x85cab8: the root 2 for the rotation 2, else 1, into the dimension data, and the root lock.
+                let root = if rotation_root(c1, c2) == 2 { 2 } else { 1 };
+                let data = &mut self.d_nodes[d].data;
+                data.set_root(root, true, 0);
+                data.flags |= flags::ROOT_LOCK;
                 continue;
             }
             if !self.pp_alignment_type(d) || c1 | c2 == 0 {
@@ -807,11 +831,11 @@ mod tests {
         s.d_nodes[perpendicular].data.flags |= SPECIFIED_AND_LOCKED | flags::MEASURED_SIDE;
         s.d_nodes[perpendicular].circle_roots = [3, 3];
         let dimensions = s.partitions[p].dimensions;
-        s.set_roots(dimensions);
+        s.set_roots(dimensions, &handler);
         assert_eq!(s.d_nodes[perpendicular].circle_roots, [1, 1]);
         assert!(s.d_nodes[perpendicular].data.root_locked());
         s.d_nodes[perpendicular].data.flags &= !(flags::MEASURED_SIDE | flags::ROOT_LOCK);
-        s.set_roots(dimensions);
+        s.set_roots(dimensions, &handler);
         assert_eq!(s.d_nodes[perpendicular].circle_roots, [3, 3]);
     }
 

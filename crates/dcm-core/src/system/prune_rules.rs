@@ -54,7 +54,7 @@
 //! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | port (the module `graph_rules::pin_identical`) of `id_from_equal_mult` (its make runs in 13 scenarios) and of the pin loop. The result is `true` in 118 scenarios. Port of `DCM2_determine_closed_circular_patterns` (0x7d68a0, the module `graph_rules::closed_patterns`, task C.1md): its processor runs in 263 of the 800 scenarios, `set_closed_circular` in 34, `collapse_pattern_bonds_from` (0x7d63fd) in 89, and `set_not_resolvable` in 41 and 10. Checked with `gdb` in the seeds 8, 32, and 124. `DCM2_pattern_node::collapse`, `collapse_points_coi_to_lines`, and two calls of `collapse_pattern_bonds_from` get no hit. They have a port (tasks C.1mf and C.1mi), with the two constraint loops of the processor. With the count +540, `determine_sense` has the port of `pattern_sense_general`, `pattern_sense_from_two`, and `pattern_sense_closed_circular`, and the loader of a pattern d node has the `DCM2_r_oc_*` roots |
 //! | 873 | `DCM2_pattern_implies_angle` (0x7e5ba0) | port (the module `graph_rules::pattern_angle`) of `pattern_implies_parallel` (the seed 705), of `imply_angles_from_closed_circular` (0x7d6e40, task C.1mf) with its pattern tree of the angular geometries and `parallel_alignment_sign` (0x3b9a30), and of `pattern_imply_prune_angle_case_one` (0x7e4f00) with `DCM2_g_node::patterned` (0x7c0660). The closed circular makes run in the seeds 87, 124, 255, 408, and 792: checked with `gdb` in the seed 87 (a PERPENDICULAR in 9 prunes, m = −1 of the count 4, the sign 1, and the root 4). The makes of `pattern_imply_prune_angle_case_one` (0x7e578d, 0x7e580f) do not run in the measure |
 //! | 1434 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | port (the module `graph_rules::conic_controls`, task C.1mf) of the calls of the lines 1434 and 1802 with its four static functions. The result is `true` in 14 scenarios, with the makes of `process_tangent_lines` (0x313220, at 0x313825 and 0x313abd) and its calls of `DCM2_prune_repeated_constraint` (0x313977 and 0x313a5d). The body runs in the `api` models with a Bezier conic (for example `api_1038_30`). The walk of the TED star d nodes (the type 73) of the call with no list is a named stop |
-//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | guard (`guard_imply_alignments_from_symmetry_q_classes`): `q_class_collect_cluster` runs in 106 scenarios, the result is `true` in 88 |
+//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | port with a line axis (the module `graph_rules::symmetry_q_classes`, task C.1og): `q_class_collect_cluster` runs in 106 scenarios, the result is `true` in 88 |
 //! | 1049 | `DCM2_imply_pattern_misc` (0x7f8160) | guard (`guard_imply_pattern_misc`) of the circular pattern branch: the result is `true` in 33 scenarios, and the COINCIDENT of 0x7fa85e runs in 32. Open: `imply_prune_pattern_misc_case_5` (0x7f43d0) makes a constraint or prunes a d node (slot 58) in 7 scenarios, with no guard |
 //! | 1073 | `DCM2_imply_conic_coi` (0xa06300) | guard (`guard_imply_conic_coi`): the result is `true` in the seed 471 |
 //! | 1085 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0) | port (the module `graph_rules::singular_rewrite`, task C.1mi) of the dispatch, of `process_point_case_2` (0x9260d0) with `replace_point_distances` (0x925650, the make, the prunes, the constraint loops, and `force_contradicted`), and of the walks of `process_point_case_1`, `process_point_case_3`, and the two circle cases up to their acts, which are named stops. Measured with `callgrind` on the 800 `matrix` scenarios of the seeds 0 thru 799: only the seed 74 gets to an act (the make 0x926018 and the prune 0x92584f of `replace_point_distances`). Checked with `gdb` in the seed 74: each call makes one DISTANCE of the two lines, prunes one DISTANCE (status 14), and makes the loop "(implied)". The body gets to `replace_point_distances` in no model of the eight profiles (a temporary probe). The rule reads the classes of the circular patterns (`sub_class` of the type 17) |
@@ -428,7 +428,6 @@ use super::type_classes::{FcState, GComp};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
-use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
@@ -855,69 +854,6 @@ impl<F: Application> System<F> {
                 assert!(
                     partners[i + 1..].iter().all(|&cj| cj <= 0 || cj != ci),
                     "DCM2_prune_identical_pins (0x847510) for two pins to one identity class comes with task B.4"
-                );
-            }
-        }
-    }
-
-    /// The guard of `DCM2_imply_alignments_from_symmetry_q_classes(unknown_list)` (0x8f3470, decompiled line 1035 of
-    /// `prune_overconstrained`). O(n·b) in the lines and their bonds.
-    ///
-    /// The entry test: the pp counter (global data +172) plus the symmetry counter (+180) is not 0. Then the rule
-    /// collects the lines of `unknown_list` and the lines of the member lists of the sets (the type bits 0x4000380).
-    /// For each line, the bonds whose d node has the type 41 (`DCM2_hn_is_ax_sym`, 0x8f4f70: the axis bond of a
-    /// symmetry star) give their SYMMETRIC d node (the origin of the star). If the first end of that d node is a line
-    /// or the type 3, and its dimension data has a specified alignment (+120 bit 0x40), the rule calls
-    /// `q_class_collect_cluster` (0x8f28a0), and the q class functions after it can change the graph:
-    /// `set_breakable_alignments_from_q_classes` (0x8efca0) gives d nodes to `DCM2_pp_alignment_handler::add_constraint`,
-    /// `unresolvable_loops` (0x8ee440) marks d nodes not resolvable, and the rule can make a PERPENDICULAR.
-    ///
-    /// Measured with `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw): the call of
-    /// `q_class_collect_cluster` at 0x8f3a98 runs in 106 scenarios, `add_constraint` (0x8efd51) in 86, and
-    /// `set_not_resolvable` (0x8ee4b5) in 17. The guard does not have the flag of the identicals of a line, thus it
-    /// can also stop where a line is an identical of a line before it.
-    ///
-    /// # Panics
-    ///
-    /// For a line with the axis bond of a SYMMETRIC with a specified alignment: the q classes of the rule come with
-    /// task B.4.
-    pub(crate) fn guard_imply_alignments_from_symmetry_q_classes(&self, p: Id<Partition>) {
-        let counts = self.partitions[p].global_data.alignments;
-        if counts.pp.wrapping_add(counts.symmetry) == 0 {
-            return;
-        }
-        let mut lines = Vec::new();
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(g).kind == GeometryKind::LINE {
-                lines.push(g);
-            }
-            if self.geometry(g).type_bit & 0x0400_0380 != 0
-                && let Some(set) = self.g_nodes[g].app_set.as_ref()
-            {
-                let members = nodes_of(&self.g_nodes, &self.g_lists, set.members);
-                lines.extend(
-                    members
-                        .into_iter()
-                        .filter(|&m| self.geometry(m).kind == GeometryKind::LINE),
-                );
-            }
-        }
-        for g in lines {
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-                let d = self.bonds[h].d_node;
-                if self.d_nodes[d].kind.0 != 41 {
-                    continue;
-                }
-                let Some(star) = self.star_of_d(d).and_then(|s| self.g_nodes[s].star.as_ref()) else {
-                    continue;
-                };
-                let symmetric = star.origin;
-                let first = self.bonds[self.d_nodes[symmetric].bonds[0]].g_node;
-                assert!(
-                    self.geometry(first).kind.0 & !2 != 1
-                        || self.d_nodes[symmetric].data.flags & flags::ALIGNMENT_SPECIFIED == 0,
-                    "the q classes of DCM2_imply_alignments_from_symmetry_q_classes (0x8f3470) for the axis of a \
-                     SYMMETRIC of lines with a specified alignment come with task B.4"
                 );
             }
         }

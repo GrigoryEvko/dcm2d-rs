@@ -126,6 +126,7 @@ mod symmetry_ladder;
 mod symmetry_late_guards;
 mod symmetry_prune;
 mod symmetry_prune_rules;
+mod symmetry_q_classes;
 mod symmetry_queries;
 mod symmetry_self_rules;
 mod symmetry_sym_sym;

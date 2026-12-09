@@ -752,8 +752,8 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
-        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035): the guard stops where its q classes act.
-        self.guard_imply_alignments_from_symmetry_q_classes(p);
+        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035, the module `graph_rules::symmetry_q_classes`).
+        again(self.imply_alignments_from_symmetry_q_classes(p))?;
         again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.

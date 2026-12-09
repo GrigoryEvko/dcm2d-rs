@@ -119,6 +119,11 @@ impl<F: Application> System<F> {
         let unknown = crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         let mut result = false;
         for g in unknown {
+            // A case can erase an equal size of a later node of the walk (a merge of two sizes): the walk of the live
+            // list of the original does not get to it.
+            if !self.g_nodes.contains(g) {
+                continue;
+            }
             if self.is_equal_dist(g) && self.singular_equal_distance(p, g) {
                 result = true;
             }
