@@ -52,7 +52,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a centre geometry of the application (the code 2): the g node of the pointer +672 is not in the port.
-    fn centre_g_node(&self, set: Id<GNode>) -> Option<Id<GNode>> {
+    pub(super) fn centre_g_node(&self, set: Id<GNode>) -> Option<Id<GNode>> {
         let data = self.app_set_data(set);
         assert!(
             data.scaling_centre_geometry.is_null(),

@@ -97,6 +97,7 @@ impl<F: Application> System<F> {
             deduced_centre: None,
             direction: None,
             app_members: Vec::new(),
+            passive: None,
         }));
         self.split_nodes.parent.insert(child, g);
         self.split_nodes.children.entry(g).or_default().insert(0, child);
