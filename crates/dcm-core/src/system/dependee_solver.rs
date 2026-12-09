@@ -835,20 +835,7 @@ impl<F: Application> System<F> {
             // not 0 (`DCM2_geometry::apply_transform_to`): a member spline of a moved set gives its moved points.
             let v = if state.0 != 0 {
                 let view = self.bond_globals().view;
-                let moved = self.bond_geometry(master).apply_transform_to(v, &view);
-                if moved.x.to_bits() != v.x.to_bits() || moved.y.to_bits() != v.y.to_bits() {
-                    // The path with the transformed points agrees in the `pgm` seeds 30 and 168 with the g2 globals of
-                    // the ds system in `compute_dependees` and the transform of the spline caches in the output. With
-                    // the path, the `pgm` seeds 1921, 2636, and 3189 still give differences: the count of the calls of
-                    // slot 96 of the profile manager in a solve (1921), and a g status 10 of the spline in `tidy_up`
-                    // (2636, 3189).
-                    not_ported(
-                        "ds_update of the copy of a regenerated spline whose original moved (spline_control_point \
-                         with the transform)",
-                        ADDRESS,
-                    );
-                }
-                moved
+                self.bond_geometry(master).apply_transform_to(v, &view)
             } else {
                 v
             };
