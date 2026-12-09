@@ -2142,6 +2142,14 @@ fn delete(system: System<PortApp>, index: usize) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The stop of the function `name` of the C API on a parameter node that is a t node ([`PortNode::T`]).
+fn t_parameter_node_stop(name: &str) -> String {
+    format!(
+        "{name} of a parameter node that is a t node has no port (task {})",
+        dcm_core::system::t_nodes::TASK
+    )
+}
+
 /// A node of the port, by the scenario id. `None` is the null node of a rejected add.
 #[derive(Clone, Copy, Debug)]
 enum PortNode {
@@ -2157,6 +2165,9 @@ enum PortNode {
     V(Id<GNode>),
     /// A p node from `parameter_node` or `parameter_node_at_end`
     P(Option<Id<PNode>>),
+    /// The t node that `parameter_node` or `parameter_node_at_end` gives with the manager globals byte +16 (the t
+    /// nodes): the library gives it to the application as a p node
+    T(Option<Id<GNode>>),
     /// A high-level PGM d node from the slots 13 thru 15 of the PGM interface
     L(Option<Id<HighLevelD>>),
 }
@@ -2576,6 +2587,7 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(t_parameter_node_stop("DCM_status_p")),
             Some(PortNode::L(Some(h))) => {
                 if self.system.app.journaller().options().0 & 1 != 0 {
                     return Err(format!(
@@ -2654,6 +2666,7 @@ impl PortPlay {
             PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
             PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
             PortNode::P(p) => ("DCM_erase_p", p.map(PortPointer::P)),
+            PortNode::T(_) => return Err(t_parameter_node_stop("DCM_erase_p")),
             PortNode::L(_) => {
                 return Err(format!(
                     "DCM_erase_d of a high-level PGM d node has no port (task {})",
@@ -2807,6 +2820,7 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_add_v_to_e", PortPointer::V(v)),
             Some(PortNode::G(Some(g))) => ("DCM_add_g_to_e", PortPointer::G(g)),
             Some(PortNode::P(Some(p))) => ("DCM_add_p_to_e", PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(t_parameter_node_stop("DCM_add_p_to_e")),
             Some(PortNode::P(None)) => {
                 self.not_done("add", format!("the library gave a null node for {node}"));
                 return Ok(());
@@ -3410,6 +3424,12 @@ impl PortPlay {
                 self.system.app.number(PortPointer::D(d)),
             ];
             self.call("DCM_parameter_node", args);
+            // `dimension_system::parameter_node` (0x3a5ba0) takes the t node form with the manager globals byte +16.
+            if self.system.create_t_nodes() {
+                let added = self.guarded(|system| system.t_parameter_node(ap, g, d))?;
+                self.finish_t(id, "DCM_parameter_node", added);
+                return Ok(());
+            }
             let added = self.guarded(|system| system.parameter_node(ap, g, d))?;
             self.finish_p(id, "DCM_parameter_node", added);
         } else {
@@ -3420,6 +3440,12 @@ impl PortPlay {
                 Value::Int(end.into()),
             ];
             self.call("DCM_parameter_node_at_end", args);
+            // `dimension_system::parameter_node` (0x3a5db0) takes the t node form with the manager globals byte +16.
+            if self.system.create_t_nodes() {
+                let added = self.guarded(|system| system.t_parameter_node_at_end(ap, d, end))?;
+                self.finish_t(id, "DCM_parameter_node_at_end", added);
+                return Ok(());
+            }
             let added = self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
             self.finish_p(id, "DCM_parameter_node_at_end", added);
         }
@@ -3433,11 +3459,21 @@ impl PortPlay {
         self.nodes.insert(id, PortNode::P(added));
     }
 
+    /// Record the return of the add function `name` of the parameter node `id` that is a t node, and keep the node.
+    fn finish_t(&mut self, id: u32, name: &str, added: Option<Id<GNode>>) {
+        let result = added.map_or(Value::Null, |t| self.system.app.number(PortPointer::G(t)));
+        self.finish_return(name, Some(result));
+        self.nodes.insert(id, PortNode::T(added));
+    }
+
     /// `DCM_add_dp(ds, ad, p1, p2)` for the dimension `id` between the p nodes `pair`, as the C runner records it. A
     /// null p node goes to the core as `None`.
     fn add_dp(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
         let mut p = [None; 2];
         for (slot, pid) in p.iter_mut().zip(pair) {
+            if let Some(PortNode::T(_)) = self.nodes.get(&pid).copied() {
+                return Err(t_parameter_node_stop("DCM_add_dp"));
+            }
             let Some(PortNode::P(node)) = self.nodes.get(&pid).copied() else {
                 self.not_done("add", format!("the node {pid} is not in the system"));
                 return Ok(());
@@ -3596,6 +3632,9 @@ impl PortPlay {
 
     /// `fix` on the geometry `id`, or `DCM_fix_p` on the p node `id`. A null p node gets the record of the C runner.
     fn fix(&mut self, id: u32) -> StepOutcome {
+        if let Some(PortNode::T(_)) = self.nodes.get(&id).copied() {
+            return Err(t_parameter_node_stop("DCM_fix_p"));
+        }
         if let Some(PortNode::P(Some(p))) = self.nodes.get(&id).copied() {
             let args = vec![self.system.app.number(PortPointer::P(p))];
             self.call("DCM_fix_p", args);
@@ -4128,8 +4167,8 @@ fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name
 /// records them.
 impl PortPlay {
     /// Return the object of the live node of an id, or record why the runner does not do the step, with the texts of
-    /// the C runner.
-    fn live_object(&self, id: u32, op: &str) -> Option<PortPointer> {
+    /// the C runner. The error is the stop of a parameter node that is a t node.
+    fn live_object(&self, id: u32, op: &str) -> Result<Option<PortPointer>, String> {
         let object = match self.nodes.get(&id).copied() {
             Some(PortNode::G(Some(g))) => PortPointer::G(g),
             Some(PortNode::D(Some(d))) => PortPointer::D(d),
@@ -4137,21 +4176,22 @@ impl PortPlay {
             Some(PortNode::E(Some(e))) => PortPointer::E(e),
             Some(PortNode::V(v)) => PortPointer::V(v),
             Some(PortNode::P(Some(p))) => PortPointer::P(p),
+            Some(PortNode::T(Some(_))) => return Err(t_parameter_node_stop(&format!("the step {op}"))),
             Some(_) => {
                 self.not_done(op, format!("the library gave a null node for {id}"));
-                return None;
+                return Ok(None);
             }
             None => {
                 self.not_done(op, format!("the node {id} is not in the system"));
-                return None;
+                return Ok(None);
             }
         };
-        Some(object)
+        Ok(Some(object))
     }
 
     /// The step `application_pointer`: `DCM_application_*_pointer` by the kind of the node.
     fn application_pointer(&mut self, id: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "application_pointer") else {
+        let Some(object) = self.live_object(id, "application_pointer")? else {
             return Ok(());
         };
         let letter = kind_letter(object);
@@ -4181,7 +4221,7 @@ impl PortPlay {
     /// The step `change_pointer`: `DCM_change_*_pointer` by the kind of the node, with the application pointer of the
     /// id `app`.
     fn change_pointer(&mut self, id: u32, app: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "change_pointer") else {
+        let Some(object) = self.live_object(id, "change_pointer")? else {
             return Ok(());
         };
         let name = format!("DCM_change_{}_pointer", kind_letter(object));
@@ -4215,7 +4255,7 @@ impl PortPlay {
             self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
-        let Some(object) = self.live_object(id, "last_evaluation_type") else {
+        let Some(object) = self.live_object(id, "last_evaluation_type")? else {
             return Ok(());
         };
         let name = format!("DCM_last_evaluation_type_{}", kind_letter(object));
@@ -4239,7 +4279,7 @@ impl PortPlay {
     /// The step `get_nodes`: the walk `DCM_get_<to>_of_<kind of the node>`, as the C runner records it. `arrays`
     /// gives `false` for a null array: the nodes first, then the application pointers.
     fn get_nodes(&mut self, id: u32, to: char, n: i32, arrays: [bool; 2]) -> StepOutcome {
-        let Some(object) = self.live_object(id, "get_nodes") else {
+        let Some(object) = self.live_object(id, "get_nodes")? else {
             return Ok(());
         };
         let from = kind_letter(object);
@@ -4317,7 +4357,7 @@ impl PortPlay {
 
     /// The step `set_label`: `DCM_set_<kind>_label` of the port, as the C runner records it.
     fn set_label(&mut self, id: u32, text: Option<&str>) -> StepOutcome {
-        let Some(object) = self.live_object(id, "set_label") else {
+        let Some(object) = self.live_object(id, "set_label")? else {
             return Ok(());
         };
         let text = text
@@ -4370,7 +4410,7 @@ impl PortPlay {
 
     /// The step `reset_node`: `DCM_reset_<kind>` of the port, as the C runner records it.
     fn reset_node(&mut self, id: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "reset_node") else {
+        let Some(object) = self.live_object(id, "reset_node")? else {
             return Ok(());
         };
         let name = format!("DCM_reset_{}", kind_letter(object));
@@ -4506,7 +4546,7 @@ impl PortPlay {
         };
         let object = match id {
             None => None,
-            Some(id) => match self.live_object(id, "measured_value") {
+            Some(id) => match self.live_object(id, "measured_value")? {
                 Some(PortPointer::D(d)) => Some(d),
                 Some(_) => {
                     self.not_done("measured_value", format!("the node {id} is not a d node"));
@@ -4594,7 +4634,7 @@ impl PortPlay {
             self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
-        let Some(object) = self.live_object(id, "satisfied") else {
+        let Some(object) = self.live_object(id, "satisfied")? else {
             return Ok(());
         };
         if !matches!(object, PortPointer::D(_) | PortPointer::R(_) | PortPointer::E(_)) {
@@ -4680,7 +4720,7 @@ impl PortPlay {
         const NAME: &str = "DCM_underdefined_status";
         let object = match id {
             None => None,
-            Some(id) => match self.live_object(id, "underdefined_status") {
+            Some(id) => match self.live_object(id, "underdefined_status")? {
                 Some(object @ (PortPointer::G(_) | PortPointer::V(_))) => Some(object),
                 Some(_) => {
                     self.not_done(

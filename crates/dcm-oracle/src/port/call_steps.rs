@@ -1326,6 +1326,7 @@ impl PortPlay {
                     Some(PortNode::E(e)) => ('e', e.is_some()),
                     Some(PortNode::V(_)) => ('v', true),
                     Some(PortNode::P(p)) => ('p', p.is_some()),
+                    Some(PortNode::T(_)) => return Err(super::t_parameter_node_stop("a C function")),
                     None => return Err(format!("the node {id} is not in the system")),
                 };
                 if !live {

@@ -327,6 +327,7 @@ impl PortPlay {
             Some(PortNode::R(Some(r))) => ('r', PortPointer::R(r)),
             Some(PortNode::E(Some(e))) => ('e', PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ('p', PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(super::t_parameter_node_stop("a PGM slot")),
             Some(_) => return Err(format!("the library gave a null node for {id}")),
         };
         let (kind, object) = object;

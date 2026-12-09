@@ -70,9 +70,14 @@ impl<F: Application> System<F> {
             .expect("each end of a single geometry dimension data of the port has a help parameter")
     }
 
-    /// Return the g node of the geometry of the two ends of `d` (the end +16 of the dim end +32).
+    /// Return the g node of the geometry of the two ends of `d` (the end +16 of the dim end +32): the g node of the
+    /// first bond, or the curve (+312) of a `DCM2_t_d_node`, whose bonds are on two t nodes.
     fn single_g_node(&self, d: Id<DNode>) -> Id<GNode> {
-        self.bonds[self.d_nodes[d].bonds[0]].g_node
+        let node = &self.d_nodes[d];
+        match (&node.t_d, node.extra[0]) {
+            (Some(_), Some(curve)) => curve,
+            _ => self.bonds[node.bonds[0]].g_node,
+        }
     }
 
     /// The parametric limits of the help parameter on the g node `g`: an ellipse has no limits and the period 2π, and
