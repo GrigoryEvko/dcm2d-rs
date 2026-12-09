@@ -2123,12 +2123,8 @@ impl<F: Application> System<F> {
             return self.chain_compute(g, args);
         }
         if self.curve_length_solve_d_node(g).is_some() {
-            // Slot 185 of a curve length solve object (0x2f3b80): the help parameters of the two ends, from
-            // `get_help_parameters` (0x2f3e80) and `DCM2_dm_relax_curve_length_parameter(s)`.
-            super::curve_length::not_ported(
-                "DCM2_curve_length_solve_object::compute with get_help_parameters",
-                0x2f_3b80,
-            );
+            // Slot 185 of a curve length solve object (0x2f3b80).
+            return self.curve_length_solve_compute(g, args);
         }
         if self.g_nodes[g].variable.is_some() {
             return self.variable_compute(g);
