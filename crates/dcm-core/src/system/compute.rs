@@ -783,8 +783,9 @@ impl<F: Application> System<F> {
         }
         if let Some(star) = self.star_of_d(d) {
             let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
+            // Slot 60 of `DCM2_midstar_d_node` (0x6f0650) and of `DCM2_t_star_d_node` (0xb2d4e0) does nothing.
             assert!(
-                kind == Some(super::star::StarKind::Midpoint),
+                matches!(kind, Some(super::star::StarKind::Midpoint | super::star::StarKind::T)),
                 "set_root_number (slot 60) of a star d node of the star kind {kind:?} has no port: task B.4"
             );
             return;

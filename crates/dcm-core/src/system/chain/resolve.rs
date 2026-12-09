@@ -556,6 +556,7 @@ impl<F: Application> System<F> {
             normal: None,
             equal_derivative: None,
             t_d: None,
+            app_equal_t: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(crate::system::delete::d_handle(d));
