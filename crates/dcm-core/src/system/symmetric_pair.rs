@@ -965,7 +965,7 @@ impl<F: Application> System<F> {
     /// about `axis` (slot 261). Else the star partner of the top bond of `store_all_bonds_h_node_query` with the
     /// query `DCM2_symmetry_to_given_axis` (0xae1930: a SYMMETRY d node whose star has no ignored d node and an axis
     /// with the identity class of `axis`), passive bonds also, or `None`. O(n + b) in the identicals.
-    fn symmetric_to_through_all(&self, g: Id<GNode>, axis: Id<GNode>) -> Option<Id<GNode>> {
+    pub(crate) fn symmetric_to_through_all(&self, g: Id<GNode>, axis: Id<GNode>) -> Option<Id<GNode>> {
         self.symmetric_to_through_all_with_d(g, axis).0
     }
 

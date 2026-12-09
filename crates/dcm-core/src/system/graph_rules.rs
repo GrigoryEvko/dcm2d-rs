@@ -113,6 +113,7 @@ mod self_pattern_triangles;
 mod self_symmetry_triangle;
 mod singular_rewrite;
 mod spline_controls;
+mod spline_dependee_symmetry;
 mod spline_tangents;
 mod sym_top_diamond;
 mod symmetric_rectangles;
