@@ -559,7 +559,7 @@ impl<F: Application> System<F> {
             "the result {result} of solve_interp_conditions (0x990e80) in update_spline (0x99c9f0) comes with task B.3"
         );
         self.spline_mut(g)
-            .update_spline_geometry(order - 1, knots, &points, &weights, true);
+            .update_spline_geometry(false, order - 1, knots, &points, &weights, true);
     }
 
     /// `DCM2_spline_g_node_data::solve_interp_conditions(periodic, order, n, m, knots, weights, points, compute,

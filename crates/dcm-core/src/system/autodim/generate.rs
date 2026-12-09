@@ -43,8 +43,12 @@ const D_TYPES: [i32; 2] = [0, 1];
 /// The task of the paths of the auto-dimension that have no port yet.
 const TASK: &str = "C.1ff";
 
+/// The maximum count of the pairs of `DCM2_gm_generate_dimensions(G1, G2, h1, h2, vector, 20)` (0x5af950) in
+/// `create_candidate_distances` along a vector.
+const VECTOR_PAIRS: usize = 20;
+
 /// A help point of a pair of `DCM2_gm_generate_dimensions` along a vector (0x5af950): the vector of a point or of a
-/// circle, or the help parameter of an ellipse.
+/// circle, or the help parameter of an ellipse or of another curve.
 #[derive(Clone, Copy, Debug)]
 enum VectorHelp {
     /// The help vector (slot 7, `new_vector`)
@@ -434,11 +438,13 @@ impl<F: Application + Automatic> System<F> {
     ///   r2·u).
     /// - A circle and an ellipse: (c + r·u, t), (c − r·u, t), (c + r·u, t + π), and (c − r·u, t + π).
     /// - Two ellipses: (t1, t2), (t1 + π, t2), (t1, t2 + π), and (t1 + π, t2 + π).
+    /// - A point or a circle and a curve of the types 4 thru 6 or 18 thru 21: `generate_p_pa` (0x5aee50) and
+    ///   `generate_c_pa` (0x5af000) with n = 20 ([`crate::measure::generate_dimensions::vector_curve_pairs`]).
     ///
     /// # Panics
     ///
-    /// For the other pairs of types: `generate_p_pa`, `generate_c_pa`, `generate_e_pa`, and `generate_pa_pa` of a
-    /// curve with a parameter (task C.1ff).
+    /// For the other pairs of types: `generate_e_pa` and `generate_pa_pa` of a curve with a parameter (task C.1ff).
+    /// Also for the panics of the walks.
     fn vector_help_pairs(
         &self,
         g1: Id<GNode>,
@@ -501,6 +507,12 @@ impl<F: Application + Automatic> System<F> {
                     (param(x), param(y + PI)),
                     (param(x + PI), param(y + PI)),
                 ]
+            }
+            (0 | 2 | 12, 4..=6 | 18..=21) => {
+                crate::measure::generate_dimensions::vector_curve_pairs(&b1, &b2, u, VECTOR_PAIRS, &globals)
+                    .into_iter()
+                    .map(|(p, h)| (v(p), VectorHelp::Parameter(h)))
+                    .collect()
             }
             _ => not_ported(
                 &format!(

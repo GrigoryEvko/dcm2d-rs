@@ -45,13 +45,10 @@ fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
 }
 
-/// Return `true` for a spline, a conic, or a parametric curve of the application: the curves with the limits of slot
-/// 66 ([`BondGeometry::spline_limits`]).
+/// Return `true` for a spline, a conic, a parametric curve of the application, or an offset of one of them: the curves
+/// with the limits of slot 66 ([`BondGeometry::spline_limits`]) that take `DCM2_parametric_turning_point`.
 fn is_limited_curve(kind: GeometryKind) -> bool {
-    matches!(
-        kind,
-        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
-    )
+    super::spline_root::in_relax_mask(kind)
 }
 
 /// The limits of slot 66 of the help parameter of a curve: the period of an ellipse or of an offset of an ellipse, else
@@ -371,6 +368,24 @@ fn curve_turning_point(g0: &BondGeometry, g1: &BondGeometry, t0: f64, t1: f64, g
             "G.7",
         ),
     }
+}
+
+/// `DCM2_gm_turning_point(g0, h0, g1, h1, h0, h1, nr)` (0x5cf0e0) of two curves with the help parameters t0 and t1,
+/// for the callers outside this module: the success of the solve and the parameters that go into h0 and h1
+/// (`new_parameter`, slot 8). The `nr_info` of the solve is not given. O(k) in the iterations of the 2-D solve.
+///
+/// # Panics
+///
+/// For a curve of another type (task G.7), and for the panics of the solves.
+pub(crate) fn turning_point_of_curves(
+    g0: &BondGeometry,
+    g1: &BondGeometry,
+    t0: f64,
+    t1: f64,
+    globals: &BondGlobals,
+) -> (bool, [f64; 2]) {
+    let r = curve_turning_point(g0, g1, t0, t1, globals);
+    (r.ok, r.out)
 }
 
 /// `DCM2_ellipse_turning_point(e, he, g, hg, he, hg, nr)` (0x446fb0) of an ellipse with no extension and a curve g:

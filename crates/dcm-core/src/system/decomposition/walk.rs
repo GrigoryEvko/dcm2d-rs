@@ -107,6 +107,14 @@ impl<F: Application> System<F> {
                 // `DCM2_d_node::all_connected` (0x3fe1c0): the g nodes of the bond +120 and of its pair, each with the
                 // caller node of the d node (null).
                 WalkNode::D(d) => {
+                    // `DCM2_curve_length_d_node::all_connected` (slot 38, 0x2f4f30) gives its solve object first, then
+                    // calls the base function with a null caller node.
+                    let caller = if self.d_nodes[d].kind.0 == CURVE_LENGTH {
+                        next.push((WalkNode::G(self.curve_length_solve_object(d)), None));
+                        None
+                    } else {
+                        caller
+                    };
                     for h in self.d_nodes[d].bonds {
                         next.push((WalkNode::G(self.bonds[h].g_node), caller));
                     }
@@ -150,7 +158,14 @@ impl<F: Application> System<F> {
         flags: &mut WalkFlags,
         next: &mut NextNodes,
     ) {
+        let solve_object = self.curve_length_solve_d_node(g);
         if !search.aborted() && flags.g.insert(g) {
+            if let Some(d) = solve_object {
+                // `DCM2_curve_length_solve_object::all_connected` (0x2694e0): the flag, then the curve with the caller
+                // node, with no hit and no `exit_function`.
+                next.push((WalkNode::G(self.bonds[self.d_nodes[d].bonds[0]].g_node), caller));
+                return;
+            }
             let geometry = self.geometry(g);
             assert!(
                 geometry.kind == GeometryKind::STAR_NODE
@@ -192,9 +207,12 @@ impl<F: Application> System<F> {
     ///    309 of the g node of the cf node, `variable_g`) goes into `next`. Else an internal distance of an
     ///    EQUAL_DISTANCE gives its equal size (slot 77), with its hes node (slot 76) as the caller node.
     ///
+    /// A d node with its two ends on `g` gives no partner. A curve length d node (the type 25) with no t nodes gives its
+    /// solve object (slot 305) with no caller node.
+    ///
     /// # Panics
     ///
-    /// For a d node of the type 25 with its two ends on `g` (task B.3): the original reads its solve object.
+    /// For a curve length d node with no solve object (before its first `initialise`).
     fn search_all_con_hn(&self, g: Id<GNode>, caller: Option<Caller>, search: &mut Search, next: &mut NextNodes) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if caller == Some(Caller::Bond(h)) {
@@ -215,11 +233,9 @@ impl<F: Application> System<F> {
             let partner = self.bonds[pair].g_node;
             if partner != g {
                 next.push((WalkNode::G(partner), Some(Caller::Bond(pair))));
-            } else {
-                assert!(
-                    self.d_nodes[d].kind.0 != CURVE_LENGTH,
-                    "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
-                );
+            } else if self.d_nodes[d].kind.0 == CURVE_LENGTH && !self.use_t_nodes(self.partition_of(g)) {
+                // Slot 305 (`solve_object`) of the curve length d node, with a null caller node.
+                next.push((WalkNode::G(self.curve_length_solve_object(d)), None));
             }
             if let Some(v) = variable {
                 next.push((WalkNode::G(v), None));

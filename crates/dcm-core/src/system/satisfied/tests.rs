@@ -298,3 +298,41 @@ fn a_midpoint_compares_the_distances_to_the_third_point() {
         assert_eq!(s.d_node_satisfied(d), expected);
     }
 }
+
+/// The alignment test of a TANGENT of the x axis and the circle of the centre (0, 1) and the radius 1 at the point
+/// (0, 0): u1 = (1, 0) and u2 = !(c − v2) = (1, 0). With the measured side bit, u2 stays and the result is `true`.
+/// Without it, or with an inverted circle, u2 turns. A circle with its centre at the help point gives `true`.
+#[test]
+fn the_tangent_alignment_compares_the_line_direction_with_the_circle_side() {
+    use crate::construct::geometry::{BondGeometry, ViewContext};
+    use crate::model::dimension::DimensionData;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
+    use d3u::geom::Vec2;
+    let line = BondGeometry::new(
+        GeometryKind::LINE,
+        GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 0.0),
+        },
+    );
+    let circle = |centre: Vec2| BondGeometry::new(GeometryKind::CIRCLE, GeometryValue::Circle { centre, radius: 1.0 });
+    let view = ViewContext {
+        state: ApplyState(0),
+        angular: 1.0e-11,
+        epsilon: 1.0e-10,
+        renorm: false,
+    };
+    let mut data = DimensionData::new(ConstraintKind::TANGENT, false, 0.0, 0, None, None);
+    let origin = Vec2::new(0.0, 0.0);
+    let test = |data: &DimensionData, c: Vec2, inverted: bool| {
+        super::tangent_alignment_satisfied(data, [&line, &circle(c)], [origin, origin], inverted, 1.0e-8, &view)
+    };
+    let centre = Vec2::new(0.0, 1.0);
+    assert!(!test(&data, centre, false));
+    data.flags |= super::MEASURED_SIDE;
+    assert!(test(&data, centre, false));
+    assert!(!test(&data, centre, true));
+    data.flags &= !super::MEASURED_SIDE;
+    assert!(test(&data, origin, false));
+}

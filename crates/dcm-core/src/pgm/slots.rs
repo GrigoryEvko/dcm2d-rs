@@ -89,10 +89,14 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::reset_output_statuses()` (0x819f50, slot 68): `DCM2_idimension_system::
-    /// reset_output_statuses` of each partition of the list writes 0 into the public status of the g nodes of the
-    /// resolved, the unknown, and the unresolved list (+496), of the d nodes of the dimension and the system dimension
+    /// reset_output_statuses` (0x638320) of each partition of the list writes 0 into the public status of the g nodes
+    /// of the resolved, the unknown, and the unresolved list (+496), of the d nodes of the dimension and the system dimension
     /// list, of the r nodes of the radius, the auto-dimension, and the system radius list, and of the e nodes of the
     /// two e node lists (+216). The result is `true`. O(n) in the nodes.
+    ///
+    /// The g lists use `DCM2_g_node_list::apply` (0x72d160), whose `DCM2_g_node_iter` walks the member list of a set
+    /// after the set ([`Self::g_list_tree`]). Measured in the `pgm` seed 2636: the member spline of a set keeps no
+    /// status 10 after the call, and the `tidy_up` (slot 96) after it sends no `g_status` for it.
     pub(crate) fn reset_output_statuses(&mut self) -> bool {
         self.in_internal_evaluate_manager(|s| {
             for p in s.partition_list.clone() {
@@ -103,7 +107,7 @@ impl<F: Application> System<F> {
                 let e_lists = [partition.equations, partition.system_equations];
                 for g in g_lists
                     .into_iter()
-                    .flat_map(|list| nodes_of(&s.g_nodes, &s.g_lists, list))
+                    .flat_map(|list| s.g_list_tree(list))
                     .collect::<Vec<_>>()
                 {
                     s.g_nodes[g].status = 0;
@@ -852,6 +856,21 @@ impl<F: Application> System<F> {
         for p in self.partition_list.clone() {
             self.check_constraints_satisfied(p, kind, true, false);
         }
+    }
+
+    /// `DCM2_idim_sys_manager::update_cache(g)` (0x8177e0) of slot 121 (`DCM2_profile_itf_impl::update_cache`,
+    /// 0x8118d0): slot 45 of the node (`update_cache(true, true, all, 0)`, `update_g_cache`) with `all` set if
+    /// the `e_status` (+2788) of the partition of the node is not 1. Then `reset_checkers` (0x68bc00): the re-evaluate
+    /// checker and the dynamic evaluate checker go. A null node does nothing. O(1) and the cost of the refresh.
+    pub fn pgm_update_g_cache(&mut self, g: Option<Id<GNode>>) {
+        let Some(g) = g else {
+            return;
+        };
+        let p = self.partition_of(g);
+        let all = self.partitions[p].e_status != 1;
+        self.update_g_cache(g, all, 0);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
     }
 }
 

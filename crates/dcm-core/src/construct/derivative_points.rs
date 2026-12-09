@@ -49,7 +49,7 @@ pub struct Nr2Info {
 pub(crate) fn curve_limits(curve: &BondGeometry, globals: &BondGlobals) -> (ParametricLimits, f64) {
     let limits = match curve.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
-        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => curve.spline_limits(),
+        kind if super::spline_root::in_relax_mask(kind) => curve.spline_limits(),
         kind => panic!(
             "the limits of DCM2_parasolve_NR2D of the geometry type {} come with task B.3",
             kind.0

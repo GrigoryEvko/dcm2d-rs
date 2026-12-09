@@ -176,13 +176,15 @@ impl<F: Application> Writer<'_, '_, F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline, a weight that is not 1.0 in the array +384, the vector of a condition with the duration
-    /// `CREATION_ONLY`, the scale direction of a uni- or a bi-scalable spline, and a scaling centre geometry (task B.7,
-    /// part b).
+    /// For the conditions of a periodic spline, a weight that is not 1.0 in the array +384, the vector of a condition
+    /// with the duration `CREATION_ONLY`, the scale direction of a uni- or a bi-scalable spline, and a scaling centre
+    /// geometry (task B.7, part b).
     pub(super) fn spline_node(&mut self, g: Id<GNode>) -> (i32, i32) {
         let spline = self.s.spline(g).clone();
-        if !spline.limits.limited {
-            not_ported("write_spline (0x345f00) of a periodic spline");
+        if !spline.limits.limited && !spline.conditions.is_empty() {
+            not_ported(
+                "the periodic parameter (0x995510) of a periodic spline with conditions (write_spline, 0x345f00)",
+            );
         }
         let n = spline.curve.points.len();
         let order = spline.curve.degree + 1;
@@ -193,7 +195,9 @@ impl<F: Application> Writer<'_, '_, F> {
         }
         let geometry_tag = self.next_tag();
         self.lines.entry_int("CLASS SPLINE_GEOMETRY", geometry_tag);
-        self.lines.entry_int("FIS_PERIODIC", 0);
+        // Slot 70 (+560, "limited") of the spline, negated, gives the periodicity of the two lines.
+        let periodic = !spline.limits.limited;
+        self.lines.entry_int("FIS_PERIODIC", i32::from(periodic));
         self.lines.entry_text("MASK", &mask_text(mask, 25, bs_mask_name));
         let rigidity = text_or_stop(
             texts::DCM_bs_rigidity(spline.rigidity),
@@ -201,7 +205,12 @@ impl<F: Application> Writer<'_, '_, F> {
             spline.rigidity,
         );
         self.bare_entry("RIGIDITY", rigidity);
-        self.bare_entry("PERIODICITY", "DCM_BS_PERIODICITY_NON_PER");
+        let periodicity = if periodic {
+            "DCM_BS_PERIODICITY_PER"
+        } else {
+            "DCM_BS_PERIODICITY_NON_PER"
+        };
+        self.bare_entry("PERIODICITY", periodicity);
         if mask & RATIONALITY != 0 {
             let value = i32::from(spline.rational);
             let text = text_or_stop(texts::DCM_bs_rationality(value), "DCM_bs_rationality", value);

@@ -81,6 +81,13 @@ impl GComp {
     pub const CONIC: Self = Self(4353);
     /// An offset of an ellipse (the type 19): the ellipse with the offset distance 0x80. The table of the index 7.
     pub const OFFSET_ELLIPSE: Self = Self(647);
+    /// An offset of a parametric curve (the type 18): the parametric curve with the offset distance 0x80. The table of
+    /// the index 8.
+    pub const OFFSET_PARAMETRIC: Self = Self(8321);
+    /// An offset of a conic (the type 20): the conic with the offset distance 0x80. The table of the index 10.
+    pub const OFFSET_CONIC: Self = Self(4481);
+    /// An offset of a spline (the type 21): the spline with the offset distance 0x80. The table of the index 11.
+    pub const OFFSET_SPLINE: Self = Self(16513);
     /// A linear pattern (the type 16): the direction and the pattern value (0x8, `d_type` 27). The table of the index
     /// 12.
     pub const LINEAR_PATTERN: Self = Self(9);

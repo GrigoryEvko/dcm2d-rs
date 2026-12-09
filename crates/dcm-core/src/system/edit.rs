@@ -548,7 +548,13 @@ impl<F: Application> System<F> {
             self.set_requires_partitioning(p);
         }
         self.reset(p, true);
-        self.fix_node(node);
+        if self.g_nodes[node].t_node.is_some() {
+            // Slot 86 of a t node: `DCM2_t_node::fix` (0xb036d0). `DCM_fix_p` of a parameter node that is a t node
+            // comes here (`dimension_system::fix(p_node *)`, 0x3a6140, with the manager globals byte +16).
+            self.fix_t_node(node);
+        } else {
+            self.fix_node(node);
+        }
         // The manager fix (0x692e70) deletes the two checkers after the fix.
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;

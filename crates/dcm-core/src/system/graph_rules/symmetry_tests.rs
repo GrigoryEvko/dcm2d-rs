@@ -80,8 +80,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 6 (task B.4): the node data of a conic has its own slot 41 (0x308720). Also as
-    /// [`Self::is_centre_on_line`]. A circle and the type 12 use the walk of `is_centre_on_line` with a new flag. An
+    /// As [`Self::is_centre_on_line`] and [`Self::conic_self_symmetric`]. The node data of a conic (the type 6) has its
+    /// own slot 41 (0x308720). A circle and the type 12 use the walk of `is_centre_on_line` with a new flag. An
     /// ellipse (3) uses the same walk only if it is parallel (0x48d0b0) or perpendicular (0x48d0d0) to `axis`, else
     /// the result is `false`. The node data of a spline (5) has its own slot 41 (0x987f50), which gives `false`. Each
     /// other type, for example a star node (15) or a pattern (16 and 17), gives the `default` case, `false`.
@@ -108,12 +108,52 @@ impl<F: Application> System<F> {
             // An ellipse that is not parallel or perpendicular to the axis, and the node data of a spline
             // (`DCM2_spline_g_node_data::self_symmetric`, 0x987f50).
             3 | 5 => false,
-            kind @ 6 => {
-                panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4")
-            }
+            6 => self.conic_self_symmetric(g, axis, all_bonds),
             // The `default` case of the switch, for example a star node (the type 15) or a pattern (16 and 17).
             _ => false,
         }
+    }
+
+    /// `DCM2_conic_g_node_data::self_symmetric(axis, all_bonds, null)` (slot 41 of the node data of a conic, 0x308720)
+    /// of the conic `g`, with its control points C0, C1, and C2 (slot 33). O(b) in the bonds of C0 and its identicals.
+    ///
+    /// `store_all_bonds(40, stack, null)` of C0 ([`Self::store_all_bonds_of_kind`]), read from the top. The result
+    /// is `true` at the first bond h with these properties:
+    ///
+    /// 1. The axis of the d node of h (slot 287) has the identity class (+144) of `axis`, more than 0.
+    /// 2. The star partner of h has the identity class of C2, more than 0.
+    /// 3. `all_bonds` is `true`, or h is not passive (+52), or C0, C2, and `axis` are not fixed (+140).
+    /// 4. C1 is coincident to `axis` (`DCM2_g_node::coincident_to`, 0x5f2150).
+    ///
+    /// Else the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a conic with no control point 0, 1, or 2: the original reads the g node of a null pointer.
+    pub(super) fn conic_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, all_bonds: bool) -> bool {
+        let control = |i: usize| {
+            self.conic_control_point(g, i)
+                .unwrap_or_else(|| panic!("self_symmetric (0x308720) of a conic with no control point {i}"))
+        };
+        let (c0, c2) = (control(0), control(2));
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(c0, ConstraintKind::SYMMETRY, None, &mut stack);
+        stack.into_iter().rev().any(|h| {
+            let d_axis = self
+                .symmetry_axis(self.bonds[h].d_node)
+                .expect("a SYMMETRY d node has an axis (slot 287)");
+            let a = class(d_axis);
+            if a <= 0 || class(axis) != a {
+                return false;
+            }
+            let p = class(self.star_partner(h));
+            let free = [c0, c2, axis].iter().all(|&x| self.g_nodes[x].fixed.0 == 0);
+            p > 0
+                && p == class(c2)
+                && (all_bonds || !self.bonds[h].passive || free)
+                && self.coincident_to(control(1), axis)
+        })
     }
 
     /// The line case of `DCM2_g_node_data::self_symmetric` (0xade9f0, the type 1) for the line `g`: `true` if `g` is
@@ -427,9 +467,11 @@ mod tests {
         assert!(!s.self_symmetric(g[3], g[2]));
     }
 
+    /// The type 6 goes to the slot 41 of the node data of a conic (0x308720), which reads the control points of the
+    /// conic data. A point with the type 6 has no conic data.
     #[test]
-    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type 6")]
-    fn a_conic_stops_self_symmetric() {
+    #[should_panic(expected = "the g node is a conic (type 6)")]
+    fn a_conic_reads_its_control_points_in_self_symmetric() {
         let (mut s, g, ..) = symmetric_points();
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CONIC;
         s.self_symmetric(g[3], g[2]);
