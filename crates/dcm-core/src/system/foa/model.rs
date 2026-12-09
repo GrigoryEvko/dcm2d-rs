@@ -173,6 +173,15 @@ pub enum DataKind {
     /// set that the compute of the set solves (`single_bond_compute_case`), on the freedoms that the freedoms of its
     /// ends depend on. The processor deletes it at the end of `generate`.
     SubsequentCompute,
+    /// `DCM2_foa_variable_g_node_data` (vtable 0xD91060): the value of a variable g node, with the constraint of the
+    /// one active cf node of the variable
+    Variable,
+    /// `DCM2_foa_resolved_set_data` (vtable 0xD90C30, a `DCM2_foa_indirect`): the supports of a resolved set on the
+    /// freedoms that the freedoms of their ends depend on
+    ResolvedSet,
+    /// `DCM2_foa_regenerating_g_node_data` (vtable 0xD90A60): the freedoms of the dependees of a regenerating node, with
+    /// no row (`collect_supports` 0x519f20 gives 0)
+    Regenerating,
     /// A plain `DCM2_foa_data` (vtable 0xD90358): the source data (+176) of a `DCM2_foa_indirect`, with the freedoms
     /// whose dependence the indirect data writes. Its g node is the g node of its indirect data.
     Source,

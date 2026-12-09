@@ -237,12 +237,9 @@ impl<F: Application> System<F> {
     /// `DCM2_foa_g_node_data` for a member with the bit 2 of +492 and no split parent (slot 48), else a
     /// `DCM2_foa_in_set_g_node_data`. A member that is fixed (+140 is 0), has a freedom that is not fixed, and has no
     /// bit 2 of +492 then gets a `DCM2_foa_subsequent_fix_data`, its generation, and `register_generating_object`.
-    /// O(m) in the members, plus each generation.
-    ///
-    /// # Panics
-    ///
-    /// For a regenerating member: `push_dependence_tree` (0x533010) and the `DCM2_foa_regenerating_g_node_data` of
-    /// each node of the tree have no port.
+    /// Then each node of the dependence trees of the regenerating members ([`Self::foa_push_dependence_tree`]) gets a
+    /// `DCM2_foa_regenerating_g_node_data` and its generation. O(m·b) in the members and the bonds, plus each
+    /// generation.
     fn foa_set_generate_members(&mut self, set: Id<GNode>, pr: &mut FoaProcessor) {
         let members = self.set_members(set);
         for &m in &members {
@@ -265,11 +262,37 @@ impl<F: Application> System<F> {
                 pr.generating.push(fix);
             }
         }
-        if members.iter().any(|&m| self.foa_regenerating(m)) {
-            not_ported(
-                "push_dependence_tree and DCM2_foa_regenerating_g_node_data of a regenerating member of a set",
-                0x53_3680,
-            );
+        let mut tree = Vec::new();
+        let mut flagged = HashSet::new();
+        for &m in &members {
+            if self.foa_regenerating(m) {
+                self.foa_push_dependence_tree(m, &mut flagged, &mut tree);
+            }
+        }
+        for g in tree {
+            self.foa_regenerating_generate(g, pr);
+        }
+    }
+
+    /// The static `push_dependence_tree(g, flagged)` (0x533010): with `g` not flagged, each bond of `g` (the list +168
+    /// from the head) whose d node has the type 15 or 24 and has `g` as its dependee gives the tree of the dependent
+    /// of the d node first, then `g` goes into the flagged nodes. `generate_members` (0x533680) copies the flagged
+    /// nodes onto a stack from the last, thus it takes them in the order of their pushes. O(n·b).
+    fn foa_push_dependence_tree(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, tree: &mut Vec<Id<GNode>>) {
+        if flagged.contains(&g) {
+            return;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if matches!(self.d_nodes[d].kind.0, 15 | 24)
+                && self.d_dependee(d) == Some(g)
+                && let Some(dependent) = self.d_dependent(d)
+            {
+                self.foa_push_dependence_tree(dependent, flagged, tree);
+            }
+        }
+        if flagged.insert(g) {
+            tree.push(g);
         }
     }
 
@@ -368,7 +391,9 @@ impl<F: Application> System<F> {
     fn foa_create_freedom_nodes(&self, pr: &mut FoaProcessor, data: Id<FoaData>, mut stack: Vec<Id<FreedomNode>>) {
         let mut flagged = HashSet::new();
         let (mut freedoms, mut supports) = (Vec::new(), Vec::new());
+        let ignore = self.foa_ignore_directions(pr, data);
         while let Some(f) = stack.pop() {
+            let dependent = pr.freedoms[f].status == DEPENDENT;
             let given: Vec<Id<FreedomNode>> = match pr.freedoms[f].status {
                 DEPENDENT => pr
                     .dependent_records_of(f)
@@ -383,7 +408,7 @@ impl<F: Application> System<F> {
                 if flagged.insert(x) {
                     if self.foa_constraint_a_system_variable(pr, x) {
                         supports.push(x);
-                    } else {
+                    } else if !(dependent && ignore && self.foa_a_direction(pr, x)) {
                         freedoms.push(x);
                     }
                 }
@@ -445,8 +470,9 @@ impl<F: Application> System<F> {
     /// The matrices of the dependence of the source freedoms of the indirect data `data`, k rows (one for each source
     /// freedom) and the columns `cols1` and `cols2`: a dependent source freedom i writes the coefficient c of each of
     /// its records into (i, +112 of the freedom X that it depends on) of the first matrix, or −c into the second
-    /// matrix if X is a system variable. An independent source freedom writes 1.0 at (i, its +112) of the first matrix.
-    /// O(n) in the freedoms and their records.
+    /// matrix if X is a system variable. With `ignore`, a dependence on a direction (`a_direction`) writes nothing. An
+    /// independent source freedom writes 1.0 at (i, its +112) of the first matrix. O(n) in the freedoms and their
+    /// records.
     ///
     /// # Panics
     ///
@@ -455,8 +481,8 @@ impl<F: Application> System<F> {
         &self,
         pr: &FoaProcessor,
         data: Id<FoaData>,
-        cols1: usize,
-        cols2: usize,
+        (cols1, cols2): (usize, usize),
+        ignore: bool,
     ) -> (Matrix, Matrix) {
         let source = pr.data[data].source.expect("an indirect data has its source data");
         let freedoms = pr.data[source].current().to_vec();
@@ -474,7 +500,7 @@ impl<F: Application> System<F> {
                         let c = pr.dependent_records[r].coefficient;
                         if self.foa_constraint_a_system_variable(pr, x) {
                             set_at(&mut second, i, pr.freedoms[x].column, -c);
-                        } else {
+                        } else if !(ignore && self.foa_a_direction(pr, x)) {
                             set_at(&mut first, i, pr.freedoms[x].column, c);
                         }
                     }
@@ -495,18 +521,21 @@ impl<F: Application> System<F> {
         a1: &mut Matrix,
         a2: &mut Matrix,
     ) {
-        let (first, second) = self.foa_source_dependence(pr, data, a1.cols(), a2.cols());
+        let (first, second) = self.foa_source_dependence(pr, data, (a1.cols(), a2.cols()), false);
         let unit = identity(first.rows());
         *a1 = product(&unit, &first);
         *a2 = product(&unit, &second);
     }
 
-    /// `DCM2_foa_indirect::initialise()` (0x526dd0) of a subsequent compute data. O(n) in the freedoms.
+    /// `DCM2_foa_indirect::initialise()` (0x526dd0) of a subsequent compute data or of a resolved set data. O(n) in the
+    /// freedoms.
     ///
-    /// 1. The constraint list, then `early_process_constraints` (slot 28, 0x51a190): slot 132 (`allocate_foa_data`
-    ///    with no bond) of each v node (+184).
-    /// 2. `collect_freedoms` (slot 29, 0x519f70): slot 31 (`collect_supports(solving list, null, false)`) of each
-    ///    record.
+    /// 1. The constraint list, then `early_process_constraints` (slot 28). A subsequent compute data (0x51a190): slot
+    ///    132 (`allocate_foa_data` with no bond) of each v node (+184). A resolved set data:
+    ///    [`Self::foa_resolved_early_constraints`].
+    /// 2. `collect_freedoms` (slot 29) into the solving list. A subsequent compute data (`DCM2_foa_indirect`,
+    ///    0x519f70): slot 31 (`collect_supports(solving list, null, false)`) of each record. A resolved set data:
+    ///    [`Self::foa_resolved_collect_freedoms`].
     /// 3. Each head of the solving list goes onto a stack, and onto the source stack if it is not a system variable,
     ///    then to the list of its status (`restore_list`).
     /// 4. The source data gets the source stack from its last push, [`Self::foa_create_freedom_nodes`] takes the
@@ -521,6 +550,10 @@ impl<F: Application> System<F> {
         if pr.data[data].constraints.is_none() {
             pr.data[data].constraints = Some(pr.c_lists.insert(NodeList::new()));
         }
+        let resolved = pr.data[data].kind == DataKind::ResolvedSet;
+        if resolved {
+            self.foa_resolved_early_constraints(pr, data);
+        }
         for v in pr.data[data].v_nodes.clone() {
             match v {
                 VNode::D(d) => self.foa_allocate_d_data(pr, d, data, None),
@@ -532,8 +565,12 @@ impl<F: Application> System<F> {
         }
         let list = pr.data[data].constraints.expect("the data has its constraint list");
         let solving = pr.named.solving;
-        for c in nodes_of(&pr.c_data, &pr.c_lists, list) {
-            self.foa_c_collect_supports(pr, c, solving, None);
+        if resolved {
+            self.foa_resolved_collect_freedoms(pr, data, solving);
+        } else {
+            for c in nodes_of(&pr.c_data, &pr.c_lists, list) {
+                self.foa_c_collect_supports(pr, c, solving, None, false);
+            }
         }
         let (mut stack, mut source) = (Vec::new(), Vec::new());
         while let Some(f) = pr.head(solving) {
@@ -597,7 +634,8 @@ impl<F: Application> System<F> {
         let mut b2 = Matrix::zeros(a2.rows(), a2.cols());
         self.foa_populate_derivative_matrices(pr, source, &mut b1, &mut b2);
         number(pr, data);
-        let (t1, t2) = self.foa_source_dependence(pr, data, a1.cols(), a2.cols());
+        let ignore = self.foa_ignore_directions(pr, data);
+        let (t1, t2) = self.foa_source_dependence(pr, data, (a1.cols(), a2.cols()), ignore);
         *a1 = product(&b1, &t1);
         *a2 = sum(&product(&b1, &t2), &b2);
     }

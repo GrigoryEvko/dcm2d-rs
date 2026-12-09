@@ -205,15 +205,19 @@ impl<F: Application> System<F> {
         if node.star.is_some() || node.radius_freedom.is_some() {
             return;
         }
-        if node.app_set.is_some() && node.set.is_none() {
+        if node.set.is_some() {
+            self.foa_resolved_set_generate(g, pr);
+            return;
+        }
+        if node.app_set.is_some() {
             self.foa_set_generate(g, pr);
             return;
         }
-        let class = if node.set.is_some() {
-            Some(("DCM2_resolved_set::generate_foa_data", 0x53_35e0))
-        } else if node.variable.is_some() || node.public_variable.is_some() || node.rho_variable.is_some() {
-            Some(("DCM2_variable_g_node::generate_foa_data", 0x53_4a80))
-        } else if node.subdiagram.is_some() {
+        if node.variable.is_some() || node.public_variable.is_some() || node.rho_variable.is_some() {
+            self.foa_variable_generate(g, pr);
+            return;
+        }
+        let class = if node.subdiagram.is_some() {
             Some(("DCM2_numerical_g_node::generate_foa_data", 0x53_4810))
         } else if node.equal_size.is_some() {
             Some(("DCM2_equal_size::generate_foa_data", 0x53_4230))
@@ -295,7 +299,8 @@ impl<F: Application> System<F> {
             return;
         }
         if self.foa_regenerating(g) {
-            not_ported("DCM2_foa_regenerating_g_node_data of a regenerating node", 0x53_30f0);
+            self.foa_regenerating_generate(g, pr);
+            return;
         }
         // Slot 10 of the list of the node (`set_g_list`): the walk of the resolved list gives no node of a member list.
         // The original asks `singular_but_computable` before the count of the bonds. The function has no side effect
@@ -397,6 +402,7 @@ impl<F: Application> System<F> {
         }
         match pr.data[data].kind {
             DataKind::GNode | DataKind::GNodeIf => self.foa_g_node_process_constraints(pr, data),
+            DataKind::Variable => self.foa_variable_process_constraints(pr, data),
             // `DCM2_foa_no_constraints_data::process_constraints` (0x535210) and the empty slot 8 (0x519dc0) of the
             // in-set, the indirect, and the source data.
             DataKind::NoConstraints
@@ -404,6 +410,8 @@ impl<F: Application> System<F> {
             | DataKind::InSet
             | DataKind::SubsequentFix
             | DataKind::SubsequentCompute
+            | DataKind::ResolvedSet
+            | DataKind::Regenerating
             | DataKind::Source => {}
         }
         let m = self.foa_collect_supports(pr, data);
@@ -572,7 +580,9 @@ impl<F: Application> System<F> {
         match pr.data[data].kind {
             DataKind::GNodeIf => return self.foa_if_initialise(pr, data),
             DataKind::SubsequentFix => return self.foa_subsequent_fix_initialise(pr, data),
-            DataKind::SubsequentCompute => return self.foa_indirect_initialise(pr, data),
+            DataKind::SubsequentCompute | DataKind::ResolvedSet => return self.foa_indirect_initialise(pr, data),
+            DataKind::Variable => return Self::foa_variable_initialise(pr, data),
+            DataKind::Regenerating => return self.foa_regenerating_initialise(pr, data),
             _ => {}
         }
         let n = self.foa_n_dof(g);
@@ -673,7 +683,7 @@ impl<F: Application> System<F> {
     /// is internal for the type of the geometry: 2 for the types 2 and 17, 3 or 4 for an ellipse (3), 3 for the type
     /// 7 and for a scalable spline or conic (5, 6), 0 for the type 16, each component for the types 18 to 21, and 0 to
     /// 2 for the type 26. O(1).
-    fn foa_an_internal_freedom(&self, pr: &FoaProcessor, f: Id<FreedomNode>) -> bool {
+    pub(super) fn foa_an_internal_freedom(&self, pr: &FoaProcessor, f: Id<FreedomNode>) -> bool {
         let FreedomKind::Plain(g) = pr.freedoms[f].kind else {
             return false;
         };
@@ -963,7 +973,7 @@ impl<F: Application> System<F> {
     /// list (slots 38 and 39) go onto two stacks. More than one incident record, or both kinds, or more than one
     /// tangent record, give the singular tangent rearrangements. One incident record that is the only record gives
     /// `replace_unsatisfied_identity`. O(n).
-    fn foa_rearrange_special_cases(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
+    pub(super) fn foa_rearrange_special_cases(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
         let list = pr.data[data].constraints.expect("the data has its constraint list");
         let records = nodes_of(&pr.c_data, &pr.c_lists, list);
         if records.is_empty() {
@@ -1092,7 +1102,7 @@ impl<F: Application> System<F> {
     /// +248). The directed and the pattern value r nodes have the same function. `DCM2_renormalise_r_node`
     /// (0x53e500) has no drag test, but its radius freedom stops before. The `initialise` of the data (0x501ef0) is
     /// empty. O(1).
-    fn foa_allocate_r_data(&self, pr: &mut FoaProcessor, r: Id<RNode>, data: Id<FoaData>) {
+    pub(super) fn foa_allocate_r_data(&self, pr: &mut FoaProcessor, r: Id<RNode>, data: Id<FoaData>) {
         if self.r_nodes[r].lock.is_some() {
             not_ported(
                 "DCM2_lock_r_node::allocate_foa_data (DCM2_foa_lock_r_node_data)",
@@ -1148,11 +1158,11 @@ impl<F: Application> System<F> {
         Some(pr.data[data].current()[0])
     }
 
-    /// `DCM2_foa_r_node_data::collect_supports(list, data, false)` (0x506020) of the record `c` of the r node `r`:
+    /// `DCM2_foa_r_node_data::collect_supports(list, data, check)` (0x506020) of the record `c` of the r node `r`:
     /// the freedom of the internal component, then the freedom 0 of the variable (+128), go onto a stack, and
     /// `collect_excluded_unfixed` moves them into `list`. The freedom of the radius freedom (slot 163) stops before
-    /// ([`Self::foa_process_internal_constraints`]). A system variable sets the byte +80 and gets its constraint
-    /// freedom (`allocate_variable_freedom`). O(n).
+    /// ([`Self::foa_process_internal_constraints`]). Without `check`, a system variable sets the byte +80 and gets its
+    /// constraint freedom (`allocate_variable_freedom`). O(n).
     ///
     /// # Panics
     ///
@@ -1163,7 +1173,7 @@ impl<F: Application> System<F> {
         c: Id<CData>,
         r: Id<RNode>,
         list: Id<NodeList<FreedomNode>>,
-        data: Option<Id<FoaData>>,
+        (data, check): (Option<Id<FoaData>>, bool),
     ) {
         let mut stack = Vec::new();
         stack.push(
@@ -1174,7 +1184,7 @@ impl<F: Application> System<F> {
             stack.push(f);
         }
         Self::foa_collect_excluded_unfixed(pr, list, &stack, data);
-        if self.foa_system_variable(VNode::R(r)) {
+        if !check && self.foa_system_variable(VNode::R(r)) {
             pr.c_data[c].variable = true;
             self.foa_allocate_variable_freedom(pr, c, list);
         }
@@ -1186,7 +1196,7 @@ impl<F: Application> System<F> {
     /// to A1. The freedom 0 of the variable and, with the byte +80, the constraint freedom add 1.0 to A2 or −1.0 to
     /// A1. O(n).
     #[allow(clippy::too_many_arguments)]
-    fn foa_r_write_derivatives(
+    pub(super) fn foa_r_write_derivatives(
         &self,
         pr: &FoaProcessor,
         c: Id<CData>,
@@ -1281,6 +1291,9 @@ impl<F: Application> System<F> {
             DataKind::InSet => return self.foa_in_set_collect_supports(pr, data),
             DataKind::SubsequentFix => return Self::foa_subsequent_fix_collect_supports(pr, data),
             DataKind::SubsequentCompute => return Self::foa_indirect_collect_supports(pr, data),
+            DataKind::ResolvedSet => return self.foa_resolved_collect_supports(pr, data),
+            // Slot 12 of the regenerating data is 0x519f20, which gives 0.
+            DataKind::Regenerating => return 0,
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else {
@@ -1289,36 +1302,37 @@ impl<F: Application> System<F> {
         let supports = pr.named.local_supports;
         let mut rows = 0;
         for c in nodes_of(&pr.c_data, &pr.c_lists, list) {
-            self.foa_c_collect_supports(pr, c, supports, Some(data));
+            self.foa_c_collect_supports(pr, c, supports, Some(data), false);
             rows += pr.c_data[c].rows;
         }
         rows
     }
 
-    /// Slot 31 of a constraint data (`collect_supports(list, data, false)`): [`Self::foa_d_collect_supports`] or
-    /// [`Self::foa_r_collect_supports`]. O(n).
+    /// Slot 31 of a constraint data (`collect_supports(list, data, check)`): [`Self::foa_d_collect_supports`] or
+    /// [`Self::foa_r_collect_supports`]. With `check`, a system variable gets no constraint freedom. O(n).
     pub(super) fn foa_c_collect_supports(
         &mut self,
         pr: &mut FoaProcessor,
         c: Id<CData>,
         list: Id<NodeList<FreedomNode>>,
         data: Option<Id<FoaData>>,
+        check: bool,
     ) {
         match pr.c_data[c].v {
-            VNode::D(_) => self.foa_d_collect_supports(pr, c, list, data),
-            VNode::R(r) => self.foa_r_collect_supports(pr, c, r, list, data),
+            VNode::D(_) => self.foa_d_collect_supports(pr, c, list, (data, check)),
+            VNode::R(r) => self.foa_r_collect_supports(pr, c, r, list, (data, check)),
         }
     }
 
-    /// `DCM2_foa_d_node_data::collect_supports(list, data, false)` (0x50d570): the unfixed freedoms of the two bonds
-    /// (`DCM2_h_node::stack_unfixed_freedoms`) go into the local supports (`collect_excluded_unfixed`), then
+    /// `DCM2_foa_d_node_data::collect_supports(list, data, check)` (0x50d570): the unfixed freedoms of the two bonds
+    /// (`DCM2_h_node::stack_unfixed_freedoms`) go into `list` (`collect_excluded_unfixed`), then
     /// `collect_extra_supports` (slot 55). O(n).
     fn foa_d_collect_supports(
         &mut self,
         pr: &mut FoaProcessor,
         c: Id<CData>,
         list: Id<NodeList<FreedomNode>>,
-        data: Option<Id<FoaData>>,
+        (data, check): (Option<Id<FoaData>>, bool),
     ) {
         let VNode::D(d) = pr.c_data[c].v else {
             not_ported(
@@ -1331,7 +1345,7 @@ impl<F: Application> System<F> {
             self.foa_stack_unfixed_freedoms(pr, h, &mut stack);
         }
         Self::foa_collect_excluded_unfixed(pr, list, &stack, data);
-        self.foa_collect_extra_supports(pr, c, list, data);
+        self.foa_collect_extra_supports(pr, c, list, (data, check));
     }
 
     /// `DCM2_foa_freedom_node_list::collect_excluded_unfixed(stack, data)` (0x53a2e0): each freedom of the stack, from
@@ -1356,17 +1370,44 @@ impl<F: Application> System<F> {
 
     /// `DCM2_h_node::stack_unfixed_freedoms(stack)` (0x50cc10) of the bond `h`: the freedoms of the g node of the bond
     /// that the d node of the bond constrains, by the d node type and the geometry type, if they are not fixed. O(n).
+    ///
+    /// A regenerating g node (`DCM2_foa_processor::regenerating`) whose d node is not an interpolation d node (slot
+    /// 255, `interp_d_node`: the port makes no `DCM2_interp_d_node`) gives each freedom of its data that is not fixed,
+    /// then for an offset node (slot 12 of the node data) each freedom of the data of its offset base that is not
+    /// auxiliary and not fixed.
     fn foa_stack_unfixed_freedoms(&self, pr: &FoaProcessor, h: Id<Bond>, stack: &mut Vec<Id<FreedomNode>>) {
         let g = self.bonds[h].g_node;
         let d = self.bonds[h].d_node;
         let kind = self.d_nodes[d].kind.0;
         let gtype = self.geometry(g).kind.0;
-        if self.foa_regenerating(g) {
-            not_ported("DCM2_h_node::stack_unfixed_freedoms of a regenerating node", 0x50_cc10);
-        }
         let radius_partner = self.foa_radius_only_partner(g);
         let position_partner = self.position_only_partner(g).is_some();
         let data = pr.g_data.get(&g).copied();
+        if self.foa_regenerating(g) {
+            let own = data.expect("the regenerating g node of a support has its FOA data");
+            stack.extend(
+                pr.data[own]
+                    .current()
+                    .iter()
+                    .copied()
+                    .filter(|&f| pr.freedoms[f].status != FIXED),
+            );
+            if self.g_nodes[g].offset_parent.is_some() {
+                let base = self.offset_base(g);
+                let own = *pr.g_data.get(&base).expect("the offset base has its FOA data");
+                let current = pr.data[own].current();
+                let count = current
+                    .len()
+                    .saturating_sub(usize::try_from(pr.data[own].n_auxiliary).unwrap_or(0));
+                stack.extend(
+                    current[..count]
+                        .iter()
+                        .copied()
+                        .filter(|&f| pr.freedoms[f].status != FIXED),
+                );
+            }
+            return;
+        }
         let mut push = |component: i32| {
             let data = data.expect("the g node of a support has its FOA data");
             let f = pr.data[data]
@@ -1481,15 +1522,16 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_foa_d_node_data::collect_extra_supports(list, data, false)` (0x505a20): the freedom 0 of the variable of
-    /// the d node (+128), of an equal size, and of the p nodes of the parameters, then `collect_excluded_unfixed`. A
-    /// system variable sets the byte +80 and gets its constraint freedoms (`allocate_variable_freedom`). O(n).
+    /// `DCM2_foa_d_node_data::collect_extra_supports(list, data, check)` (0x505a20): the freedom 0 of the variable of
+    /// the d node (+128), of an equal size, and of the p nodes of the parameters, then `collect_excluded_unfixed`.
+    /// Without `check`, a system variable sets the byte +80 and gets its constraint freedoms
+    /// (`allocate_variable_freedom`). O(n).
     fn foa_collect_extra_supports(
         &mut self,
         pr: &mut FoaProcessor,
         c: Id<CData>,
         list: Id<NodeList<FreedomNode>>,
-        data: Option<Id<FoaData>>,
+        (data, check): (Option<Id<FoaData>>, bool),
     ) {
         let VNode::D(d) = pr.c_data[c].v else { return };
         let mut stack = Vec::new();
@@ -1505,7 +1547,7 @@ impl<F: Application> System<F> {
         }
         stack.extend(self.foa_p_node_supports(pr, c, d));
         Self::foa_collect_excluded_unfixed(pr, list, &stack, data);
-        if self.foa_system_variable(VNode::D(d)) {
+        if !check && self.foa_system_variable(VNode::D(d)) {
             pr.c_data[c].variable = true;
             self.foa_allocate_variable_freedom(pr, c, list);
         }
@@ -1513,7 +1555,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::equal_size()` (slot 77, 0x401e80): the equal size of the hes node of the handler (+288). The
     /// port asks only whether the d node has a handler with a hes node.
-    fn foa_d_equal_size(&self, d: Id<DNode>) -> bool {
+    pub(super) fn foa_d_equal_size(&self, d: Id<DNode>) -> bool {
         matches!(
             self.d_nodes[d].equal,
             Some(super::super::equal_distance::EqualLink::Handler { .. })
@@ -1607,7 +1649,10 @@ impl<F: Application> System<F> {
         match pr.data[data].kind {
             DataKind::InSet => return self.foa_in_set_populate(pr, data, a1, a2),
             DataKind::SubsequentFix => return self.foa_subsequent_fix_populate(pr, data, a1, a2),
-            DataKind::SubsequentCompute => return self.foa_indirect_populate(pr, data, a1, a2),
+            DataKind::SubsequentCompute | DataKind::ResolvedSet => {
+                return self.foa_indirect_populate(pr, data, a1, a2);
+            }
+            DataKind::Variable => return self.foa_variable_populate(pr, data, a1, a2),
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else { return };
@@ -1700,7 +1745,7 @@ impl<F: Application> System<F> {
     /// node, the derivatives (slot 53) of the two ends. A1 adds the derivative of each freedom of `data` that is not
     /// fixed at (row + k, +112), and A2 gets the negated derivative of each support of `list` at (row + k, +112). Then
     /// `write_extra_derivatives` (slot 26). O(k·(n + s)).
-    fn foa_write_derivatives(
+    pub(super) fn foa_write_derivatives(
         &mut self,
         pr: &mut FoaProcessor,
         c: Id<CData>,
