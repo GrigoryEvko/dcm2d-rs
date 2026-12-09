@@ -792,7 +792,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_geometries_angle_symmetric(a, b, axis, A)` (0x5c17a0) of the geometries of three nodes:
     /// [`crate::system::rigid_star::geometries_angle_symmetric`]. O(1).
-    fn ctf_geometries_angle_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
+    pub(super) fn ctf_geometries_angle_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
         let globals = self.bond_globals();
         let (ga, gb, gx) = (self.bond_geometry(a), self.bond_geometry(b), self.bond_geometry(axis));
         let angular = self.globals.resolutions.angular;

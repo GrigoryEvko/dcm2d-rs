@@ -113,7 +113,7 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let kind = geometry.kind;
             if geometry.type_bit & SET_TYPE_BITS != 0 {
-                self.ctf_analyse_set(g, ctf.set.is_some(), &mut solved, &mut used);
+                self.ctf_analyse_set(g, ctf.set, &mut solved, &mut used);
             } else if geometry.type_bit & GEOMETRY_TYPE_BITS != 0
                 || Self::ctf_pattern_kind(kind)
                 || kind == GeometryKind::T_NODE
@@ -619,7 +619,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a helper object or with its own slot 58 (task B.5).
-    fn ctf_prune_14(&mut self, d: Id<DNode>) {
+    pub(super) fn ctf_prune_14(&mut self, d: Id<DNode>) {
         self.stop_at_override(d, 58);
         assert!(
             self.d_nodes[d].equal.is_none(),

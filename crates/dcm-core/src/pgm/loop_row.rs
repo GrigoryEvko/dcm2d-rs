@@ -373,16 +373,19 @@ impl<F: Application> System<F> {
     ///    constructor.
     /// 4. For each internal edge from the first: the start point, the curve, and the end point, each one time
     ///    (the flag of a written node and of its identical nodes). The end point is not written if it is the start
-    ///    point of the next edge. A rim g node in a set goes onto the stack of the sets, a regenerated parametric
-    ///    curve or a point of an adjoining regenerated parametric (`find_adjoining_dependent_parametrics`, 0x708bd0)
-    ///    takes a different path: refer to the panics. Each other node gets `write_derivative(position, ...)`
-    ///    (0x716980): a numerical derivative, or the derivative of a point on one or two lines.
+    ///    point of the next edge. The set of a rim g node in a set (`my_set(false)`) goes onto the stack of the sets
+    ///    if it has no flag of its own, and the node gets no derivative of its own. A regenerated parametric curve or
+    ///    a point of an adjoining regenerated parametric (`find_adjoining_dependent_parametrics`, 0x708bd0) takes a
+    ///    different path: refer to the panics. Each other node gets `write_derivative(position, ...)` (0x716980): a
+    ///    numerical derivative, or the derivative of a point on one or two lines.
+    /// 5. Each set of the stack, from the top: `write_derivative_for_rim_set` (0x716ca0), the numerical derivative of
+    ///    each free component of the set with the store and the place of the positions of the set and its members.
     ///
     /// # Panics
     ///
-    /// For an active variable, a rim g node in a set (`write_derivative_for_rim_set`, 0x716ca0), a regenerated
-    /// parametric (`stack_all_dependees` and `write_derivative_numerical` with the regenerate), and for the stops of
-    /// the value of the loop.
+    /// For an active variable, a regenerated parametric (`stack_all_dependees` and `write_derivative_numerical` with
+    /// the regenerate), the stops of the entries of the members of a rim set, and for the stops of the value of the
+    /// loop.
     pub fn loop_write_derivative(&mut self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let lr = row.loop_row.as_deref().expect("a loop row has its fields");
         let hub = lr.hub;
@@ -406,26 +409,33 @@ impl<F: Application> System<F> {
             let edges = self.hub_data(hub).internal_edges.clone();
             let external = self.hub_data(hub).external_edges.clone();
             let mut done: Vec<Id<GNode>> = Vec::new();
+            let mut sets: Vec<Id<GNode>> = Vec::new();
             for (i, e) in edges.iter().enumerate() {
                 if let Some(start) = e.start
                     && !done.contains(&start)
                 {
-                    let prev = self.hub_edge_prev(hub, i).map(|k| edges[k]);
-                    self.loop_rim_stops(start, e, prev.as_ref());
-                    let moved = external[i].start;
-                    self.loop_write_position_derivative(s, &mut x, start, moved, Some((i, true)));
+                    if let Some(set) = self.my_set(start) {
+                        if !sets.contains(&set) {
+                            sets.push(set);
+                        }
+                    } else {
+                        let prev = self.hub_edge_prev(hub, i).map(|k| edges[k]);
+                        self.loop_rim_stops(e, prev.as_ref());
+                        let moved = external[i].start;
+                        self.loop_write_position_derivative(s, &mut x, start, moved, Some((i, true)));
+                    }
                     done.extend(lr.identicals_of(start));
                 }
                 let curve = e
                     .curve
                     .unwrap_or_else(|| not_ported("an internal edge with no curve", 0x71_71d0));
-                if self.my_set(curve).is_some() {
-                    not_ported(
-                        "DCM2_pgm_loop_dimension_row::write_derivative_for_rim_set of a curve",
-                        0x71_6ca0,
-                    );
-                }
-                if !done.contains(&curve) {
+                if let Some(set) = self.my_set(curve) {
+                    // The flag of the curve follows only the first push of its set (`LABEL_21`).
+                    if !sets.contains(&set) {
+                        sets.push(set);
+                        done.extend(lr.identicals_of(curve));
+                    }
+                } else if !done.contains(&curve) {
                     if self.a_regenerated_parametric(curve, false) {
                         not_ported(
                             "the derivative of a regenerated parametric rim curve (stack_all_dependees and \
@@ -440,26 +450,94 @@ impl<F: Application> System<F> {
                 if let Some(end) = e.end {
                     let next = self.hub_edge_next(hub, i).map(|k| edges[k]);
                     if next.is_none_or(|n| n.start != Some(end)) && !done.contains(&end) {
-                        self.loop_rim_stops(end, e, next.as_ref());
-                        let moved = external[i].end;
-                        self.loop_write_position_derivative(s, &mut x, end, moved, Some((i, false)));
+                        if let Some(set) = self.my_set(end) {
+                            if !sets.contains(&set) {
+                                sets.push(set);
+                            }
+                        } else {
+                            self.loop_rim_stops(e, next.as_ref());
+                            let moved = external[i].end;
+                            self.loop_write_position_derivative(s, &mut x, end, moved, Some((i, false)));
+                        }
                         done.extend(lr.identicals_of(end));
                     }
                 }
             }
+            for &set in sets.iter().rev() {
+                self.loop_write_derivative_for_rim_set(s, &mut x, set);
+            }
         }
     }
 
-    /// The stops of a rim point of `write_derivative_at_component` (0x7171d0): a point in a set
-    /// (`write_derivative_for_rim_set`, 0x716ca0), and a point next to a regenerated parametric curve of its edge or
-    /// of the adjoining edge (`find_adjoining_dependent_parametrics`, 0x708bd0, with `is_dependee`). O(1).
-    fn loop_rim_stops(&self, point: Id<GNode>, edge: &Edge, adjoining: Option<&Edge>) {
-        if self.my_set(point).is_some() {
-            not_ported(
-                "DCM2_pgm_loop_dimension_row::write_derivative_for_rim_set of a rim point",
-                0x71_6ca0,
-            );
+    /// `DCM2_pgm_loop_dimension_row::write_derivative_for_rim_set(set, v, ...)` (0x716ca0) of a set of the rim nodes:
+    /// the numerical derivative of the free components of the set. O(k·(m + n·e)) for k components and m members.
+    ///
+    /// 1. A set with no record (+296) writes nothing.
+    /// 2. The set entry and the entry of each member (+384, from the head of the member list) keep the current
+    ///    position ([`Self::store_current_geometry_position`]). The set always has its entry (the call has no test).
+    /// 3. Each free component c (`fixed_type` is 0) gets the increment h: the step of the row (+88) for c ≤ 1, the
+    ///    angle step (+96) for c = 2, and 1e−5 for the others. `DCM2_g_node::canonical_modify` of the set with the
+    ///    increments (h at c, 0 at the others, [`Self::canonical_modify`]), then the value v(c) of the loop
+    ///    (`calculate_current_value_with_dependee_solve`), then each entry puts its geometry back
+    ///    ([`Self::place_geometry_in_current_position`], the set first). The reference point of the record (+8) also
+    ///    goes back: the port does not change it in `canonical_modify`.
+    /// 4. The derivatives are zero (`zero_derivatives` with L and A, [`Self::set_zero_derivatives`]), and each free component gets (v(c) − v) / h, or
+    ///    (v(c) − v) / (h·S) for an area with the size S of the subdiagram (+240). There is no test of a small change.
+    /// 5. The flag of the caller clears, and `write_derivative_terms` writes the derivatives.
+    fn loop_write_derivative_for_rim_set(&mut self, s: &Subdiagram, x: &mut LoopDerivative<'_>, set: Id<GNode>) {
+        let Some(r) = Self::numeric_record(s, set).cloned() else {
+            return;
+        };
+        let lr = x.lr;
+        let mut saved = vec![self.store_current_geometry_position(set, true)];
+        for m in self.set_members(set) {
+            if self.geometry(m).position_cache.is_some() {
+                saved.push(self.store_current_geometry_position(m, false));
+            }
         }
+        let k = self.subdiagram_n_freedoms(s, set);
+        let mut increments = [0.0; COMPONENTS];
+        let mut steps = [0.0; COMPONENTS];
+        let mut values = [0.0; COMPONENTS];
+        for c in 0..k {
+            if crate::numeric::scaling::fixed_type(&r, c) != 0 {
+                continue;
+            }
+            let h = match c {
+                0 | 1 => lr.step,
+                2 => lr.angle_step,
+                _ => 1e-5,
+            };
+            increments[c] = h;
+            steps[c] = h;
+            self.canonical_modify(&r, &increments);
+            values[c] = self.loop_current_value(lr.hub, x.component);
+            for p in &saved {
+                self.place_geometry_in_current_position(p);
+            }
+            increments[c] = 0.0;
+        }
+        let mut derivatives = self.set_zero_derivatives(&r);
+        let area = self.hub_is_area(lr.hub);
+        for c in 0..k {
+            if crate::numeric::scaling::fixed_type(&r, c) != 0 {
+                continue;
+            }
+            let d = values[c] - x.value;
+            derivatives.values[c] = if area {
+                d / (steps[c] * subdiagram_size(s))
+            } else {
+                d / steps[c]
+            };
+        }
+        x.fresh = false;
+        self.write_derivative_terms(s, &r, x.number, &derivatives, x.j, x.limits);
+    }
+
+    /// The stops of a rim point of `write_derivative_at_component` (0x7171d0) that is not in a set: a point next to a
+    /// regenerated parametric curve of its edge or of the adjoining edge (`find_adjoining_dependent_parametrics`,
+    /// 0x708bd0, with `is_dependee`). O(1).
+    fn loop_rim_stops(&self, edge: &Edge, adjoining: Option<&Edge>) {
         let regenerated = |c: Option<Id<GNode>>| c.is_some_and(|c| self.a_regenerated_parametric(c, false));
         if regenerated(edge.curve) || regenerated(adjoining.and_then(|a| a.curve)) {
             not_ported(
