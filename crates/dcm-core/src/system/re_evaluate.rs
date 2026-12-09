@@ -392,7 +392,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::reset_transforms()` (0x728a00): slot 27 (`reset_transform(false)`) of slot 20
     /// (`geometry_freedom`) of the geometry of each node, then the same for the member list of a set (slot 26), as
     /// the first step of [`Self::reset_during_steps`]. O(n) in the nodes and the members.
-    fn reset_list_transforms(&mut self, list: Id<crate::model::list::NodeList<GNode>>) {
+    pub(crate) fn reset_list_transforms(&mut self, list: Id<crate::model::list::NodeList<GNode>>) {
         let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
         let epsilon = self.globals.resolutions.relative;
         for g in self.g_list_tree(list) {

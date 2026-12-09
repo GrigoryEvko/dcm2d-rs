@@ -163,8 +163,8 @@ impl<F: Application> System<F> {
     /// - K is a line or a circle (1 or 2): P7 must be a point and P1 a line, or P7 a point and N1 a circle (2 or 12),
     ///   or P1 a point and P7 a line, or P1 a point and K a circle. Then the type 6 (`COINCIDENT`).
     /// - K is a point (0), and P7 and P1 are not two lines: (P7, P1) is (a line, a circle or an ellipse), (a circle or
-    ///   an ellipse, a line), or two circles. `solving_for_foa` is false: the port has no FOA solve. Then the type 7
-    ///   (`TANGENT`).
+    ///   an ellipse, a line), or two circles. With `solving_for_foa` (the system of the node v32, which is N7), an
+    ///   ellipse gives `false`. Then the type 7 (`TANGENT`).
     /// - Each other K gives `false`.
     ///
     /// The result is `constrained(T7, T1, type)`, or `constrained(S7, T1, type)` with S7, or `constrained(S1, T7,
@@ -206,6 +206,10 @@ impl<F: Application> System<F> {
             0 => {
                 let (a, b) = (kind(p7), kind(p1));
                 if a == 1 && b == 1 {
+                    return false;
+                }
+                // With `solving_for_foa`, an ellipse (the type 3) gives `false`.
+                if (a == 3 || b == 3) && self.solving_for_foa(self.partition_of(n7)) {
                     return false;
                 }
                 let curve = |t: i32| matches!(t, 2 | 3 | 12);

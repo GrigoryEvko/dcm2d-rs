@@ -455,19 +455,21 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_geometry::internal_freedom(0, true)` (0x5bbe80) of the geometry of `g`: the radius of a circle (slot 54),
-    /// the major radius of an ellipse (slot 57), and 0.0 for the types 0, 1, 4 to 6, 8 to 11, 13 to 15, and 22 to 24.
-    /// O(1).
+    /// the major radius of an ellipse (slot 57), the value of a pattern (the types 16 and 17, slot 86), and 0.0 for
+    /// the types 0, 1, 4 to 6, 8 to 11, 13 to 15, and 22 to 24. O(1).
     ///
     /// # Panics
     ///
-    /// For the types 7, 16 to 21, and 25, whose slots are not ported.
+    /// For the types 7 (`scalable_set_scale`), 18 to 21 (slot 129), and 25 (slot 87), whose slots are not ported.
     fn scalable_internal_freedom(&self, g: Id<GNode>) -> f64 {
         let view = self.bond_globals().view;
         let bond = self.bond_geometry(g);
         match self.geometry(g).kind.0 {
             2 | 12 => bond.radius(&view),
             3 => bond.ellipse_major_radius(&view, true),
-            kind @ (7 | 16..=21 | 25) => {
+            // Slot 86 (`pattern_value(true)`) of a linear or a circular pattern.
+            16 | 17 => bond.pattern_value(&view),
+            kind @ (7 | 18..=21 | 25) => {
                 panic!("DCM2_geometry::internal_freedom (0x5bbe80) of the type {kind} comes with task N.3")
             }
             _ => 0.0,

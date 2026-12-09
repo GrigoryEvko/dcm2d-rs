@@ -434,6 +434,10 @@ pub struct Subdiagram {
     pub size_256: f64,
     /// The byte +373: `full_pre_solve` (0x871240) sets it during `solve_constraints`
     pub flag_373: bool,
+    /// The byte +383: `DCM2_singular_tangent_row::pre_iteration_check` (0x6d3570) sets it when a row changes to its
+    /// safe equation. No function of the original clears it. `try_again_with_safe_equations` (0x75c480) reads it
+    /// after a compute with the byte +373 clear and a result other than 2 and 3
+    pub flag_383: std::cell::Cell<bool>,
     /// The byte +367: `process_for_resolve` (0xac8c8b) writes `true` if slot 58 of the seed
     /// (`computing_object_type`) gives 1, before the scale row. `process_for_compute` (0xac9f37) reads it.
     pub flag_367: bool,
@@ -667,6 +671,7 @@ impl Subdiagram {
             numerics: false,
             size_256: 0.0,
             flag_373: false,
+            flag_383: std::cell::Cell::new(false),
             flag_367: false,
             well_defined: false,
             m_160: 0,

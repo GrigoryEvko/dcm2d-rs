@@ -283,8 +283,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::jiggle_and_restart(factor, step_data)` (0x761b90). The result is `true` if the function
     /// moved the geometries. O(n + m).
     ///
-    /// 1. The result is `false` if the g2 globals byte +104 (first-order analysis) is set, or if the partition +3280
-    ///    asks for it, or if option 1038100 is on. The port has no first-order analysis and no object at +3280.
+    /// 1. The result is `false` if the g2 globals byte +104 (`solving_for_foa`) is set, or if the partition +3280
+    ///    asks for it, or if option 1038100 is on. The port has no object at +3280.
     /// 2. [`jiggle_vector`] with n unknowns (+148) and the size S (+240).
     /// 3. Slot 376 of each row from the head (`correct_jiggle_sign`). For a `DCM2_dimension_row` and for a radius row
     ///    (vtable 0xde9250) it is the empty 0x6cf0f0. A parametric row corrects the jiggle of its help parameters
@@ -307,7 +307,7 @@ impl<F: Application> System<F> {
     ///
     /// For a member with bounds of a type other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
-        if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
+        if self.subdiagram_solving_for_foa(s) || self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;
         }
         let size = s

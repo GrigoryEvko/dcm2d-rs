@@ -289,7 +289,8 @@ impl<F: Application> System<F> {
     ///
     /// The path of the calls 2 and 3 of `o4_tangent_circles` (measured with `gdb`):
     ///
-    /// 1. n above the large system threshold calls `large_system_diagnostics`. The g2 byte +104 is clear.
+    /// 1. n above the large system threshold calls `large_system_diagnostics`, unless the g2 byte +104
+    ///    (`solving_for_foa`) is set.
     /// 2. `DCM2_jiggled_collection(subdiagram)` (0x760f30, [`Self::jiggled_collection`]). +450 gets `check`, or
     ///    with `check` the test that option 10330 is 2.
     /// 3. The loop of the levels i = 0, 1, …: [`Self::remove_dimensions`] with the level i. With rows that stay
@@ -312,8 +313,9 @@ impl<F: Application> System<F> {
     /// For each other path: a large system, no row after a removal, a second level, and the panics of the numerical
     /// occurrences of LABEL_29 (task N.4).
     pub fn solve_constraints_with_rank(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
+        // `use_large_system_diagnostics` (0x75f9a0) gives `false` with the g2 byte +104 (`solving_for_foa`).
         assert!(
-            s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
+            s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD || self.subdiagram_solving_for_foa(s),
             "large_system_diagnostics of solve_constraints (0x766e70) is not in the slice"
         );
         let mut collection = self.jiggled_collection(s);

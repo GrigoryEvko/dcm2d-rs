@@ -315,6 +315,20 @@ impl PortPlay {
                 self.finish_with(name, out, None);
                 Ok(())
             }
+            Form::TestFo => {
+                let mode = number(0);
+                let Ok(solving) = dcm_types::enums::SolvingMode::try_from(dcm_types::ffi::DCM_solving_mode(mode))
+                else {
+                    return Err(format!(
+                        "the backdoor {name} gets the solving mode {mode}, which is not a DCM_solving_mode"
+                    ));
+                };
+                self.backdoor_call(name, vec![int(mode)]);
+                let array = self.guarded(|s| s.test_fo_generation_backdoor(solving))?;
+                // The C runner logs only the count at the start of the array.
+                self.finish_with(name, vec![int(array[0])], None);
+                Ok(())
+            }
             _ => no_port(name),
         }
     }

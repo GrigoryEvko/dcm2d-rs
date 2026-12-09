@@ -211,11 +211,11 @@ impl HelpParameter {
     }
 
     /// `reset_transform(a1)` (slot 24, 0x61a9d0) in the apply-transforms state `state`: in the states 4, 5, 8, and 13
-    /// (the bit set 0x2130), with `a1` or with the byte +24 clear, the slot of the state gets the negative of slot 1.
-    /// Else that slot becomes 0.0. +72 becomes 2. The g2 globals byte +136 is 0 in the port. O(1).
-    pub fn reset_transform(&mut self, state: ApplyState, a1: bool) {
+    /// (the bit set 0x2130), with the g2 globals byte +136 (`undone`) clear, and with `a1` or with the byte +24 clear,
+    /// the slot of the state gets the negative of slot 1. Else that slot becomes 0.0. +72 becomes 2. O(1).
+    pub fn reset_transform(&mut self, state: ApplyState, a1: bool, undone: bool) {
         let k = state.slot();
-        self.slots[k] = if state.composes_with_slot_1() && (a1 || !self.undo_for_dynamic) {
+        self.slots[k] = if state.composes_with_slot_1() && !undone && (a1 || !self.undo_for_dynamic) {
             -self.slots[1]
         } else {
             0.0

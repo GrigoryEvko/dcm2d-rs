@@ -338,11 +338,12 @@ impl<F: Application> System<F> {
         self.globals.apply_state = saved;
     }
 
-    /// The member counts of the set g nodes (`node_count` of the list of slot 26), for [`Facts`]. O(s + m) in the
-    /// sets and their members.
+    /// The member counts of the set g nodes (`node_count` of the list of slot 26), for [`Facts`]. The list of a
+    /// passive repository (the module `passive_in_set`) is not slot 26. O(s + m) in the sets and their members.
     fn set_member_counts(&self) -> SetCounts {
         self.set_lists
             .iter()
+            .filter(|&(&list, &set)| self.set_members_list(set) == list)
             .map(|(&list, &set)| {
                 let count = nodes_of(&self.g_nodes, &self.g_lists, list).len();
                 (set, i32::try_from(count).expect("the member count fits in an int"))

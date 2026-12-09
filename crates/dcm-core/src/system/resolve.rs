@@ -2372,11 +2372,12 @@ impl<F: Application> System<F> {
     ///
     /// In the singular mode, a level that is not 0 gets `ensure_s_index_set` ([`Self::set_s_index`] if the bit
     /// 0x20000000 of +488 is clear). Then a low s index ([`SIndex::low`]) marks the node with the flag of
-    /// `resolve_more` and gives 0. In the singular mode and in the localised modes 4 and 5, a singular s index (with
-    /// the angular resolution) or the case 0 gives 0. Then in the modes 4 and 5, the level 4 becomes 2, and an s index
+    /// `resolve_more` and gives 0. In the singular mode, in the localised modes 4 and 5, and with `solving_for_foa`
+    /// ([`Self::solving_for_foa`]), a singular s index (`singular_s_index`, 0x9021d0: the angular resolution, or 1e-8
+    /// with `solving_for_foa`) or the case 0 gives 0. Then in the modes 4 and 5, the level 4 becomes 2, and an s index
     /// that `bad_but_allowed_threshold_localised_solve` (0x96e220, [`SIndex::bad_but_allowed`]) gives gives 5.
     ///
-    /// The partition object +3280 and `solving_for_foa` are null and `false` in the port. The test of
+    /// The partition object +3280 is null in the port. The test of
     /// `x2d_operation` (option 1038100, or the object +3280) or the mode 5 comes first: the mode 5 needs option
     /// 1038100, which stops in `prepare_for_resolve`.
     ///
@@ -2408,10 +2409,12 @@ impl<F: Application> System<F> {
             );
         }
         let localised = mode == 4;
-        if singular || localised {
+        let foa = self.solving_for_foa(p);
+        if singular || localised || foa {
             self.ensure_s_index_set(g);
             let s = self.node_s_index(g);
-            if s.singular(self.globals.resolutions.angular, false) || s.case == SIndexCase::NOT_RESOLVABLE {
+            // `singular_s_index` (0x9021d0): `DCM2_s_index_data::singular` with `solving_for_foa`.
+            if s.singular(self.globals.resolutions.angular, foa) || s.case == SIndexCase::NOT_RESOLVABLE {
                 return 0;
             }
         }

@@ -14,6 +14,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::partition::BetweenFixed;
+use super::passive_in_set::RestoreCounts;
 use super::pp_alignment::PpAlignmentHandler;
 use super::type_classes::{GComp, TypeClass};
 use super::{Partition, System};
@@ -243,19 +244,20 @@ impl<F: Application> System<F> {
         // The decompiled line 402.
         self.apply_prune_move_transforms(p);
         // The decompiled line 403: with a set (global data +104 thru +116), `prune_identity` (into +2508) and
-        // `DCM2_move_passive_in_set` (0x79a370). Its result is `false` (refer to the module `scalable_prune`), thus
-        // `DCM2_restore_passive_in_set` (decompiled line 2285) does not act.
+        // `DCM2_move_passive_in_set` (0x79a370, the module `passive_in_set`). Its result selects
+        // `DCM2_restore_passive_in_set` (decompiled line 2285) at the end of the rules.
         let data = &self.partitions[p].global_data;
+        let mut moved = false;
         if data.sets > 0 || data.scalable_sets > 0 || data.uni_scalable_sets > 0 || data.bi_scalable_sets > 0 {
-            self.prune_identity(p);
-            let _ = self.move_passive_in_set(p);
+            self.partitions[p].plan.identity_count = self.prune_identity(p);
+            moved = self.move_passive_in_set(p);
         }
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         self.add_identicals(fixed_eq);
         // Decompiled lines 434 thru 444: the new `DCM2_effectively_fixed` object of the partition (+2680).
         self.new_effectively_fixed(p);
         self.imply_constraints_from_fixed_rt_nodes(p);
-        let done = self.prune_rules(p, fixed_eq, fixed_ne);
+        let done = self.prune_rules(p, fixed_eq, fixed_ne, moved);
         self.erase_d_list(fixed_ne.list);
         self.erase_d_list(fixed_eq.list);
         self.drop_d_list(fixed_eq.list);
@@ -298,7 +300,9 @@ impl<F: Application> System<F> {
     ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
     ///    `clean_up_nodes` erases them at the next reset of the partition. Then `DCM2_internal_freedom_list::prune`
     ///    (line 2255, [`Self::prune_internal_freedom_list`]).
-    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308).
+    /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308), with
+    ///     `DCM2_restore_passive_in_set` (line 2285) if `moved` (the result of `DCM2_move_passive_in_set`): the counts
+    ///     of the last `prune_equivalent` and the identity count +2508 go to the restore ([`Self::prune_end_steps`]).
     ///
     /// The state of each rule from the line 1283 (a port, a guard, no change in the measure, or open) is in the
     /// table of the module `prune_rules`.
@@ -322,7 +326,7 @@ impl<F: Application> System<F> {
     /// [`RuleFlags::start_again`]. The abort tests of each pass come again. In a pass after a start again, the loop
     /// of slot 253 and its abort test (step 3) do not occur, and `add_simple_constraints` and `add_equivalents` (steps
     /// 1 and 2) do not occur.
-    fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
+    fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed, moved: bool) -> bool {
         let best = self.globals.use_best_code;
         let mut flags = RuleFlags::default();
         // The handler of the constructor at 0x644664, which the prune writes into the partition +2544 (0x644670).
@@ -547,7 +551,13 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
-        self.equal_sizes_at_prune_end(p);
+        let restore = moved.then(|| RestoreCounts {
+            identities: self.partitions[p].plan.identity_count,
+            classes: counts.classes,
+            sum: counts.sum,
+            radius_classes: counts.radius_classes,
+        });
+        self.prune_end_steps(p, restore);
         true
     }
 
@@ -1326,7 +1336,15 @@ impl<F: Application> System<F> {
     ///
     /// For the type 4 (the parametric curve): tasks B.3 to B.5. The types 5 (a spline), 6 (a conic), and 16 (a linear
     /// pattern) go to `partition_parallels`.
-    fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
+    pub(super) fn partition_geometry(
+        &mut self,
+        g: Id<GNode>,
+        a1: i32,
+        a2: &mut i32,
+        a3: &mut i32,
+        a4: bool,
+        a5: bool,
+    ) -> i32 {
         *a3 = 0;
         match self.geometry(g).kind.0 {
             0 | 17 => a1 + i32::from(self.partition_concentrics(g, a1, a4, None)),
@@ -1399,7 +1417,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::concentric_bonds`].
-    fn partition_concentrics(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
+    pub(super) fn partition_concentrics(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let class = self.g_nodes[g].classes[1];
         let mark = a1 + 1;
         if a2 {
@@ -1593,7 +1611,7 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a line, an ellipse, a spline, a linear pattern, or an offset curve (task L.3), and where
     /// [`Self::parallel_bonds`] panics.
-    fn partition_parallels(
+    pub(super) fn partition_parallels(
         &mut self,
         g: Id<GNode>,
         cls: i32,

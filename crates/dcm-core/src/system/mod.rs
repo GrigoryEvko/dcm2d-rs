@@ -86,6 +86,7 @@ pub mod erase;
 pub mod ert_star;
 pub mod external_equal;
 pub mod failure;
+pub mod foa;
 pub mod g2;
 pub mod graph_rules;
 pub mod half_hotdogs;
@@ -131,6 +132,7 @@ pub mod parallel_profiles;
 pub mod parametric;
 pub mod parametric_shape;
 pub mod partition;
+pub mod passive_in_set;
 pub mod pattern_star;
 pub mod patterns;
 pub mod plan;
@@ -273,6 +275,10 @@ pub struct Globals {
     pub use_best_code: bool,
     /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
     pub correct_s_indices_required: bool,
+    /// The g2 globals byte +104, `solving_for_foa` (0x535d80): the first-order test (`DCM2_test_FO_generation`) sets
+    /// it during its evaluate and during the generation of the first-order analysis (refer to [`foa`]). The partition
+    /// constructor writes 0.
+    pub solving_for_foa: bool,
     /// The byte +244 of the manager globals: the full path of `prepare` calls `order_dcm`. The default is 1.
     pub order_in_prepare: bool,
     /// The size limit of a partition (+256): the g node count of the number rule of `partition()` from the
@@ -348,6 +354,7 @@ impl Globals {
             model_box: prepare::Box2::UNSET,
             use_best_code: false,
             correct_s_indices_required: false,
+            solving_for_foa: false,
             order_in_prepare: true,
             max_partition_size: 50,
             root_writes: true,
