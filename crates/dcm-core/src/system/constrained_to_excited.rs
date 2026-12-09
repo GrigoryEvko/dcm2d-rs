@@ -36,6 +36,88 @@
 //!
 //! The excitation has no effect on the later callbacks in these models: the port that leaves the class of the axis
 //! as it is gives the same classes of the 22 models as the port that gives it the state 3.
+//!
+//! # `process_defined_classes` with option 1038100 (the design, not ported)
+//!
+//! With the object +3280 (null in the port) or option 1038100, `prune_overconstrained` (0x644410, decompiled lines
+//! 1107 thru 1126) makes `DCM2_temp_all_move_transforms(system, "BEFORE_STRIPPING", false)` (0x702660: it applies
+//! the move transforms if the byte +2537 is clear, and its destructor 0x7026b0 resets them again), then calls
+//! `DCM2_idimension_system::process_defined_classes(0, null)` (0x4bb430). After the call, the flag `v338` of the
+//! prune becomes 0 if the byte +12 of the active types tables is set. The port stops at the call (`prune.rs`).
+//!
+//! ## The entry
+//!
+//! `process_defined_classes(timing, flagged)` (0x4bb430) acts if the object +3280 is null or its status is 1:
+//!
+//! 1. The constructor (0x49aed0) makes the object of the analysis with the mode `timing` (+40), and the byte
+//!    +14011 gets `timing <= 3`. It resets the integer +48 of the d nodes of the dimension list (+104) and of the
+//!    system dimension list (+144) and of the list +184 (`DCM2_v_node_list::reset_int`).
+//! 2. With the object +3280, `mark_bond_used` (0x4a3200) of its bond (null in the port).
+//! 3. `determine_defined_classes(true, flagged)` (0x4ba860), then `determine_defined_classes(false, flagged)`. If both
+//!    give `true`: the timing 3 calls `process_redundant_constraints` (0x4b6870), then `detect_contradictions`
+//!    (0x4b7110). Else the byte +12 of the active types tables gets 1.
+//! 4. The destructor (0x49b3f0): the used bond records (+5488) and the equation records (+6544) write 0 into the
+//!    integer +48 of their nodes, each node of the stack +8624 gets 0 in its integer +48, each node of the temporary
+//!    list +13984 gets slot 21 (`erase`), and the d node lists get `reset_int(0)`.
+//!
+//! The call at the decompiled line 2266 (the timing 3, after the rules) runs with the same gate, thus a port of the
+//! timing 0 must also port `process_redundant_constraints` (428 decompiled lines) or stop at it by name.
+//!
+//! ## The analysis
+//!
+//! `determine_defined_classes(direction_only, flagged)` writes `direction_only` into the byte +14008. It pushes the
+//! classes of the stack +48 (with `direction_only`, only the direction classes, mask 1) onto the flagged classes
+//! +2200 (the state 3) or +1104 (the other states), and onto a local stack S. Without `direction_only`, each class
+//! with members of the 20 types tables of the active tt (from the table 0) gets `equal_dist_class_defined_by_distances`
+//! (0x4abf80) for the kind 0x40000 or `linear_pattern_value_defined` (0x4ab420) for the kind 9; a class with no
+//! contradiction in the state 3 goes onto +2200 and S (not in the mode 3 with no fixed member, and not if +2200 holds
+//! it already: the flag of that set is at +3264), in the state 2 onto +1104 and S (in the mode 3 only with the flag of
+//! `flagged`). With
+//! `direction_only`, the same for the sub class 1 of each direction class (table 0) and for the sub class 0x8000 of
+//! each class of the table 14 (state 3 only), then `initialise_internal_freedoms` (0x4a40e0) of the internal freedom
+//! list. Then the inner `process_defined_classes(S, F)` (0x4b9d10) with a new flag set F, and without
+//! `direction_only` in the modes 0, 1, 2, 4, and 5: `stack_one_aways` (0x4b8800) of each class of +9680, the classes
+//! of the bonds of the internal freedoms (+3240) with an exciting value and a usable bond, `solve_stack(F, true)`
+//! (0x4b9520), and `set_partially_excited_by_line_intersections` (0x4a54c0).
+//!
+//! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
+//! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
+//! `stack_one_aways`) and gives `propagate_from_internal_freedom` (0x4b8e70) to the freedoms B. Then the flagged
+//! classes of `flagged` that the sets +1104, +2200, and +12880 do not hold (their flags are at +2168, +3264, and
+//! +13944) get `class_defined(c, true)` (0x4b7e30), and a
+//! defined class goes onto S (the bytes +13976 thru +13979 stop with `false`). Then `propagate_fully_defining(c, A,
+//! B, false)` of the popped classes, `add_two_aways` (0x49b790), and `class_defined(c, false)` of the classes of the
+//! local flag set, until S and `flagged` are empty.
+//!
+//! The leaves solve copies of the geometries with the geometry solver of the object (+14016) and the three exact
+//! copies (+15720, +16152, +16584), as `solve_symmetry_axis` above does: `compute` (0x4a2d80, 0x4a2250, 0x4a25c0),
+//! `solve` (0x4ad790, 0x4ad590), and `define_from` (0x4ad2c0). The constraints of a class are `DCM2_cte_constraint`
+//! objects (`DCM2_cte_tch_constraint`, `DCM2_cte_h_constraint`, `DCM2_cte_equivalence_constraint`) in the temporary
+//! list +13984, which `stack_constraints_to_excited` (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0), and
+//! `stack_rigidities_to_defined` (0x4b5b50) make. `DCM2_cte_constraint::unsatisfied` (0x4a6400, 0x4a7150) measures
+//! them in `detect_contradictions`, which gives `force_contradicted` to the classes of a violated constraint.
+//!
+//! The effects that later steps read: the states and the constrained geometries of the type classes (2 and 3 from
+//! `set_excitation`, 5 from `force_contradicted`), the used and the redundant marks of the bonds (the integer +48 of
+//! the d nodes, until the destructor), and the byte +12 of the types tables.
+//!
+//! ## The measure
+//!
+//! `callgrind` of the original (`cargo xtask coverage`) on the 56 `feat` models of the seeds 0 thru 999 that stop at
+//! this call (size 12): 102 functions of `DCM2_constrained_to_excited` run (94 of its 196 functions do not), and with
+//! the classes `DCM2_cte_*` 175 functions of 18,276 decompiled lines. Each of the 56 models runs the core:
+//! the entry, `determine_defined_classes`, the inner `process_defined_classes`, `stack_one_aways`,
+//! `propagate_fully_defining`, `class_defined`, `solve_from`, `solve_class`, `solve_from_sub_set`, `compute`,
+//! `could_well_define`, `could_partially_define`, `allowed_case`, `occ_overcount`, the three stack functions,
+//! `detect_contradictions`, `add_two_aways`, `solve_stack`, and `set_partially_excited_by_line_intersections`. Thus
+//! a port moves no model before the core is complete: the port order is the core from the entry down, then the
+//! functions of fewer models (`propagate_to_sub_class` 55, `equal_dist_class_defined_by_distances` 47,
+//! `stack_two_aways` 44, `stack_one_aways_from_number` 42, `solve_from_fully_defining` 25, `set_class_defined` 19,
+//! `solve` and `define_from` 17).
+//!
+//! The port can keep the flagged node sets of the object as sets of class ids with a stack each (push keeps a class
+//! one time, pop gives the last one), the stacks as vectors, and the integer +48 of the d nodes in
+//! [`super::nodes::DNode::number`], as the module `constrained_to_fixed` does.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;

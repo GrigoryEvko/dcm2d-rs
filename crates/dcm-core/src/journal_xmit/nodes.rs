@@ -1549,8 +1549,7 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn d_nodes_walk(&mut self, nodes: &[Id<DNode>]) {
         let equal_parameter =
             |s: &System<F>, d: Id<DNode>| s.d_nodes[d].kind.0 == 17 && !s.use_t_nodes(s.partition_of_d(d));
-        // The tag of the expression (`v71`): the original sets it to 0 before the loop, and only a dimension writes
-        // it. Thus a d node of a variable gets the tag of the last dimension before it.
+        // The tag of the last expression (`v71`): 0 at the start, and each dimension of the walk writes its own.
         let mut expression = 0;
         for &d in nodes {
             if equal_parameter(self.s, d) {
@@ -1564,8 +1563,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             let g2 = self.s.initial_g_node(node.bonds[1]);
             let number = node.number;
             if [g1, g2].iter().any(|&g| self.s.geometry(g).kind.0 == 13) {
-                // A d node of a variable (the decompiled line 563): `write_dimension` with no end vector and no tag
-                // of a help point.
+                // A d node of a variable (decompiled line 563): `write_dimension` with no help point arrays and the
+                // tag of the last expression, with no read of the ends.
                 self.write_dimension(d, number, expression, &HelpPointTags::default());
                 continue;
             }
