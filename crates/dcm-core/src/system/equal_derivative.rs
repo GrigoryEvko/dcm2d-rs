@@ -522,7 +522,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a p node (task C.1ex), for a help point on a geometry that is not an ellipse, a spline, a parametric curve
-    /// of the application, or a conic, or on a copy
+    /// of the application, a conic, or an offset of these curves, or on a copy
     /// geometry (task B.3), and for the
     /// panics of [`Self::equal_derivative_end_parameter`].
     fn make_equal_derivative(
@@ -551,7 +551,14 @@ impl<F: Application> System<F> {
                 GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
                 GeometryKind::SPLINE => self.spline(g).limits,
                 // Slot 66 (`parametric_limits`) of a parametric curve of the application and of a conic.
-                GeometryKind::PARAMETRIC | GeometryKind::CONIC => self.curve_limits(g),
+                // Slot 66 of an offset curve (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of its
+                // base with the extensions off: [0, 2π] for the base ellipse of the type 19.
+                GeometryKind::OFFSET_ELLIPSE => ParametricLimits::ELLIPSE,
+                GeometryKind::PARAMETRIC
+                | GeometryKind::CONIC
+                | GeometryKind::OFFSET_PARAMETRIC
+                | GeometryKind::OFFSET_CONIC
+                | GeometryKind::OFFSET_SPLINE => self.curve_limits(g),
                 kind => panic!(
                     "the help point of make_equal_derivative (0x45f670) on the geometry type {} comes with task B.3",
                     kind.0

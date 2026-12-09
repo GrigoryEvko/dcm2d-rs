@@ -18,7 +18,8 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::conic::{FIXED_RHO_BEZIER, FIXED_SHAPE_BEZIER, PARABOLA, RIGID, SCALABLE};
-use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, UNMOVABLE_IF_FIXED};
+use super::e_node::{Bounds, ENode, EType, Equation, Term};
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, RNode, UNMOVABLE_IF_FIXED};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -54,6 +55,8 @@ const UNRESOLVED: i32 = 1;
 const RHO_KIND: i32 = 3;
 /// The internal status 2 (`NOT_RESOLVABLE`) of `pre_process_circular`.
 const NOT_RESOLVABLE: i32 = 2;
+/// The internal status that `DCM2_r_node::prune` (0x942a40) writes.
+const R_PRUNED: i32 = 11;
 
 /// The data of a `DCM2_rho_variable_g_node` (0x240 bytes, constructor 0x92cd90): the conic (+568) and the scalar
 /// freedom of its `DCM2_variable` (the geometry +208, constructor `DCM2_variable(null, g2, mg, 1)`).
@@ -416,8 +419,8 @@ impl<F: Application> System<F> {
     ///    the variable: a rigid conic, and a fixed conic. A conic of the type `FIXED_RHO_BEZIER` or a fixed parabola
     ///    that is not fixed gets only the fixed state of the variable. A flexible conic of the other types gets no
     ///    change.
-    /// 3. `prune_occ_r_nodes` (0x30c510) and `make_r_node_equations` (0x30ccd0) act on the active r nodes of the conic
-    ///    (+176) of the type 35 (`DCM_CONIC_RHO`).
+    /// 3. [`Self::prune_occ_r_nodes`] (0x30c510) and [`Self::make_r_node_equations`] (0x30ccd0) act on the active r
+    ///    nodes of the conic (+176) of the type 35 (`DCM_CONIC_RHO`).
     /// 4. For each control point: a control vector gets an internal point g node ([`Self::new_control_point`]). Then the
     ///    DEPENDENCE between the conic and the point at the head of `d`, as in step 1.
     /// 5. `internal_refresh(true)` ([`Self::conic_internal_refresh`]), `add_implied_control_point_cois`
@@ -427,8 +430,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a scalable conic, a conic in a set, an active r node on the conic, the dependents of
-    /// `create_parametric_dependence_bonds`, and a CONCENTRIC on the conic (task C.1et).
+    /// For a scalable conic, a conic in a set, the dependents of `create_parametric_dependence_bonds`, and a
+    /// CONCENTRIC on the conic (task C.1et), and for the panics of [`Self::make_r_node_equation`].
     fn process_conic(&mut self, g: Id<GNode>, a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         let rho = self.conic(g).rho();
         let v = self.new_rho_variable(g, rho, a1);
@@ -448,21 +451,10 @@ impl<F: Application> System<F> {
         } else if fixed_rho {
             self.set_fixed_state(v, FixedState::FIXED, 5);
         }
-        // `stack_active_r_nodes` of the radius bonds (+176): the two functions act only on an r node of the type 35. A
-        // conic circular r node (the type 37) changes nothing in them.
-        let rho_r_node = self.g_nodes[g].radius_bonds.is_some_and(|list| {
-            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
-                .into_iter()
-                .any(|h| {
-                    !self.radius_bonds[h].passive
-                        && self.r_nodes[self.radius_bonds[h].r_node].kind == ConstraintKind::CONIC_RHO
-                })
-        });
-        assert!(
-            !rho_r_node,
-            "prune_occ_r_nodes (0x30c510) and make_r_node_equations (0x30ccd0) of a conic with an r node come with task \
-             C.1et"
-        );
+        // The two functions act only on an r node of the type 35. A conic circular r node (the type 37) changes nothing
+        // in them.
+        self.prune_occ_r_nodes(g);
+        self.make_r_node_equations(g);
         let n = self.conic(g).n_points();
         for i in 0..n {
             let cp = match self.conic(g).control_nodes.get(i).copied().flatten() {
@@ -490,6 +482,176 @@ impl<F: Application> System<F> {
             !concentric,
             "has_concentric in process_conic (0x3103f0) of a conic with a CONCENTRIC comes with task C.1et"
         );
+    }
+
+    /// `stack_active_r_nodes(list, stack)` (0x308400) of the conic `g`: the r nodes of the active radius bonds (the
+    /// list +176 from the head, the active count +16), in the sequence of the pushes. The callers walk the stack from
+    /// the top, thus in the reverse sequence. O(r) in the radius bonds.
+    fn active_r_nodes(&self, g: Id<GNode>) -> Vec<Id<RNode>> {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return Vec::new();
+        };
+        let n = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(n)
+            .map(|h| self.radius_bonds[h].r_node)
+            .collect()
+    }
+
+    /// Slot 58 of a plain r node: `DCM2_r_node::prune(st)` (0x942a40): `DCM2_hr_node::passify` of its radius bond,
+    /// then slot 29 with the status 11 (`mov esi, 0Bh`, whatever the argument). O(1).
+    fn prune_r_node(&mut self, r: Id<RNode>) {
+        self.passify_radius_bond(self.r_nodes[r].bond);
+        self.set_r_status(r, R_PRUNED);
+    }
+
+    /// `DCM2_conic_g_node_data::prune_occ_r_nodes()` (0x30c510) of the conic `g`. O(r) in the radius bonds.
+    ///
+    /// The loop takes the r nodes of [`Self::active_r_nodes`] from the top of the stack. A fixed rho variable (+140 is
+    /// 0) gives the known value (`DCM2_variable_g_node::value`) and the flag `rigid`. Each r node of the type 35
+    /// (`DCM_CONIC_RHO`) with no variable (+128) then goes:
+    ///
+    /// - With no known value: its value (slot 95, `solved_value`) becomes the known value, the r node becomes the first
+    ///   r node, and `rigid` becomes its rigidity (bit 0 of +232).
+    /// - With `rigid`, a rigid r node, and |known − value| not more than A (the manager globals +96; `comisd` with
+    ///   `ja`, thus a NaN prunes): slot 58 ([`Self::prune_r_node`]).
+    /// - Else: slot 29 (`set_status(2, false)`) of the first r node, of the r node, and of the conic.
+    fn prune_occ_r_nodes(&mut self, g: Id<GNode>) {
+        let stack = self.active_r_nodes(g);
+        let v = self
+            .conic(g)
+            .rho_variable
+            .expect("process_conic makes the rho variable before prune_occ_r_nodes");
+        let (mut known, mut rigid) = if self.g_nodes[v].fixed == FixedState::FIXED {
+            (Some(self.rho_value(v)), true)
+        } else {
+            (None, false)
+        };
+        let mut first = None;
+        let angular = self.globals.resolutions.angular;
+        for &r in stack.iter().rev() {
+            let node = &self.r_nodes[r];
+            if node.kind != ConstraintKind::CONIC_RHO || node.variable.is_some() {
+                continue;
+            }
+            let Some(value) = known else {
+                known = Some(self.r_solved_value(r));
+                first = Some(r);
+                rigid = self.r_nodes[r].rigid;
+                continue;
+            };
+            if rigid && self.r_nodes[r].rigid && crate::branch::jbe((value - self.r_solved_value(r)).abs(), angular) {
+                self.prune_r_node(r);
+                continue;
+            }
+            if let Some(f) = first {
+                self.set_r_status(f, NOT_RESOLVABLE);
+            }
+            self.set_r_status(r, NOT_RESOLVABLE);
+            self.set_g_status(g, NOT_RESOLVABLE);
+        }
+    }
+
+    /// `DCM2_conic_g_node_data::make_r_node_equations()` (0x30ccd0) of the conic `g`: each r node of
+    /// [`Self::active_r_nodes`], from the top of the stack, with the type 35 and an internal status other than 2 gets
+    /// [`Self::make_r_node_equation`]. O(r) in the radius bonds.
+    fn make_r_node_equations(&mut self, g: Id<GNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for r in self.active_r_nodes(g).into_iter().rev() {
+            if self.r_nodes[r].kind == ConstraintKind::CONIC_RHO && self.r_nodes[r].s_status[k] != NOT_RESOLVABLE {
+                self.make_r_node_equation(g, r);
+            }
+        }
+    }
+
+    /// `DCM2_conic_g_node_data::make_r_node_equation(r)` (0x30c740) of the conic `g`: the rho equation of the r node
+    /// `r` of the type 35. O(1).
+    ///
+    /// 1. The equation `DCM2_linear_equation(0.0, mg)` (0x45d0d0, the flag word 1) with the vtable of
+    ///    `DCM2_conic_rho_equation` (0xd8f8d0): +56 is the dimension data of `r` (slot 40) and +48 is the value of `r`
+    ///    (slot 95). Its `value` (0x45ca20) reads the dimension data, thus the constant of the port is that value, with
+    ///    no offset.
+    /// 2. The e node constructor `DCM2_e_node(E, value, equation, mg, gd)` (0x459690, which does not read the value) at
+    ///    the head of the system e node list E (+200) of the partition, and +280 = `r`.
+    /// 3. `DCM2_variable_g_node::add_reference(e, −1.0)` (0xb7c030) of the rho variable (node data +40): a cf node with
+    ///    the fixed coefficient −1 at the head of the cf list of the variable and on the stack of `e`.
+    /// 4. A rigid `r` (bit 0 of +232) gets slot 5 of the equation (`make_explicitly_rigid`, 0x45c8b0): the type 0
+    ///    becomes 3.
+    /// 5. Slot 51 of `e` (`initialise(0, 1, 0)`), slot 58 of `r` ([`Self::prune_r_node`]), and a
+    ///    `DCM2_constraint_loop` "make_r_node_equation" if `collect_constraint_loops(2)` is true.
+    ///
+    /// # Panics
+    ///
+    /// For an r node with a variable (+128, `DCM_add_vr`), whose equation has the variable at the coefficient 1, for
+    /// the rigid flag of a rigid r node (`i_am_rigid`, 0x45a820), and for the constraint loop of step 5: task C.1et.
+    fn make_r_node_equation(&mut self, g: Id<GNode>, r: Id<RNode>) {
+        assert!(
+            self.r_nodes[r].variable.is_none(),
+            "make_r_node_equation (0x30c740) of a conic rho r node with a variable comes with task C.1et"
+        );
+        assert!(
+            !self.r_nodes[r].rigid,
+            "the rigid flag (i_am_rigid, 0x45a820) of the explicitly rigid rho equation of make_r_node_equation \
+             (0x30c740) comes with task C.1et"
+        );
+        let p = self.partition_of(g);
+        let value = self.r_solved_value(r);
+        let list = self.system_equation_list(p);
+        let e = self.insert_e_node_into(
+            list,
+            Equation {
+                kind: EType::LINEAR,
+                flags: 1,
+                offset: 0.0,
+                app: AppPtr::NULL,
+                constant: value,
+                bounds: Bounds::default(),
+            },
+        );
+        let v = self
+            .conic(g)
+            .rho_variable
+            .expect("process_conic makes the rho variable before make_r_node_equations");
+        self.e_nodes[e].terms.insert(
+            0,
+            Term {
+                variable: v,
+                app: AppPtr::NULL,
+                value: -1.0,
+                offset: 0.0,
+                fixed: true,
+                passive: false,
+                component: None,
+                cf_stamp: 0,
+            },
+        );
+        self.initialise_rho_e_node(e);
+        self.prune_r_node(r);
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "the DCM2_constraint_loop \"make_r_node_equation\" of make_r_node_equation (0x30c740) comes with task C.1et"
+        );
+    }
+
+    /// Slot 51 of a rho e node (`DCM2_e_node::initialise(0, 1, 0)`, 0x45bcf0): the dword +272 becomes 0,
+    /// `DCM2_v_node::activate(1)`, each cf node of the stack becomes active, then the status steps of
+    /// `DCM2_v_node::initialise` (0xb85c00). `set_rigid_flag(i_am_rigid())` gives `false` for an equation that is not
+    /// explicitly rigid, as in [`Self::update_e_cache`]. O(t) in the terms.
+    fn initialise_rho_e_node(&mut self, e: Id<ENode>) {
+        for index in 0..self.e_nodes[e].terms.len() {
+            self.set_term_cf_passive(e, index, false);
+        }
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let iteration = self.solve_iteration;
+        let node = &mut self.e_nodes[e];
+        node.fully_incremental = false;
+        node.stored_status = [node.s_status[k]; 2];
+        node.s_status = [UNRESOLVED; 3];
+        if iteration == 1 {
+            node.previous_status = [node.status; 2];
+        }
     }
 
     /// `DCM2_idimension_system::process_conic_circular()` (0x30a0e0), step 17 of `pre_process_constraints`, on the
@@ -901,5 +1063,110 @@ impl<F: Application> System<F> {
             let h = self.d_nodes[node].bonds[0];
             self.make_fixed_parameter(h, 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::enums::DType;
+
+    use super::super::conic::ConicInput;
+    use super::super::conic::bits::{BEZIER_RHO, CP_G_NODES, CP_N, RIGIDITY, TYPE};
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A flexible Bezier conic with the rho 0.35 on the points (0, 0), (1, 1), and (2, 0), and one r node of the type
+    /// 35 for each value of `rho`, added in this order.
+    fn conic_with_rho_r_nodes(rho: &[f64]) -> (System<TestApp>, Id<GNode>, Vec<Id<RNode>>) {
+        let mut app = TestApp::default();
+        for (i, p) in [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]].into_iter().enumerate() {
+            app.shapes.insert(i + 1, Shape::Point(p));
+        }
+        for (i, &value) in rho.iter().enumerate() {
+            app.dimensions.insert(20 + i, (DType::ConicRho, value));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let nodes: Vec<_> = (1..=3)
+            .map(|i| Some(s.add_g(AppPtr::from_addr(i)).expect("a point")))
+            .collect();
+        let input = ConicInput {
+            mask: TYPE | RIGIDITY | BEZIER_RHO | CP_N | CP_G_NODES,
+            kind: 0,
+            shape: 0,
+            rigidity: 2,
+            rho: 0.35,
+            cp_n: 3,
+            cp_g_nodes: Some(&nodes),
+            cp_vectors: None,
+        };
+        let g = s.add_conic_g(AppPtr::from_addr(9), &input).node.expect("a conic");
+        let r = (0..rho.len())
+            .map(|i| s.add_r(AppPtr::from_addr(20 + i), g).expect("a conic rho r node"))
+            .collect();
+        (s, g, r)
+    }
+
+    /// `make_r_node_equation` (0x30c740) of one r node of the type 35 with no variable: the e node of the system e
+    /// node list has the value of the r node as its constant and the rho variable at the fixed coefficient −1, and the
+    /// r node is pruned (a passive radius bond and the status 11).
+    #[test]
+    fn one_rho_r_node_becomes_a_rho_equation() {
+        let (mut s, g, r) = conic_with_rho_r_nodes(&[0.4]);
+        let p = s.partition_of(g);
+        let (unknown, system) = (s.partitions[p].unknown, s.partitions[p].system_dimensions);
+        s.process_conic(g, unknown, system);
+        let e = s.system_e_nodes(p);
+        assert_eq!(e.len(), 1);
+        let node = &s.e_nodes[e[0]];
+        assert_eq!(
+            (node.equation.kind, node.equation.flags, node.equation.constant),
+            (EType::LINEAR, 1, 0.4)
+        );
+        let v = s.conic(g).rho_variable.expect("the rho variable");
+        assert_eq!(node.terms.len(), 1);
+        assert_eq!(
+            (node.terms[0].variable, node.terms[0].value, node.terms[0].fixed),
+            (v, -1.0, true)
+        );
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.r_nodes[r[0]].s_status[k], R_PRUNED);
+        assert!(s.radius_bonds[s.r_nodes[r[0]].bond].passive);
+        assert_eq!(s.n_active_cf(v), 1);
+    }
+
+    /// `prune_occ_r_nodes` (0x30c510) of two r nodes that are not rigid: the first r node from the top of the stack
+    /// gives the value, and the second gives the status 2 to both and to the conic. Thus no rho equation follows.
+    #[test]
+    fn two_rho_r_nodes_that_are_not_rigid_are_not_resolvable() {
+        let (mut s, g, r) = conic_with_rho_r_nodes(&[0.4, 0.45]);
+        let p = s.partition_of(g);
+        let (unknown, system) = (s.partitions[p].unknown, s.partitions[p].system_dimensions);
+        s.process_conic(g, unknown, system);
+        assert!(s.system_e_nodes(p).is_empty());
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(
+            [s.r_nodes[r[0]].s_status[k], s.r_nodes[r[1]].s_status[k]],
+            [NOT_RESOLVABLE; 2]
+        );
+        assert_eq!(s.g_nodes[g].s_status[k], NOT_RESOLVABLE);
+    }
+
+    /// `DCM2_conic::valid_circle` (0x305d00): with the valid bits 0x780, the eccentricity decides (sqrt(2A) > e). Else
+    /// the three control points (0, 0), (1, 1), and (2, 0) are not a line, and three points in a line are valid.
+    #[test]
+    fn valid_circle_reads_the_eccentricity_or_the_control_points() {
+        let (mut s, g, _) = conic_with_rho_r_nodes(&[]);
+        s.conic_mut(g).app.valid = 0x780;
+        s.conic_mut(g).app.eccentricity = 0.0;
+        assert!(s.conic_valid_circle(g));
+        s.conic_mut(g).app.eccentricity = 1.0;
+        assert!(!s.conic_valid_circle(g));
+        s.conic_mut(g).app.valid = 0;
+        assert!(!s.conic_valid_circle(g));
+        s.conic_mut(g)
+            .active_mut()
+            .curve
+            .set_control_point(1, d3u::geom::Vec2::new(1.0, 0.0));
+        assert!(s.conic_valid_circle(g));
     }
 }
