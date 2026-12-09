@@ -437,8 +437,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_compute_helpers::try_again_with_safe_equations(s, status)` (0x75c480, inline in `compute`):
     /// `true` if the pass must run again with the safe equations (+373). O(r) in the rows.
     ///
-    /// After a result other than 2 and 3, the result is the byte +383, which only the change to the safe equation of
-    /// `pre_iteration_check` writes, and the port stops there. After a result 2 or 3, each row from the head of the
+    /// After a result other than 2 and 3, the result is the byte +383 ([`Subdiagram::flag_383`]), which only the
+    /// change to the safe equation of `pre_iteration_check` writes. After a result 2 or 3, each row from the head of the
     /// list +304 gets slot 57: `preferred_occ_row` (1) for each class other than a `DCM2_singular_tangent_row`, and
     /// `original_constraints_satisfied` (0x6d01d0, slot 107 of the d node of its COINCIDENT) for that class. A row
     /// with the result `false` writes the result 0 into the status. Then, if slot 58 (`safe_equations_possible`) of
@@ -449,7 +449,7 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::d_node_satisfied`] and [`Self::safe_equations_possible`].
     pub fn try_again_with_safe_equations(&self, s: &Subdiagram, status: &mut ComputeStatus) -> bool {
         if !matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT) {
-            return false;
+            return s.flag_383.get();
         }
         for row in s.rows.iter().rev() {
             let Some(st) = &row.singular else {

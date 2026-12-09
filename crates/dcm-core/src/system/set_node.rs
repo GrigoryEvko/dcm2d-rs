@@ -105,6 +105,9 @@ pub struct SetNodeData {
     /// The application members (+552, the count +560): `add_application_g_node` (0x95bfc0) adds a node that is not
     /// in the array at its end, and `remove_application_g_node` (0x95c180) removes it and keeps the sequence.
     pub app_members: Vec<Id<GNode>>,
+    /// The repository of the passive members (+656): `move_passive_set_members` (0x960b20) writes it, and
+    /// `restore_passive_set_members` (0x960b90) deletes it. Refer to the module `passive_in_set`.
+    pub passive: Option<Box<super::passive_in_set::PassiveRepository>>,
 }
 
 /// The freedoms of a set: `DCM2_set_utils::dof_description` (16 bytes). The sum of the first three values is the
@@ -169,6 +172,7 @@ impl<F: Application> System<F> {
             deduced_centre: None,
             direction: (caching && kind.anisotropic()).then_some(Vec2::new(0.0, 1.0)),
             app_members: Vec::new(),
+            passive: None,
         }));
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);

@@ -636,14 +636,14 @@ impl<F: Application> System<F> {
     ///
     /// - v17 = (p − b) × d, v20 = (c − b) × d, and v13 = normalise(p − c) % d.
     /// - With the byte +70 clear: if v17 > 0 and v20 > 0 and v17 > v20 + r/2, or v17 < 0 and v20 < 0 and
-    ///   v20 − r/2 > v17, or |v13| > 0.9, the row changes to the safe equation (LABEL_6). Else the result is `false`.
+    ///   v20 − r/2 > v17, or |v13| > 0.9, the row changes to the safe equation (LABEL_6): the byte +70 and the byte
+    ///   +383 of the subdiagram ([`Subdiagram::flag_383`]) become 1, and the result is `true`. Else `false`.
     /// - With the byte +70 set: if |v20|·0.5 > |v17| and |v13| < 0.01, the byte +70 becomes 0 and the result is
     ///   `true`. Else `false`.
     ///
     /// # Panics
     ///
-    /// For the change to the safe equation (LABEL_6), which writes the byte +383 of the subdiagram, and for the two
-    /// circles of `safe_equations_possible` (the result 2). The two come with task N.3 (part s).
+    /// For the two circles of `safe_equations_possible` (the result 2): task N.3 (part s).
     #[must_use]
     pub fn singular_pre_iteration_check(&self, s: &Subdiagram, row: &MatrixRow) -> bool {
         let st = row.singular.as_ref().expect("a singular tangent row");
@@ -679,11 +679,12 @@ impl<F: Application> System<F> {
         }
         let v14 = self.bond_geometry(circle).radius(&view) * HALF;
         let outside = (v17 > 0.0 && v20 > 0.0 && v17 > v20 + v14) || (v17 < 0.0 && v20 < 0.0 && v20 - v14 > v17);
-        assert!(
-            !(outside || v13.abs() > SAFE_PRODUCT_LIMIT),
-            "the safe equation of pre_iteration_check (0x6d3570, the byte +383 of the subdiagram) comes with task N.3 \
-             (part s)"
-        );
+        if outside || v13.abs() > SAFE_PRODUCT_LIMIT {
+            // LABEL_6: the byte +70 and the byte +383 of the subdiagram become 1.
+            st.safe.set(true);
+            s.flag_383.set(true);
+            return true;
+        }
         false
     }
 

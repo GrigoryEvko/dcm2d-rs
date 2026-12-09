@@ -53,10 +53,19 @@ impl<F: Application> System<F> {
     ///    (`DCM2_idimension_system::find_substitute`, 0x63bfb0) as its new original (`set_master_gnode`, slot 192).
     /// 3. Each d node of the solver whose original has a help point on the geometry of the original of its first
     ///    g node copies that help point ([`Self::ds_copy_help_value`]).
-    /// 4. The apply-transforms state of the ds system becomes the state of the owner.
+    /// 4. The apply-transforms state of the g2 globals of the ds system becomes the state of the owner
+    ///    (`DCM2_g2_globals::set_apply_transforms`).
     /// 5. `ds_compute`: each copy with an original that is a geometry gets `ds_update` (a copy is not a rigid copy
     ///    base, slot 304, thus the second loop of the original does nothing). Then each copy gets slot 193
     ///    ([`Self::ds_compute_copy`]) with `true` for a hub owner, from the head of the list.
+    ///
+    /// The geometries of the copies read the g2 globals of the ds system (geometry +8), thus the port makes them the
+    /// active g2 globals for step 5 ([`Self::use_g2`]). Their linear accuracy Lg (+88) is the value of the partition
+    /// constructor, `((E·L)·0.2)/A`, because the ds system is not in the partition list, and no solve scales it.
+    /// Measured with `gdb` in the `pgm` seed 30: `DCM2_para_point_data::NR1_solved` (0x74cac0) of the projection of a
+    /// point copy onto a spline copy in `ds_compute` reads Lg of the ds system, and the residual −4.5e−13 at the
+    /// start is not solved there. The Lg of the owner (2.2e−12) gives "solved" with no step, and the help parameter
+    /// and the value of the loop differ by 1e−13.
     ///
     /// # Panics
     ///
@@ -82,8 +91,11 @@ impl<F: Application> System<F> {
                 self.ds_copy_help_value(d, first, master_d, master);
             }
         }
-        // `set_apply_transforms` of the g2 globals of the ds system with the state of the owner: the port has one
-        // state for all partitions.
+        let ds = self.ds_system(id);
+        let previous = self.g2_owner;
+        let state = self.globals.apply_state;
+        self.set_partition_apply_state(ds, state);
+        self.use_g2(ds);
         for &c in &copies {
             if self.g_nodes[c].ds_master.is_some() && !self.geometry(c).is_not_geometry() {
                 self.ds_update(c);
@@ -94,6 +106,7 @@ impl<F: Application> System<F> {
         for c in copies {
             ok &= self.ds_compute_copy(c, hub);
         }
+        self.use_g2(previous);
         ok
     }
 

@@ -246,6 +246,58 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_idim_sys_manager::set_d_root_number(d, all)` (0x81d950) of slot 113 (`set_bond_root`, 0x8115e0). The
+    /// result is `true`, thus the status of the slot is 0. O(b) in the bonds of the g nodes, plus the root measures.
+    ///
+    /// The steps on the d node `d` in the g2 globals of its partition are the steps of one d node of slot 114
+    /// (`set_all_bond_roots`): `special_case_pp_on_l_row_d_node` (0x81d730) gives null, then slot 60
+    /// (`set_root_number(1)`) and, with no bit 0x40 in the flag word of the data, `set_circle_root`. With `all`, each
+    /// of these g nodes with a root number other than −1 gets `DCM2_g_node::calculate_roots(null, 4, 0, false)`
+    /// (0x902f60, the state 0 of its `DCM2_apply_transforms`): the g node of the first bond (+120), the g node of the
+    /// second bond, and the node of slot 281 (`star_third_node`), or of slot 287 (`symmetry_axis`) if slot 281 gives
+    /// null. The view model mode 4 of `find_root_number` (0x907f40) goes to `DCM2_temp_view_model_mode` with the
+    /// reference 1, which keeps the state.
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE between two points with a numerical g node in the resolved list of the partition (as slot
+    /// 114), and for the panics of the root measures.
+    pub fn pgm_set_bond_root(&mut self, d: Id<crate::system::nodes::DNode>, all: bool) -> bool {
+        let p = self.partition_of_d(d);
+        self.use_g2(p);
+        let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
+            .into_iter()
+            .any(|g| self.g_nodes[g].subdiagram.is_some());
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
+        if numerical && self.d_nodes[d].kind == ConstraintKind::DISTANCE && point(self, h1) && point(self, h2) {
+            not_ported(
+                "special_case_pp_on_l_row_d_node of a DISTANCE between two points in a subdiagram \
+                 (set_d_root_number)",
+                0x81_d730,
+            );
+        }
+        self.set_root_number_ref(d, 1);
+        if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
+            self.set_circle_root(d);
+        }
+        if !all {
+            return true;
+        }
+        let third = self.symmetry_axis(d);
+        let nodes = [Some(self.bonds[h1].g_node), Some(self.bonds[h2].g_node), third];
+        for g in nodes.into_iter().flatten() {
+            if self.g_nodes[g].root_number == -1 {
+                continue;
+            }
+            let saved = self.globals.apply_state;
+            self.globals.apply_state = crate::model::view::ApplyState(0);
+            let _ = self.calculate_roots(g, 0);
+            self.globals.apply_state = saved;
+        }
+        true
+    }
+
     /// `DCM2_idim_sys_manager::store_temporary_node_statuses()` (0x8183b0) of slot 109
     /// (`store_temporary_node_statuses`, 0x811480). The result is `true`. O(n) in the nodes.
     ///

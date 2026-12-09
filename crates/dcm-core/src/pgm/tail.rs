@@ -246,6 +246,23 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_idim_sys_manager::propagate_not_changed(g, a1, a2)` (0x8178c0) of slot 119 (0x811800): a null `g` gives
+    /// `false` (the status 2). Else slot 72 of `g` (`not_changed(a1, null, a2, null)`, [`Self::not_changed`]) in the
+    /// g2 globals of its partition, and `true`. O(n) in the walk of `not_changed`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::not_changed`].
+    pub fn pgm_propagate_not_changed(&mut self, g: Option<Id<GNode>>, a1: bool, a2: bool) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        let p = self.partition_of(g);
+        self.use_g2(p);
+        self.not_changed(g, a1, None, a2, None);
+        true
+    }
+
     /// `DCM2_idim_sys_manager::propagate_not_changed_for_everything(a1, a2)` (0x822fc0) of slot 120 (0x811870): on each
     /// partition of the list, from the head, `DCM2_idimension_system::propagate_not_changed_for_everything` (0x822e90).
     /// The result is `true`. O(n) in the nodes, plus the walks of `not_changed`.
