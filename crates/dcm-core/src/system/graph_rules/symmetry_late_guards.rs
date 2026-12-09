@@ -959,53 +959,108 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// The guard of `midpoints_imply_parallel_case_3(d, list)` (0xa4ab20) of the type 41 d node `d` (not ignored) in
-    /// `midpoint_occs` (0xa6f8c0) with a list: with a point A (slot 282), the other end O, and a line axis X,
-    /// `DCM2_g_node::any_equal_distances(A, O)`. The guard takes an active internal equal distance bond of A and of O.
-    /// Then each active COINCIDENT of X to a point Q, each active COINCIDENT of Q to a line Z (not in the class of X)
-    /// with `allowed_implication(X, Z)`, and each active AXIS_SYMMETRY bond of Z whose star has a point end (the
-    /// decompiled lines 68 to 118). O(b²).
+    /// The static `midpoints_imply_parallel_case_3(d, list)` (0xa4ab20) of the type 41 d node `d` (not ignored) in
+    /// `midpoint_occs` (0xa6f8c0) with a list: the PARALLEL of the axis X of `d` and a line Z through a point Q of X,
+    /// if Z is the axis of a second star with the same equal distance, and the lines through the ends of the two stars
+    /// are symmetric about X. The result is `true` after a make. O(b³) in the bonds of the walks.
+    ///
+    /// 1. A (slot 282) must be a point, X (slot 287) a line, and E = `any_equal_distances(A, O)` of A and the other
+    ///    end O (slot 283) must exist ([`Self::equal_distance_to`]).
+    /// 2. For each active COINCIDENT of X to a point Q, and each active COINCIDENT of Q to a line Z that is not in the
+    ///    identity class of X with `allowed_implication(X, Z)` (the two stacks of `store_all_active(6)` from the
+    ///    bottom):
+    /// 3. For each active AXIS_SYMMETRY bond of Z (from the bottom), with the ends P1 (slot 282) and P2 (slot 283) of
+    ///    its d node S: P1 must be a point, and `any_equal_distances(P1, P2)` must give a d node with the class number
+    ///    of E. Then u = `D3U_normalise(o − a)` and w = `D3U_normalise(p2 − p1)` of the positions (slot 50), and if
+    ///    −A (the angular resolution of the manager globals of Q, +96) is more than u · w (`operator%`), P1 and P2
+    ///    exchange.
+    /// 4. With L1 = `line_through_points(A, P1)` and L2 = `line_through_points(O, P2)` (the active bonds), L1 and L2
+    ///    must be symmetric about X (`DCM2_g_node::symmetric(L2, X, null)`, [`Self::g_symmetric`]), and the line L3
+    ///    through P1 and P2 must be `coincident_to` Q. Then the walk of the stars stops, and
+    ///    `make_constraint(X, PARALLEL, Z, list, null, null, NOT_SPECIFIED, false, true)`.
     ///
     /// # Panics
     ///
-    /// For the equal distances of the case 3: task B.4.
-    fn guard_midpoint_occs_star(&self, d: Id<DNode>) {
+    /// As [`Self::make_triangle_constraint`].
+    fn midpoints_imply_parallel_case_3(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> bool {
         let (a, o, _) = self.symmetry_star_nodes(d);
         if self.geometry(a).kind != GeometryKind::POINT {
-            return;
+            return false;
         }
         let axis = self.star_axis(d);
-        let equal = |g: Id<GNode>| {
-            self.active_bonds(g)
-                .into_iter()
-                .any(|h| self.an_internal_equal_distance(self.bonds[h].d_node))
+        if self.geometry(axis).kind != GeometryKind::LINE {
+            return false;
+        }
+        let Some(e) = self.equal_distance_to(a, o) else {
+            return false;
         };
-        if self.geometry(axis).kind == GeometryKind::LINE && equal(a) && equal(o) {
-            for q in self.late_partners(axis, ConstraintKind::COINCIDENT) {
-                if self.geometry(q).kind != GeometryKind::POINT {
+        let class = self.class_number(e);
+        let stack = |s: &Self, g: Id<GNode>, kind: ConstraintKind| {
+            let mut out = Vec::new();
+            s.store_active_bonds_of_kind(g, kind, None, &mut out);
+            out
+        };
+        let mut result = false;
+        for hq in stack(self, axis, ConstraintKind::COINCIDENT) {
+            let q = self.other_node(hq);
+            if self.geometry(q).kind != GeometryKind::POINT {
+                continue;
+            }
+            for hz in stack(self, q, ConstraintKind::COINCIDENT) {
+                let z = self.other_node(hz);
+                if self.geometry(z).kind != GeometryKind::LINE
+                    || self.same_identity(z, axis)
+                    || !self.allowed_implication(axis, z)
+                {
                     continue;
                 }
-                for z in self.late_partners(q, ConstraintKind::COINCIDENT) {
-                    if self.geometry(z).kind != GeometryKind::LINE
-                        || self.late_class_in(z, &[axis])
-                        || !self.allowed_implication(axis, z)
-                    {
-                        continue;
-                    }
-                    let star = self
-                        .active_stack(z, ConstraintKind::AXIS_SYMMETRY)
-                        .into_iter()
-                        .any(|h| {
-                            let (e, f, _) = self.symmetry_star_nodes(self.bonds[h].d_node);
-                            self.geometry(e).kind == GeometryKind::POINT || self.geometry(f).kind == GeometryKind::POINT
-                        });
-                    assert!(
-                        !star,
-                        "any_equal_distances in midpoints_imply_parallel_case_3 (0xa4ab20) comes with task B.4"
-                    );
+                let found = stack(self, z, ConstraintKind::AXIS_SYMMETRY)
+                    .into_iter()
+                    .any(|hs| self.case_3_star_matches(hs, (a, o, axis, q), class));
+                if found {
+                    self.make_triangle_constraint(axis, z, ConstraintKind::PARALLEL, list);
+                    result = true;
                 }
             }
         }
+        result
+    }
+
+    /// The steps 3 and 4 of [`Self::midpoints_imply_parallel_case_3`] for the AXIS_SYMMETRY bond `hs` of the line Z,
+    /// with the ends A and O of the first star, its axis X, and the point Q. O(b²) in the COINCIDENT bonds.
+    fn case_3_star_matches(
+        &self,
+        hs: Id<crate::system::nodes::Bond>,
+        (a, o, axis, q): (Id<GNode>, Id<GNode>, Id<GNode>, Id<GNode>),
+        class: i32,
+    ) -> bool {
+        let (mut p1, mut p2, _) = self.symmetry_star_nodes(self.bonds[hs].d_node);
+        if self.geometry(p1).kind != GeometryKind::POINT {
+            return false;
+        }
+        let Some(f) = self.equal_distance_to(p1, p2) else {
+            return false;
+        };
+        if self.class_number(f) != class {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        let position = |g: Id<GNode>| self.bond_geometry(g).value(&view);
+        let (pa, po, pp1, pp2) = (position(a), position(o), position(p1), position(p2));
+        let u = (po - pa).normalised();
+        let w = (pp2 - pp1).normalised();
+        // `D3U_vec2::operator%` is the scalar product: two opposite directions exchange the ends.
+        if -self.globals.resolutions.angular > u.dot(w) {
+            std::mem::swap(&mut p1, &mut p2);
+        }
+        let (Some(l1), Some(l2)) = (self.line_through_points(a, p1), self.line_through_points(o, p2)) else {
+            return false;
+        };
+        if !self.g_symmetric(l1, l2, axis) {
+            return false;
+        }
+        self.line_through_points(p1, p2)
+            .is_some_and(|l3| self.coincident_to(l3, q))
     }
 
     /// The case 4 of the type 41 d node `d` (not ignored) in `midpoint_occs` (0xa6f8c0, decompiled lines 70 to 98)
@@ -1203,7 +1258,7 @@ impl<F: Application> System<F> {
     /// The result is `true` if the case 4 makes a PARALLEL or the case 2 makes a PERPENDICULAR. O(d·b⁶).
     ///
     /// For each d node with an active first bond, at the time of the walk: a type 41 d node that is not ignored goes
-    /// to [`Self::guard_midpoint_occs_star`] and [`Self::midpoints_imply_parallel_case_4`] with `system`. A COINCIDENT d
+    /// to [`Self::midpoints_imply_parallel_case_3`] and [`Self::midpoints_imply_parallel_case_4`] with `system`. A COINCIDENT d
     /// node of a point and a line with no bit 0 of +296 goes to [`Self::guard_midpoints_imply_parallel`] and
     /// [`Self::midpoints_imply_parallel_case_2`] with `system`. A new d node goes to the head of `system`, thus the walk
     /// does not get to it.
@@ -1223,7 +1278,7 @@ impl<F: Application> System<F> {
             }
             let kind = self.d_nodes[d].kind;
             if kind == ConstraintKind::AXIS_SYMMETRY && !self.d_ignore(d) {
-                self.guard_midpoint_occs_star(d);
+                made |= self.midpoints_imply_parallel_case_3(d, system);
                 made |= self.midpoints_imply_parallel_case_4(d, system);
             }
             if kind != ConstraintKind::COINCIDENT || self.d_nodes[d].flags & D_FLAG_1 != 0 {
