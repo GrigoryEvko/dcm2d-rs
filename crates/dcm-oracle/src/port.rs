@@ -3481,11 +3481,14 @@ impl PortPlay {
     /// `DCM_add_dp(ds, ad, p1, p2)` for the dimension `id` between the p nodes `pair`, as the C runner records it. A
     /// null p node goes to the core as `None`.
     fn add_dp(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
+        if pair
+            .iter()
+            .any(|pid| matches!(self.nodes.get(pid), Some(PortNode::T(_))))
+        {
+            return self.add_dt(id, pair);
+        }
         let mut p = [None; 2];
         for (slot, pid) in p.iter_mut().zip(pair) {
-            if let Some(PortNode::T(_)) = self.nodes.get(&pid).copied() {
-                return Err(t_parameter_node_stop("DCM_add_dp"));
-            }
             let Some(PortNode::P(node)) = self.nodes.get(&pid).copied() else {
                 self.not_done("add", format!("the node {pid} is not in the system"));
                 return Ok(());
@@ -3499,6 +3502,31 @@ impl PortPlay {
         }
         self.call("DCM_add_dp", args);
         let added = self.guarded(|system| system.add_dp(app_ptr(id), p1, p2))?;
+        let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+        self.finish_return("DCM_add_dp", Some(result));
+        self.nodes.insert(id, PortNode::D(added));
+        Ok(())
+    }
+
+    /// `DCM_add_dp(ds, ad, t1, t2)` for the dimension `id` between the parameter nodes `pair` that are t nodes:
+    /// `dimension_system::add_d` (0x39fc50) with the manager globals byte +16 takes the two pointers as t nodes
+    /// (`DCM2_idim_sys_manager::add_d`, 0xaf80f0). A null node goes to the core as `None`.
+    fn add_dt(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
+        let mut t = [None; 2];
+        for (slot, pid) in t.iter_mut().zip(pair) {
+            let Some(PortNode::T(node)) = self.nodes.get(&pid).copied() else {
+                self.not_done("add", format!("the node {pid} is not a t node of the system"));
+                return Ok(());
+            };
+            *slot = node;
+        }
+        let [t1, t2] = t;
+        let mut args = vec![Value::App(id)];
+        for node in t {
+            args.push(node.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g))));
+        }
+        self.call("DCM_add_dp", args);
+        let added = self.guarded(|system| system.add_dt(app_ptr(id), t1, t2))?;
         let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
         self.finish_return("DCM_add_dp", Some(result));
         self.nodes.insert(id, PortNode::D(added));

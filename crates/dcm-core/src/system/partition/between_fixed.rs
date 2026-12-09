@@ -1075,8 +1075,15 @@ impl<F: Application> System<F> {
     /// that have only between-fixed bonds are not a pair (the flag FA). The last node is never i. O(f²).
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
-    /// lines, the circles, and the ellipses are simple tangents. A j in the identity class of i (g +144 more than 0)
-    /// gets no test. Each pair gets [`geometries_tangent`], which records the reads of a part child.
+    /// lines, the circles, and the ellipses are simple tangents. With `use_t_nodes` (refer to
+    /// [`crate::system::t_nodes`]), a pair with an ellipse takes the path of a pair that is not simple: thus
+    /// `partition()` (the byte +32 is 1) makes no tangent between a fixed ellipse and a fixed line. A j in the identity
+    /// class of i (g +144 more than 0) gets no test. Each other pair gets [`geometries_tangent`], which records the
+    /// reads of a part child.
+    ///
+    /// Measured with `gdb` in the feat session of the seed 3005 (with t nodes): in `partition()`, `add_tangents` calls
+    /// `DCM2_geometries_tangent` for each pair of a line and a circle, and for no pair with an ellipse. Thus the fixed
+    /// line 43, which touches the fixed ellipse 57, stays in the system of its relative transform.
     ///
     /// # Panics
     ///
@@ -1123,10 +1130,14 @@ impl<F: Application> System<F> {
                 if same_class || partners.contains(&j) || !both_curves || (alone.contains(&i) && alone.contains(&j)) {
                     continue;
                 }
-                // `DCM2_can_be_simple_tangent` (0x5c15f0): the types 1 thru 3 and 12, and not two lines. The manager
-                // globals byte +16 (the t nodes) is 0, thus a pair that is not simple goes to decompiled line 107.
+                // Decompiled lines 96 thru 106: with `use_t_nodes`, a pair with an ellipse goes to the type class
+                // path, as a pair that `DCM2_can_be_simple_tangent` (0x5c15f0, the types 1 thru 3 and 12, and not two
+                // lines) refuses. The byte +16 sends both to line 156, and else the options of line 107 decide: the
+                // same test as `use_type_classes`.
                 let simple_type = |k: GeometryKind| matches!(k.0, 1..=3 | 12);
-                if !(simple_type(kind(self, i)) && simple_type(kind(self, j))) {
+                let t_ellipse = self.use_t_nodes(b.system)
+                    && (kind(self, i) == GeometryKind::ELLIPSE || kind(self, j) == GeometryKind::ELLIPSE);
+                if t_ellipse || !(simple_type(kind(self, i)) && simple_type(kind(self, j))) {
                     // Lines 107 to 121 (`use_type_classes`, options 1038100 and 10510), then line 156 (the byte +32).
                     if !self.use_type_classes() || b.in_partition {
                         continue;
