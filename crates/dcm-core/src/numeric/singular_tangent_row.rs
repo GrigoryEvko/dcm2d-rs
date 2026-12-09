@@ -134,6 +134,9 @@ pub struct SingularRowState {
     /// `DCM2_equal_parameter_row` for it (the type 46). `make_rows` calls the constructor, because its base
     /// `DCM2_dimension_row` part regenerates the ends first.
     pub parameter: Option<(Id<DNode>, super::parameter_row::ParameterRowKind)>,
+    /// The last d node, if `d_node_row` (0xab1720) made a `DCM2_curve_length_row` for it (the type 25). `make_rows`
+    /// calls the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
+    pub curve_length: Option<Id<DNode>>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
@@ -451,6 +454,7 @@ impl<F: Application> System<F> {
             parameter: None,
             scale: None,
             loop_row: None,
+            curve_length: None,
             occ: false,
         }
     }
@@ -516,13 +520,16 @@ impl<F: Application> System<F> {
         (position, centre, direction, [point, line, circle])
     }
 
-    /// `DCM2_singular_tangent_row::write_residual(r)` (slot 304, 0x71ad40) with the byte +71 set and
-    /// `use_safe_equation` (0x6de850, the byte +373 of the subdiagram and the byte +70) clear: `r[first]` gets
-    /// [`singular_tangent_residual`], and the double +144 gets the error. O(n) in the records.
+    /// `DCM2_singular_tangent_row::write_residual(r)` (slot 304, 0x71ad40). O(n) in the records.
+    ///
+    /// The function first calls slot 170 (`compute_dimension_data`, vtable +1360) of the d node of the COINCIDENT
+    /// of the search (the bond +120, the data +48). With the byte +71 set and `use_safe_equation` (0x6de850, the byte
+    /// +373 of the subdiagram and the byte +70) clear, `r[first]` gets [`singular_tangent_residual`], and the double
+    /// +144 gets the error. Else the safe equation (`write_safe_residual`).
     ///
     /// # Panics
     ///
-    /// For the safe equation (`dm_residual` of the COINCIDENT, task N.3, part s), and for the panics of the values.
+    /// For the panics of the values.
     pub fn write_singular_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let st = row.singular.as_ref().expect("a singular tangent row");
         match st.class {
@@ -532,10 +539,12 @@ impl<F: Application> System<F> {
                 panic!("DCM2_singular_parametric_row::write_residual (0x71bd90) comes with task N.3 (part s)")
             }
         }
-        assert!(
-            !self.use_safe_equation(s, st) && st.in_configuration.get(),
-            "the safe residual of DCM2_singular_tangent_row::write_residual (0x71ad40) comes with task N.3 (part s)"
-        );
+        let d = self.singular_coincident(st);
+        self.compute_dimension_data_reads(d);
+        if self.use_safe_equation(s, st) || !st.in_configuration.get() {
+            self.write_safe_residual(s, row, d, r);
+            return;
+        }
         let (p, centre, direction, _) = self.singular_tangent_values(s, st);
         let (value, error) = singular_tangent_residual(
             p,
@@ -549,6 +558,49 @@ impl<F: Application> System<F> {
         r[number] = value;
     }
 
+    /// The d node of the COINCIDENT of the search of a singular tangent row (the bond +120, the data +48, then the
+    /// d node +56 of the bond). O(1).
+    fn singular_coincident(&self, row: &SingularTangentRow) -> Id<DNode> {
+        let h = row.data.coincident.expect("the data of a row has a COINCIDENT (+48)");
+        self.bonds[h].d_node
+    }
+
+    /// The safe equation of `DCM2_singular_tangent_row::write_residual(r)` (0x71ad40, the decompiled lines 39 to
+    /// 53): the equation of the COINCIDENT `d` of the search. O(1).
+    ///
+    /// `effective_value(&type, &t, null, null)` (slot 156 of `d`, 0x403810) gives the target t from the two ends of
+    /// `d`. Then `DCM2_derivatives::dm_residual(g1, g2, data, 0)` (0x3d3320) of the point (+152) and the first curve
+    /// (+160), with the data of slot 170 of `d`, gives the measure m. `r[first]` gets m − t, with no wrap of an angle.
+    /// The reads of a part child in `dm_residual` go into the read log.
+    ///
+    /// Measured with `gdb` in the `pgm` seed 303: the original takes this path more than 2000 times, with the slot
+    /// 1248 function 0x403810 and the component 0.
+    fn write_safe_residual(&self, s: &Subdiagram, row: &MatrixRow, d: Id<DNode>, r: &mut [f64]) {
+        let st = row.singular.as_ref().expect("a singular tangent row");
+        let [e1, e2] = self.d_ends(d);
+        let value = |g: Id<GNode>| {
+            let record = Self::numeric_record(s, g).expect("each end of the COINCIDENT has a record");
+            self.numeric_geometry(record).value
+        };
+        let target = self.row_effective_value(d, &value(e1), &value(e2));
+        let [g1, g2, _] = st.g;
+        let (v1, v2) = (value(g1), value(g2));
+        let data = &self.d_nodes[self.dimension_data_owner(d)].data;
+        self.dm_residual_reads(data.kind, g1, g2);
+        let curve = |first| self.curve_end_point(d, [g1, g2], first);
+        let measure = crate::measure::residual::dm_residual_with_curve(
+            &v1,
+            &v2,
+            data.kind,
+            data.roots[1],
+            0,
+            self.globals.resolutions.relative,
+            curve,
+        );
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        r[number] = measure - target.value;
+    }
+
     /// `DCM2_singular_tangent_row::use_safe_equation()` (0x6de850): the byte +373 of the subdiagram and the byte +70.
     /// O(1).
     #[must_use]
@@ -556,14 +608,15 @@ impl<F: Application> System<F> {
         s.flag_373 && row.safe.get()
     }
 
-    /// `DCM2_singular_tangent_row::write_derivative(J, limits)` (slot 280, 0x70b440) with the byte +71 set and
-    /// `use_safe_equation` clear: [`singular_tangent_derivatives`], then `write_derivative_terms` (0x708cb0) of the
-    /// point, the first curve, and the second curve, in this order. O(n) in the records.
+    /// `DCM2_singular_tangent_row::write_derivative(J, limits)` (slot 280, 0x70b440). With the byte +71 set and
+    /// `use_safe_equation` clear: [`singular_tangent_derivatives`]. Else the safe equation
+    /// (`safe_derivatives`). Then `write_derivative_terms` (0x708cb0) of the point, the first curve, and the
+    /// second curve, in this order. O(n) in the records.
     ///
     /// # Panics
     ///
-    /// For the safe equation (`dm_derivatives` of the COINCIDENT), and for a node in a numerical set (the records
-    /// of the types 7 to 10, `convert_to_set_derivatives`). The two come with task N.3 (part s).
+    /// For a node in a numerical set (the records of the types 7 to 10, `convert_to_set_derivatives`, task N.3,
+    /// part s).
     pub fn write_singular_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let st = row.singular.as_ref().expect("a singular tangent row");
         match st.class {
@@ -573,10 +626,12 @@ impl<F: Application> System<F> {
                 panic!("DCM2_singular_parametric_row::write_derivative (0x70da60) comes with task N.3 (part s)")
             }
         }
-        assert!(
-            !self.use_safe_equation(s, st) && st.in_configuration.get(),
-            "the safe derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) come with task N.3 (part s)"
-        );
+        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
+        if self.use_safe_equation(s, st) || !st.in_configuration.get() {
+            let derivatives = self.safe_derivatives(s, st);
+            self.write_singular_terms(s, st, number, &derivatives, j, limits);
+            return;
+        }
         let (p, centre, direction, [point, line, circle]) = self.singular_tangent_values(s, st);
         let r = &self.globals.resolutions;
         let [dp, dl, dc] = singular_tangent_derivatives(
@@ -591,16 +646,75 @@ impl<F: Application> System<F> {
         );
         let line_second = self.geometry(st.g[1]).kind != GeometryKind::LINE;
         let (d2, d3) = if line_second { (dc, dl) } else { (dl, dc) };
-        let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
-        for (g, d) in st.g.iter().zip([dp, d2, d3]) {
+        self.write_singular_terms(s, st, number, &[dp, d2, d3], j, limits);
+    }
+
+    /// The end of `DCM2_singular_tangent_row::write_derivative` (0x70b440): `write_derivative_terms` (0x708cb0) of
+    /// the point, the first curve, and the second curve with the derivatives `d`, in this order, in the row `number`.
+    /// O(n) in the records.
+    ///
+    /// # Panics
+    ///
+    /// For a node in a numerical set (`convert_to_set_derivatives`, task N.3, part s).
+    fn write_singular_terms(
+        &self,
+        s: &Subdiagram,
+        st: &SingularTangentRow,
+        number: usize,
+        d: &[GeometryDerivatives; 3],
+        j: &mut Matrix,
+        limits: &mut [f64],
+    ) {
+        for (g, d) in st.g.iter().zip(d) {
             let record = Self::numeric_record(s, *g).expect("each node of a singular tangent row has a record");
             assert!(
                 !(7..=10).contains(&self.geometry(record.node).kind.0),
                 "convert_to_set_derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) comes with task \
                  N.3 (part s)"
             );
-            self.write_derivative_terms(s, record, number, &d, j, limits);
+            self.write_derivative_terms(s, record, number, d, j, limits);
         }
+    }
+
+    /// The safe equation of `DCM2_singular_tangent_row::write_derivative` (0x70b440, the decompiled lines 70 to 81):
+    /// the derivatives of the point, the first curve, and the second curve. O(1).
+    ///
+    /// The second curve (+168) gets `zero_derivatives(L, A)`. Then slot 170 of the d node of the COINCIDENT of the
+    /// search, `shared_line_angle_freedoms` of that d node, `DCM2_g_node::concentric` of the point and the first
+    /// curve, and `dm_derivatives(ng1, ng2, data, circle_root(1), 0, shared, concentric, false)` (0x3f48e0) of the
+    /// point and the first curve. The reads of a part child in `dm_derivatives` go into the read log.
+    fn safe_derivatives(&self, s: &Subdiagram, st: &SingularTangentRow) -> [GeometryDerivatives; 3] {
+        use crate::measure::derivative::{DerivativeContext, DerivativeRow, dm_derivatives_with_curve};
+        let records =
+            st.g.map(|g| Self::numeric_record(s, g).expect("each node of a singular tangent row has a record"));
+        let ng = records.map(|r| self.numeric_geometry(r));
+        let res = &self.globals.resolutions;
+        let zero = zero_derivatives(&ng[2], res.linear, res.angular);
+        let d = self.singular_coincident(st);
+        self.compute_dimension_data_reads(d);
+        let data = &self.d_nodes[self.dimension_data_owner(d)].data;
+        let [g1, g2, _] = st.g;
+        let shared = self.shared_line_angle_freedoms(s, d);
+        let row = DerivativeRow {
+            kind: data.kind,
+            data_root: data.roots[1],
+            circle_root: CircleRoot(self.d_nodes[d].circle_roots[1]),
+            component: 0,
+            shared_line_angle_freedoms: shared,
+            concentric: self.concentric_classes(g1, g2),
+            internal_equal_distance: false,
+        };
+        let ctx = DerivativeContext {
+            linear: res.linear,
+            angular: res.angular,
+            zero: res.relative,
+            angle_scale: s.scales.scales[0],
+            g2_byte_104: false,
+        };
+        self.dm_derivatives_reads(data.kind, [g1, g2], shared, ctx.g2_byte_104);
+        let curve = |first| self.curve_end(d, [records[0], records[1]], first);
+        let [d1, d2] = dm_derivatives_with_curve(&ng[0], &ng[1], &row, &ctx, None, curve);
+        [d1, d2, zero]
     }
 
     /// `DCM2_singular_tangent_row::solved(r, tol1, tol2)` (slot 384, 0x6cf540): with the byte +71 clear, or with

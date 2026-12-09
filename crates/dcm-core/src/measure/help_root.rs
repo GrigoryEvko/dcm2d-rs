@@ -444,9 +444,10 @@ pub fn measured_circle_root_with_help(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
 }
 
-/// The measured root of a curve (an ellipse with no extension, a spline, a parametric curve of the application, a
-/// conic, which is a `DCM2_parametric` with the alias 3 and takes the path of a spline, or an offset of one of the last
-/// three, which also has the alias 3 and takes the path of a spline with the evaluator of the offset) and
+/// The measured root of a curve (an ellipse with no extension, an offset ellipse, which takes the path of an ellipse
+/// with the turning point of its base, a spline, a parametric curve of the application, a conic, which is a
+/// `DCM2_parametric` with the alias 3 and takes the path of a spline, or an offset of one of the last three, which
+/// also has the alias 3 and takes the path of a spline with the evaluator of the offset) and
 /// a circle (the type 2 or 12), in the two orders: `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070). `data` is the dimension data,
 /// and `second` selects the end +40 for g1 (E1) and the end +32 for g2 (E2). O(k) in the iterations of the
 /// projections and of the near point.
@@ -633,6 +634,8 @@ fn curve_circle_turning_point(
         return None;
     }
     if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        // `DCM2_offset_ellipse_turning_point` (0x5dab60): with no extension of the offset and of its base, the turning
+        // point of the base ellipse (slot 114) with the help points of the offset.
         let input = *help;
         ellipse_circle_turning_point(&curve.offset_base(), &input, circle, hk, help, hk_out, globals);
         return None;

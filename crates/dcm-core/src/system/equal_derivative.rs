@@ -244,6 +244,99 @@ impl<F: Application> System<F> {
         (t, end_side(end.mask))
     }
 
+    /// `DCM2_t_equal_derivative_d_node::current_alignment()` (0xaf56f0) of the t d node `d`: `true` if the derivatives
+    /// of the two ends point to opposite sides. O(p²) in the degree of a spline.
+    ///
+    /// Slot 197 (`initialise_after_constraints`, 0xafe380) of the t node of each end first: with the start value set
+    /// (+544), it only writes the byte +545, which the port does not keep. Then the slots 348 thru 354 of the g nodes of
+    /// the two bonds, g1 first. A t node evaluates its curve (slot 377) at its value (slot 382, the scalar value in the
+    /// apply state) with the side of its end (slot 381, `pn_discon_side` of the dim end). Another g node takes the base
+    /// slot. Each sign test is `comisd` with `setb` against 0, thus a NaN gives `true`. The cases of the type:
+    ///
+    /// - 19: the unit vector of P′ (slot 348, `tangent_direction`, `D3U_vec2::normalise`) of a t node. The base slot
+    ///   gives the direction of a line (slot 172 with `true`, `true`) and (0, 0) for other geometries. The result is
+    ///   the scalar product < 0.
+    /// - 20: slot 350 (`t_radius_of_curvature`) of g1 and of g2, then, because +328 is 1, κ₂·κ₁ < 0 with slot 351
+    ///   (`t_curvature`). The base slots read the geometry at the parameter 0.0 with `DCM_PN_DEFAULT`.
+    /// - 21 and 22: P′ (slot 352, `tangent_vec`) or P″ (slot 353, `tangent_vec_derivative`), and the scalar product <
+    ///   0. The base slot 353 gives (0, 0).
+    /// - 36: k′₁·k′₂ < 0 with slot 354 (`t_curvature_derivative`, the side `DCM_PN_DEFAULT`). The base slot gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For a t node with no start value (slot 367 of slot 197), and for the panics of the evaluations.
+    pub(crate) fn t_current_alignment(&self, d: Id<DNode>) -> bool {
+        let kind = self.d_nodes[d].kind.0;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        for g in [g1, g2] {
+            if self.g_nodes[g].t_node.as_deref().is_some_and(|t| !t.value_set) {
+                super::t_nodes::t_node_stop("slot 367 of DCM2_t_node::initialise_after_constraints", 0xaf_e380);
+            }
+        }
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let state = self.globals.apply_state;
+        let data = &self.d_nodes[d].data;
+        // The curve, the value, and the side of a t node at the end `i`, or `None` for another g node.
+        let at = |g: Id<GNode>, i: usize| -> Option<(BondGeometry<'_>, f64, i32)> {
+            let t = self.g_nodes[g].t_node.as_deref()?;
+            let curve = self.t_parametric(g).expect("a t node has its curve");
+            let value = crate::model::scalar_freedom::value(t.start, &t.transforms, state);
+            let side = data.parameters[i].map_or(PN_DEFAULT, |end| end_side(end.mask));
+            Some((self.bond_geometry(curve), value, side))
+        };
+        let negative = |x: f64| crate::branch::jb(x, 0.0);
+        let base_tangent = |g: Id<GNode>| {
+            let b = self.bond_geometry(g);
+            if b.kind == GeometryKind::LINE {
+                b.direction(&view)
+            } else {
+                Vec2::ZERO
+            }
+        };
+        match kind {
+            19 => {
+                let vector = |g: Id<GNode>, i: usize| match at(g, i) {
+                    Some((b, t, side)) => derivative(&b, &view, t, side, globals.accuracy, false).normalised(),
+                    None => base_tangent(g),
+                };
+                let v1 = vector(g1, 0);
+                negative(v1.dot(vector(g2, 1)))
+            }
+            20 => {
+                let radius = |g: Id<GNode>, i: usize| match at(g, i) {
+                    Some((b, t, side)) => radius_of_curvature(&b, t, side, &globals),
+                    None => radius_of_curvature(&self.bond_geometry(g), 0.0, PN_DEFAULT, &globals),
+                };
+                let kappa = |g: Id<GNode>, i: usize| match at(g, i) {
+                    Some((b, t, side)) => curvature(&b, t, side, &globals),
+                    None => curvature(&self.bond_geometry(g), 0.0, PN_DEFAULT, &globals),
+                };
+                let _ = (radius(g1, 0), radius(g2, 1));
+                let k1 = kappa(g1, 0);
+                negative(kappa(g2, 1) * k1)
+            }
+            21 | 22 => {
+                let second = kind == 22;
+                let vector = |g: Id<GNode>, i: usize| match at(g, i) {
+                    Some((b, t, side)) => derivative(&b, &view, t, side, globals.accuracy, second),
+                    None if second => Vec2::ZERO,
+                    None => base_tangent(g),
+                };
+                let v1 = vector(g1, 0);
+                negative(v1.dot(vector(g2, 1)))
+            }
+            36 => {
+                let k = |g: Id<GNode>, i: usize| {
+                    at(g, i).map_or(0.0, |(b, t, _)| curvature_derivative(&b, t, PN_DEFAULT, &globals).1)
+                };
+                let k1 = k(g1, 0);
+                negative(k1 * k(g2, 1))
+            }
+            _ => false,
+        }
+    }
+
     /// `DCM2_equal_derivative_d_node::current_alignment()` (0x45ee00): `true` if the derivatives of the two ends point
     /// to opposite sides. O(p²) in the degree of a spline.
     ///

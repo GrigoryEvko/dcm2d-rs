@@ -90,14 +90,23 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Return the g node of the end `i` of a v node: the bond +120 (0) or its pair (1) of a d node.
+    /// Return the g node of the end `i` of a v node: the bond +120 (0) or its pair (1) of a d node. The end of a t d
+    /// node on a t node gives the curve of the t node (slot 377): the constructors of `DCM2_t_d_node` (0xaf2550,
+    /// 0xaf2720) give the geometry of the curve to the help objects.
     ///
     /// # Panics
     ///
     /// For an r node (a CURVE_LENGTH with a help parameter, task B.3).
     fn end_g_node(&self, v: VNode, i: usize) -> Id<GNode> {
         match v {
-            VNode::D(d) => self.bonds[self.d_nodes[d].bonds[i]].g_node,
+            VNode::D(d) => {
+                let g = self.bonds[self.d_nodes[d].bonds[i]].g_node;
+                if self.d_nodes[d].t_d.is_some() {
+                    self.t_end_geometry_node(g)
+                } else {
+                    g
+                }
+            }
             VNode::R(_) => panic!("the help parameter of an r node (CURVE_LENGTH) comes with task B.3"),
         }
     }

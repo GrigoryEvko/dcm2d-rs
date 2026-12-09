@@ -14,7 +14,7 @@ use dcm_frustum::app::Application;
 use super::scales::{DerivativeScales, SubdiagramSize, subdiagram_size};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
 use crate::system::e_node::ENode;
@@ -901,6 +901,13 @@ impl<F: Application> System<F> {
         if !walk.visited.insert(g) {
             return;
         }
+        if let Some(d) = self.curve_length_solve_d_node(g) {
+            // `DCM2_curve_length_solve_object::all_connected` (0x2694e0): the flag, then the curve with the caller
+            // bond, with no hit.
+            let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            self.member_next(walk, curve, arriving);
+            return;
+        }
         if !self.member_g_hit(walk, g) {
             return;
         }
@@ -1296,11 +1303,13 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             let other = self.bonds[pair].g_node;
-            assert!(
-                other != g,
-                "a bond of a node to itself (all_con_hn, 0x5df770) is not in the slice"
-            );
-            self.member_next(walk, other, Some(pair));
+            if other != g {
+                self.member_next(walk, other, Some(pair));
+            } else if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH && !self.use_t_nodes(self.partition_of(g)) {
+                // A d node with its two ends on the node gives no partner. Slot 305 (`solve_object`) of a curve length
+                // d node with no t nodes gets `next` with a null caller bond.
+                self.member_next(walk, self.curve_length_solve_object(d), None);
+            }
             if let Some(v) = self.v_variable_g(VNode::D(d)) {
                 if !self.dimension_cf_passive(v) {
                     self.member_next(walk, v, None);

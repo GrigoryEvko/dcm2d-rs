@@ -22,9 +22,10 @@ use crate::model::kinds::ConstraintKind;
 /// The constraint type `TANGENT` (7) of the dimension data that `DCM2_sym_top_diamond` (0xae9cc0) reads at +8
 const TANGENT: ConstraintKind = ConstraintKind::TANGENT;
 
-/// The geometry types of the partner that `std_pp_pl` (0xae8a70) rejects: the bits of 0x340061 (the types 0, 5, 6,
-/// 18, 20, and 21). The original tests the complement −3407969 with `bt` for a type of 21 or less.
-const PP_PL_REJECTED: u64 = 0x34_0061;
+/// The geometry types of the partner that `std_pp_pl` (0xae8a70) rejects: the bits of 0x340060 (the types 5, 6, 18,
+/// 20, and 21). The original tests the mask −3407969 with `bt` for a type of 21 or less. That mask is the complement
+/// of 0x340060 (−x = !(x − 1)), thus a point partner (the type 0) goes on.
+const PP_PL_REJECTED: u64 = 0x34_0060;
 
 /// The direction of the axis X: slot 52 of the line (`line_direction(true, true)`, +416 of the vtable). O(1).
 fn axis_direction(axis: &BondGeometry, b: &BondData) -> Vec2 {
@@ -553,6 +554,40 @@ mod tests {
         // The point (1, 0) above the line y = −0.5: the same side as the first point, which is not a mirror image.
         let b2 = bond(point(1.0, 0.0), line((0.0, -0.5), (1.0, 0.0)), 6);
         assert!(!std_c_l(&b1, &b2, &axis()));
+    }
+
+    /// The diamond of the `matrix` seed 1403: P = point 6 and Q = point 5 with the point partners A = 10 and O = 11,
+    /// and R = S = the line 9, which is also the axis. The original (`gdb`) gives 1 for this call of
+    /// `DCM2_sym_top_diamond` (code 1, thus `std_pp_pl`). A point partner of b1 (the type 0) is not a rejected type.
+    #[test]
+    fn point_partners_with_one_line_partner_go_to_the_side_tests() {
+        let nine = || line((-6.0, -3.0), (-0.708_687_663_638_678_4, -0.705_522_356_418_527_2));
+        let (p6, p5) = (
+            (-5.530_967_618_183_296, -0.035_356_350_445_687_634),
+            (-3.056_792_979_277_698_7, -2.548_451_309_840_412_5),
+        );
+        let b1 = bond(
+            point(p6.0, p6.1),
+            point(-6.379_674_422_170_501, -5.397_169_958_062_372),
+            0,
+        );
+        let b2 = bond(
+            point(p5.0, p5.1),
+            point(-8.397_169_958_062_372, -3.379_674_422_170_501),
+            0,
+        );
+        let b3 = bond(point(p6.0, p6.1), nine(), 0);
+        let b4 = bond(point(p5.0, p5.1), nine(), 0);
+        assert!(std_pp_pl(&b1, &b2, &b3, &b4, &nine()));
+        assert!(sym_top_diamond([&b1, &b2, &b3, &b4], &nine(), false, None));
+        // P and Q on the same side of the line give `false`.
+        let b4 = bond(point(-8.0, -1.0), nine(), 0);
+        let b2 = bond(
+            point(-8.0, -1.0),
+            point(-8.397_169_958_062_372, -3.379_674_422_170_501),
+            0,
+        );
+        assert!(!std_pp_pl(&b1, &b2, &b3, &b4, &nine()));
     }
 
     #[test]

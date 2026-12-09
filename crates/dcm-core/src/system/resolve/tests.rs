@@ -207,6 +207,42 @@ fn a_dragged_coincident_point_with_a_concentric_point_gives_the_test_of_div() {
     assert!(!s.dragged_coincident_with_concentric(centre, e1, e2));
 }
 
+/// The circle 1 with a TANGENT 11 to the line 2, a DISTANCE 12 to the circle 3, and a DISTANCE 13 to the line 4: the
+/// shape of the circle 14 of the `matrix` seed 3284. With no alias parametric partner, `circle_resolvable_type`
+/// (0x901340) gives 4. With a parametric partner of the TANGENT (the spline 12 of the seed), it gives 23, as `gdb`
+/// measured.
+#[test]
+fn a_circle_with_a_parametric_partner_of_three_bonds_is_locally_numerical() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Circle([0.0, 0.0], 0.5));
+    s.app.shapes.insert(2, Shape::Line([0.0, 0.5], [1.0, 0.0]));
+    s.app.shapes.insert(3, Shape::Circle([2.0, 0.0], 1.0));
+    s.app.shapes.insert(4, Shape::Line([0.0, -2.0], [1.0, 0.0]));
+    s.app.dimensions.insert(11, (DType::Tangent, 0.0));
+    s.app.dimensions.insert(12, (DType::Distance, 0.5));
+    s.app.dimensions.insert(13, (DType::Distance, 1.5));
+    let [c, line, other, far] = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
+    for (a, g) in [(11, line), (12, other), (13, far)] {
+        s.add_d(AppPtr::from_addr(a), c, g).expect("a d node");
+    }
+    let u = super::ResolvingUtil {
+        bonds: s.active_bonds(c),
+        ..super::ResolvingUtil::default()
+    };
+    assert_eq!(u.bonds.len(), 3);
+    assert_eq!(s.circle_resolvable_type(c, &u), 4);
+    s.geometry_mut(line).kind = crate::model::kinds::GeometryKind(5);
+    assert!(s.an_alias_parametric(line));
+    assert_eq!(s.circle_resolvable_type(c, &u), 23);
+    // Two parametric partners of two bonds also give 23.
+    let u2 = super::ResolvingUtil {
+        bonds: u.bonds.iter().copied().filter(|&h| s.other_node(h) != far).collect(),
+        ..super::ResolvingUtil::default()
+    };
+    s.geometry_mut(other).kind = crate::model::kinds::GeometryKind(4);
+    assert_eq!(s.circle_resolvable_type(c, &u2), 23);
+}
+
 /// The point 1 with five DISTANCE d nodes to the points 2 thru 6 has more than four support bonds, thus the root
 /// −1. The allowed roots 0 keep the old root and give `false`, 2 keep it and give `true`, and 1 write −1 and give
 /// `true`.

@@ -324,6 +324,9 @@ impl<F: Application> System<F> {
             if let Some(e) = &row.equal_derivative {
                 self.parameter_correct_jiggle_sign(s, &e.parameter, &mut v);
             }
+            if let Some(c) = &row.curve_length {
+                self.curve_length_correct_jiggle_sign(s, c, &mut v);
+            }
         }
         // Decompiled line 166: with +372, slot 416 (`type`) of the first inequality row of the list +328. The function
         // does not use the result, thus the step does nothing.
@@ -491,6 +494,9 @@ impl<F: Application> System<F> {
         for index in (0..s.rows.len()).rev() {
             if s.rows[index].parametric.is_some() {
                 self.parametric_update_variables(s, index, v);
+            }
+            if s.rows[index].curve_length.is_some() {
+                self.curve_length_update_variables(s, index, v);
             }
             // `DCM2_equal_derivative_row::update_variables` (slot 44, 0x6cf330): slot 9 of its help parameter.
             if let Some(e) = s.rows[index].equal_derivative.as_deref() {
