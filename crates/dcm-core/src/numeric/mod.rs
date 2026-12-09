@@ -84,7 +84,7 @@ pub mod equal_derivative_row;
 pub mod equal_vector_row;
 pub mod equivalence;
 pub mod fixed_hp;
-mod freedoms;
+pub(crate) mod freedoms;
 pub mod homotopy;
 pub mod identity;
 pub mod ie_tracker;

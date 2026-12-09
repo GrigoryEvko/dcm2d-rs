@@ -219,9 +219,11 @@ impl<F: Application> System<F> {
             self.foa_variable_generate(g, pr);
             return;
         }
-        let class = if node.subdiagram.is_some() {
-            Some(("DCM2_numerical_g_node::generate_foa_data", 0x53_4810))
-        } else if node.equal_size.is_some() {
+        if node.subdiagram.is_some() {
+            self.foa_numerical_generate(g, pr);
+            return;
+        }
+        let class = if node.equal_size.is_some() {
             Some(("DCM2_equal_size::generate_foa_data", 0x53_4230))
         } else if node.symmetric_pair.is_some() {
             Some(("DCM2_symmetric_pair::generate_foa_data", 0x53_47d0))
@@ -370,11 +372,15 @@ impl<F: Application> System<F> {
     /// 4. The local supports get their step and order, each freedom of the status 2 its column, and each freedom goes
     ///    to the solving list. A1 (m × n) and A2 (m × s) get the derivatives (slot 13). A node with more than 96
     ///    freedoms more than its rows pushes the error 2.
-    /// 5. m > n: the error 0, or with no support, each freedom is fixed. m = n: with no support, each freedom is
-    ///    fixed. Else the inverse of A1 times A2·D gives the dependence on the system supports
+    /// 5. With m > n, and always for the subdiagram data, `ensure_non_singular` removes the dependent rows
+    ///    ([`Self::foa_ensure_non_singular`]).
+    /// 6. m > n or m = −1: the error 0, or with no support, each freedom is fixed. m = n: with no support, each
+    ///    freedom is fixed. Else the inverse of A1 times A2·D gives the dependence on the system supports
     ///    (`record_dependence_data`), or the error 1. m < n: the generalised freedoms, then the same with the
     ///    reformed matrices, or the error 1.
-    /// 6. The supports and the freedoms go back to the lists of their statuses, and the byte +144 is cleared.
+    /// 7. The supports and the freedoms go back to the lists of their statuses, and the byte +144 is cleared.
+    ///
+    /// After the step 3 with rows, slot 15 (`clean_up`) ends each path ([`Self::foa_clean_up`]).
     pub(super) fn foa_data_generate(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
         pr.step += 1;
         let step = pr.step;
@@ -414,13 +420,15 @@ impl<F: Application> System<F> {
             | DataKind::SubsequentCompute
             | DataKind::ResolvedSet
             | DataKind::Regenerating
-            | DataKind::Source => {}
+            | DataKind::Source
+            | DataKind::Numerical => {}
         }
-        let m = self.foa_collect_supports(pr, data);
+        let mut m = self.foa_collect_supports(pr, data);
         if m == 0 {
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         let mut order = pr.data[data].n_freedoms() + 10;
@@ -448,6 +456,7 @@ impl<F: Application> System<F> {
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         let supports = pr.list_nodes(pr.named.local_supports);
@@ -455,14 +464,14 @@ impl<F: Application> System<F> {
         for (i, &f) in supports.iter().enumerate() {
             pr.freedoms[f].column = i32::try_from(i).unwrap_or(i32::MAX);
         }
-        let rows = usize::try_from(m).unwrap_or(0);
-        let mut a1 = Matrix::zeros(rows, usize::try_from(n).unwrap_or(0));
-        let mut a2 = Matrix::zeros(rows, supports.len());
+        let mut a1 = Matrix::zeros(usize::try_from(m).unwrap_or(0), usize::try_from(n).unwrap_or(0));
+        let mut a2 = Matrix::zeros(usize::try_from(m).unwrap_or(0), supports.len());
         if n - m > 96 {
             pr.push_error(2);
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         self.foa_populate_derivative_matrices(pr, data, &mut a1, &mut a2);
@@ -471,12 +480,20 @@ impl<F: Application> System<F> {
         if pr.largest_generation < n {
             pr.largest_generation = n;
         }
-        if m > n {
-            not_ported(
-                "DCM2_foa_data::ensure_non_singular of an over-constrained node",
-                0x52_a790,
-            );
+        // Slot 0 (`call_ensure_non_singular(m, n)`): `m > n` (0x515440), and always `true` for the subdiagram data
+        // (0x51a2e0). A changed row count goes to slot 16 (`removed_rows`): the processor count +408 adds the removed
+        // rows of the subdiagram data (0x51a2f0), and the base function (0x519f10) is empty.
+        let numerical = pr.data[data].kind == DataKind::Numerical;
+        if numerical || m > n {
+            let kept = self.foa_ensure_non_singular(pr, &mut a1, &mut a2);
+            if kept != m {
+                if numerical {
+                    pr.count_408 += m - kept;
+                }
+                m = kept;
+            }
         }
+        let rows = usize::try_from(m).unwrap_or(0);
         if m > n || m == -1 || m == n {
             let over = m > n || m == -1;
             if s == 0 {
@@ -527,6 +544,15 @@ impl<F: Application> System<F> {
             }
         }
         self.foa_generation_tail(pr, data);
+        self.foa_clean_up(pr, data);
+    }
+
+    /// Slot 15 (`clean_up`) of a FOA data at the end of `generate` (0x52b230), after a generation with rows: empty
+    /// (0x519dc0) for each class but the subdiagram data ([`Self::foa_subdiagram_clean_up`]). O(1) plus the clean-up.
+    fn foa_clean_up(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
+        if pr.data[data].kind == DataKind::Numerical {
+            self.foa_subdiagram_clean_up(pr, data);
+        }
     }
 
     /// The branch of [`Self::foa_data_generate`] for a node with no support: `mark_dependent_on_fixed()` (0x51ff50),
@@ -577,7 +603,7 @@ impl<F: Application> System<F> {
     /// freedoms (component and kind i), the angular freedom (the component 1 for most types, 2 for a circle, kind 2),
     /// and the internal freedoms (the component k + c and the kind k + t by the type). A fixed-radius circle with no
     /// bit 2 of +492 has its internal freedom fixed. The result is `true`. O(n).
-    fn foa_initialise(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) -> bool {
+    pub(super) fn foa_initialise(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) -> bool {
         let g = pr.data[data].g;
         match pr.data[data].kind {
             DataKind::GNodeIf => return self.foa_if_initialise(pr, data),
@@ -585,6 +611,7 @@ impl<F: Application> System<F> {
             DataKind::SubsequentCompute | DataKind::ResolvedSet => return self.foa_indirect_initialise(pr, data),
             DataKind::Variable => return Self::foa_variable_initialise(pr, data),
             DataKind::Regenerating => return self.foa_regenerating_initialise(pr, data),
+            DataKind::Numerical => return self.foa_subdiagram_initialise(pr, data),
             _ => {}
         }
         let n = self.foa_n_dof(g);
@@ -703,7 +730,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_foa_g_node_data::n_dof()` (0x519f30): the positional, the angular, and the internal freedoms. O(1).
-    fn foa_n_dof(&self, g: Id<GNode>) -> i32 {
+    pub(super) fn foa_n_dof(&self, g: Id<GNode>) -> i32 {
         self.foa_n_positional_dof(g) + self.foa_n_angular_dof(g) + self.foa_n_internal_dof(g)
     }
 
@@ -772,8 +799,8 @@ impl<F: Application> System<F> {
                 let set = self.my_set(g).expect("an in-set data has the set of its member");
                 return self.g_nodes[set].fixed == super::super::nodes::FixedState::FIXED;
             }
-            // `DCM2_foa_subsequent_fix_data::fixed` (0x5321b0).
-            DataKind::SubsequentFix => return false,
+            // `DCM2_foa_subsequent_fix_data::fixed` (0x5321b0), and the null g node of the subdiagram data.
+            DataKind::SubsequentFix | DataKind::Numerical => return false,
             _ => {}
         }
         if self.g_nodes[g].flags_492 & 4 != 0 || !self.unmovable(g) {
@@ -1320,6 +1347,7 @@ impl<F: Application> System<F> {
             DataKind::ResolvedSet => return self.foa_resolved_collect_supports(pr, data),
             // Slot 12 of the regenerating data is 0x519f20, which gives 0.
             DataKind::Regenerating => return 0,
+            DataKind::Numerical => return self.foa_subdiagram_collect_supports(pr, data),
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else {
@@ -1689,6 +1717,7 @@ impl<F: Application> System<F> {
                 return self.foa_indirect_populate(pr, data, a1, a2);
             }
             DataKind::Variable => return self.foa_variable_populate(pr, data, a1, a2),
+            DataKind::Numerical => return self.foa_subdiagram_populate(pr, data, a1, a2),
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else { return };
@@ -1721,6 +1750,8 @@ impl<F: Application> System<F> {
         // A spline, a conic, and a parametric curve keep no value in the numeric geometry: the parametric functions
         // read their curve data.
         let value = match kind.0 {
+            // An ellipse keeps its value in its cache: the slots 55 thru 58 with `true` read no callback.
+            3 => self.node_present_value(g),
             4 => GeometryValue::Parametric,
             5 => GeometryValue::Spline,
             6 => GeometryValue::Conic,
@@ -2017,6 +2048,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::marker()` (slot 49) of the node: no marker, and the index has a meaning. One record gives
     /// `false`, three or more give `true`, and two records give the tests of their types. O(n).
     fn foa_meaningful(&self, pr: &FoaProcessor, data: Id<FoaData>) -> bool {
+        // The subdiagram data has no g node (slot 5 gives null): `meaningful_generation_index` (0x51b8a0) gives 1.
+        if pr.data[data].kind == DataKind::Numerical {
+            return true;
+        }
         let g = pr.data[data].g;
         if self.split_nodes.markers.contains_key(&g) {
             return false;
