@@ -686,7 +686,8 @@ impl<F: Application> System<F> {
     /// P‴ of the geometry of a help parameter at t, for T″ of `DCM2_parametric_derivatives` (0x77c850). O(1) for an
     /// ellipse, O(p²) in the degree of a spline.
     ///
-    /// With the manager globals byte +19 (`use_best_code`), slot 61 of the geometry with the third derivative. Else
+    /// With the manager globals byte +19 (`use_best_code`), slot 61 of the geometry with the third derivative
+    /// (`slot_61_ellipse`, or [`crate::construct::geometry::BondGeometry::spline_third_derivative`]). Else
     /// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00):
     ///
     /// 1. P″(t) of slot 61 with `true` and the side 2.
@@ -703,8 +704,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry other than an ellipse or a spline, for the third derivative of a spline with `use_best_code`,
-    /// and for the panics of [`Self::help_parameter_limits`], [`Self::help_parameter_bounds`], and the spline
+    /// For a geometry other than an ellipse or a spline, and for the panics of [`Self::help_parameter_limits`], [`Self::help_parameter_bounds`], and the spline
     /// evaluator.
     pub fn help_parameter_third_derivative(&self, g: Id<GNode>, t: f64) -> Vec2 {
         use crate::construct::spline_root::PN_DEFAULT;
@@ -722,12 +722,11 @@ impl<F: Application> System<F> {
             _ => geometry.spline_evaluator(&view, x, true, PN_DEFAULT).second,
         };
         if self.globals.use_best_code {
-            assert!(
-                kind == GeometryKind::ELLIPSE,
-                "slot 61 of a spline with the third derivative (DCM2_parametric_derivatives, 0x77c850, with \
-                 use_best_code) comes with task N.3"
-            );
-            return geometry.slot_61_ellipse(&view, t, true, globals.accuracy).third;
+            // Slot 61 with (null, null, null, &P‴, true, t, DCM_PN_DEFAULT, false).
+            return match kind {
+                GeometryKind::ELLIPSE => geometry.slot_61_ellipse(&view, t, true, globals.accuracy).third,
+                _ => geometry.spline_third_derivative(&view, t, true, PN_DEFAULT),
+            };
         }
         let here = second(t);
         let relative = self.globals.resolutions.relative;
