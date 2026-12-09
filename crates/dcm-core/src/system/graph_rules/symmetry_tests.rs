@@ -117,7 +117,7 @@ impl<F: Application> System<F> {
     /// `DCM2_conic_g_node_data::self_symmetric(axis, all_bonds, null)` (slot 41 of the node data of a conic, 0x308720)
     /// of the conic `g`, with its control points C0, C1, and C2 (slot 33). O(b) in the bonds of C0 and its identicals.
     ///
-    /// `store_all_bonds(40, stack, null)` of C0 ([`Self::store_all_bonds_of_kind`]), read from the bottom. The result
+    /// `store_all_bonds(40, stack, null)` of C0 ([`Self::store_all_bonds_of_kind`]), read from the top. The result
     /// is `true` at the first bond h with these properties:
     ///
     /// 1. The axis of the d node of h (slot 287) has the identity class (+144) of `axis`, more than 0.
@@ -139,7 +139,7 @@ impl<F: Application> System<F> {
         let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
         let mut stack = Vec::new();
         self.store_all_bonds_of_kind(c0, ConstraintKind::SYMMETRY, None, &mut stack);
-        stack.into_iter().any(|h| {
+        stack.into_iter().rev().any(|h| {
             let d_axis = self
                 .symmetry_axis(self.bonds[h].d_node)
                 .expect("a SYMMETRY d node has an axis (slot 287)");

@@ -73,6 +73,9 @@ const PRE_RESOLVED_FLAG: u32 = 0x8000;
 /// Bit 0 of the d node flags (+296): an identity
 const D_IDENTITY: u32 = 1;
 
+/// The d node of the pre-resolve, the second d node (`constraint`), and the third d node (`v119`) of a candidate
+type KeptTriple = (Id<DNode>, Option<Id<DNode>>, Option<Id<DNode>>);
+
 /// The result of the test of one candidate of `DCM2_pre_resolve_general` (decompiled lines 959 thru 1924): refer to
 /// [`System::prg_candidate_data`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +85,9 @@ pub struct PrgCandidate {
     /// The second d node (`constraint`), for example the internal EQUAL_RADIUS of a symmetry of two circles. Its slot
     /// 185 gives the second next node.
     pub constraint: Option<Id<DNode>>,
+    /// The third d node (`v119`) of an ellipse with three kept bonds. Its slot 185 also gives the second next node,
+    /// after the slot 185 of `constraint`.
+    pub third: Option<Id<DNode>>,
     /// The pruned d nodes (+v342) in the sequence of the pushes: refer to [`System::prg_pruned_bonds`]
     pub pruned: Vec<Id<DNode>>,
 }
@@ -258,15 +264,16 @@ impl<F: Application> System<F> {
     /// 4. A circle goes to [`Self::prg_circle_kept`]. A point or a line with exactly one kept bond continues. A point
     ///    needs [`Self::prg_bond_resolvable`] and [`Self::prg_pre_resolvable_d_node`], or a CONCENTRIC (2), or an
     ///    identity (bit 0 of +296). A line needs [`Self::prg_pre_resolvable_d_node`] or an identity. Two kept bonds
-    ///    go to [`Self::prg_two_kept`]. Each other count gives `None`.
+    ///    go to [`Self::prg_two_kept`]. Each other count gives `None`. An ellipse at the level 3 goes to the test of
+    ///    the ellipse (`prg_ellipse_kept`, decompiled lines 1267 thru 1476), and each other type more than 2 gives
+    ///    `None`.
     /// 5. Each kept CONCENTRIC with a pattern node at an end has more tests (LABEL_161).
     /// 6. The pruned bonds need a mirror: refer to [`Self::prg_pruned_bonds`].
     ///
     /// # Panics
     ///
-    /// For an ellipse at the level 3 with
-    /// one or three kept bonds, for a kept CONCENTRIC with a pattern node, and where [`Self::prg_circle_kept`],
-    /// [`Self::prg_two_kept`], and [`Self::prg_pruned_bonds`] panic: task B.4.
+    /// For a kept CONCENTRIC with a pattern node, and where [`Self::prg_circle_kept`], [`Self::prg_two_kept`], and
+    /// [`Self::prg_pruned_bonds`] panic: task B.4.
     pub fn prg_candidate_data(&self, g: Id<GNode>, level: i32) -> Option<PrgCandidate> {
         self.prg_candidate_data_with(g, level, &mut pruned::PpFlags::default())
     }
@@ -305,18 +312,23 @@ impl<F: Application> System<F> {
                 || (self.prg_prune_type(x, level) && b)
         });
         let kind = self.geometry(g).kind.0;
-        if kind > 2 {
-            assert!(
-                kind != 3 || level != 3 || !matches!(kept.len(), 1 | 3),
-                "the ellipse candidate of DCM2_pre_resolve_general (0x861a20, decompiled lines 1267 thru 1476) comes \
-                 with task B.4"
-            );
-            return None;
-        }
-        let (d, constraint) = match kept[..] {
-            _ if kind == 2 => self.prg_circle_kept(&kept, level)?,
-            [h] => (self.prg_one_kept(kind, h, level)?, None),
-            [second, top] => self.prg_two_kept(g, [second, top], level)?,
+        let (d, constraint, third) = match kept[..] {
+            // Only an ellipse at the level 3 goes on (decompiled line 1268).
+            _ if kind > 2 => {
+                if kind != 3 || level != 3 {
+                    return None;
+                }
+                self.prg_ellipse_kept(&kept, level)?
+            }
+            _ if kind == 2 => {
+                let (d, constraint) = self.prg_circle_kept(&kept, level)?;
+                (d, constraint, None)
+            }
+            [h] => (self.prg_one_kept(kind, h, level)?, None, None),
+            [second, top] => {
+                let (d, constraint) = self.prg_two_kept(g, [second, top], level)?;
+                (d, constraint, None)
+            }
             _ => return None,
         };
         for &h in &kept {
@@ -335,8 +347,120 @@ impl<F: Application> System<F> {
         Some(PrgCandidate {
             kept: d,
             constraint: pruned.constraint,
+            third,
             pruned: pruned.stack,
         })
+    }
+
+    /// The test of an ellipse `g` at the level 3 in `DCM2_pre_resolve_general` (decompiled lines 1267 thru 1476).
+    /// `kept` holds the kept bonds in the sequence of the bond list. The result is the d node of the pre-resolve, the
+    /// second d node (`constraint`), and the third d node (`v119`), or `None`. O(1).
+    ///
+    /// - One kept bond: its d node, if it is an identity (bit 0 of +296).
+    /// - Three kept bonds, with the d nodes T (the top of the stack, the last bond), M, and B: one of the three must be
+    ///   pre-resolvable ([`Self::prg_pre_resolvable_d_node`]), and the other two must be an EQUAL_MAJOR_RADIUS (44) and
+    ///   an EQUAL_MINOR_RADIUS (45). The pre-resolvable d node X must be between the same nodes as each other d node
+    ///   ([`Self::prg_between_same`] of X and each, in the sequence of the original). Then the result is (T, M, B) for
+    ///   X = T, (M, B, T) for X = M, and (B, T, M) for X = B. The original decides X with the tests of the decompiled
+    ///   lines 1361 thru 1476 (the labels 184 thru 186, 493 thru 495, and 512), in their sequence.
+    ///
+    /// Each other count gives `None`.
+    fn prg_ellipse_kept(&self, kept: &[Id<Bond>], level: i32) -> Option<KeptTriple> {
+        /// The labels of the decision of the three kept d nodes.
+        enum Label {
+            L184,
+            L185,
+            L186,
+            L493,
+            L494,
+            L495,
+            L512,
+        }
+        const MAJOR: i32 = 44;
+        const MINOR: i32 = 45;
+        let (b, m, t) = match *kept {
+            [h] => {
+                let d = self.bonds[h].d_node;
+                return (self.d_nodes[d].flags & D_IDENTITY != 0).then_some((d, None, None));
+            }
+            [b, m, t] => (self.bonds[b].d_node, self.bonds[m].d_node, self.bonds[t].d_node),
+            _ => return None,
+        };
+        let ppr = |x: Id<DNode>| self.prg_pre_resolvable_d_node(x, level);
+        let (pt, pm, pb) = (ppr(t), ppr(m), ppr(b));
+        let (kt, km, kb) = (self.d_nodes[t].kind.0, self.d_nodes[m].kind.0, self.d_nodes[b].kind.0);
+        let bs = |x: Id<DNode>, y: Id<DNode>| self.prg_between_same(x, y, level);
+        let (v133, v134, mut label) = if kt != MAJOR {
+            let v133 = kt == MINOR && km == MAJOR;
+            let v134 = km != MAJOR && km == MINOR && kb == MAJOR;
+            let label = if km == MAJOR && kb == MINOR {
+                if pt { Label::L186 } else { Label::L494 }
+            } else if kb == MAJOR && kt == MINOR {
+                if pt { Label::L185 } else { Label::L512 }
+            } else {
+                Label::L184
+            };
+            (v133, v134, label)
+        } else if km == MAJOR {
+            let label = match kb {
+                MINOR if pt => Label::L186,
+                MINOR => Label::L512,
+                MAJOR => Label::L184,
+                _ => Label::L493,
+            };
+            (false, false, label)
+        } else {
+            let v133 = km == MINOR;
+            let v134 = v133 && kb == MAJOR;
+            let label = if kb != MINOR {
+                if kb == MAJOR { Label::L184 } else { Label::L493 }
+            } else if pt {
+                return None;
+            } else {
+                Label::L512
+            };
+            (v133, v134, label)
+        };
+        loop {
+            label = match label {
+                Label::L184 => {
+                    if pt {
+                        Label::L185
+                    } else {
+                        Label::L494
+                    }
+                }
+                Label::L185 => {
+                    if !v134 {
+                        return None;
+                    }
+                    Label::L186
+                }
+                Label::L186 => return (bs(t, m) && bs(t, b)).then_some((t, Some(m), Some(b))),
+                Label::L493 => {
+                    if pt {
+                        return None;
+                    }
+                    Label::L494
+                }
+                Label::L494 => {
+                    if pm {
+                        return None;
+                    }
+                    Label::L495
+                }
+                Label::L495 => {
+                    return (pb && v133 && bs(b, t) && bs(b, m)).then_some((b, Some(t), Some(m)));
+                }
+                Label::L512 => {
+                    if !pm {
+                        Label::L495
+                    } else {
+                        return (bs(m, b) && bs(m, t)).then_some((m, Some(b), Some(t)));
+                    }
+                }
+            };
+        }
     }
 
     /// The test of a point (`kind` 0) or a line (1) with the one kept bond `h` in `DCM2_pre_resolve_general`
@@ -453,7 +577,11 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let second = constraint.map(|c| self.d_pre_resolve_and_passify(c, g));
+        let mut second = constraint.map(|c| self.d_pre_resolve_and_passify(c, g));
+        // Slot 185 of the third d node writes the same out node (decompiled line 2063).
+        if let Some(third) = candidate.third {
+            second = Some(self.d_pre_resolve_and_passify(third, g));
+        }
         Some((next, second))
     }
 
@@ -496,7 +624,7 @@ impl<F: Application> System<F> {
     /// is N. A circle N (the types 2 and 12) needs an active EQUAL_RADIUS to the other node M
     /// (`constrained_directly_to` with `true`, 0x5e75f0), else the loop goes to the next d node. An ellipse N needs an
     /// EQUAL_MAJOR_RADIUS or an EQUAL_MINOR_RADIUS to M. Then `store_all_active(N, 40, 42, 64)`
-    /// gives the star bonds of N ([`Self::store_all_active_of_kinds`], from the bottom of the stack). A bond of a
+    /// gives the star bonds of N ([`Self::store_all_active_of_kinds`], from the top of the stack). A bond of a
     /// different d node, with a star that has no flag A, and with a star partner Q that has the identity class of M
     /// (more than 0), is a candidate, unless the bond is on N and Q is M. If its star has the same third node (slot
     /// 281) as the star of the d node, and if `prg_multiplier` gives the same value for the two d nodes (with N and
@@ -576,7 +704,7 @@ impl<F: Application> System<F> {
             let class = self.g_nodes[m].identity_class;
             let mut bonds = Vec::new();
             self.store_all_active_of_kinds(n, STAR_KINDS, None, &mut bonds);
-            for h in bonds {
+            for h in bonds.into_iter().rev() {
                 let x = self.bonds[h].d_node;
                 if x == d {
                     continue;
@@ -1142,6 +1270,7 @@ mod tests {
             Some(super::PrgCandidate {
                 kept: star,
                 constraint: None,
+                third: None,
                 pruned: vec![m.coincident[0]],
             })
         );

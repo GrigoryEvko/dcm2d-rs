@@ -1374,8 +1374,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a repeat with p nodes
-    /// (`find_pnodes`), for a repeat with a helper object (+288), and with t nodes: task B.4.
+    /// For a repeat with p nodes (`find_pnodes`), and with t nodes: task B.4. As [`Self::prune_d_node`] for a repeat
+    /// with a helper object (+288).
     fn rc_prune_pinned_bonds(
         &mut self,
         rc: &mut Repeating,
@@ -1452,10 +1452,7 @@ impl<F: Application> System<F> {
             "t_nodes_consistent (0x846f70) of DCM2_repeating_constraint::prune_pinned_bonds with a t node comes with \
              task B.4"
         );
-        assert!(
-            self.d_nodes[repeat].equal.is_none(),
-            "DCM2_d_node::prune (0x4145f0) of a repeat with a helper object (+288) comes with task B.4"
-        );
+        // `prune_with_t_nodes` (0x407d90) calls slot 58: an internal distance prunes through its handler (+288).
         rc.pruned.push(repeat);
         self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
         self.d_nodes[repeat].flags |= D_PIN_PRUNED;

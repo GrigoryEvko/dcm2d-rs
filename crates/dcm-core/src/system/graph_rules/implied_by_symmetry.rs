@@ -355,6 +355,31 @@ impl<F: Application> System<F> {
         made
     }
 
+    /// The test of `impose_symmetry_zero_diamond` (0xa57cd0, decompiled lines 216 thru 231) after a walk with no path
+    /// from the axis Xi to the axis Xj: `true` for the IDENTICAL of the two axes. O(1).
+    ///
+    /// I is `DCM2_geometry::identical(Xi, Xj, L, A, false)` ([`crate::construct::identical::identical`]) with the
+    /// linear and the angular resolutions (the manager globals +88 and +96). With the positions p(G) and p(P) (slot
+    /// 169, P read first), the result is `(L > |p(G) − p(P)|) == I || I`: thus `true` for I, and for two positions
+    /// that are not within L (also for a NaN).
+    fn zero_diamond_axes_identical(&self, g: Id<GNode>, partner: Id<GNode>, xi: Id<GNode>, xj: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let identical = crate::construct::identical::identical(
+            &self.bond_geometry(xi),
+            &self.bond_geometry(xj),
+            r.linear,
+            r.angular,
+            false,
+            &view,
+        );
+        let pp = self.bond_geometry(partner).value(&view);
+        let pg = self.bond_geometry(g).value(&view);
+        // `(L > d) == I || I` is `I || !(L > d)`: `comisd` with `seta`, thus a NaN distance gives `true`.
+        let far = jbe(r.linear, (pg - pp).length());
+        identical || far
+    }
+
     /// The static `impose_symmetry_zero_diamond(G, P, Xi, Xj, hi, hj, list)` (0xa57cd0). The result is `true` if the
     /// function makes a d node. O(n) in the g nodes of the partition for the makes.
     ///
@@ -367,8 +392,10 @@ impl<F: Application> System<F> {
     ///   PERPENDICULAR), else the PERPENDICULAR of Xi and Xj. Else no make.
     /// - Each other G: no make if G or P is symmetric to itself about Xi or Xj (slot 261 with `false`). If Xi and Xj
     ///   are parallel, the IDENTICAL of Xi and Xj, with the path in the loop. If they are not perpendicular and one of
-    ///   them has no fixed set, the original walks `DCM2_find_path` and `all_connected` (refer to the panics). Then, if
-    ///   G and P are not in one identity class, the IDENTICAL of G and P, with the path only if Xi and Xj are
+    ///   them has no fixed set, the walk of `DCM2_find_path` and `all_connected` from Xi to a node parallel or
+    ///   perpendicular to Xj ([`Self::implied_angle_path`]). With no path, the test of
+    ///   [`Self::zero_diamond_axes_identical`] can give the IDENTICAL of Xi and Xj, with no path in the loop. Else, if G
+    ///   and P are not in one identity class, the IDENTICAL of G and P, with the path only if Xi and Xj are
     ///   perpendicular.
     ///
     /// With `collect_constraint_loops(0)`, the loop "symmetry_zero_diamonds" (`symmetry_zero_diamond_cl`, 0xa48780):
@@ -377,8 +404,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the walk of `DCM2_find_path` and `DCM2_g_node_util::all_connected` (0x60cc00) of two axes that are not
-    /// parallel and not perpendicular, one of them with no fixed set: task B.4. And as the makes.
+    /// As the makes and [`Self::implied_angle_path`].
     fn impose_symmetry_zero_diamond(
         &mut self,
         nodes: [Id<GNode>; 4],
@@ -415,15 +441,16 @@ impl<F: Application> System<F> {
             } else {
                 let perpendicular = self.perpendicular(xi, xj);
                 let fixed = |s: &Self, x: Id<GNode>| s.fixed_set_node(x, None).is_some();
-                assert!(
-                    perpendicular || (fixed(self, xi) && fixed(self, xj)),
-                    "DCM2_find_path and all_connected (0x60cc00) of impose_symmetry_zero_diamond (0xa57cd0) come with \
-                     task B.4"
-                );
-                if self.ibs_one_class(g, partner) {
-                    return false;
+                let walk = !(perpendicular || (fixed(self, xi) && fixed(self, xj)));
+                let path = walk && self.implied_angle_path(xi, xj);
+                if walk && !path && self.zero_diamond_axes_identical(g, partner, xi, xj) {
+                    (self.make_identical(p, xi, xj, list), false)
+                } else {
+                    if self.ibs_one_class(g, partner) {
+                        return false;
+                    }
+                    (self.make_identical(p, g, partner, list), perpendicular)
                 }
-                (self.make_identical(p, g, partner, list), perpendicular)
             }
         };
         if self.collect_constraint_loops(p, 0) {

@@ -862,7 +862,7 @@ impl<F: Application> System<F> {
     ///
     /// For a constraint loop of the kind 3 ("prune_identical"): task B.5. Also for the panics of
     /// [`Self::identity_rank`], [`Self::make_equal_parameter_of_bonds`], and [`Self::conflicting_fixed_pnodes`].
-    fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+    pub(crate) fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         /// The decompiled labels of `do_prune` after the tests of the ranks
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Step {
