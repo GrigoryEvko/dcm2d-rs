@@ -117,7 +117,7 @@ pub struct BondGeometry<'a> {
     pub spline: Option<super::spline_root::SplineRef<'a>>,
     /// The base curve and the distance of an offset curve, or `None`. The value of an offset curve is the value of its
     /// base curve. Refer to [`super::offset`].
-    pub offset: Option<super::offset::OffsetCurve>,
+    pub offset: Option<super::offset::OffsetCurve<'a>>,
     /// The curve of the active cache of a conic (the pointer +720, else "app-con"), borrowed from the conic data of the
     /// system, or `None`. Refer to [`ConicRef`].
     pub conic: Option<ConicRef<'a>>,
@@ -212,6 +212,12 @@ impl BondGeometry<'_> {
             self.copy_parametric.is_none(),
             "{function} ({address:#x}) of the copy of a curve comes with task C.1kj"
         );
+        // The detached offset of a spline, a conic, or a parametric curve keeps no base curve: an evaluation of it
+        // stops at the read of the curve of its base.
+        let offset = self.offset.map(|offset| super::offset::OffsetCurve {
+            base_curve: super::offset::BaseCurve::default(),
+            ..offset
+        });
         BondGeometry {
             kind: self.kind,
             value: self.value,
@@ -219,7 +225,7 @@ impl BondGeometry<'_> {
             copy: self.copy,
             frustum: self.frustum,
             spline: None,
-            offset: self.offset,
+            offset,
             conic: None,
             parametric: None,
             copy_parametric: None,
@@ -376,6 +382,19 @@ impl BondGeometry<'_> {
         if self.copy_parametric.is_some() {
             // `DCM2_copy_parametric::value(true)` (0x5d2600).
             return self.copy_value(ctx, true);
+        }
+        if super::spline_root::is_offset_curve(self.kind) && self.offset.is_some() {
+            // `DCM2_offset_parametric::value(true)` (0x5d7ae0, also slot 169 of an offset spline) and
+            // `DCM2_offset_conic::value(true)` (0x5d9be0): with the manager globals byte +19 ("use best code"), slot 169
+            // of the base. Else slot 66 gives the limits (hi, lo), then Q of slot 61 at lo (Q only, `true`, the side
+            // 2).
+            if self.offset_curve().best_code {
+                return self.offset_base().value(ctx);
+            }
+            let lo = self.spline_limits().lo;
+            return self
+                .offset_curve_evaluator(ctx, lo, true, super::spline_root::PN_DEFAULT, false)
+                .point;
         }
         if self.parametric.is_some() {
             // `DCM2_parametric::value(transformed)` (0x76d280): slot 66 gives the limits (hi, lo), then P of slot 61 at
@@ -588,6 +607,10 @@ impl BondGeometry<'_> {
             // to the cached direction +552. Thus it is slot 56 of the base with `(true, true)`. Measured with `gdb` in
             // the API seed 378 (`DCM2_geometries_parallel` of the deduce).
             GeometryKind::OFFSET_ELLIPSE => self.offset_base().ellipse_direction(ctx, true, true),
+            // The same slot 65 (0x5d6c40) of an offset of a parametric curve, a conic, or a spline asks slot 65 of the
+            // base with `(true, true)`, which is the direction (slot 172) of the base: the types 4 thru 6 take slot
+            // 65 in `DCM2_geometry::direction`.
+            kind if super::spline_root::is_offset_curve(kind) => self.offset_base().direction(ctx),
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }

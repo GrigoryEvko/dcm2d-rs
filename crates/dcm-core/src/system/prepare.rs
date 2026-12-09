@@ -155,8 +155,8 @@ impl GlobalData {
     /// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
     /// | Offset | +12 | +16 | +20 | +28 | +32 | +104 | +108 | +112 | +116 | +212 | +188 | +192 | +36 | +120 | +84 | +164 |
     ///
-    /// The other types, for example a point and a line, count nothing. The stop of the port for the types that it
-    /// does not solve is `assert_counted_geometry`, before the count.
+    /// The other types, for example a point and a line, count nothing. The offsets of a parametric curve, of a conic,
+    /// and of a spline (18, 20, and 21) count at +36, as the offset of an ellipse (19).
     pub fn count_geometry(&mut self, kind: GeometryKind) {
         let counter = match kind.0 {
             2 => &mut self.circles,
@@ -209,26 +209,6 @@ impl GlobalData {
             _ => {}
         }
     }
-}
-
-/// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 18,
-/// 20, and 21. The original counts them. A parametric curve (4) counts, and goes on to its own stops (task CB.P).
-/// A conic (6) goes on to its own stops (task C.1et), the sets (7 thru 10) and the size (11, task C.1ez) count, the
-/// offset of an ellipse (19) has a port, and the hub of a PGM loop dimension (24) goes on to the stops of
-/// [`crate::pgm::hub`]. O(1).
-///
-/// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
-/// correct also without this stop.
-///
-/// # Panics
-///
-/// For these types: tasks B.3, B.4, and B.5.
-pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
-    assert!(
-        !matches!(kind.0, 18 | 20 | 21),
-        "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
-        kind.0
-    );
 }
 
 /// `minsd a, b`: `a` if `a < b`, else `b`. A NaN operand gives `b`.
@@ -363,6 +343,10 @@ impl<F: Application> System<F> {
         }
         if geometry.kind == GeometryKind::OFFSET_ELLIPSE {
             self.box_offset(g, b);
+            return;
+        }
+        if crate::construct::spline_root::is_offset_curve(geometry.kind) {
+            self.box_offset_curve(g, b);
             return;
         }
         match self.read_value(g) {
@@ -566,7 +550,6 @@ impl<F: Application> System<F> {
             node.flags_492 &= !4;
         }
         let (kind, fixed) = (self.geometries[node.geometry].kind, node.fixed);
-        assert_counted_geometry(kind);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);
         match fixed {
@@ -1732,13 +1715,14 @@ mod tests {
         }
     }
 
+    /// `count_geometry` (0x5a6230) counts each offset curve (the types 18 thru 21) at +36.
     #[test]
-    #[should_panic(expected = "the geometry type 21 in a solve comes with tasks B.3, B.4, and B.5")]
-    fn an_offset_of_a_spline_stops_before_the_count() {
-        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 19, 24, 25, 26] {
-            assert_counted_geometry(GeometryKind(kind));
+    fn each_offset_curve_counts_at_the_offset_counter() {
+        let mut d = GlobalData::default();
+        for kind in 18..=21 {
+            d.count_geometry(GeometryKind(kind));
         }
-        assert_counted_geometry(GeometryKind::OFFSET_SPLINE);
+        assert_eq!(d.offsets, 4);
     }
 
     #[test]
