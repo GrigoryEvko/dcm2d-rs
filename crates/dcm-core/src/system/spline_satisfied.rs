@@ -12,8 +12,9 @@ use super::nodes::{DNode, GNode};
 use crate::construct::ellipse::dm_relax_parameter;
 use crate::construct::geometry::BondGeometry;
 use crate::construct::spline_root::{
-    help_parameter_point, point_spline_correct_dimension_points, spline_line_correct_dimension_points,
-    spline_line_dimension_points, spline_point_correct_dimension_points,
+    help_parameter_point, line_spline_correct_dimension_points, line_spline_dimension_points,
+    point_spline_correct_dimension_points, spline_line_correct_dimension_points, spline_line_dimension_points,
+    spline_point_correct_dimension_points,
 };
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
@@ -181,7 +182,8 @@ impl<F: Application> System<F> {
     /// [`spline_line_correct_dimension_points`] and the measure of [`spline_line_dimension_points`]. Then
     /// `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) gives `true` with no alignment flag (+120 bit 0x40), and the
     /// result is the test of the measure. `gdb` measured 565 such calls with the option 1 in 30 generated `wide`
-    /// models: each gives 1.
+    /// models: each gives 1. A TANGENT of a line g1 and a spline or a parametric curve g2 takes the steps with the two
+    /// ends exchanged (`line_spline_tangent_satisfied`).
     ///
     /// # Panics
     ///
@@ -195,12 +197,13 @@ impl<F: Application> System<F> {
         let curve = |k: GeometryKind| k == GeometryKind::SPLINE || k == GeometryKind::PARAMETRIC;
         let spline_first = curve(kinds[0]) && kinds[1] == GeometryKind::POINT;
         let distance = node.kind == ConstraintKind::DISTANCE;
-        let tangent_line = node.kind == ConstraintKind::TANGENT
-            && kinds == [GeometryKind::SPLINE, GeometryKind::LINE]
-            && node.flags & 1 == 0
-            && node.data.flags & DATA_HELP_POINTS == 0;
-        if tangent_line {
+        let plain_tangent =
+            node.kind == ConstraintKind::TANGENT && node.flags & 1 == 0 && node.data.flags & DATA_HELP_POINTS == 0;
+        if plain_tangent && kinds == [GeometryKind::SPLINE, GeometryKind::LINE] {
             return self.spline_line_tangent_satisfied(d, t, correct);
+        }
+        if plain_tangent && kinds[0] == GeometryKind::LINE && curve(kinds[1]) {
+            return self.line_spline_tangent_satisfied(d, t, correct);
         }
         let circle = |k: GeometryKind| matches!(k, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
         let tangent_circle = node.kind == ConstraintKind::TANGENT
@@ -295,6 +298,45 @@ impl<F: Application> System<F> {
             }
             let ctx = &globals.view;
             (h2.vector(ctx.state, true) - help_parameter_point(&spline, &h1, ctx)).length()
+        };
+        globals.linear > (m.abs() - t.abs()).abs()
+    }
+
+    /// The TANGENT case of [`Self::spline_coincident_satisfied`] for the TANGENT `d` of a line g1 and a spline or a
+    /// parametric curve g2 (the TANGENT support of a curve end of a directed distance), with the value t (slot 95): the
+    /// steps of [`Self::spline_line_tangent_satisfied`] with the two ends exchanged. O(k) in the iterations of the
+    /// solves.
+    ///
+    /// 1. With `correct`, [`line_spline_correct_dimension_points`] with the target 0.0: a result other than 0 gives
+    ///    m = 0.0.
+    /// 2. Else `DCM2_dm_distance` (0x395570) calls [`line_spline_dimension_points`]: the result 3 gives m = |w2 − w1|,
+    ///    with w1 = `vector(true)` of the help vector of the line and w2 the point of the help parameter of the curve.
+    ///    The result 0 gives `false`.
+    /// 3. The result is L > ||m| − |t||.
+    ///
+    /// # Panics
+    ///
+    /// For the alignment flag of the TANGENT (task S.3), and for the panics of the two `dimension_points` functions.
+    fn line_spline_tangent_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.data.flags & ALIGNMENT_SPECIFIED == 0,
+            "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
+        );
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let globals = self.bond_globals();
+        let (line, spline) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let corrected =
+            correct && line_spline_correct_dimension_points(&line, &spline, &node.data, 0.0, &globals).0 != 0;
+        let m = if corrected {
+            0.0
+        } else {
+            let (result, h1, h2) = line_spline_dimension_points(&line, &spline, &node.data, &globals);
+            if result == 0 {
+                return false;
+            }
+            let ctx = &globals.view;
+            (help_parameter_point(&spline, &h2, ctx) - h1.vector(ctx.state, true)).length()
         };
         globals.linear > (m.abs() - t.abs()).abs()
     }

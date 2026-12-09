@@ -1103,6 +1103,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
         }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // `DCM2_curve_length_solve_object::resolvable` (0x2f5470) writes the node into the alt.
+            return (self.curve_length_solve_resolvable(g), Vec::new(), g);
+        }
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
         }
@@ -2472,6 +2476,14 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
+        }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // Slot 174 of a curve length solve object is its own function: it resolves the node with the status 11
+            // and prunes the d node (slot 58, which makes the d node passive).
+            super::curve_length::not_ported(
+                "DCM2_curve_length_solve_object::resolve (0x2f38f0) with DCM2_curve_length_d_node::prune (0x2f4570)",
+                0x2f_38f0,
+            );
         }
         if self.g_nodes[g].variable.is_some() {
             return self.variable_resolve(p, g, unknown);

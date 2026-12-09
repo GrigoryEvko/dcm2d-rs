@@ -221,6 +221,20 @@ pub fn spline_discontinuity_count(curve: &BsCurve) -> usize {
 }
 
 impl<F: Application> System<F> {
+    /// `true` if slot 73 (`parametric_n_discons`, the count +1232) of the spline `g` is not 0: an inner discontinuity
+    /// ([`spline_discontinuity_count`]), or the start knot of a periodic spline
+    /// ([`crate::system::spline_enquiry::periodic_start_discontinuity`]). O(k) in the knots.
+    #[must_use]
+    pub fn spline_has_discontinuity(&self, g: Id<GNode>) -> bool {
+        let spline = self.spline(g);
+        spline_discontinuity_count(&spline.curve) != 0
+            || (spline.periodic
+                && crate::system::spline_enquiry::periodic_start_discontinuity(
+                    &spline.curve,
+                    self.globals.resolutions.relative,
+                ))
+    }
+
     /// `DCM2_subdiagram::special_parametric_row(first, d, list, &row)` (0x458080): the special rows of a d node with a
     /// parametric end. The result is `true` if one of them made a row. O(1) for the types of the port.
     ///
@@ -608,6 +622,9 @@ impl<F: Application> System<F> {
             if let Some(e) = row.equal_derivative.as_deref_mut() {
                 n += i32::from(Self::allocate_parameter_variable(&mut e.parameter, n));
             }
+            if let Some(c) = row.curve_length.as_deref_mut() {
+                n += Self::curve_length_allocate_variables(c, n);
+            }
         }
         s.n = n;
     }
@@ -641,7 +658,7 @@ impl<F: Application> System<F> {
             GeometryKind::SPLINE => {
                 let spline = self.spline(g);
                 assert!(
-                    spline_discontinuity_count(&spline.curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );
@@ -671,7 +688,7 @@ impl<F: Application> System<F> {
             GeometryKind::ELLIPSE => None,
             GeometryKind::SPLINE => {
                 assert!(
-                    spline_discontinuity_count(&self.spline(g).curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );
@@ -1229,6 +1246,40 @@ impl<F: Application> System<F> {
             again |= allow;
         }
         again
+    }
+
+    /// `DCM2_parametric_row::hit_limit(δ)` (slot 336, 0x6d3b70): `DCM2_subdiagram_parameter::hit_limit(δ)`
+    /// (0xacfbf0) of the first help parameter of the row `index`, then of the second if the first gives `false`.
+    /// O(1).
+    ///
+    /// A help parameter gives `false` if it has the fixed status 1 or 2, if it is locked (+24), if it has no column
+    /// (+88 less than 0), if it is at a limit (+92 not 0), or if slot 69 gives no limits
+    /// ([`Self::help_parameter_limits`]). Else, with e = L/S (as in [`Self::parametric_post_iteration_check`]) and
+    /// t' = δ\[c\]/S + t, the result is `true` if t' > hi − e (`comisd` with `ja`), else if lo + e > t' (`setnbe`).
+    /// A NaN gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::help_parameter_limits`].
+    pub fn parametric_hit_limit(&self, s: &Subdiagram, index: usize, delta: &[f64]) -> bool {
+        let row = s.rows[index].parametric.as_deref().expect("a parametric row");
+        row.parameters.iter().any(|p| {
+            let Ok(c) = usize::try_from(p.numeric.column) else {
+                return false;
+            };
+            if p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked || p.numeric.limit != 0 {
+                return false;
+            }
+            let record = s.record(p.record);
+            let limits = self.help_parameter_limits(record.node, "hit_limit (0xacfbf0)");
+            if !limits.limited {
+                return false;
+            }
+            let scale = record.parameter_scale;
+            let e = self.globals.linear_accuracy / scale;
+            let t = delta[c] / scale + p.numeric.value;
+            t > limits.hi - e || e + limits.lo > t
+        })
     }
 
     /// `DCM2_parametric_row::check_parameters(flag)` (slot 480, 0x6d0470): `in_arc` (0xacfb40) of the first help

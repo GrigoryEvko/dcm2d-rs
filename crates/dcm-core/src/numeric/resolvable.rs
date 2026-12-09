@@ -504,6 +504,9 @@ impl<F: Application> System<F> {
             if let Some(e) = &row.equal_derivative {
                 self.parameter_reset_variables(s, &e.parameter);
             }
+            if let Some(c) = &row.curve_length {
+                self.curve_length_reset_variables(c);
+            }
             if let Some(d) = super::jiggle::update_bonds_d_node(row) {
                 self.d_dynamic_root_update(d);
             }

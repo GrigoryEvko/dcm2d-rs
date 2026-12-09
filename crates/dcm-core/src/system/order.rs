@@ -112,7 +112,12 @@ impl Facts<'_> {
         } else {
             super::cached_value_of(self.1, g.geometry)
         };
-        value.unwrap_or_else(|| panic!("a read of a geometry with no value in order_dcm (0x635cc0)"))
+        value.unwrap_or_else(|| {
+            panic!(
+                "a read of a geometry of the type {} with no value in order_dcm (0x635cc0)",
+                self.1[g.geometry].kind.0
+            )
+        })
     }
 
     /// Record one read of a part child with no cache in the read log (`DCM_line_point` or `DCM_line_direction`).
@@ -195,6 +200,16 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         unreachable!("no pattern reaches the order of the slice: task B.4")
     }
     fn position(&self, n: &Id<GNode>) -> Vec2 {
+        // A pattern geometry has no cache. Slot 169 of a circular pattern is `pattern_centre(true)` (0x5b77e0): the
+        // centre (+408), with no transform in the state 0. A linear pattern takes the default case, (0.0, 0.0).
+        let geometry = self.geometry(*n);
+        if let Some(pattern) = geometry.pattern {
+            return if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                pattern.axis
+            } else {
+                Vec2::ZERO
+            };
+        }
         match self.cached(*n) {
             GeometryValue::Point { position } => position,
             GeometryValue::Line { point, .. } => point,

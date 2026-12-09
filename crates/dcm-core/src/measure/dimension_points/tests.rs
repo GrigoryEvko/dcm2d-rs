@@ -658,6 +658,7 @@ fn offset_ellipse() -> BondGeometry<'static> {
             distance: f64::from_bits(0x3fd0_55e6_feac_ae42),
             parent_is_base: true,
             best_code: false,
+            base_curve: crate::construct::offset::BaseCurve::default(),
         }),
         ..BondGeometry::new(
             GeometryKind::OFFSET_ELLIPSE,

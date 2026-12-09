@@ -47,8 +47,8 @@ enum PendingV {
     E(Id<ENode>),
 }
 
-/// The three stacks of the nodes that the walk found and did not take yet (`DCM2_all_associated`): the g nodes (+1056),
-/// the v nodes (+2112), and the p nodes (+4224). The port has no t nodes (+3168). Each stack is last in, first out.
+/// The four stacks of the nodes that the walk found and did not take yet (`DCM2_all_associated`): the g nodes (+1056),
+/// the v nodes (+2112), the t nodes (+3168), and the p nodes (+4224). Each stack is last in, first out.
 #[derive(Debug, Default)]
 pub(super) struct Walk {
     /// The g nodes
@@ -57,6 +57,8 @@ pub(super) struct Walk {
     v: Vec<PendingV>,
     /// The p nodes
     p: Vec<Id<crate::system::p_node::PNode>>,
+    /// The t nodes of `DCM2_all_associated::add(t)` (0x6a3570): the ends of a t d node
+    t: Vec<Id<GNode>>,
 }
 
 /// One group of `partition()`: the g nodes and the v nodes of one flood fill (the stacks of `DCM2_all_associated`).
@@ -64,6 +66,8 @@ pub(super) struct Walk {
 struct Group {
     /// The g nodes. Their count is m of the number rule.
     g: Vec<Id<GNode>>,
+    /// The t nodes of the t stack. A t node that the g stack took is in [`Self::g`].
+    t: Vec<Id<GNode>>,
     /// The d nodes of the application (the v stack)
     d: Vec<Id<DNode>>,
     /// The r nodes of the application (the v stack)
@@ -676,7 +680,7 @@ impl<F: Application> System<F> {
     /// point 32 takes the nodes 23, 25, 3, 22, 4, 7, 18, 17, 5, 1, and 2 in this order
     /// (`possible_partition_split_node`, 0x603a50).
     fn fill_stack(&mut self, group: &mut Group, walk: &mut Walk, seed: Option<Id<GNode>>, split: bool) {
-        while !(walk.g.is_empty() && walk.v.is_empty() && walk.p.is_empty()) {
+        while !(walk.g.is_empty() && walk.v.is_empty() && walk.p.is_empty() && walk.t.is_empty()) {
             while let Some(x) = walk.g.pop() {
                 group.g.push(x);
                 if split && Some(x) != seed && self.is_split_node(x) {
@@ -694,6 +698,71 @@ impl<F: Application> System<F> {
             while let Some(p) = walk.p.pop() {
                 self.p_associated(p, group, walk);
             }
+            // The t stack (0x6a7780, decompiled lines 243 thru 290): slot 163 of each t node, with no `hit` test.
+            while let Some(t) = walk.t.pop() {
+                group.t.push(t);
+                self.t_associated(t, group, walk);
+            }
+        }
+    }
+
+    /// `DCM2_t_node::associated` (slot 163 of `DCM2_t_node` and `DCM2_llt_node`, 0x6a27d0) of the t node `x`. O(b) in
+    /// the bonds of `x`.
+    ///
+    /// 1. A node with a bond (+528): the g stack gets slot 62 (`original`) of the curve (slot 377,
+    ///    [`System::t_parametric`]), and the v stack the d node of the bond.
+    /// 2. Each bond of the bond list (+168), from the head, whose d node is not a system d node (slot 129 with
+    ///    `false`, [`System::d_system`]): the v stack gets the d node, then the g stack gets slot 62 of the curve.
+    /// 3. The cf list (+344): the e node of each cf node.
+    ///
+    /// # Panics
+    ///
+    /// For a t node with a cf list (step 3, task C.1ml).
+    fn t_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        let curve = self.t_parametric(x).map(|c| self.g_nodes[c].original.unwrap_or(c));
+        let bond = self.g_nodes[x].t_node.as_deref().and_then(|t| t.bond);
+        if let Some(bond) = bond {
+            if let Some(curve) = curve {
+                found(&mut self.g_nodes, curve, &mut walk.g);
+            }
+            self.fill_d_node(self.bonds[bond].d_node, group, walk);
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+            let d = self.bonds[h].d_node;
+            if self.d_system(d) {
+                continue;
+            }
+            self.fill_d_node(d, group, walk);
+            if let Some(curve) = curve {
+                found(&mut self.g_nodes, curve, &mut walk.g);
+            }
+        }
+        assert!(
+            self.geometry_term_equation(x).is_none(),
+            "the cf list of a t node in DCM2_t_node::associated (0x6a27d0) comes with task C.1ml"
+        );
+    }
+
+    /// `DCM2_t_d_node::associated` (0x6a9350) of the t d node `d`: for each end, end 0 first, the t node of the end
+    /// goes on the t stack and its curve (slot 377) on the g stack, or the g node of the end (+256, +264) goes on the
+    /// g stack for an end that is not a t node. Then the variable of the d node (+128). O(1).
+    fn t_d_associated(&mut self, d: Id<DNode>, walk: &mut Walk) {
+        for h in self.d_nodes[d].bonds {
+            let g = self.bonds[h].g_node;
+            if self.g_nodes[g].t_node.is_some() {
+                if !self.g_nodes[g].walk {
+                    self.g_nodes[g].walk = true;
+                    walk.t.push(g);
+                }
+                if let Some(curve) = self.t_parametric(g) {
+                    found(&mut self.g_nodes, curve, &mut walk.g);
+                }
+            } else {
+                found(&mut self.g_nodes, g, &mut walk.g);
+            }
+        }
+        if let Some(&v) = self.dimension_variables.get(&d) {
+            found(&mut self.g_nodes, v, &mut walk.g);
         }
     }
 
@@ -706,6 +775,10 @@ impl<F: Application> System<F> {
     /// runs the function of the node data first) or the parent of an offset node. The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
     /// nodes of the list +184.
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        if self.g_nodes[x].t_node.is_some() {
+            self.t_associated(x, group, walk);
+            return;
+        }
         if let Some(set) = self.g_nodes[x].original_set {
             found(&mut self.g_nodes, set, &mut walk.g);
         }
@@ -824,6 +897,10 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::associated` (0x6a9210) of a d node of the v stack: the two ends, the third and the fourth
     /// geometry ([`DNode::extra`]), and the variable of the d node go on the g stack. O(1).
     fn d_associated(&mut self, d: Id<DNode>, walk: &mut Walk) {
+        if self.d_nodes[d].t_d.is_some() {
+            self.t_d_associated(d, walk);
+            return;
+        }
         for h in self.d_nodes[d].bonds {
             found(&mut self.g_nodes, self.bonds[h].g_node, &mut walk.g);
         }
@@ -885,7 +962,7 @@ impl<F: Application> System<F> {
     /// matters: the line 3 keeps its number because the line 2 still has the number of the group, and then only the
     /// line 2 gets a part child.
     fn partition_nodes(&mut self, group: &Group, k: i32, split: bool) {
-        for &g in &group.g {
+        for &g in group.g.iter().chain(&group.t) {
             self.g_nodes[g].number = k;
         }
         for &d in &group.d {

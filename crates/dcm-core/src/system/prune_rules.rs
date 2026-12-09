@@ -13,7 +13,7 @@
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
 //! | 403, 666, 2013 | `DCM2_move_passive_in_set` and `DCM2_process_scalable_sets` | +104 thru +116 more than 0 | the guards of the module `scalable_prune` |
-//! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | `assert_counted_geometry` (module `prepare`) |
+//! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | port (`imply_in_parallel_with_dependence`, module `parametric`) |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | port of the cases 19 and 26 (module `identities_implied`, task C.1nh), and a guard of the case 21. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0, and `use_type_classes` (option 10510 is 1 by default) | none. Task C.1nh removed the shape guard of the equal sizes: a `gdb` probe of 31 gated `matrix` models (task C.1ne) found no act of the rule, and the measure of the eight profiles gave no difference |
