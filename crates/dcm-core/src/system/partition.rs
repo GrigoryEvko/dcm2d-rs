@@ -1122,9 +1122,9 @@ impl<F: Application> System<F> {
         if let Some(list) = q.dormant {
             // `move_nodes` (0x63c0d0) does not move the dormant list (+96). The destructor of the partition (slot 1,
             // 0x641d90) runs `erase_all` (0x630fb0), whose last list is the dormant list: each dormant node goes with
-            // its `erased_node`, from the head. The other lists are empty here.
+            // its `erased_node`, from the head, after the d nodes of its bonds. The other lists are empty here.
             while let Some(g) = self.g_lists[list].head() {
-                self.erase_all_g_node(g);
+                self.erase_dormant_g_node(g);
             }
             self.owner.remove(&list);
             self.g_lists.remove(list);
