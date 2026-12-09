@@ -784,12 +784,13 @@ impl<F: Application> System<F> {
     ///   function `circle_end_help_point` of the port), a is p− if |p− − q| − L ≤ |p+ − q| (`comisd` with `jbe`, L the linear
     ///   resolution), else p+. With no help point, a = p+, b = p−, and the count 2.
     /// - An ellipse (3): refer to [`Self::ellipse_directed_help_vectors`].
+    /// - A curve (the mask 0x3C0070): the turning point of the help parameter of the end and a line normal to û
+    ///   (`curve_directed_help_vector`).
     /// - The types more than 26: a zero vector and `true`. The types of the mask 0x783EF80: `false`.
     ///
     /// # Panics
     ///
-    /// For a curve (the mask 0x3C0070): the help points and the turning points of these ends come with task B.4 (part
-    /// p). Also for the panics of [`Self::ellipse_directed_help_vectors`].
+    /// For the panics of [`Self::ellipse_directed_help_vectors`] and of the curve case.
     #[must_use]
     pub fn end_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
         let g = self.bonds[h].g_node;
@@ -817,8 +818,65 @@ impl<F: Application> System<F> {
             3 => self.ellipse_directed_help_vectors(h, u),
             27.. => Some((Vec2::ZERO, Vec2::ZERO, 1)),
             k if (1 << k) & 0x783_EF80 != 0 => None,
-            _ => not_ported("dm_directed_help_vectors of a curve end", 0x39_0870, "B.4 (part p)"),
+            k if (1 << k) & 0x3C_0070 != 0 => Some(self.curve_directed_help_vector(h, u)),
+            k => unreachable!("the masks 0x783EF80 and 0x3C0070 and the types 0 thru 3 and 12 hold the type {k}"),
         }
+    }
+
+    /// The curve case (the mask 0x3C0070) of `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870)
+    /// of the end of the bond `h`: the vector a, with b = (0, 0) and the count 1. O(k) in the iterations of the solve.
+    ///
+    /// 1. A new help parameter h of the curve (`DCM2_help_point(G, false)`) gets `DCM2_dim_end::dm_help_point(g, h)`
+    ///    (0x38c340): the parameter of the help object of the end.
+    /// 2. If h is not locked (+28 and +32 are not 1): a temporary `DCM2_line` through the origin with the direction
+    ///    (û.y, −û.x), and `DCM2_parametric_turning_point(G, h, line, hl, h, hl, null)` (0x781de0, the case of a line,
+    ///    [`crate::construct::spline_root::parametric_line_turning_point`] with the mode 0). A failed solve does not
+    ///    change h.
+    /// 3. a is `vector(true)` of h.
+    ///
+    /// # Panics
+    ///
+    /// For an offset curve (the types 18 thru 21, task B.4, part p), for an end with no help parameter, and for the
+    /// panics of the turning point.
+    fn curve_directed_help_vector(&self, h: Id<super::nodes::Bond>, u: Vec2) -> (Vec2, Vec2, i32) {
+        use crate::construct::spline_root::{
+            help_parameter_point, parametric_line_turning_point, spline_end_help_point,
+        };
+        let unit = u.normalised();
+        let g = self.bonds[h].g_node;
+        let globals = self.bond_globals();
+        let geometry = self.bond_geometry(g);
+        if !matches!(
+            geometry.kind,
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
+        ) {
+            not_ported(
+                &format!(
+                    "dm_directed_help_vectors of an end of the offset curve type {}",
+                    geometry.kind.0
+                ),
+                0x39_0870,
+                "B.4 (part p)",
+            );
+        }
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        let data = &self.d_nodes[d].data;
+        let mut help = crate::model::help_parameter::HelpParameter::new(false);
+        let locked = spline_end_help_point(data, end == 0, &mut help, geometry.spline_limits(), &globals);
+        if !locked {
+            let line = crate::construct::geometry::BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: Vec2::ZERO,
+                    direction: Vec2::new(unit.y, -unit.x),
+                },
+            );
+            if let Some((out, _)) = parametric_line_turning_point(&geometry, &help, &line, &globals, 0) {
+                help = out;
+            }
+        }
+        (help_parameter_point(&geometry, &help, &globals.view), Vec2::ZERO, 1)
     }
 
     /// The ellipse case (the type 3) of `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870) of
