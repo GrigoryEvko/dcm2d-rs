@@ -474,6 +474,7 @@ impl PortPlay {
                 Ok(())
             }
             18 => self.update_loop_d_gnodes(slot, args),
+            70 => self.pgm_internal_evaluate_step(slot, index, args),
             51 => {
                 let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
                 let inputs = self.pgm_inputs(slot, args)?;
@@ -1013,6 +1014,34 @@ impl PortPlay {
         };
         let ok = self.guarded(|s| s.update_loop_d_gnodes(h, flags, &input))?;
         self.pgm_return(slot, Vec::new(), status(ok));
+        Ok(())
+    }
+
+    /// The step of slot 70 (`DCM2_profile_itf_impl::internal_evaluate`, 0x8106e0): the g nodes, the solving mode, the
+    /// help point flag, the undo mode, the chirality flag, the flag of no step handlers, and the solve iteration. The
+    /// output is the evaluation type, and the status is 0. O(n) in the nodes, plus the solves.
+    ///
+    /// The original gives the solving mode to `DCM2_idim_sys_manager::internal_evaluate` (0x826f10) with no change.
+    /// A null node in the list stops: the manager reads each node of the array.
+    fn pgm_internal_evaluate_step(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        let Some(nodes) = self.pgm_g_nodes(args.first())?.into_iter().collect::<Option<Vec<_>>>() else {
+            return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the list");
+        };
+        let int = |i: usize| match args.get(i) {
+            Some(Arg::Int(value)) => *value,
+            _ => 0,
+        };
+        let evaluate = InternalEvaluate {
+            help_points: int(2) != 0,
+            undo_mode: int(3) != 0,
+            chiralities: int(4) != 0,
+            no_step_handlers: int(5) != 0,
+            iteration: int(6),
+        };
+        let inputs = self.pgm_inputs(slot, args)?;
+        self.pgm_call(slot, inputs);
+        let (status, evaluation) = self.guarded(|s| Interface::internal_evaluate(s, &nodes, int(1), evaluate))?;
+        self.pgm_return(slot, vec![Value::Int(evaluation.into())], byte(status));
         Ok(())
     }
 

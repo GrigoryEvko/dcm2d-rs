@@ -1037,10 +1037,12 @@ impl<F: Application> System<F> {
                         *d *= scale;
                     }
                 }
+                // LABEL_131: in the mode 0, slot 336 of the rows (v81) before `check_step`.
+                let hit = mode == 0 && self.rows_hit_limit(s, &delta);
                 if !self.check_step(s, &mut delta, true) {
                     break 'step None;
                 }
-                self.trial_steps(s, &mut delta, &mut r, sum)
+                self.trial_steps(s, &mut delta, &mut r, sum, hit)
             };
             let Some(trial) = step else {
                 if jiggled {
@@ -1490,7 +1492,7 @@ impl<F: Application> System<F> {
     /// [`System::renormalised_effective_written`]: if no member of its ring has the byte +320, the slot writes
     /// nothing, and the two start values stay. Then the type 1 (ANGLE) gives `angle_in_range(v62)`
     /// ([`RowTarget::resolve`]).
-    fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
+    pub(super) fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
         let node = &self.d_nodes[d];
         if !self.d_renormalised(d) {
             let root = CircleRoot(node.circle_roots[1]);
