@@ -14,7 +14,9 @@ use dcm_matrix::Matrix;
 use super::super::nodes::{Bond, DNode, GNode, RNode, VNode};
 use super::super::{Partition, System};
 use super::linear::{add_at, set_at};
-use super::model::{CData, CDataKind, DataKind, FIXED, FoaData, FoaProcessor, FreedomKind, FreedomNode, INDEPENDENT};
+use super::model::{
+    CData, CDataKind, CNode, DataKind, FIXED, FoaData, FoaProcessor, FreedomKind, FreedomNode, INDEPENDENT,
+};
 use super::not_ported;
 use super::parameters::FoaEnd;
 use crate::measure::derivative::{DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry};
@@ -151,11 +153,11 @@ impl<F: Application> System<F> {
     /// ([`System::satisfied_cache`]), thus an r node or an e node is never stacked here.
     fn foa_unsatisfied_cover(&self, p: Id<Partition>, pr: &mut FoaProcessor) {
         let partition = &self.partitions[p];
-        let mut stack: Vec<VNode> = Vec::new();
+        let mut stack: Vec<CNode> = Vec::new();
         for list in [partition.dimensions, partition.system_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 if self.foa_active_in_compute(d) && self.satisfied_cache.get(&d) == Some(&false) {
-                    stack.push(VNode::D(d));
+                    stack.push(CNode::D(d));
                 }
             }
         }
@@ -165,7 +167,7 @@ impl<F: Application> System<F> {
                 && self.foa_constraint_a_system_variable(pr, f)
             {
                 covered.insert(v);
-                if let VNode::D(d) = v
+                if let CNode::D(d) = v
                     && self.star_of_d(d).is_some()
                 {
                     not_ported(
@@ -804,10 +806,10 @@ impl<F: Application> System<F> {
                 if self.geometry(self.bonds[pair].g_node).kind.0 != 1 {
                     break;
                 }
-                let VNode::D(d) = pr.c_data[c].v else { break };
+                let CNode::D(d) = pr.c_data[c].v else { break };
                 match self.d_nodes[d].kind.0 {
                     4 => {
-                        if self.foa_system_variable(VNode::D(d)) {
+                        if self.foa_system_variable(CNode::D(d)) {
                             system_variable = true;
                         }
                     }
@@ -836,20 +838,44 @@ impl<F: Application> System<F> {
                 self.foa_allocate_d_data(pr, d, data, Some(h));
             }
         }
-        if with_bonds && bonds.iter().any(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 46) {
+        let list = pr.data[data].constraints.expect("the data has its constraint list");
+        if with_bonds
+            && pr.c_lists[list].head().is_some()
+            && bonds.iter().any(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 46)
+        {
             not_ported(
                 "slot 46 (allocate) of the t star data of a PARAMETER_VALUE d node in the FOA",
                 0x52_0cf0,
             );
         }
-        if bonds
-            .iter()
-            .any(|&h| self.an_internal_equal_distance(self.bonds[h].d_node))
-        {
-            not_ported("DCM2_g_node::coupled_equal_distances in the FOA", 0x90_3390);
+        if self.foa_coupled_equal_distances(&bonds) {
+            not_ported(
+                "DCM2_foa_g_data::process_coupled_equal_distances of the coupled equal distances of a node",
+                0x52_0700,
+            );
         }
         self.foa_rearrange_special_cases(pr, data);
         self.foa_process_internal_constraints(pr, data);
+    }
+
+    /// Slot 175 of a g node (`DCM2_g_node::coupled_equal_distances()`, 0x903390) with its active bonds `bonds`: the
+    /// bonds whose d nodes are internal equal distances go onto a stack. With more than one,
+    /// `coupled_equal_distances(stack)` (0x9032c0) gives `true` if two of them have the same equal size (slot 274,
+    /// `equal_dist`). O(b²) in the bonds.
+    fn foa_coupled_equal_distances(&self, bonds: &[Id<Bond>]) -> bool {
+        let sizes: Vec<_> = bonds
+            .iter()
+            .map(|&h| self.bonds[h].d_node)
+            .filter(|&d| self.an_internal_equal_distance(d))
+            .map(|d| self.equal_size_of_d(d))
+            .collect();
+        if sizes.len() <= 1 {
+            return false;
+        }
+        sizes
+            .iter()
+            .enumerate()
+            .any(|(i, &e)| e.is_some() && sizes[i + 1..].contains(&e))
     }
 
     /// `DCM2_d_node::allocate_foa_data(data, bond)` (0x53e1b0): a `DCM2_foa_d_node_data` of `d` for the g node of the
@@ -896,7 +922,7 @@ impl<F: Application> System<F> {
         let c = pr.c_data.insert(CData {
             links: Links::default(),
             kind: CDataKind::DNode,
-            v: VNode::D(d),
+            v: CNode::D(d),
             variable: false,
             variable_freedoms: None,
             rows,
@@ -937,7 +963,7 @@ impl<F: Application> System<F> {
     /// for a d node that is not an angle, has no non-rigid bond, is not of the type 2, and has no bit 2 of +296.
     /// O(1).
     fn foa_d_data_initialise(&mut self, pr: &mut FoaProcessor, c: Id<CData>) {
-        let VNode::D(d) = pr.c_data[c].v else {
+        let CNode::D(d) = pr.c_data[c].v else {
             not_ported("DCM2_foa_d_node_data of an r node", 0x50_39b0);
         };
         if self.d_an_angle(d) || self.non_rigid_bond(d) || self.d_nodes[d].kind.0 == 2 || self.d_nodes[d].flags & 4 != 0
@@ -1012,14 +1038,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_foa_d_node_data::tangent()` (slot 38, 0x502080): the d node has the type 7 (TANGENT). O(1).
     fn foa_tangent(&self, pr: &FoaProcessor, c: Id<CData>) -> bool {
-        matches!(pr.c_data[c].v, VNode::D(d) if self.d_nodes[d].kind.0 == 7)
+        matches!(pr.c_data[c].v, CNode::D(d) if self.d_nodes[d].kind.0 == 7)
     }
 
     /// `DCM2_foa_d_node_data::incidence()` (slot 39, 0x5038f0): a COINCIDENT that is not renormalised (slot 82), or a
     /// renormalised one whose end types can be coincident (`DCM2_can_be_coincident` of the first and the second end).
     /// O(1).
     fn foa_incidence(&self, pr: &FoaProcessor, c: Id<CData>) -> bool {
-        let VNode::D(d) = pr.c_data[c].v else { return false };
+        let CNode::D(d) = pr.c_data[c].v else { return false };
         if self.d_nodes[d].kind.0 != COINCIDENT {
             return false;
         }
@@ -1043,11 +1069,11 @@ impl<F: Application> System<F> {
         }
         let list = pr.data[data].constraints.expect("the data has its constraint list");
         let Some(c) = pr.c_lists[list].head() else { return };
-        let VNode::D(d) = pr.c_data[c].v else { return };
+        let CNode::D(d) = pr.c_data[c].v else { return };
         if self.d_nodes[d].flags & 1 == 0 {
             return;
         }
-        if !self.foa_system_variable(VNode::D(d)) {
+        if !self.foa_system_variable(CNode::D(d)) {
             return;
         }
         not_ported(
@@ -1082,7 +1108,7 @@ impl<F: Application> System<F> {
                     0x51_ba00,
                 );
             }
-            if self.r_nodes[r].variable.is_some() || self.foa_system_variable(VNode::R(r)) {
+            if self.r_nodes[r].variable.is_some() || self.foa_system_variable(CNode::R(r)) {
                 self.foa_allocate_r_data(pr, r, data);
                 continue;
             }
@@ -1119,7 +1145,7 @@ impl<F: Application> System<F> {
         let c = pr.c_data.insert(CData {
             links: Links::default(),
             kind: CDataKind::RNode,
-            v: VNode::R(r),
+            v: CNode::R(r),
             variable: false,
             variable_freedoms: None,
             rows: 1,
@@ -1184,7 +1210,7 @@ impl<F: Application> System<F> {
             stack.push(f);
         }
         Self::foa_collect_excluded_unfixed(pr, list, &stack, data);
-        if !check && self.foa_system_variable(VNode::R(r)) {
+        if !check && self.foa_system_variable(CNode::R(r)) {
             pr.c_data[c].variable = true;
             self.foa_allocate_variable_freedom(pr, c, list);
         }
@@ -1263,9 +1289,9 @@ impl<F: Application> System<F> {
         let mut k = 0;
         for c in records {
             let start = usize::try_from(k).unwrap_or(0);
-            // `DCM2_foa_c_data::set_auxiliary_data` (0x50f600) of an r node data is empty, and it has no unfixed
-            // parameter (0x50f5f0).
-            let VNode::D(d) = pr.c_data[c].v else { continue };
+            // `DCM2_foa_c_data::set_auxiliary_data` (0x50f600) of an r node data and of an e node data is empty, and
+            // they have no unfixed parameter (0x50f5f0).
+            let CNode::D(d) = pr.c_data[c].v else { continue };
             if pr.c_data[c].n_unfixed != 0 {
                 let mut offset = start;
                 if pr.c_data[c].unfixed[0] > 0 {
@@ -1308,8 +1334,9 @@ impl<F: Application> System<F> {
         rows
     }
 
-    /// Slot 31 of a constraint data (`collect_supports(list, data, check)`): [`Self::foa_d_collect_supports`] or
-    /// [`Self::foa_r_collect_supports`]. With `check`, a system variable gets no constraint freedom. O(n).
+    /// Slot 31 of a constraint data (`collect_supports(list, data, check)`): [`Self::foa_d_collect_supports`],
+    /// [`Self::foa_r_collect_supports`], or [`Self::foa_e_collect_supports`]. With `check`, a system variable gets no
+    /// constraint freedom. O(n).
     pub(super) fn foa_c_collect_supports(
         &mut self,
         pr: &mut FoaProcessor,
@@ -1319,8 +1346,9 @@ impl<F: Application> System<F> {
         check: bool,
     ) {
         match pr.c_data[c].v {
-            VNode::D(_) => self.foa_d_collect_supports(pr, c, list, (data, check)),
-            VNode::R(r) => self.foa_r_collect_supports(pr, c, r, list, (data, check)),
+            CNode::D(_) => self.foa_d_collect_supports(pr, c, list, (data, check)),
+            CNode::R(r) => self.foa_r_collect_supports(pr, c, r, list, (data, check)),
+            CNode::E(e) => self.foa_e_collect_supports(pr, c, e, list, (data, check)),
         }
     }
 
@@ -1334,7 +1362,7 @@ impl<F: Application> System<F> {
         list: Id<NodeList<FreedomNode>>,
         (data, check): (Option<Id<FoaData>>, bool),
     ) {
-        let VNode::D(d) = pr.c_data[c].v else {
+        let CNode::D(d) = pr.c_data[c].v else {
             not_ported(
                 "collect_supports of a constraint data that is not a d node data",
                 0x50_d570,
@@ -1351,7 +1379,7 @@ impl<F: Application> System<F> {
     /// `DCM2_foa_freedom_node_list::collect_excluded_unfixed(stack, data)` (0x53a2e0): each freedom of the stack, from
     /// the last push, that is not a freedom of `data`, is not fixed, and is not in `list`, goes to the tail of `list`.
     /// O(s·n).
-    fn foa_collect_excluded_unfixed(
+    pub(super) fn foa_collect_excluded_unfixed(
         pr: &mut FoaProcessor,
         list: Id<NodeList<FreedomNode>>,
         stack: &[Id<FreedomNode>],
@@ -1533,7 +1561,7 @@ impl<F: Application> System<F> {
         list: Id<NodeList<FreedomNode>>,
         (data, check): (Option<Id<FoaData>>, bool),
     ) {
-        let VNode::D(d) = pr.c_data[c].v else { return };
+        let CNode::D(d) = pr.c_data[c].v else { return };
         let mut stack = Vec::new();
         if let Some(v) = self.v_variable_g(VNode::D(d)) {
             let vd = *pr.g_data.get(&v).expect("the variable of a d node has its FOA data");
@@ -1547,7 +1575,7 @@ impl<F: Application> System<F> {
         }
         stack.extend(self.foa_p_node_supports(pr, c, d));
         Self::foa_collect_excluded_unfixed(pr, list, &stack, data);
-        if !check && self.foa_system_variable(VNode::D(d)) {
+        if !check && self.foa_system_variable(CNode::D(d)) {
             pr.c_data[c].variable = true;
             self.foa_allocate_variable_freedom(pr, c, list);
         }
@@ -1564,7 +1592,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_foa_c_data::allocate_variable_freedom(list, null)` (0x505820): a constraint freedom in `list` for each
     /// constraint (slot 64) of the v node. The freedoms of an earlier call go first. O(n).
-    fn foa_allocate_variable_freedom(&self, pr: &mut FoaProcessor, c: Id<CData>, list: Id<NodeList<FreedomNode>>) {
+    pub(super) fn foa_allocate_variable_freedom(
+        &self,
+        pr: &mut FoaProcessor,
+        c: Id<CData>,
+        list: Id<NodeList<FreedomNode>>,
+    ) {
         if pr.c_data[c].variable_freedoms.is_some() {
             not_ported(
                 "the erase of the earlier variable freedoms of allocate_variable_freedom",
@@ -1572,11 +1605,11 @@ impl<F: Application> System<F> {
             );
         }
         let v = pr.c_data[c].v;
-        // Slot 62 of the v node (`n_constraints`): `DCM2_r_node::n_constraints` (0x93dd30) gives 1. The lock and the
-        // renormalise r nodes have no data here.
+        // Slot 62 of the v node (`n_constraints`): `DCM2_r_node::n_constraints` (0x93dd30) and the e node give 1. The
+        // lock and the renormalise r nodes have no data here.
         let count = match v {
-            VNode::D(d) => self.d_nodes[d].rows,
-            VNode::R(_) => 1,
+            CNode::D(d) => self.d_nodes[d].rows,
+            CNode::R(_) | CNode::E(_) => 1,
         };
         let mut freedoms = Vec::new();
         for index in 0..count {
@@ -1597,16 +1630,19 @@ impl<F: Application> System<F> {
     /// `true`. Then a d node gives `true` if it has no equal size, is not rigid, has no fixed value, is not directed,
     /// and is not of the type 66. A system d node of a partition with the last command 4 goes to that test at once.
     /// O(1).
-    pub(super) fn foa_system_variable(&self, v: VNode) -> bool {
-        if self.v_variable_g(v).is_some() {
+    pub(super) fn foa_system_variable(&self, v: CNode) -> bool {
+        if v.v_node().is_some_and(|v| self.v_variable_g(v).is_some()) {
             return false;
         }
         let d = match v {
-            VNode::D(d) => d,
+            CNode::D(d) => d,
             // An r node: with the kept result "not satisfied", slot 65 (`actual_d_node`) is null, thus `true`. Else
             // slot 69 (`actual_r_node`) is the r node, and the result is that it is not rigid (+232 bit 0). The port
             // keeps no satisfied result of an r node, thus only the second test applies.
-            VNode::R(r) => return !self.r_nodes[r].rigid,
+            CNode::R(r) => return !self.r_nodes[r].rigid,
+            // An e node has no variable, and slot 69 gives the e node itself: the same two tests as an r node, with the
+            // rigid flag of `set_rigid_flag(i_am_rigid())` ([`System::e_i_am_rigid`]).
+            CNode::E(e) => return !self.e_i_am_rigid(e),
         };
         let p = self.partition_of_d(d);
         let direct = self.d_system(d) && self.partitions[p].last_command == 4;
@@ -1659,8 +1695,9 @@ impl<F: Application> System<F> {
         let mut row = 0;
         for c in nodes_of(&pr.c_data, &pr.c_lists, list) {
             match pr.c_data[c].v {
-                VNode::D(_) => self.foa_write_derivatives(pr, c, data, a1, a2, row),
-                VNode::R(r) => self.foa_r_write_derivatives(pr, c, r, a1, a2, row),
+                CNode::D(_) => self.foa_write_derivatives(pr, c, data, a1, a2, row),
+                CNode::R(r) => self.foa_r_write_derivatives(pr, c, r, a1, a2, row),
+                CNode::E(e) => self.foa_e_write_derivatives(pr, c, e, a1, a2, row),
             }
             row += pr.c_data[c].rows;
         }
@@ -1754,7 +1791,7 @@ impl<F: Application> System<F> {
         a2: &mut Matrix,
         row: i32,
     ) {
-        let VNode::D(d) = pr.c_data[c].v else {
+        let CNode::D(d) = pr.c_data[c].v else {
             not_ported(
                 "write_derivatives of a constraint data that is not a d node data",
                 0x50_aec0,
@@ -1917,7 +1954,7 @@ impl<F: Application> System<F> {
     ) {
         let v = pr.c_data[c].v;
         let list = pr.named.local_supports;
-        if let Some(g) = self.v_variable_g(v) {
+        if let Some(g) = v.v_node().and_then(|v| self.v_variable_g(v)) {
             let vd = *pr.g_data.get(&g).expect("the variable of a d node has its FOA data");
             let f = pr.data[vd].current()[0];
             if pr.data[data].has(f) {
@@ -1932,7 +1969,7 @@ impl<F: Application> System<F> {
         {
             set_at(a2, row, pr.freedoms[f].column, 1.0);
         }
-        if let VNode::D(d) = v
+        if let CNode::D(d) = v
             && self.d_nodes[d].equal.is_some()
             && self.foa_d_equal_size(d)
         {
@@ -1945,13 +1982,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_foa_c_data::an_angle()` (0x50a690): a d node (slot 3) whose actual d node is an angle (slot 105). O(1).
     fn foa_c_an_angle(&self, pr: &FoaProcessor, c: Id<CData>) -> bool {
-        matches!(pr.c_data[c].v, VNode::D(d) if self.d_an_angle(d))
+        matches!(pr.c_data[c].v, CNode::D(d) if self.d_an_angle(d))
     }
 
     /// `DCM2_foa_c_data::a_distance()` (0x50a6d0): a d node whose effective type (slot 155,
     /// `DCM2_dm_effective_type` of its data) is 0. O(1).
     fn foa_c_a_distance(&self, pr: &FoaProcessor, c: Id<CData>) -> bool {
-        matches!(pr.c_data[c].v, VNode::D(d)
+        matches!(pr.c_data[c].v, CNode::D(d)
             if crate::measure::residual::effective_type(self.d_nodes[d].data.kind).0 == 0)
     }
 

@@ -8,10 +8,9 @@ use dcm_frustum::app::Application;
 use dcm_matrix::Matrix;
 
 use super::super::System;
-use super::super::nodes::{DNode, GNode, VNode};
+use super::super::nodes::{DNode, GNode};
 use super::super::variable_solve::Cf;
-use super::model::{DataKind, FoaData, FoaProcessor, FreedomKind};
-use super::not_ported;
+use super::model::{CNode, DataKind, FoaData, FoaProcessor, FreedomKind};
 use crate::model::arena::Id;
 use crate::model::list::NodeList;
 
@@ -20,11 +19,8 @@ impl<F: Application> System<F> {
     /// else `None`. O(t log t) in the cf nodes.
     ///
     /// The cf list of a chain variable has the cf node of its d node, which counts if it is not passive. The cf list of
-    /// a public variable is [`System::active_cfs`].
-    ///
-    /// # Panics
-    ///
-    /// For a rho variable: its cf list has no port in the analysis.
+    /// a public variable is [`System::active_cfs`]. The rho variable of a conic has no cf node: measured with `gdb` in
+    /// the api session of the seed 2210, the count of the `DCM2_rho_variable_g_node` is 0.
     fn foa_variable_cf(&self, g: Id<GNode>) -> Option<Cf> {
         let node = &self.g_nodes[g];
         if let Some(variable) = node.variable.as_deref() {
@@ -37,7 +33,7 @@ impl<F: Application> System<F> {
                 _ => None,
             };
         }
-        not_ported("the cf list (+344) of a rho variable in the FOA", 0x53_4a80)
+        None
     }
 
     /// `DCM2_d_node::replaced_by()` (0x4082c0) of `actual_d_node` (slot 65, the d node itself for each class of d
@@ -52,20 +48,12 @@ impl<F: Application> System<F> {
     }
 
     /// The v node of the cf node `cf` for slot 132 (`allocate_foa_data`) of a variable data: a d node (slot 3,
-    /// `a_d_node`) goes to its replacement ([`Self::foa_replaced_by`]).
-    ///
-    /// # Panics
-    ///
-    /// For the term of an e node: `DCM2_e_node::allocate_foa_data` (0x53e560) and its `DCM2_foa_e_node_data` have no
-    /// port.
-    fn foa_variable_v_node(&self, cf: Cf) -> VNode {
+    /// `a_d_node`) goes to its replacement ([`Self::foa_replaced_by`]). O(1).
+    fn foa_variable_v_node(&self, cf: Cf) -> CNode {
         match cf {
-            Cf::Dimension(d) => VNode::D(self.foa_replaced_by(d)),
-            Cf::Radius(r) => VNode::R(r),
-            Cf::Equation(_) => not_ported(
-                "DCM2_e_node::allocate_foa_data (DCM2_foa_e_node_data) of the cf node of a variable",
-                0x53_e560,
-            ),
+            Cf::Dimension(d) => CNode::D(self.foa_replaced_by(d)),
+            Cf::Radius(r) => CNode::R(r),
+            Cf::Equation(e) => CNode::E(e),
         }
     }
 
@@ -113,8 +101,9 @@ impl<F: Application> System<F> {
             return;
         };
         match self.foa_variable_v_node(cf) {
-            VNode::D(d) => self.foa_allocate_d_data(pr, d, data, None),
-            VNode::R(r) => self.foa_allocate_r_data(pr, r, data),
+            CNode::D(d) => self.foa_allocate_d_data(pr, d, data, None),
+            CNode::R(r) => self.foa_allocate_r_data(pr, r, data),
+            CNode::E(e) => Self::foa_allocate_e_data(pr, e, data),
         }
         self.foa_process_auxiliary_freedoms(pr, data, None);
     }
@@ -136,19 +125,26 @@ impl<F: Application> System<F> {
             return;
         };
         match self.foa_variable_v_node(cf) {
-            VNode::D(d) => {
+            CNode::D(d) => {
                 let c = *pr
                     .d_data
                     .get(&d)
                     .expect("the d node of a variable has its constraint data (+192)");
                 self.foa_write_derivatives(pr, c, data, a1, a2, 0);
             }
-            VNode::R(r) => {
+            CNode::R(r) => {
                 let c = *pr
                     .r_data
                     .get(&r)
                     .expect("the r node of a variable has its constraint data (+192)");
                 self.foa_r_write_derivatives(pr, c, r, a1, a2, 0);
+            }
+            CNode::E(e) => {
+                let c = *pr
+                    .e_data
+                    .get(&e)
+                    .expect("the e node of a variable has its constraint data (+192)");
+                self.foa_e_write_derivatives(pr, c, e, a1, a2, 0);
             }
         }
     }

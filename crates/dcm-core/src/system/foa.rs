@@ -76,6 +76,7 @@
 //! parameter equations, and the p node data. The other classes of FOA data and the singular tangent cases stop with
 //! a named stop that gives the function of the original.
 
+pub mod enode;
 pub mod generate;
 pub mod linear;
 pub mod model;
