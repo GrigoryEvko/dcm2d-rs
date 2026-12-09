@@ -1430,7 +1430,16 @@ impl<F: Application> System<F> {
     /// the nodes to `unresolved_list` in the same sequence in the two libraries. Then the first subdiagram of
     /// `seek_numerical` in the second `re_evaluate` has a different sequence of members (`collect_members`, 0xabdff0,
     /// with `gdb` on `DCM2_subdiagram::move_to_list`, 0xaaa000). The port has the line 12 as the third record, the
-    /// original after the point 4. The cause is not known: the walk reads the bond lists from the seed.
+    /// original after the point 4.
+    ///
+    /// Task C.1oc found the cause of 579 (and 855): `DCM2_prune_equal_distance_case_6` (0x874570) and
+    /// `case_6_prune_symmetric` (0x872720) read their stacks from the top (the last push first), and the port read them
+    /// from the bottom. Thus the port pruned the internal distance of the line 12 to the point 4, where the original
+    /// prunes the one to the point 9 (`gdb` with a backtrace on `DCM2_h_node::passify`). With that fix and the full
+    /// slot 107 here, the 617 `matrix` sessions of the stop of task C.1np2 give 1 agreement and 6 differences (1343,
+    /// 2121, 2865, 3142, 3600, and 3903). In 3142 the original makes an IDENTICAL of the lines 17 and 20 in
+    /// `DCM2_prune_circle_normals_2` (0x73f190), in the pass after the COINCIDENT of `DCM2_prune_implied_circle_on_curve`.
+    /// The port makes no IDENTICAL there (its guard of that make does not stop).
     ///
     /// # Panics
     ///

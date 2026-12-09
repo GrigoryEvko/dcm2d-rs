@@ -131,8 +131,8 @@ impl<F: Application> System<F> {
     /// The static `imply_ed_case_12(C, list)` (0x8be5a0) of the curve C: the IDENTICAL of two points on C at the same
     /// equal distance from a point on C. O(c·s²) in the COINCIDENT bonds of C and the DISTANCE bonds of their points.
     ///
-    /// For each active COINCIDENT bond of C (`store_all_active(6)`, from the bottom) to a point A, with the stack S of
-    /// the active DISTANCE bonds of A (`store_all_active(0)`, from the bottom): for each bond i of S that is an
+    /// For each active COINCIDENT bond of C (`store_all_active(6)`, from the last push) to a point A, with the stack S
+    /// of the active DISTANCE bonds of A (`store_all_active(0)`, from the last push): for each bond i of S that is an
     /// internal equal distance to a point B on C (`coincident_to(B, C)`), with the line N through A and B
     /// (`line_through_points(A, B, null, null, true)`): each next bond j of S, an internal equal distance of the same
     /// equal size (slot 274: the identity class of the equal size, more than 0), to a point X that is not in the
@@ -153,13 +153,15 @@ impl<F: Application> System<F> {
         let mut coincident = Vec::new();
         self.store_active_bonds_of_kind(curve, ConstraintKind::COINCIDENT, None, &mut coincident);
         let mut result = false;
-        for h in coincident {
+        // The original reads each stack from index 0 of its top pointer: the last push first.
+        for h in coincident.into_iter().rev() {
             let a = self.other_node(h);
             if !point(self, a) {
                 continue;
             }
             let mut distances = Vec::new();
             self.store_active_bonds_of_kind(a, ConstraintKind::DISTANCE, None, &mut distances);
+            distances.reverse();
             for (i, &hi) in distances.iter().enumerate() {
                 let di = self.bonds[hi].d_node;
                 if !self.an_internal_equal_distance(di) {

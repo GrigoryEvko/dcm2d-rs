@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
     /// 2. For each active hes node E of the equal size of D that is not D: with the first end F and the second end S
     ///    of E, Q is S if F is a line in the identity class of L and S is a point that is not in the class of P. Else Q
     ///    is F if F is a point that is not in the class of P and S is a line in the class of L. Else E is ignored.
-    /// 3. If P or Q is not fixed (+140 is not 0): for each bond of `store_all_active_equal_dist(P)`, from the bottom,
+    /// 3. If P or Q is not fixed (+140 is not 0): for each bond of `store_all_active_equal_dist(P)`, from the last push,
     ///    whose d node G is not D, with M the second end of G (the g node of the pair of its first bond): M must be a
     ///    line perpendicular to L (`DCM2_g_node::perpendicular`), and the first equal distance of Q to the class of M
     ///    (`any_equal_distances(Q, M)`) must have the class number of G.
@@ -244,7 +244,7 @@ impl<F: Application> System<F> {
             }
             let mut stack = Vec::new();
             self.store_all_active_equal_dist(point, None, &mut stack);
-            for b in stack {
+            for b in stack.into_iter().rev() {
                 let g = self.bonds[b].d_node;
                 if g == d {
                     continue;
@@ -294,12 +294,13 @@ impl<F: Application> System<F> {
     /// The rule returns `false` at once if the EQUAL_DISTANCE count (+60) or the MIDSTAR_CEN count (+92) of the
     /// global data is 1 or less. Else each line L of the unknown list, from the head, with no flag of
     /// `set_flag_on_identicals` gets the flag with its identicals. With E the stack of
-    /// `store_all_active_equal_dist(L)` (from the bottom) and more than one bond in E:
+    /// `store_all_active_equal_dist(L)` (from the last push: the original reads each stack from index 0 of its top
+    /// pointer) and more than one bond in E:
     ///
     /// 1. For each bond h1 of E of an internal equal distance D1 whose other end L1 is a line, each later bond h2 of E
     ///    of an internal equal distance D2 with the class number of D1, whose other end L2 is a line not in the
     ///    identity class (+144) of L1.
-    /// 2. For each point P1 of `store_all_active(L1, COINCIDENT)` (from the bottom), each star S1 of
+    /// 2. For each point P1 of `store_all_active(L1, COINCIDENT)` (from the last push), each star S1 of
     ///    `store_all_active(P1, MIDSTAR_CEN)`, with A = `gact_node(S1)` and O = `goth_node(S1)`: A must be a point,
     ///    A and O must not be in one identity class, and both must be `coincident_to` L. The original tests the type
     ///    of A two times and not the type of O (the disassembly at 0x8c8d8f and 0x8c8dbe), thus the port does too.
@@ -328,6 +329,7 @@ impl<F: Application> System<F> {
             if stack.len() <= 1 {
                 continue;
             }
+            stack.reverse();
             for (i, &h1) in stack.iter().enumerate() {
                 let d1 = self.bonds[h1].d_node;
                 let l1 = self.other_node(h1);
@@ -364,6 +366,7 @@ impl<F: Application> System<F> {
         let stack_of = |s: &Self, g: Id<GNode>, kind: ConstraintKind| {
             let mut stack = Vec::new();
             s.store_active_bonds_of_kind(g, kind, None, &mut stack);
+            stack.reverse();
             stack
         };
         let mut result = false;
