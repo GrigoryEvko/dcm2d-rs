@@ -272,9 +272,8 @@ impl<F: Application> System<F> {
     /// For the handler of an equal derivative (task B.4), and for the panics of the callees.
     pub(crate) fn prune_d_node(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
         if self.d_nodes[d].kind.0 == 25 {
-            // Slot 58 of a curve length d node is its own function: the p nodes of its ends (the bit 0x20 of +296),
-            // the internal equal parameter values (the bit 0x40), then `make_passive` and the status.
-            super::curve_length::not_ported("DCM2_curve_length_d_node::prune (0x2f4570)", 0x2f_4570);
+            // Slot 58 of a curve length d node is its own function (0x2f4570).
+            return self.curve_length_prune(d, status);
         }
         match self.d_nodes[d].equal {
             Some(EqualLink::Handler { .. }) => {
