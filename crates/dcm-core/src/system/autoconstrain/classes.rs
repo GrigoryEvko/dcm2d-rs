@@ -261,6 +261,98 @@ impl<F: Application + Automatic> System<F> {
         }
     }
 
+    /// `DCM2_auto_equivalence_class::output_segments(T, L, A)` (0x290600): the output of one class of
+    /// `output_equivalence_classes` in segments. `members` is the sorted class. O(n²) pairs, plus O(m²) tests for
+    /// each merge.
+    ///
+    /// 1. The apply state 0 of the g2 globals of the first member (the state of the start comes back at the end).
+    /// 2. A `DCM2_ALT_equiv_class_g_node` for each member i: the index (+40) n − i, and no flag A.
+    /// 3. Each pair (i, j) with i before j that `DCM2_autocon_correct_configuration(T, Gi, Gj, L, A, true)` accepts
+    ///    goes onto the pair stack.
+    /// 4. All pairs accepted: slot 0 of the class (`DCM2_auto_equivalence_class::output`, 0x298fc0) gives the whole
+    ///    class to `DCM2_autocon_output_equiv_class`.
+    /// 5. Else the pair stack gets its order (`order_equiv_class_g_node_pair_stack`), and each pair from the top merges
+    ///    its classes of T when the tolerance rule permits it (the rule of `merge_allowed`, inline). Each class with
+    ///    members, from the top of the class stack, gets its member order. The classes get their order by their top
+    ///    members, and each class gives its members from the top to `DCM2_ALT_equiv_class::output` (0x28e420).
+    ///
+    /// The two sorts of `d3_stl::sort` have the key (flag A, index), and each node is in one class of T. Thus no two
+    /// keys are the same, and the result does not depend on the sort.
+    pub(super) fn output_segments(
+        &mut self,
+        p: Id<super::super::Partition>,
+        t: i32,
+        members: &[Id<GNode>],
+        tolerances: [f64; 2],
+    ) {
+        let n = members.len();
+        if n == 0 {
+            return;
+        }
+        self.use_g2(p);
+        let saved = self.globals.apply_state;
+        self.set_apply_transforms(p, crate::model::view::ApplyState(0));
+        let nodes: Vec<ClassNode> = members
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| ClassNode {
+                g,
+                classes: [None; 4],
+                index: i32::try_from(n - i).unwrap_or(i32::MAX),
+                first: false,
+            })
+            .collect();
+        let mut alt = Alt {
+            nodes,
+            classes: Vec::new(),
+            stack: Vec::new(),
+            tolerances,
+        };
+        let mut pairs: Pairs = Vec::new();
+        let mut all = true;
+        for i in 0..n {
+            for j in i + 1..n {
+                if self.autocon_correct_configuration(t, members[i], members[j], tolerances) {
+                    pairs.push((i, j));
+                } else {
+                    all = false;
+                }
+            }
+        }
+        if all {
+            self.autocon_output_class(t, members);
+        } else {
+            if !pairs.is_empty() {
+                self.order_pairs(&alt, &mut pairs, t);
+            }
+            for &pair in pairs.iter().rev() {
+                if self.merge_allowed(&alt, pair, Rule::Tolerance, t) {
+                    alt.merge(pair, t);
+                }
+            }
+            let mut classes: Vec<usize> = Vec::new();
+            for &c in alt.stack.iter().rev() {
+                if alt.classes[c].members.is_empty() {
+                    continue;
+                }
+                let mut sorted = alt.classes[c].members.clone();
+                sorted.sort_by_key(|&m| (alt.nodes[m].first, alt.nodes[m].index));
+                alt.classes[c].members = sorted;
+                classes.push(c);
+            }
+            let top_key = |c: usize| {
+                let top = *alt.classes[c].members.last().expect("a class with members");
+                (alt.nodes[top].first, alt.nodes[top].index)
+            };
+            classes.sort_by_key(|&c| top_key(c));
+            for &c in classes.iter().rev() {
+                let class: Vec<Id<GNode>> = alt.members_from_top(c).into_iter().map(|m| alt.nodes[m].g).collect();
+                self.autocon_output_class(alt.classes[c].kind, &class);
+            }
+        }
+        self.set_apply_transforms(p, saved);
+    }
+
     /// The pair walk of 0x292120 (the decompiled lines 268 thru 357): the stack P1 of the pairs that the model
     /// constrains, and the stack P2 of the candidate pairs, each from the bottom. O(n²) pairs.
     ///
