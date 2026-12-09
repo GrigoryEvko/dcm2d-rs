@@ -438,8 +438,9 @@ pub fn measured_circle_root_with_help(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
 }
 
-/// The measured root of a curve (an ellipse with no extension, a spline, a parametric curve of the application, or a
-/// conic, which is a `DCM2_parametric` with the alias 3 and takes the path of a spline) and
+/// The measured root of a curve (an ellipse with no extension, a spline, a parametric curve of the application, a
+/// conic, which is a `DCM2_parametric` with the alias 3 and takes the path of a spline, or an offset of one of the last
+/// three, which also has the alias 3 and takes the path of a spline with the evaluator of the offset) and
 /// a circle (the type 2 or 12), in the two orders: `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070). `data` is the dimension data,
 /// and `second` selects the end +40 for g1 (E1) and the end +32 for g2 (E2). O(k) in the iterations of the
 /// projections and of the near point.
@@ -478,12 +479,8 @@ pub fn measured_curve_circle_root(
     second: bool,
     globals: &BondGlobals,
 ) -> CircleRoot {
-    let is_curve = |g: &BondGeometry| {
-        matches!(
-            g.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
-        )
-    };
+    let is_curve =
+        |g: &BondGeometry| g.kind == GeometryKind::ELLIPSE || crate::construct::spline_root::in_relax_mask(g.kind);
     let ellipse_first = is_curve(g1);
     let (ellipse, circle) = if ellipse_first { (g1, g2) } else { (g2, g1) };
     assert!(
@@ -576,8 +573,14 @@ pub fn measured_curve_circle_root(
     let hit = nr.is_some_and(|nr| {
         let limits = ellipse.spline_limits();
         // The parametric accuracy (slot 187) of a parametric curve of the application is the accuracy of the curve.
-        let accuracy = if ellipse.kind == GeometryKind::PARAMETRIC {
-            ellipse.parametric_curve().curve.accuracy
+        // Slot 187 of an offset curve (`DCM2_offset_curve::parametric_accuracy`, 0x5d6c90) is slot 187 of its base.
+        let own = if crate::construct::spline_root::is_offset_curve(ellipse.kind) {
+            ellipse.offset_base()
+        } else {
+            *ellipse
+        };
+        let accuracy = if own.kind == GeometryKind::PARAMETRIC {
+            own.parametric_curve().curve.accuracy
         } else {
             limits.accuracy(globals.epsilon)
         };
