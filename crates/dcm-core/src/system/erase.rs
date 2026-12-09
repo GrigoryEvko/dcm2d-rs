@@ -501,8 +501,11 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::erase` (0x5fb5b0) of a public variable `v`: the steps with a state in the port. The caller removes
     /// the link from the d node of a dimension variable. O(t) in the terms of the e nodes of the variable.
     ///
-    /// 1. The bond list (+168) and the list of the radius bonds (+176) are empty, because the port adds no d node and
-    ///    no r node to a variable.
+    /// 1. Each d node of the bond list (+168), from the head (the newest bond), gets slot 21 ([`Self::erase_d_node`]):
+    ///    the d nodes of `DCM_add_dv`. Then each r node of the list of the radius bonds (+176), from the head, gets
+    ///    slot 21 ([`Self::erase_r_node`]). Measured in the API model of the seed 137: the delete of the system
+    ///    erases the distance 45 with the variable 48, and the `erased_node(1)` of the two `DCM_add_dv` d nodes of the
+    ///    variable (the newest first) come before `erased_node(4)` of the variable.
     /// 2. Slot 43 (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)` through
     ///    `DCM2_high_frustum_wrapper::erased_node` (0x61d610). That wrapper has no test of the internal bit. The test
     ///    of slot 55 and of the part parent (0x5fb96f thru 0x5fb989) is true for a public variable, and the call of
@@ -517,7 +520,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `v` is not a public variable, or if it has a bond or a radius bond.
+    /// If `v` is not a public variable, or if it has a part child (task B.2), and for the panics of
+    /// [`Self::erase_d_node`] and [`Self::erase_r_node`].
     pub(crate) fn erase_variable_g_node(&mut self, v: Id<GNode>) {
         let node = &self.g_nodes[v];
         assert!(
@@ -525,9 +529,19 @@ impl<F: Application> System<F> {
             "erase_variable_g_node: the node is not a public variable"
         );
         assert!(
-            self.bond_lists[node.bonds].is_empty() && node.radius_bonds.is_none() && node.part_children.is_empty(),
-            "DCM2_g_node::erase (0x5fb5b0) of a variable with a bond, a radius bond, or a part child is not in the slice"
+            node.part_children.is_empty(),
+            "DCM2_g_node::erase (0x5fb5b0) of a variable with a part child comes with task B.2"
         );
+        let bonds = node.bonds;
+        while let Some(h) = self.bond_lists[bonds].head() {
+            self.erase_d_node(self.bonds[h].d_node);
+        }
+        if let Some(list) = self.g_nodes[v].radius_bonds.take() {
+            while let Some(h) = self.radius_bond_lists[list].head() {
+                self.erase_r_node(self.radius_bonds[h].r_node);
+            }
+            self.radius_bond_lists.remove(list);
+        }
         let av = self.geometry(v).app;
         self.app.erased_node(NodeType::VNode, v_handle(v), av);
         self.remove_variable_g_node(v);

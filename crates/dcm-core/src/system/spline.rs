@@ -170,6 +170,23 @@ pub struct InterpInput<'a> {
     pub durations: &'a [i32],
 }
 
+/// The arguments of `check_data` (0x989e40) other than the data and the tolerance.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CheckData {
+    /// The interpolation form (the first argument): the freedoms of the conditions, else the control points
+    pub interp: bool,
+    /// The spline is periodic
+    pub periodic: bool,
+    /// The degree
+    pub degree: i32,
+    /// The number of control points
+    pub cp_n: i32,
+    /// The number of interpolation conditions
+    pub interp_n: i32,
+    /// The spline of the node data (the last argument), `None` for a null node data
+    pub node: Option<Id<GNode>>,
+}
+
 impl SplineInput<'_> {
     /// Return `true` if the field of `bit` is in the mask, but its pointer is null.
     pub(crate) const fn missing(&self, bit: u32) -> bool {
@@ -580,7 +597,15 @@ impl<F: Application> System<F> {
             *bad = INTERP_G_NODES | INTERP_VECTORS | PARAMETERISATION;
             return false;
         }
-        if !self.check_data(data, bad) {
+        let check = CheckData {
+            interp: false,
+            periodic: data.periodicity == 1,
+            degree: data.degree,
+            cp_n: data.cp_n,
+            interp_n: if m & INTERP_N != 0 { data.interp_n } else { 0 },
+            node: None,
+        };
+        if !self.check_data(&check, data, bad) {
             return false;
         }
         if m & SCALE_DIRECTION == 0 && NEEDS_SCALE_DIRECTION.contains(&data.rigidity) {
@@ -621,32 +646,100 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `check_data(false, periodic, degree, cp_n, interp_n, data, tol, null)` (0x989e40) of the control point form.
-    /// O(n) in the control points.
+    /// `check_data(interp, periodic, degree, cp_n, interp_n, data, tol, node)` (0x989e40), with the tolerance of the
+    /// manager globals +104. Each bad field writes its bit into `bad`. O(n + m) in the control points and the m
+    /// conditions.
     ///
-    /// The degree must be positive (else `DEGREE`). A periodic spline needs 2 control points, and each other spline
-    /// needs degree + 1 (else `CP_N`). Each control g node that is not null must be a point (else `CP_G_NODES`). The
-    /// tests of the interpolation g nodes and of the interpolation parameters do not apply: `is_spline` stops first
-    /// for these masks.
-    fn check_data(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
-        if data.degree <= 0 {
+    /// 1. The degree must be positive (else `DEGREE`).
+    /// 2. The interpolation form needs `interp_n` > 0 and freedoms of at least 2 degree + 2, or 4 for a periodic
+    ///    spline (else `INTERP_N`). A type 0 thru 4 counts 2 freedoms, 5 and 6 count 1, and the others 0. The types
+    ///    come from the data with `INTERP_TYPES`, else from the conditions of the node data if it has `INTERP_TYPES`
+    ///    and the condition, else a condition counts 2. The control point form needs `cp_n` of at least 2 for a
+    ///    periodic spline, else degree + 1 (else `CP_N`).
+    /// 3. With `CP_G_NODES`, each of the `cp_n` control g nodes that is not null must be a point (else
+    ///    `CP_G_NODES`).
+    /// 4. With `INTERP_G_NODES` and `INTERP_TYPES`, the g node of each `G_COI` condition must be a point (else
+    ///    `INTERP_G_NODES`).
+    /// 5. With `INTERP_PARAMETERS`, the `interp_n` parameters (one more for a periodic spline) must not decrease by
+    ///    more than (|t| + 1) tol (else `INTERP_PARAMETERS`).
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline whose data has no parameter after the last condition: the original reads after the
+    /// array (task B.3).
+    pub(crate) fn check_data(&self, args: &CheckData, data: &SplineInput<'_>, bad: &mut u32) -> bool {
+        let m = data.mask;
+        if args.degree <= 0 {
             *bad |= DEGREE;
             return false;
         }
-        let need = if data.periodicity == 1 { 2 } else { data.degree + 1 };
-        if need > data.cp_n {
-            *bad |= CP_N;
-            return false;
+        let n = usize::try_from(args.interp_n).unwrap_or(0);
+        if args.interp {
+            let need = if args.periodic { 4 } else { 2 * args.degree + 2 };
+            if args.interp_n <= 0 {
+                *bad |= INTERP_N;
+                return false;
+            }
+            let node = args
+                .node
+                .filter(|&g| self.spline(g).mask & INTERP_TYPES != 0)
+                .map(|g| self.split_original(g));
+            let freedoms: i32 = (0..n)
+                .map(|i| {
+                    let kind = if m & INTERP_TYPES != 0 {
+                        Some(data.interp.types[i])
+                    } else {
+                        node.filter(|&g| i < self.spline(g).conditions.len())
+                            .map(|g| self.ic_node(g, i).kind)
+                    };
+                    match kind {
+                        Some(kind) if kind > 4 => i32::from(kind - 5 < 2),
+                        _ => 2,
+                    }
+                })
+                .sum();
+            if freedoms < need {
+                *bad |= INTERP_N;
+                return false;
+            }
+        } else {
+            let need = if args.periodic { 2 } else { args.degree + 1 };
+            if need > args.cp_n {
+                *bad |= CP_N;
+                return false;
+            }
         }
-        if data.mask & CP_G_NODES != 0
-            && data
-                .cp_g_nodes
-                .iter()
-                .flatten()
-                .any(|&g| self.geometry(g).kind != GeometryKind::POINT)
-        {
+        let not_point = |g: Id<GNode>| self.geometry(g).kind != GeometryKind::POINT;
+        let cp_n = usize::try_from(args.cp_n).unwrap_or(0);
+        if m & CP_G_NODES != 0 && data.cp_g_nodes.iter().take(cp_n).flatten().any(|&g| not_point(g)) {
             *bad |= CP_G_NODES;
             return false;
+        }
+        if m & INTERP_G_NODES != 0 && m & INTERP_TYPES != 0 && !data.interp.types.is_empty() {
+            let bad_node = (0..n).any(|i| {
+                data.interp.types[i] == super::spline_interp::G_COI && data.interp.g_nodes[i].is_none_or(not_point)
+            });
+            if bad_node {
+                *bad |= INTERP_G_NODES;
+                return false;
+            }
+        }
+        if m & INTERP_PARAMETERS != 0 {
+            let count = n + usize::from(args.periodic);
+            let params = data.interp.parameters;
+            assert!(
+                count <= 1 || params.len() >= count,
+                "check_data (0x989e40) of a periodic spline reads the parameter after the last condition (task B.3)"
+            );
+            let tol = self.globals.resolutions.relative;
+            if count > 1
+                && params[..count]
+                    .windows(2)
+                    .any(|w| w[0] > (w[1].abs() + 1.0) * tol + w[1])
+            {
+                *bad |= INTERP_PARAMETERS;
+                return false;
+            }
         }
         true
     }
