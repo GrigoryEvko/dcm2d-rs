@@ -1534,6 +1534,45 @@ mod tests {
         assert_eq!((added.status, added.bad_mask), (ConicStatus::MissingData, BEZIER_RHO));
     }
 
+    /// `add_r` of a `DCM_CONIC_CIRCULAR` asks only `dimension_type` (as the original in the `feat` session of the seed
+    /// 8) and makes a `DCM2_conic_circular_r_node`. `pre_process_circular` of a rigid conic sets the circular flag of
+    /// "app-con", makes no internal node, passifies the radius bond, and gives the r node the status 14. The clean up
+    /// clears the flag. A conic of a type that is not 0 gives the status 2 to the r node and to the conic.
+    #[test]
+    fn a_conic_circular_r_node_of_a_rigid_conic() {
+        let (mut s, points) = three_points();
+        let nodes: Vec<_> = points.iter().copied().map(Some).collect();
+        let rigid = ConicInput {
+            rigidity: 0,
+            ..data(Some(&nodes), None)
+        };
+        let g = s.add_conic_g(AppPtr::from_addr(9), &rigid).node.expect("a conic");
+        s.app
+            .dimensions
+            .insert(20, (dcm_types::enums::DType::ConicCircular, 0.0));
+        s.app.take_log();
+        let r = s.add_r(AppPtr::from_addr(20), g).expect("a conic circular r node");
+        assert_eq!(s.app.take_log(), ["dimension_type(20)"]);
+        assert_eq!(
+            s.r_nodes[r].conic_circular,
+            Some(crate::system::nodes::ConicCircular::default())
+        );
+        let p = s.partition_of(g);
+        s.process_conic_circular(p);
+        assert!(s.conic(g).app.curve.circular);
+        assert!(s.radius_bonds[s.r_nodes[r].bond].passive);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.r_nodes[r].s_status[k], 14);
+        s.clean_up_conic_circular_r_node(r);
+        assert!(!s.conic(g).app.curve.circular);
+        // A conic of the type 1 cannot be a circle.
+        s.conic_mut(g).app.kind = 1;
+        s.radius_bonds[s.r_nodes[r].bond].passive = false;
+        s.process_conic_circular(p);
+        assert_eq!(s.r_nodes[r].s_status[k], 2);
+        assert_eq!(s.g_nodes[g].s_status[k], 2);
+    }
+
     #[test]
     fn an_added_conic_links_its_control_points_and_reads_them() {
         let (mut s, points) = three_points();

@@ -71,6 +71,18 @@ const SECOND_WEIGHT: f64 = f64::from_bits(0x3fe5_6872_b020_c49c);
 /// The weight of the first end in that base point: the double at 0xb8f148 (0.331, read with `gdb`).
 const FIRST_WEIGHT: f64 = f64::from_bits(0x3fd5_2f1a_9fbe_76c9);
 
+/// The types of `DCM2_dimension_data::help_point_available(g)` (0x386220): the mask 0x3C107C.
+const SUPPORT_HELP_TYPES: u32 = 0x003C_107C;
+
+/// The help point of the geometry of a support of a directed distance (`DCM2_directed_support_d_node`, 0x40d5d0).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SupportHelp {
+    /// A help vector (slot 7, `new_vector`)
+    Vector(Vec2),
+    /// A help parameter (slot 6, `new_value`)
+    Parameter(crate::model::help_parameter::HelpParameter),
+}
+
 /// The part of a d node in the construction of a directed distance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectedClass {
@@ -772,12 +784,13 @@ impl<F: Application> System<F> {
     ///   function `circle_end_help_point` of the port), a is p− if |p− − q| − L ≤ |p+ − q| (`comisd` with `jbe`, L the linear
     ///   resolution), else p+. With no help point, a = p+, b = p−, and the count 2.
     /// - An ellipse (3): refer to [`Self::ellipse_directed_help_vectors`].
+    /// - A curve (the mask 0x3C0070): the turning point of the help parameter of the end and a line normal to û
+    ///   (`curve_directed_help_vector`).
     /// - The types more than 26: a zero vector and `true`. The types of the mask 0x783EF80: `false`.
     ///
     /// # Panics
     ///
-    /// For a curve (the mask 0x3C0070): the help points and the turning points of these ends come with task B.4 (part
-    /// p). Also for the panics of [`Self::ellipse_directed_help_vectors`].
+    /// For the panics of [`Self::ellipse_directed_help_vectors`] and of the curve case.
     #[must_use]
     pub fn end_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
         let g = self.bonds[h].g_node;
@@ -805,8 +818,65 @@ impl<F: Application> System<F> {
             3 => self.ellipse_directed_help_vectors(h, u),
             27.. => Some((Vec2::ZERO, Vec2::ZERO, 1)),
             k if (1 << k) & 0x783_EF80 != 0 => None,
-            _ => not_ported("dm_directed_help_vectors of a curve end", 0x39_0870, "B.4 (part p)"),
+            k if (1 << k) & 0x3C_0070 != 0 => Some(self.curve_directed_help_vector(h, u)),
+            k => unreachable!("the masks 0x783EF80 and 0x3C0070 and the types 0 thru 3 and 12 hold the type {k}"),
         }
+    }
+
+    /// The curve case (the mask 0x3C0070) of `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870)
+    /// of the end of the bond `h`: the vector a, with b = (0, 0) and the count 1. O(k) in the iterations of the solve.
+    ///
+    /// 1. A new help parameter h of the curve (`DCM2_help_point(G, false)`) gets `DCM2_dim_end::dm_help_point(g, h)`
+    ///    (0x38c340): the parameter of the help object of the end.
+    /// 2. If h is not locked (+28 and +32 are not 1): a temporary `DCM2_line` through the origin with the direction
+    ///    (û.y, −û.x), and `DCM2_parametric_turning_point(G, h, line, hl, h, hl, null)` (0x781de0, the case of a line,
+    ///    [`crate::construct::spline_root::parametric_line_turning_point`] with the mode 0). A failed solve does not
+    ///    change h.
+    /// 3. a is `vector(true)` of h.
+    ///
+    /// # Panics
+    ///
+    /// For an offset curve (the types 18 thru 21, task B.4, part p), for an end with no help parameter, and for the
+    /// panics of the turning point.
+    fn curve_directed_help_vector(&self, h: Id<super::nodes::Bond>, u: Vec2) -> (Vec2, Vec2, i32) {
+        use crate::construct::spline_root::{
+            help_parameter_point, parametric_line_turning_point, spline_end_help_point,
+        };
+        let unit = u.normalised();
+        let g = self.bonds[h].g_node;
+        let globals = self.bond_globals();
+        let geometry = self.bond_geometry(g);
+        if !matches!(
+            geometry.kind,
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
+        ) {
+            not_ported(
+                &format!(
+                    "dm_directed_help_vectors of an end of the offset curve type {}",
+                    geometry.kind.0
+                ),
+                0x39_0870,
+                "B.4 (part p)",
+            );
+        }
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        let data = &self.d_nodes[d].data;
+        let mut help = crate::model::help_parameter::HelpParameter::new(false);
+        let locked = spline_end_help_point(data, end == 0, &mut help, geometry.spline_limits(), &globals);
+        if !locked {
+            let line = crate::construct::geometry::BondGeometry::new(
+                GeometryKind::LINE,
+                GeometryValue::Line {
+                    point: Vec2::ZERO,
+                    direction: Vec2::new(unit.y, -unit.x),
+                },
+            );
+            if let Some((out, _)) = parametric_line_turning_point(&geometry, &help, &line, &globals, 0) {
+                help = out;
+            }
+        }
+        (help_parameter_point(&geometry, &help, &globals.view), Vec2::ZERO, 1)
     }
 
     /// The ellipse case (the type 3) of `DCM2_dim_end::dm_directed_help_vectors(u, G, &a, &b, &count)` (0x390870) of
@@ -817,11 +887,15 @@ impl<F: Application> System<F> {
     ///   [`crate::construct::geometry::BondGeometry::ellipse_vectors`]) and û = `D3U_vec2::normalised(u)`. a and b are
     ///   `DCM2_ellipse_point` (0x43fde0) of t and of t + π.
     /// - With a help point that is locked (+28 is 1 after `dm_help_point`): a is `vector(true)` of the help point.
+    /// - With a help point that is not locked: a temporary `DCM2_line` through the origin with the direction (û.y,
+    ///   −û.x) and no transform, and `DCM2_ellipse_turning_point(e, h, line, hl, h, hl, null)` (0x446fb0, the case of a
+    ///   line: `ellipse_line_turning_point` of `crate::construct::ellipse`). The help point h is the input and the
+    ///   output.
+    ///   a is `vector(true)` of h.
     ///
     /// # Panics
     ///
-    /// For a help point that is not locked: the original makes a temporary line with the direction (û.y, −û.x)
-    /// through the origin and calls `DCM2_ellipse_turning_point` (task B.4, part p).
+    /// For the panics of the turning point.
     #[must_use]
     pub fn ellipse_directed_help_vectors(&self, h: Id<super::nodes::Bond>, u: Vec2) -> Option<(Vec2, Vec2, i32)> {
         let unit = u.normalised();
@@ -840,11 +914,22 @@ impl<F: Application> System<F> {
         }
         let locked = data.parameters[end].is_some_and(|e| e.help.locked());
         if !locked {
-            not_ported(
-                "the turning point of an ellipse end with a help point that is not locked in dm_directed_help_vectors",
-                0x39_0870,
-                "B.4 (part p)",
+            let globals = self.bond_globals();
+            let geometry = self.bond_geometry(g);
+            let mut he = crate::model::help_parameter::HelpParameter::new(false);
+            crate::construct::ellipse::parameter_end_help_point(data, end == 0, &mut he, &globals);
+            let line = crate::construct::geometry::BondGeometry::new(
+                crate::model::kinds::GeometryKind::LINE,
+                crate::model::geometry::GeometryValue::Line {
+                    point: Vec2::ZERO,
+                    direction: Vec2::new(unit.y, -unit.x),
+                },
             );
+            let input = he;
+            let mut hl = crate::measure::dimension_points::HelpVector::default();
+            crate::construct::ellipse::ellipse_line_turning_point(&geometry, &input, &line, &mut he, &mut hl, &globals);
+            let point = crate::construct::ellipse::help_parameter_point(&geometry, &he, &view);
+            return Some((point, Vec2::ZERO, 1));
         }
         let point = self
             .circle_end_help_point(h)
@@ -1258,17 +1343,26 @@ impl<F: Application> System<F> {
         directed
     }
 
-    /// The `DCM2_directed_support_d_node(L, g, directed, list)` constructor (0x40d5d0) for a point g: a COINCIDENT
-    /// between the line L and g. O(1).
+    /// The `DCM2_directed_support_d_node(L, g, directed, list)` constructor (0x40d5d0): a COINCIDENT between the line L
+    /// and a point g, else a TANGENT between L and g. O(1).
     ///
     /// The v node constructor at the head of `list`, the two bonds, and `make_dimension_data`
-    /// (`construct_plain_d_node`). +312 is the original DISTANCE. The new data has a
-    /// `DCM2_dimension(6, 0.0, NON_RIGID)` as the internal source, then `initialise`. The type (+236) is the type of
-    /// the data.
+    /// (`construct_plain_d_node`). +312 is the original DISTANCE. The new data has an internal source, then
+    /// `initialise`. The type (+236) is the type of the data. The internal source:
+    ///
+    /// - A point g (the type 0): `DCM2_dimension(6, 0.0, NON_RIGID)`.
+    /// - Else, if `help_point_available(g)` (0x386220) of the data of the original (a type of the mask 0x3C107C and a
+    ///   help point at the end of the original with the geometry of g): a `DCM2_help_point_dimension(7)` with a new
+    ///   help point of g (`DCM2_new_help_point(g, false)`). The help point of the end of the original on g
+    ///   (`enquire_help_point(first)`, with `first` for g at end 0 of the original) gives it: a help vector gets
+    ///   `DCM2_gm_projected_point` of its `vector(true)` onto g (slot 7), and a help parameter gets a copy (slot 6).
+    ///   Slot 14 (`set_help_point_1`) puts the help point on g, thus the help point of the data is at end 1, and the
+    ///   data constructor has the mode 2.
+    /// - Else `DCM2_dimension(7, 0.0, NON_RIGID)`.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point (the help point and the type 7): task B.4 (part p).
+    /// For an end of the original on g that `matches_fp` does not find, and for the panics of the projection.
     pub fn new_directed_support_d_node(
         &mut self,
         line: Id<GNode>,
@@ -1276,23 +1370,81 @@ impl<F: Application> System<F> {
         original: Id<DNode>,
         list: Id<NodeList<DNode>>,
     ) -> Id<DNode> {
-        if self.geometry(g).kind != GeometryKind::POINT {
-            not_ported(
-                "the help point of a support of a directed distance",
-                0x40_d5d0,
-                "B.4 (part p)",
-            );
-        }
+        let point = self.geometry(g).kind == GeometryKind::POINT;
+        let help = if point {
+            None
+        } else {
+            self.directed_support_help(g, original)
+        };
         let support = self.construct_plain_d_node(line, g, ConstraintKind::DISTANCE, list);
         let kinds = (self.geometry(line).kind, self.geometry(g).kind);
-        let mut data = DimensionData::new(ConstraintKind::COINCIDENT, false, 0.0, 0, Some(0.0), Some(kinds));
+        let kind = if point {
+            ConstraintKind::COINCIDENT
+        } else {
+            ConstraintKind::TANGENT
+        };
+        let mut data = DimensionData::new(kind, false, 0.0, 0, Some(0.0), Some(kinds));
         self.constructor_sign(&mut data, 0.0);
         data.initialise_roots(true);
+        match help {
+            Some(SupportHelp::Vector(v)) => {
+                let mut source = crate::model::help_vector::VectorEnd::new(kinds.1)
+                    .expect("a geometry with a help vector of the original has a help vector");
+                source.new_vector(v);
+                data.help_points[1] = true;
+                data.vectors[1] = crate::model::help_vector::VectorEnd::new(kinds.1);
+                data.vector_source[1] = Some(source);
+            }
+            Some(SupportHelp::Parameter(h)) => {
+                let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+                end.help = h;
+                data.help_points[1] = true;
+                data.parameters[1] = Some(end);
+                data.help_point_source[1] = Some(h);
+            }
+            None => {}
+        }
         let node = &mut self.d_nodes[support];
         node.data = data;
-        node.kind = ConstraintKind::COINCIDENT;
+        node.kind = kind;
         node.directed_class = Some(DirectedClass::Support { original });
         support
+    }
+
+    /// The help point of the support of the directed distance `original` on the geometry g that is not a point, in
+    /// `DCM2_directed_support_d_node` (0x40d5d0): `None` if `help_point_available(g)` of the data of `original` is
+    /// `false`. O(1), plus the projection.
+    fn directed_support_help(&self, g: Id<GNode>, original: Id<DNode>) -> Option<SupportHelp> {
+        let kind = self.geometry(g).kind;
+        let in_mask = u32::try_from(kind.0).is_ok_and(|t| t <= 21 && SUPPORT_HELP_TYPES >> t & 1 != 0);
+        if !in_mask {
+            return None;
+        }
+        let data = &self.d_nodes[original].data;
+        let ends = self.d_nodes[original].bonds.map(|h| self.bonds[h].g_node);
+        let geometry = self.g_nodes[g].geometry;
+        let end = ends
+            .iter()
+            .position(|&e| self.matches_fp(self.g_nodes[e].geometry, geometry))
+            .expect("the geometry of a support of a directed distance is at an end of the original");
+        if !data.help_points[end] {
+            return None;
+        }
+        // `enquire_help_point(first)` with `first` for g at end 0 of the original: the end of g.
+        let first = ends[0] == g;
+        let end = usize::from(!first);
+        if let Some(vector) = &data.vectors[end] {
+            let v = vector.vector(self.globals.apply_state, true);
+            let globals = self.bond_globals();
+            let (p, _) = crate::measure::dimension_points::gm_projected_point(v, &self.bond_geometry(g), &globals);
+            return Some(SupportHelp::Vector(p));
+        }
+        let Some(parameter) = data.parameters[end] else {
+            panic!("the help point of the end of the original of a support of a directed distance (0x40d5d0) is null")
+        };
+        let mut h = crate::model::help_parameter::HelpParameter::new(false);
+        h.new_value(&parameter.help, self.globals.apply_state);
+        Some(SupportHelp::Parameter(h))
     }
 
     /// The sign bit of the `DCM2_dimension_data` constructor (0x383d00) for two geometries that are not a pgm loop

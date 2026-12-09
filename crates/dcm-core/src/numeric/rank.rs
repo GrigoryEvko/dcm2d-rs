@@ -261,7 +261,10 @@ impl<F: Application> System<F> {
     ///    [`Self::write_singular_derivative`], 0x70b440, a midstar row: [`Self::write_midstar_derivative`], 0x70f5b0,
     ///    a parametric row: [`Self::parametric_write_derivative`], 0x70bfe0, an equal direction row:
     ///    [`Self::equal_direction_write_derivative`], 0x710590, and a parameter row:
-    ///    [`Self::parameter_write_derivative`], 0x70f440 and 0x70f470).
+    ///    [`Self::parameter_write_derivative`], 0x70f440 and 0x70f470). An equation row writes its derivative at its
+    ///    position in the list (`write_equation_derivative`): the callbacks of a non-linear row come after
+    ///    those of the rows before it (measured with `gdb` in the api session 3567: the four line reads of the
+    ///    dimension rows before the `DCM2_nl_equation_row` come before its `equation_derivative_value`).
     /// 4. The inequality rows (+328) with a count of rows of 0 or more ([`Self::write_inequality_derivative`]), then
     ///    the dependence rows (+344).
     ///

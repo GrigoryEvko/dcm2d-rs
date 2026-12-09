@@ -416,26 +416,34 @@ impl<F: Application> System<F> {
     /// `direction(true, true)`). O(1).
     ///
     /// The port reads the two directions when it makes the bond geometry. The original reads them only in slot 91
-    /// (`patt2d_directions`, 0x5b07e0). A reference with a cache gives the same value with no callback, thus the two
-    /// reads agree.
+    /// (`patt2d_directions`, 0x5b07e0). A reference with a cache gives the same value with no callback. The reads of
+    /// a reference with no cache leave the read log here, and the value keeps them: each call of slot 91 puts them into
+    /// the log again ([`crate::construct::geometry::BondGeometry::patt2d_directions`]). The answers are the answers of
+    /// the last refresh, which the send of the reads compares with the application. O(r) in the reads of the log.
     ///
     /// # Panics
     ///
-    /// If a reference has no cache: its reads go into the read log of the frustum, and the port has no reader of
-    /// slot 91 that logs them at the time of the original (task K.3).
+    /// If the two directions make more than four reads.
     #[must_use]
     pub(crate) fn pattern_2d_value(&self, data: &Pattern2dGeometry) -> crate::model::geometry::GeometryValue {
+        use crate::construct::geometry::{frustum_read_count, remove_frustum_reads};
         let view = self.bond_globals().view;
-        for r in data.references {
-            assert!(
-                !self.geometry(r).frustum_reads,
-                "a reference with no cache of a 2D pattern: the reads of patt2d_directions (slot 91, 0x5b07e0) come \
-                 with task K.3"
-            );
+        let start = frustum_read_count();
+        let directions = data.references.map(|r| self.bond_geometry(r).direction(&view));
+        let made = remove_frustum_reads(start..frustum_read_count());
+        assert!(
+            made.len() <= 4,
+            "the directions of the two references of a 2D pattern made {} reads",
+            made.len()
+        );
+        let mut reads = [None; 4];
+        for (slot, read) in reads.iter_mut().zip(made) {
+            *slot = Some(read);
         }
         crate::model::geometry::GeometryValue::Pattern2d {
             values: data.values,
-            directions: data.references.map(|r| self.bond_geometry(r).direction(&view)),
+            directions,
+            reads,
         }
     }
 
@@ -824,11 +832,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the reads of patt2d_directions (slot 91, 0x5b07e0) come with task K.3")]
-    fn the_bond_geometry_of_a_2d_pattern_stops_at_a_reference_with_no_cache() {
+    fn the_reads_of_a_reference_with_no_cache_go_into_the_log_at_each_call_of_slot_91() {
+        use crate::construct::geometry::{frustum_read_count, take_frustum_reads};
         let (mut s, g, _) = patterned();
         s.geometry_mut(g[1]).frustum_reads = true;
-        let _ = s.bond_geometry(g[4]);
+        let _ = take_frustum_reads();
+        let b = s.bond_geometry(g[4]);
+        assert_eq!(frustum_read_count(), 0, "the make of the bond geometry logs no read");
+        let _ = b.patt2d_directions();
+        let first = take_frustum_reads();
+        assert!(!first.is_empty(), "slot 91 reads the reference with no cache");
+        let _ = b.patt2d_directions();
+        assert_eq!(take_frustum_reads(), first, "each call reads again");
     }
 
     #[test]

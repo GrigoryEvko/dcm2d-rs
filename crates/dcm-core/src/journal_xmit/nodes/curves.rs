@@ -540,24 +540,22 @@ impl<F: Application> Writer<'_, '_, F> {
     /// base (slot 304, both `false` in the port) gives [`Self::write_parametric`], then `write_g_node_common`, the tag
     /// of the `CLASS DEBUG_PARAMETRIC` for the node, and the separator.
     pub(super) fn parametric_node(&mut self, g: Id<GNode>) {
-        if !self.asks() {
-            not_ported("write_parametric (0x345070) of a parametric curve in a transmit section of the journal");
-        }
         self.write_parametric(g);
         self.write_common(g);
         self.set_tag(Tagged::G(g), self.tag - 1);
         self.lines.separator();
     }
 
-    /// `write_parametric(samples, g, &position)` (0x345070) of a parametric curve of the application, with the
-    /// manager globals byte +146 set:
+    /// `write_parametric(samples, g, &position)` (0x345070) of a parametric curve of the application. With the
+    /// manager globals byte +146 set (the query), slots 66, 71, and 65 ask the application. With no query, they read
+    /// the data of the curve ([`Self::present_parametric`]):
     ///
     /// 1. `CLASS DEBUG_PAR_GEOM`, `DP_VERSION 2`, and `FIS_PERIODIC`: slot 66 (`parametric_limits(&a, &b)`,
     ///    0x770920) asks `parametric_limits`. The curve is periodic if the answer is `false`.
-    /// 2. The extensions (`write_extensions`: a curve of the port has none, thus no line).
+    /// 2. The extensions (`write_extensions`: the query path of the port has none, thus no line).
     /// 3. `MAX PARAMETER` a, `MIN PARAMETER` b, and `FPERIOD` a − b. A periodic curve gives a = the period (slot 71,
     ///    `parametric_period`, 0x770400: the answer of `parametric_period`, or 1.0 if the relative resolution is more
-    ///    than it) and b = 0.
+    ///    than it; with no query the period +432) and b = 0.
     /// 4. `DIRECTION`: slot 65 (`parametric_direction(true, true)`, 0x771b40) asks `parametric_direction` and gives
     ///    the answer after `D3U_normalise` (the state 0 has no rotation).
     /// 5. `write_para_dcons` (0x340110): `NO OF DISCONS` and their data.
@@ -574,11 +572,18 @@ impl<F: Application> Writer<'_, '_, F> {
         let app = self.s.geometry(g).app;
         let tag = self.next_tag();
         self.lines.entry_int("CLASS DEBUG_PAR_GEOM", tag);
-        let limits = self.s.app.parametric_limits(app);
+        let (limits, direction) = if self.asks() {
+            (self.s.app.parametric_limits(app), None)
+        } else {
+            let (limits, direction) = self.present_parametric(g);
+            (limits, Some(direction))
+        };
         self.lines.entry_int("DP_VERSION", 2);
         self.lines.entry_int("FIS_PERIODIC", i32::from(limits.is_none()));
         let (max, min) = match limits {
             Some([a, b]) => (a, b),
+            // Slot 71 (`parametric_period`, 0x770400) with no query gives the period +432.
+            None if !self.asks() => (self.parametric_curve(g).period, 0.0),
             None => {
                 let period = self.s.app.parametric_period(app);
                 let period = if self.s.globals.resolutions.relative > period {
@@ -593,8 +598,10 @@ impl<F: Application> Writer<'_, '_, F> {
         self.lines.entry_double("MAX PARAMETER", max);
         self.lines.entry_double("MIN PARAMETER", min);
         self.lines.entry_double("FPERIOD", period);
-        let [x, y] = self.s.app.parametric_direction(app);
-        let direction = d3u::geom::Vec2::new(x, y).normalised();
+        let direction = direction.unwrap_or_else(|| {
+            let [x, y] = self.s.app.parametric_direction(app);
+            d3u::geom::Vec2::new(x, y).normalised()
+        });
         self.lines.entry_vector("DIRECTION", [direction.x, direction.y]);
         let discons = self
             .s
@@ -615,6 +622,47 @@ impl<F: Application> Writer<'_, '_, F> {
         self.write_bgeom(g, position);
         self.lines.entry_int("FPARAMETRIC TAG", self.tag - 2);
         self.write_common(g);
+    }
+
+    /// The data of the `DCM2_parametric` of the application curve `g`.
+    ///
+    /// # Panics
+    ///
+    /// For a copy parametric: its data with no query has no port (task B.7, part b).
+    fn parametric_curve(&self, g: Id<GNode>) -> &crate::system::parametric::ParametricGeometry {
+        self.s
+            .geometry(g)
+            .parametric
+            .as_deref()
+            .unwrap_or_else(|| not_ported("write_parametric (0x345070) of a copy parametric with no query"))
+    }
+
+    /// The limits and the direction of `write_parametric` (0x345070) with no query (the manager globals byte +146
+    /// clear), in the scope of a `DCM2_disable_parametric_extensions` (0x5d5080). Return the limits (a, b) of slot 66,
+    /// `None` for a periodic curve, and the direction of slot 65. O(1).
+    ///
+    /// 1. Slot 66 (`parametric_limits`, 0x770920) gives the stored limits +408 and +416 (the extensions are not
+    ///    active), and the result is the byte +424 or an extension object at one end.
+    /// 2. Slot 65 (`parametric_direction(true, true)`, 0x771b40) gives the direction +392, turned by the rotation of
+    ///    a state that is not 0 (`apply_tr_rotation_to`), then `D3U_normalise`.
+    ///
+    /// # Panics
+    ///
+    /// For a curve with an extension object (`write_extensions`, 0x344d60), and for a copy parametric: task B.7, part
+    /// b.
+    fn present_parametric(&self, g: Id<GNode>) -> (Option<[f64; 2]>, d3u::geom::Vec2) {
+        let curve = self.parametric_curve(g);
+        if curve.lower.is_some() || curve.upper.is_some() {
+            not_ported("write_extensions (0x344d60) of a parametric curve with extensions");
+        }
+        let limits = curve.stored.limited.then_some([curve.stored.hi, curve.stored.lo]);
+        let view = self.view(g);
+        let direction = if view.state.0 != 0 {
+            self.s.bond_geometry(g).apply_rotation_to(curve.direction, &view)
+        } else {
+            curve.direction
+        };
+        (limits, direction.normalised())
     }
 
     /// `generate_sample_points(g, samples, a, b)` (0x340380): the help parameters of the bonds of `g` whose d node has
@@ -681,10 +729,11 @@ impl<F: Application> Writer<'_, '_, F> {
     }
 
     /// `DCM2_dim_end::help_parameter(&t)` (0x389xxx) of the end of the bond `h` on the parametric curve `g`, with t =
-    /// −1.0 first: an end with no help object keeps −1.0. Else `frustum_dimension_parameter` (0x386340) with the
+    /// −1.0 first: an end with no help object keeps −1.0. Else `frustum_dimension_parameter` (0x386340). With the
     /// manager globals byte +146 set: a dimension with an internal source (+136) gives `parameter(true)` of the help
     /// object (slot 4), and else the curve requires a parameter (slot 84), thus the answer of `dimension_parameter`
-    /// (the frustum wrapper of the d node and the curve). O(1).
+    /// (the frustum wrapper of the d node and the curve). With no query, each dimension gives `parameter(true)` of
+    /// the help object. O(1).
     ///
     /// # Panics
     ///
@@ -701,7 +750,8 @@ impl<F: Application> Writer<'_, '_, F> {
         let Some(end) = data.parameters[k] else {
             not_ported("the help vector of an end on a parametric curve (generate_sample_points, 0x340380)");
         };
-        if data.internal_source.is_some() {
+        // With no query, `frustum_dimension_parameter` reads slot 4 of the help object for each dimension.
+        if data.internal_source.is_some() || !self.asks() {
             return end.help.parameter(self.view(g).state, true);
         }
         if data.kind.0 == 13 {

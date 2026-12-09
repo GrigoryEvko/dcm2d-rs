@@ -44,6 +44,9 @@ pub struct PpFlags {
     pub aligned: HashSet<Id<DNode>>,
     /// The flag `v365`: the d nodes of a search that found no alignment
     pub unaligned: HashSet<Id<DNode>>,
+    /// The flag A (`v357`): the stars of `prune_pre_resolve_case_2` (0x860d70). Each bond of a d node whose star
+    /// (slot 279) has the flag is pruned, and needs no mirror.
+    pub duplicate_stars: HashSet<Id<GNode>>,
 }
 
 /// The result of the loop of the pruned bonds of a candidate: refer to [`System::prg_pruned_bonds_with`].
@@ -64,9 +67,7 @@ impl<F: Application> System<F> {
     ///
     /// The loop takes the bonds from the top of the stack, thus the last bond of the list first. The d node of each
     /// bond goes onto the stack before its tests: refer to [`Self::prg_pruned_bond_has_mirror`]. The original first
-    /// tests the star (slot 279) of the d node for the flag A. Only a star with the flag A makes a pruned bond of a
-    /// star d node, and the port gives the flag A to no star (refer to [`Self::prune_pre_resolve_case_2`]). Thus the
-    /// d node has no star, and the test is false.
+    /// tests the star (slot 279) of the d node for the flag A: refer to [`Self::prg_pruned_bonds_with`].
     ///
     /// # Panics
     ///
@@ -95,7 +96,8 @@ impl<F: Application> System<F> {
     /// For a PARALLEL D (decompiled lines 1683 thru 1711), with no second d node yet and
     /// [`Self::prg_between_same`] of the kept d node and D: if the kept d node is a COINCIDENT, D becomes the second
     /// d node and does not go onto the stack. Each other PARALLEL goes onto the stack and gets the tests of
-    /// [`Self::prg_pruned_bond_has_mirror_with`].
+    /// [`Self::prg_pruned_bond_has_mirror_with`]. A d node whose star (slot 279) has the flag A of `pp`
+    /// ([`Self::prune_pre_resolve_case_2`]) goes onto the stack with no test (decompiled line 1751).
     ///
     /// # Measured (`gdb` in `x2_comsol_mirror`, n = 4172, 4972, 5776, 6588, and 7556)
     ///
@@ -142,6 +144,10 @@ impl<F: Application> System<F> {
                 }
             }
             stack.push(d);
+            // A d node whose star has the flag A needs no mirror (decompiled line 1751, LABEL_396).
+            if self.star_of_d(d).is_some_and(|star| pp.duplicate_stars.contains(&star)) {
+                continue;
+            }
             if !self.prg_pruned_bond_has_mirror_with(h, kept, pp) {
                 return None;
             }
@@ -186,7 +192,8 @@ impl<F: Application> System<F> {
     /// star bonds of an end, b bonds of a node, and the n nodes and e bonds of [`Self::search_for_pp_aligned`].
     ///
     /// For a PARALLEL or a PERPENDICULAR D, after the tests of step 1 (decompiled lines 1767 thru 1779 and 1867 thru
-    /// 1915): slot 220 of the kept d node (`pattern_d_node`, null except for a pattern star d node) must be null. Then:
+    /// 1915): a kept pattern star d node of a linear pattern (slot 220 of the kept d node, `pattern_d_node`, then slot 5
+    /// of the data of its PATTERNED d node, `is_circular_pattern`, false) gives the star search. Else:
     ///
     /// 1. The flag `v363` on D: D has no mirror (`LABEL_384`).
     /// 2. The flag `v365` on D: the star search of steps 2 and 3 (`LABEL_372`).
@@ -196,8 +203,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a PARALLEL or a PERPENDICULAR D with a kept pattern star d node (slot 5 of the data of its PATTERNED d node
-    /// at 0x863e4f), and where [`Self::prg_multiplier`] and [`Self::are_constrained`] panic: task B.4.
+    /// Where [`Self::prg_multiplier`] and [`Self::are_constrained`] panic: task B.4.
     #[must_use]
     pub fn prg_pruned_bond_has_mirror_with(&self, h: Id<Bond>, kept: Id<DNode>, pp: &mut PpFlags) -> bool {
         let d = self.bonds[h].d_node;
@@ -211,20 +217,16 @@ impl<F: Application> System<F> {
         if class > 0 && class == self.g_nodes[a].identity_class {
             return false;
         }
-        // Slot 220 of the kept d node (`pattern_d_node`, 0x7bee80 for a pattern d node) and then slot 5 of the data of
-        // its PATTERNED d node (slot 300) select the path only for a D of the types 4 and 5 (decompiled lines 1767
-        // thru 1776).
+        // Slot 220 of the kept d node (`pattern_d_node`, 0x7bee80 for a pattern d node), then slot 5 of the data of its
+        // PATTERNED d node (slot 300, `is_circular_pattern`): a kept pattern star d node of a linear pattern goes to
+        // the star search (`LABEL_372`) for each type of D (decompiled lines 1767 thru 1776).
+        let linear_pattern = self
+            .pattern_star_origin(kept)
+            .is_some_and(|origin| !self.patterned_d(origin).is_some_and(|data| data.circular));
         let kind = self.d_nodes[d].kind;
-        let angular = matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
-        if angular {
-            assert!(
-                self.pattern_star_of_d(kept).is_none(),
-                "slot 5 of the data of the PATTERNED d node of a kept pattern star d node for a pruned PARALLEL or \
-                 PERPENDICULAR in DCM2_pre_resolve_general (0x863e4f) comes with task B.4"
-            );
-            if pp.aligned.contains(&d) {
-                return false;
-            }
+        let angular = !linear_pattern && matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
+        if angular && pp.aligned.contains(&d) {
+            return false;
         }
         if angular && !pp.unaligned.contains(&d) {
             let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
@@ -506,23 +508,24 @@ impl<F: Application> System<F> {
     /// CONCENTRIC, X is the end of its first bond, or the end of the second bond if the first end has the identity
     /// class (+144, more than 0) of `g`. If X has no flag D, X and its identicals get the flag D
     /// (`set_flag_on_identicals`, 0x5efc50). The first such X is kept, and each next X gets a new CONCENTRIC to it.
+    /// A PARALLEL or a PERPENDICULAR gives X in the same way, with the same flag D and its own first node L: each next
+    /// X gets a new PARALLEL to L if X is parallel to L (`DCM2_g_node::parallel`, 0x48d0b0), else a new PERPENDICULAR
+    /// (`make_constraint(X, 5 − parallel, L, null, ...)`, 0x5f12d0, `make_triangle_constraint` with the system
+    /// dimension list of the partition of X).
     ///
     /// # Panics
     ///
-    /// For a second X (`make_constraint` of a CONCENTRIC at 0x863292), for a PARALLEL or a PERPENDICULAR
-    /// (`make_constraint` at 0x863425), and where [`Self::prg_prune_d_node`] panics: task B.4.
+    /// For a second X of a CONCENTRIC (`make_constraint` of a CONCENTRIC at 0x863292), and where
+    /// [`Self::prg_prune_d_node`] panics: task B.4.
     pub fn prg_prune_pruned(&mut self, g: Id<GNode>, stack: &[Id<DNode>]) {
         let mut flagged = HashSet::new();
         let mut first: Option<Id<GNode>> = None;
+        let mut first_line: Option<Id<GNode>> = None;
         for &d in stack.iter().rev() {
             self.prg_prune_d_node(d);
             let kind = self.d_nodes[d].kind;
-            assert!(
-                !matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR),
-                "make_constraint of the pruned parallel lines in DCM2_pre_resolve_general (0x863425) comes with task \
-                 B.4"
-            );
-            if kind != ConstraintKind::CONCENTRIC {
+            let angular = matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
+            if kind != ConstraintKind::CONCENTRIC && !angular {
                 continue;
             }
             let [h1, h2] = self.d_nodes[d].bonds;
@@ -535,6 +538,22 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.flag_active_identicals(x, &mut flagged);
+            if angular {
+                // 0x8633b0 thru 0x863425: the decompiled lines 1968 thru 1993.
+                match first_line {
+                    Some(line) => {
+                        let kind = if self.g_parallel(x, line) {
+                            ConstraintKind::PARALLEL
+                        } else {
+                            ConstraintKind::PERPENDICULAR
+                        };
+                        let list = self.partitions[self.partition_of(x)].system_dimensions;
+                        let _ = self.make_triangle_constraint(x, line, kind, list);
+                    }
+                    None => first_line = Some(x),
+                }
+                continue;
+            }
             assert!(
                 first.is_none(),
                 "make_constraint of a CONCENTRIC of the pruned d nodes in DCM2_pre_resolve_general (0x863292) comes \

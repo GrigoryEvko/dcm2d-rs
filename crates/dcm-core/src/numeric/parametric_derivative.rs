@@ -22,9 +22,11 @@ use crate::measure::parametric::{
     Scalability, dm_parametric_derivatives, dm_parametric_residual, parameter_range, parametric_derivative,
     parametric_residual,
 };
-use crate::measure::residual::d_node_effective_value;
+use crate::measure::residual::{d_node_effective_value, dm_distance_to_circle, radius};
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::no_cache::LineRead;
@@ -36,6 +38,38 @@ const OFFSET_TYPE_BITS: u32 = 0xF_0000;
 /// The circle types (2 and 12) of the circle steps of `write_residual` (0x71b0d0).
 const fn is_circle(kind: GeometryKind) -> bool {
     matches!(kind.0, 2 | 12)
+}
+
+/// The circle steps of `DCM2_parametric_row::write_residual` (0x71b0d0, the decompiled lines 76 thru 117) for a d node
+/// that is not an internal equal distance: the measure m and the target t of the dimension row. O(1).
+///
+/// A minimum-distance root (`DCM2_d_node::min_dist_bond`, 0x4077a0) and a row with no circle end keep m and the
+/// effective value t. Else a circle as the first end gives m = [`dm_distance_to_circle`]`(r1, root, true, m, 0)`,
+/// then a circle as the second end gives m = `dm_distance_to_circle(r2, root, false, m, 0)`. The target becomes the
+/// value of the dimension data (`DCM2_dimension_data::value`), because the measure is now a distance from the
+/// circle and not from its centre.
+///
+/// `circles` tells which ends are circles (the types 2 and 12), and `values` holds the values of the two ends.
+fn circle_residual_terms(
+    measure: f64,
+    target: f64,
+    data: &DimensionData,
+    root: CircleRoot,
+    circles: [bool; 2],
+    values: [&GeometryValue; 2],
+) -> (f64, f64) {
+    if root.is_minimum_distance() || circles == [false, false] {
+        return (measure, target);
+    }
+    let radius = |g: &GeometryValue| radius(g).expect("a circle end has a radius");
+    let mut m = measure;
+    if circles[0] {
+        m = dm_distance_to_circle(radius(values[0]), root, true, m, 0.0);
+    }
+    if circles[1] {
+        m = dm_distance_to_circle(radius(values[1]), root, false, m, 0.0);
+    }
+    (m, data.value())
 }
 
 /// The inputs of the two ends of a parametric row: the numeric geometries, the curve data of the help parameters,
@@ -180,8 +214,16 @@ impl<F: Application> System<F> {
     ///
     /// For a parametric geometry other than an ellipse (slot 227 and slot 61, task N.3).
     pub fn pt_on_curve(&self, p: &SubdiagramParameter) -> CurveData {
-        let g = p.g;
-        let t = p.numeric.value;
+        self.curve_data_at(p.g, p.numeric.value, p.numeric.side)
+    }
+
+    /// [`Self::pt_on_curve`] of a numeric parameter of the g node `g` with the value `t` and the discontinuity side
+    /// `side`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::pt_on_curve`].
+    pub fn curve_data_at(&self, g: Id<GNode>, t: f64, side: i32) -> CurveData {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 3..=6 | 18..=21) {
             return CurveData::of_value(t);
@@ -198,7 +240,7 @@ impl<F: Application> System<F> {
             // The map of a spline has no discontinuity (refer to `help_parameter_limits`), thus slot 227 gives t. The
             // evaluator clamps t to the limits, and the curve data keeps t.
             GeometryKind::SPLINE => {
-                let e = geometry.spline_evaluator(&view, t, true, p.numeric.side);
+                let e = geometry.spline_evaluator(&view, t, true, side);
                 (e.point, e.first, e.second)
             }
             other => panic!(
@@ -233,7 +275,7 @@ impl<F: Application> System<F> {
 
     /// The discontinuity side of the end `end` of the d node `d`: slot 10 of its dimension data
     /// (`pn_discon_side(g)`, 0x382930), which is 2 for an end with no help parameter. O(1).
-    pub(super) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
+    pub(crate) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
         self.d_nodes[d].data.parameters[end].map_or(NO_DISCON_SIDE, |e| end_discon_side(e.mask))
     }
 
@@ -498,8 +540,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. With an active first row number: the target t is the effective value of the d node (slot 156), and the
     ///    measure m is [`dm_parametric_residual`] of the two ends with the curve data of the help parameters. A
-    ///    circle end of a d node with no minimum distance bond goes through `DCM2_dm_distance_to_circle`. Without
-    ///    the fixed end tangent (+96), r of the row becomes m − t.
+    ///    circle end of a d node with no minimum distance bond goes through `DCM2_dm_distance_to_circle`, and then t
+    ///    is the value of the dimension data (`circle_residual_terms`). Without the fixed end tangent (+96), r of
+    ///    the row becomes m − t.
     /// 2. With more than one row and an active second row number: slot 88 (`write_1st_parameter_residual`) for a
     ///    first help parameter that writes a row, then slot 89 (`write_2nd_parameter_residual`, 0x71b780) for a second
     ///    help parameter that writes a row, with the next row number.
@@ -507,8 +550,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an internal equal distance (slot 274 and slot 377), for a zero curvature
-    /// (`dm_parametric_zero_curvature_residual`, 0x3ecd50), for a circle end (`DCM2_dm_distance_to_circle`), for a
-    /// fixed end tangent, and for the panics of the measures.
+    /// (`dm_parametric_zero_curvature_residual`, 0x3ecd50), for a fixed end tangent, and for the panics of the
+    /// measures.
     pub fn parametric_write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         let p = row.parametric.as_deref().expect("a parametric row");
         assert!(
@@ -547,15 +590,15 @@ impl<F: Application> System<F> {
                 self.globals.resolutions.relative,
             );
             let [g1, g2] = self.d_ends(p.d);
-            // The circle ends of the decompiled lines 76 thru 117 (`DCM2_dm_distance_to_circle` with no minimum
-            // distance root) stay a stop. A port of them moved 34 of the 47 feat sessions of this stop to a
-            // difference, also for a minimum distance root, which takes no circle step (for example the seed 1037:
-            // the original solves, and the port gives the status 9). The cause is in the other rows of a circle end.
-            assert!(
-                !is_circle(self.geometry(g1).kind) && !is_circle(self.geometry(g2).kind),
-                "DCM2_dm_distance_to_circle of DCM2_parametric_row::write_residual (0x71b0d0) comes with task N.3"
+            let (m, t) = circle_residual_terms(
+                measure,
+                target.value,
+                &d.data,
+                root,
+                [g1, g2].map(|g| is_circle(self.geometry(g).kind)),
+                [&ends.ends[0].value, &ends.ends[1].value],
             );
-            r[number] = measure - target.value;
+            r[number] = m - t;
         }
         if p.count <= 1 {
             return;

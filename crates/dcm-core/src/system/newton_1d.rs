@@ -91,18 +91,19 @@ impl Nr1Geometry {
     ///
     /// The map of a parametric curve of the application with a gap stops by name at each evaluation of the curve
     /// (`DiscontinuityMap::snapped_parameter`), thus a solve that reaches this function has a map with no gap, and
-    /// the result is `t`.
+    /// the result is `t`. An offset of a parametric curve, of a conic, or of a spline (the vtables 0xdac350, 0xdabbf8,
+    /// and 0xddeff0) has the base function `DCM2_geometry::snapped_parameter` (0x2745c0), which gives `t`.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not an ellipse, a parametric curve, a spline, or a conic (the discontinuity maps of the
-    /// curves, task B.3).
+    /// For a geometry that is not an ellipse, a parametric curve, a spline, a conic, or an offset of the last three
+    /// (the discontinuity maps of the curves, task B.3).
     pub(crate) fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
             matches!(
                 self.kind,
                 GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
-            ),
+            ) || crate::construct::spline_root::is_offset_curve(self.kind),
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
             self.kind.0
         );
@@ -117,14 +118,16 @@ impl Nr1Geometry {
     /// # Panics
     ///
     /// For a geometry that is not an ellipse, a spline, or a conic (the discontinuity maps of the curves, task B.3). The
-    /// map of a conic has the byte +48 clear (refer to [`Self::snapped_parameter`]).
+    /// map of a conic has the byte +48 clear (refer to [`Self::snapped_parameter`]). An offset of a parametric curve,
+    /// of a conic, or of a spline has the base function `DCM2_geometry::in_parameter_discontinuity` (0x2745d0), which
+    /// gives `false`.
     fn in_parameter_discontinuity(&self, t: f64) -> bool {
         let _ = t;
         assert!(
             matches!(
                 self.kind,
                 GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
-            ),
+            ) || crate::construct::spline_root::is_offset_curve(self.kind),
             "in_parameter_discontinuity (slot 228, 0x307b90) of the geometry type {} comes with task B.3",
             self.kind.0
         );

@@ -27,6 +27,22 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 
+/// The `DCM2_spline_info` (16 bytes) that `dimension_system::update_spline` (0x39d3b0) gives to the journal writer
+/// `DCM2_journal_bs_data` (0x669930) for each of its two lines. `replace_spline` (0x39d950) gives none.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SplineInfo {
+    /// The order of the spline (slot 140 with `false`, +0)
+    pub order: i32,
+    /// The spline is periodic (slot 70 is false, the byte +4)
+    pub periodic: bool,
+    /// `new_n_control_points(data)` (0x9960f0) of the node data (+8)
+    pub control_points: i32,
+    /// The number of the conditions (+12): the conditions of the list with the byte +218 at 0, or else
+    /// `n_interp_conditions` (slot 54). The port makes no condition with the byte +218, thus the two numbers are the
+    /// length of the list
+    pub conditions: i32,
+}
+
 /// The three callers of the copy of the data into the node data.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum DataChange {
@@ -37,9 +53,6 @@ pub(crate) enum DataChange {
     /// `replace_spline(data, false)` (0x991be0) of `DCM_replace_spline`
     Replace,
 }
-
-/// The mask bits that a change of the port must give: the data of a full spline of the control point form.
-const FULL: u32 = RIGIDITY | PERIODICITY | RATIONALITY | DEGREE | KNOT_VECTOR | CP_N;
 
 /// The mask bits of the pointers that `check_bs_data_arrays` (0x987fc0) tests with its second argument false, in its
 /// sequence.
@@ -69,6 +82,42 @@ pub(crate) fn missing_arrays(mask: u32, given: u32) -> u32 {
         .iter()
         .filter(|&&bit| mask & bit != 0 && given & bit == 0)
         .fold(0, |m, &bit| m | bit)
+}
+
+/// `check_knot_vector(order, count, knots, globals)` (0x989200): `true` if the `count` knots do not decrease, no more
+/// than `order` neighbours are equal, and the knots `order − 1` and `count − order` are different. Two knots are equal
+/// if their difference is less than h = tol max(tol, |k|), with the largest |k| of the knots (`fmax`). O(n) in the
+/// knots.
+///
+/// The compares are the compares of the original: a NaN knot does not stop the tests.
+///
+/// # Panics
+///
+/// For fewer knots than `count`, or an index `order − 1` or `count − order` out of the knots: the original reads out
+/// of its array.
+#[must_use]
+pub fn check_knot_vector(order: i32, count: i32, knots: &[f64], tol: f64) -> bool {
+    let n = usize::try_from(count).unwrap_or(0);
+    let knots = &knots[..n];
+    let h = tol * knots.iter().fold(tol, |m, &k| k.abs().max(m));
+    if n > 1 {
+        if knots.windows(2).any(|w| w[0] > w[1]) {
+            return false;
+        }
+        let mut equal = 1;
+        for w in knots.windows(2) {
+            if h > (w[0] - w[1]).abs() {
+                equal += 1;
+                if equal > order {
+                    return false;
+                }
+            } else {
+                equal = 1;
+            }
+        }
+    }
+    let at = |i: i32| knots[usize::try_from(i).expect("check_knot_vector (0x989200) reads a knot in its array")];
+    h <= (at(order - 1) - at(count - order)).abs()
 }
 
 impl<F: Application> System<F> {
@@ -108,14 +157,13 @@ impl<F: Application> System<F> {
     /// 2. The second mask of the data becomes 0.
     /// 3. The spline callout of the partition (+2728, slot 3) is not active: the port calls no application spline
     ///    update.
-    /// 4. `merge_spline_idimension_systems` (0x68d350): the partition of the spline merges with the partition of each
-    ///    control g node that is not null, for the new number of control points (`new_n_control_points`, 0x98cc90).
+    /// 4. `merge_spline_idimension_systems` (0x68d350): refer to [`Self::merge_spline_partitions`].
     /// 5. The delete of the two checkers (manager +2184 and +2192).
     /// 6. The partition: refer to [`Self::change_spline_in`].
     ///
     /// # Panics
     ///
-    /// For the interpolation g nodes and v nodes, and for the stops of [`Self::change_spline_in`] (task B.3).
+    /// For the stops of [`Self::merge_spline_partitions`] and [`Self::change_spline_in`] (task B.3).
     fn change_spline(&mut self, g: Id<GNode>, data: Option<&SplineInput<'_>>, kind: DataChange) -> SplineChange {
         if self.geometry(g).kind != GeometryKind::SPLINE {
             return SplineChange {
@@ -125,17 +173,7 @@ impl<F: Application> System<F> {
         }
         let mut p = self.partition_of(g);
         if let Some(data) = data {
-            assert!(
-                data.mask & data.given & (INTERP_G_NODES | INTERP_V_NODES) == 0,
-                "the interpolation g nodes and v nodes of merge_spline_idimension_systems (0x68d350) come with task B.3"
-            );
-            if data.mask & data.given & CP_G_NODES != 0 {
-                let n = usize::try_from(self.new_n_control_points(g, data)).unwrap_or(0);
-                for &cp in data.cp_g_nodes.iter().take(n).flatten() {
-                    let q = self.partition_of(cp);
-                    p = self.merge(p, q);
-                }
-            }
+            p = self.merge_spline_partitions(g, data, p);
         }
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -146,22 +184,132 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_spline_g_node_data::new_n_control_points(data)` (0x98cc90) of the spline `g`: `cp_n` of the data with the
-    /// mask bit `CP_N`, else the number of the control points. O(1).
+    /// `DCM2_idim_sys_manager::merge_spline_idimension_systems(g, data, p, status)` (0x68d350) of the spline `g` in
+    /// the partition `p`. Return the merged partition. O(n) in the control points and the conditions.
+    ///
+    /// 1. With `CP_G_NODES` and its array: the partition of each control g node that is not null merges into `p`,
+    ///    for the new number of control points ([`Self::new_n_control_points`]).
+    /// 2. With `INTERP_G_NODES` and its array: the partition of each condition g node that is not null merges into
+    ///    `p`, for `interp_n` of the data with `INTERP_N`, else the number of the conditions of the node data. With
+    ///    `INTERP_TYPES` in the mask, only the `G_COI` conditions merge.
+    /// 3. With `INTERP_V_NODES` and its array: the flag walk of the v nodes. Null v nodes change nothing, and the
+    ///    result is `true`.
+    ///
+    /// The original also gives the merged partition a copy of the spline callout of the first partition (+2728, slot
+    /// 8). The port has no spline callout.
     ///
     /// # Panics
     ///
-    /// For the interpolation types (the mask bit `INTERP_TYPES` without `CP_N`, task B.3).
-    fn new_n_control_points(&self, g: Id<GNode>, data: &SplineInput<'_>) -> i32 {
-        let spline = self.spline(g);
-        if data.mask & CP_N != 0 {
-            return data.cp_n;
+    /// For a v node that is not null: the port has only the null state of each v node (task B.3).
+    fn merge_spline_partitions(&mut self, g: Id<GNode>, data: &SplineInput<'_>, p: Id<Partition>) -> Id<Partition> {
+        let m = data.mask;
+        let mut p = p;
+        if m & data.given & CP_G_NODES != 0 {
+            let n = usize::try_from(self.new_n_control_points(g, data)).unwrap_or(0);
+            for &cp in data.cp_g_nodes.iter().take(n).flatten() {
+                let q = self.partition_of(cp);
+                p = self.merge(p, q);
+            }
+        }
+        if m & data.given & INTERP_G_NODES != 0 {
+            let n = if m & INTERP_N != 0 {
+                data.interp_n
+            } else {
+                let owner = self.split_original(g);
+                i32::try_from(self.spline(owner).conditions.len()).expect("the conditions of a spline fit an int")
+            };
+            for i in 0..usize::try_from(n).unwrap_or(0) {
+                // The original reads the mask bit, not the pointer of the types.
+                if m & INTERP_TYPES != 0 && data.interp.types[i] != super::spline_interp::G_COI {
+                    continue;
+                }
+                if let Some(ic) = data.interp.g_nodes[i] {
+                    let q = self.partition_of(ic);
+                    p = self.merge(p, q);
+                }
+            }
         }
         assert!(
-            spline.mask & CP_N != 0 || data.mask & INTERP_TYPES == 0,
-            "new_n_control_points (0x98cc90) of the interpolation types comes with task B.3"
+            m & data.given & INTERP_V_NODES == 0 || !data.interp.v_nodes.contains(&true),
+            "the flag walk of the interpolation v nodes of merge_spline_idimension_systems (0x68d350) comes with task \
+             B.3"
         );
-        i32::try_from(spline.control_nodes.len()).expect("the control points of a spline fit an int")
+        p
+    }
+
+    /// `DCM2_spline_g_node_data::new_n_control_points(data)` (0x9960f0) of the spline `g`. O(m) in the m conditions.
+    ///
+    /// 1. If the node data has `CP_N`, or the data has `CP_N`: `cp_n` of the data with `CP_N`, else the number of the
+    ///    control points.
+    /// 2. With no `INTERP_TYPES` in the data: the number of the control points.
+    /// 3. Else one control point for each type of the data (an unsigned compare) that is 0 thru 5, but not 6 and the
+    ///    others, for `interp_n` of the data with `INTERP_N`, else for the number of the conditions of the node data.
+    /// 4. If the node data has `PERIODICITY`, a periodic spline adds its degree: with `PERIODICITY` in the data, the
+    ///    periodicity 1 adds the degree and 0 adds nothing, and else the spline adds the degree if it is periodic
+    ///    (slot 70). The degree is the degree of the data with `DEGREE`, else the order of the spline (slot 140) − 1.
+    ///
+    /// The branch of `splines_450` (manager globals +249) does not occur: refer to
+    /// [`super::spline_interp::SPLINES_450`].
+    pub(crate) fn new_n_control_points(&self, g: Id<GNode>, data: &SplineInput<'_>) -> i32 {
+        let spline = self.spline(g);
+        let m = data.mask;
+        let n = i32::try_from(spline.control_nodes.len()).expect("the control points of a spline fit an int");
+        if spline.mask & CP_N != 0 || m & CP_N != 0 {
+            return if m & CP_N != 0 { data.cp_n } else { n };
+        }
+        if m & INTERP_TYPES == 0 {
+            return n;
+        }
+        let count = if m & INTERP_N != 0 {
+            data.interp_n
+        } else {
+            let owner = self.split_original(g);
+            i32::try_from(self.spline(owner).conditions.len()).expect("the conditions of a spline fit an int")
+        };
+        let count = usize::try_from(count).unwrap_or(0);
+        let points: i32 = data.interp.types[..count]
+            .iter()
+            .map(|&kind| i32::from(kind as u32 <= 5))
+            .sum();
+        if spline.mask & PERIODICITY == 0 {
+            return points;
+        }
+        let periodic = if m & PERIODICITY != 0 && matches!(data.periodicity, 0 | 1) {
+            data.periodicity == 1
+        } else {
+            spline.periodic
+        };
+        if !periodic {
+            return points;
+        }
+        let degree = if m & DEGREE != 0 {
+            data.degree
+        } else {
+            i32::try_from(spline.curve.degree).expect("the degree of a spline fits an int")
+        };
+        points + degree
+    }
+
+    /// The [`SplineInfo`] of the journal lines of `DCM_update_spline` (0x39d3b0) for the g node `g` and the data:
+    /// `None` if `g` is not a spline (slot 58 of the node gives no spline node data). O(m) in the m conditions.
+    #[must_use]
+    pub fn spline_info(&self, g: Id<GNode>, data: &SplineInput<'_>) -> Option<SplineInfo> {
+        let spline = self.geometry(g).spline.as_deref()?;
+        Some(SplineInfo {
+            order: i32::try_from(spline.curve.degree + 1).expect("the order of a spline fits an int"),
+            periodic: spline.periodic,
+            control_points: self.new_n_control_points(g, data),
+            conditions: i32::try_from(spline.conditions.len()).expect("the conditions of a spline fit an int"),
+        })
+    }
+
+    /// `DCM2_spline_g_node_data::external_interpolation_points()` (0x9903f0) of the spline `g`: `true` if the g node
+    /// of a condition `ic_node(i)` is not null and not a system node (slot 55). The conditions of a split child come
+    /// from its original. O(m) in the m conditions.
+    pub(crate) fn external_interpolation_points(&self, g: Id<GNode>) -> bool {
+        let owner = self.split_original(g);
+        (0..self.spline(owner).conditions.len())
+            .any(|i| self.ic_node(owner, i).g_node.is_some_and(|ic| !self.system_node(ic)))
     }
 
     /// `DCM2_idimension_system::replace_spline(g, data)` (0x997690) or `update_spline(g, data)` (0x99e0c0) in the
@@ -187,7 +335,7 @@ impl<F: Application> System<F> {
             .filter(|data| data.mask != 0)
             .expect("the change of a spline with no data (a null pointer or the mask 0) comes with task B.3");
         let mut bad = 0;
-        if !Self::check_bs_data_arrays(data, &mut bad) || !self.check_spline_update_data(data, &mut bad) {
+        if !Self::check_bs_data_arrays(data, &mut bad) || !self.check_spline_update_data(g, data, &mut bad) {
             return (BsStatus::BadData, bad);
         }
         self.reset(p, true);
@@ -210,37 +358,316 @@ impl<F: Application> System<F> {
         missing == 0
     }
 
-    /// `check_spline_update_data(node data, data, splines_450, false)` (0x996600) for the data of a full spline: the
-    /// result of `is_spline` (0x99a040) on the data. O(n) in the control points.
+    /// `check_spline_update_data(node data, data, splines_450, false)` (0x996600) of the spline `g`: `true` if the
+    /// data can change the node data. Each bad field writes its bits into `bad`, and some tests write `bad` with no
+    /// OR. O(n + m) in the control points and the m conditions.
     ///
-    /// From a read of the original: the function tests the new fields against the fields of the node data. For data
-    /// with all the bits of a full spline of the control point form (RIGIDITY, PERIODICITY, RATIONALITY, DEGREE,
-    /// KNOT_VECTOR, and CP_N), each field comes from the data. Measured in `b3_comsol_replace_spline`: the function
-    /// gives `true` for data that `is_spline` accepts.
+    /// The fields of the data come first, and each field that is not in the mask comes from the node data. The tests,
+    /// in the sequence of the original:
     ///
-    /// # Panics
+    /// 1. The rigidity `UNI_SCALABLE` or `BI_SCALABLE` needs `SCALE_DIRECTION`, else `false` with no bit.
+    /// 2. A change of the periodicity of a spline with external interpolation points needs `INTERP_G_NODES` or
+    ///    `INTERP_PARAMETERS`.
+    /// 3. `RATIONALITY` needs control g nodes or vectors in the data or the node data, a rational spline needs the
+    ///    weights, and the weights need a rational spline.
+    /// 4. `DEGREE` with control points and no `INTERP_N`, `KNOT_VECTOR`, or `CP_N`: `cp_n + degree + 1` must not be
+    ///    the old number of knots.
+    /// 5. The dependence `INTERP` with `CP_N` needs `INTERP_N`. `CP_N` or `INTERP_N` must be in the node data.
+    /// 6. `CP_N` needs `RATIONALITY`, the knots of the new number of control points ([`check_knot_vector`]), and a
+    ///    rational spline needs the weights.
+    /// 7. The interpolation conditions: refer to [`Self::check_interp_update`].
+    /// 8. Weights with no rational spline give `CP_WEIGHTS | RATIONALITY`. Then [`Self::check_data`].
+    pub(crate) fn check_spline_update_data(&self, g: Id<GNode>, data: &SplineInput<'_>, bad: &mut u32) -> bool {
+        let spline = self.spline(g);
+        let m = data.mask;
+        let old = spline.mask;
+        let any = m | old;
+        let weights = m & CP_WEIGHTS != 0;
+        if m & RIGIDITY != 0 && matches!(data.rigidity, 2 | 4) && m & SCALE_DIRECTION == 0 {
+            return false;
+        }
+        let mut periodic = spline.periodic;
+        if m & PERIODICITY != 0 && (data.periodicity == 1) != periodic {
+            periodic = data.periodicity == 1;
+            if self.external_interpolation_points(g) && m & (INTERP_PARAMETERS | INTERP_G_NODES) == 0 {
+                *bad |= INTERP_PARAMETERS | PERIODICITY;
+                return false;
+            }
+        }
+        let mut rational = spline.rational;
+        if m & RATIONALITY != 0 {
+            if any & (CP_G_NODES | CP_VECTORS) == 0 {
+                *bad |= RATIONALITY;
+                return false;
+            }
+            rational = data.rationality == 1;
+            if rational != weights {
+                *bad |= CP_WEIGHTS | RATIONALITY;
+                return false;
+            }
+        }
+        let order = i32::try_from(spline.curve.degree + 1).expect("the order of a spline fits an int");
+        let n = i32::try_from(spline.control_nodes.len()).expect("the control points of a spline fit an int");
+        let knot_count = order + n;
+        let mut degree = order - 1;
+        if m & DEGREE != 0 {
+            degree = data.degree;
+            if any & (CP_G_NODES | CP_VECTORS) != 0
+                && m & (INTERP_N | KNOT_VECTOR | CP_N) == 0
+                && data.cp_n + data.degree + 1 == knot_count
+            {
+                *bad |= KNOT_VECTOR | DEGREE;
+                return false;
+            }
+        }
+        let control_form = any & CP_N != 0;
+        if m & DEPENDENCE != 0 && data.dependence == 1 && control_form && m & INTERP_N == 0 {
+            *bad |= DEPENDENCE | CP_N;
+            return false;
+        }
+        if m & CP_N != 0 && spline.dependence == 1 && (m & DEPENDENCE == 0 || data.dependence == 0) && m & INTERP_N != 0
+        {
+            *bad |= DEPENDENCE | CP_N;
+            return false;
+        }
+        if old & (INTERP_N | CP_N) == 0 {
+            *bad |= INTERP_N | CP_N;
+            return false;
+        }
+        let new_n = self.new_n_control_points(g, data);
+        if m & CP_N != 0 {
+            if any & RATIONALITY == 0 {
+                *bad |= RATIONALITY;
+                return false;
+            }
+            if any & (CP_G_NODES | CP_VECTORS) != 0 {
+                if m & (CP_G_NODES | CP_VECTORS) == 0 {
+                    *bad |= CP_G_NODES | CP_VECTORS | CP_N;
+                    return false;
+                }
+                if rational && !weights {
+                    *bad |= CP_WEIGHTS | RATIONALITY;
+                    return false;
+                }
+                if m & KNOT_VECTOR == 0 && degree + new_n + 1 != knot_count {
+                    *bad |= KNOT_VECTOR | CP_N;
+                    return false;
+                }
+            }
+        }
+        if m & KNOT_VECTOR != 0 {
+            let order = if m & DEGREE != 0 { data.degree + 1 } else { order };
+            if !check_knot_vector(order, order + new_n, data.knots, self.globals.resolutions.relative) {
+                *bad |= KNOT_VECTOR;
+                return false;
+            }
+        }
+        let Some(n_interp) = self.check_interp_update(g, data, periodic, bad) else {
+            return false;
+        };
+        if !rational && weights {
+            *bad |= CP_WEIGHTS | RATIONALITY;
+            return false;
+        }
+        if m & (INTERP_TYPES | INTERP_PARAMETERS) != 0 && !super::spline_interp::SPLINES_450 {
+            let types = (m & INTERP_TYPES != 0).then_some(data.interp.types);
+            if !self.update_groups_ok(g, data, n_interp, types, bad) {
+                return false;
+            }
+        }
+        let check = super::spline::CheckData {
+            interp: !control_form,
+            periodic,
+            degree,
+            cp_n: new_n,
+            interp_n: n_interp,
+            node: Some(g),
+        };
+        self.check_data(&check, data, bad)
+    }
+
+    /// The tests of the interpolation conditions in `check_spline_update_data` (0x996600, the decompiled lines 223
+    /// thru 504). Return the number of the conditions, or `None` for bad data. O(m) in the m conditions.
     ///
-    /// For data with no bit of a full spline (a part of the fields, task B.3), for `CP_FREEDOMS` and the
-    /// interpolation bits, and for data that `is_spline` rejects: the second mask of the original is not measured
-    /// (task B.3).
-    fn check_spline_update_data(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
-        let interp = INTERP_N | INTERP_G_NODES | INTERP_V_NODES | INTERP_VECTORS | INTERP_PARAMETERS | INTERP_TYPES;
-        assert!(
-            data.mask & FULL == FULL && data.mask & (CP_G_NODES | CP_VECTORS) != 0,
-            "check_spline_update_data (0x996600) of a part of the fields (the mask {:#x}) comes with task B.3",
-            data.mask
-        );
-        assert!(
-            data.mask & (CP_FREEDOMS | interp) == 0,
-            "check_spline_update_data (0x996600) with CP_FREEDOMS or interpolation conditions comes with task B.3"
-        );
-        let mut is_bad = 0;
-        let accepted = self.is_spline(data, &mut is_bad);
-        assert!(
-            accepted,
-            "check_spline_update_data (0x996600) of bad data (is_spline gives {is_bad:#x}) comes with task B.3"
-        );
-        let _ = bad;
+    /// The number is `interp_n` of the data with `INTERP_N`, else the number of the conditions of the node data. A
+    /// parameter, a type, and the dependence come from the data with their bits, else from the node data (`ic_node`).
+    ///
+    /// 1. With `INTERP_N`, conditions, and g nodes or vectors in the data or the node data: the data needs its g nodes
+    ///    or vectors (else `INTERP_N | INTERP_G_NODES | INTERP_VECTORS`) and the parameters (else `INTERP_N |
+    ///    INTERP_PARAMETERS`).
+    /// 2. A parameterisation rule (2 thru 4) needs conditions, g nodes or vectors in the data if the node data has none
+    ///    or the number grows, the parameters if the number grows, the dependence `INTERP`, and the types if the number
+    ///    grows. These tests write the second mask with no OR.
+    /// 3. With the rule, the first condition must be a point (the type 0 or 1, an unsigned compare), or a later
+    ///    condition at its parameter (in (|t| + 1) tol) must have an odd type. A spline that is not periodic tests
+    ///    the last condition in the same way, from the end. A failure writes `INTERP_TYPES | PARAMETERISATION`.
+    fn check_interp_update(&self, g: Id<GNode>, data: &SplineInput<'_>, periodic: bool, bad: &mut u32) -> Option<i32> {
+        let spline = self.spline(g);
+        let owner = self.split_original(g);
+        let m = data.mask;
+        let tol = self.globals.resolutions.relative;
+        let old_count =
+            i32::try_from(self.spline(owner).conditions.len()).expect("the conditions of a spline fit an int");
+        let nodes_any = (m | spline.mask) & (INTERP_G_NODES | INTERP_VECTORS) != 0;
+        let nodes_new = m & (INTERP_G_NODES | INTERP_VECTORS) != 0;
+        let params = m & INTERP_PARAMETERS != 0;
+        let mut count = old_count;
+        if m & INTERP_N != 0 {
+            count = data.interp_n;
+            if count > 0 && nodes_any {
+                if !nodes_new {
+                    *bad |= INTERP_N | INTERP_G_NODES | INTERP_VECTORS;
+                    return None;
+                }
+                if !params {
+                    *bad |= INTERP_N | INTERP_PARAMETERS;
+                    return None;
+                }
+            }
+        }
+        let parameterisation = if m & PARAMETERISATION != 0 {
+            data.parameterisation
+        } else {
+            spline.parameterisation
+        };
+        if !(2..=4).contains(&parameterisation) {
+            return Some(count);
+        }
+        if count == 0 {
+            *bad = INTERP_N | PARAMETERISATION;
+            return None;
+        }
+        let more = count > old_count;
+        if !nodes_any || more {
+            if !nodes_new {
+                *bad = INTERP_G_NODES | INTERP_VECTORS | PARAMETERISATION;
+                return None;
+            }
+            if !params && more {
+                *bad = INTERP_PARAMETERS | PARAMETERISATION;
+                return None;
+            }
+        }
+        let dependence = if m & DEPENDENCE != 0 {
+            data.dependence
+        } else {
+            spline.dependence
+        };
+        if dependence != 1 {
+            *bad = DEPENDENCE | PARAMETERISATION;
+            return None;
+        }
+        let typed = m & INTERP_TYPES != 0;
+        let rule_failed = |bad: &mut u32| {
+            *bad = INTERP_TYPES | PARAMETERISATION;
+            None
+        };
+        if more && !typed {
+            return rule_failed(bad);
+        }
+        let parameter = |i: usize| {
+            if params {
+                data.interp.parameters[i]
+            } else {
+                self.ic_node(owner, i).parameter
+            }
+        };
+        let kind = |i: usize| {
+            if typed {
+                data.interp.types[i] as u32
+            } else {
+                self.ic_node(owner, i).kind as u32
+            }
+        };
+        let n = usize::try_from(count).unwrap_or(0);
+        // A condition that is not a point needs a later (or for the end, an earlier) condition with an odd type at
+        // its parameter. The compares are `comisd` with `ja`: a NaN is in the tolerance.
+        let near_odd = |end: usize, others: &mut dyn Iterator<Item = usize>| {
+            let t = parameter(end);
+            let accuracy = t.abs() * tol + tol;
+            for i in others {
+                if (t - parameter(i)).abs() > accuracy {
+                    return false;
+                }
+                if kind(i) & 1 != 0 {
+                    return true;
+                }
+            }
+            false
+        };
+        if kind(0) > 1 && !near_odd(0, &mut (1..n)) {
+            return rule_failed(bad);
+        }
+        if !periodic && kind(n - 1) > 1 && !near_odd(n - 1, &mut (0..n - 1).rev()) {
+            return rule_failed(bad);
+        }
+        Some(count)
+    }
+
+    /// The groups of equal parameters in `check_spline_update_data` (0x996600, the decompiled lines 588 thru 680). A
+    /// group holds the next conditions with a parameter at most t + (|t| + 1) tol, with the parameter t of its first
+    /// condition. Each `CURVATURE` (4), or a number of `DERIV1_DIR` (5) conditions that is not the number of
+    /// `DERIV1_LEN` (6) conditions, gives `INTERP_TYPES` and `false`. O(m) in the m conditions.
+    ///
+    /// The parameters come from the data with `INTERP_PARAMETERS`, else from the node data. The types come from
+    /// `types`, else from the node data if it has `INTERP_N` and the condition, else the type does not count.
+    fn update_groups_ok(
+        &self,
+        g: Id<GNode>,
+        data: &SplineInput<'_>,
+        count: i32,
+        types: Option<&[i32]>,
+        bad: &mut u32,
+    ) -> bool {
+        let owner = self.split_original(g);
+        let old = &self.spline(owner).conditions;
+        let tol = self.globals.resolutions.relative;
+        let node_types = self.spline(g).mask & INTERP_N != 0;
+        let parameter = |i: usize| {
+            if data.mask & INTERP_PARAMETERS != 0 {
+                data.interp.parameters[i]
+            } else {
+                self.ic_node(owner, i).parameter
+            }
+        };
+        let kind = |i: usize| match types {
+            Some(types) => Some(types[i]),
+            None if node_types && i < old.len() => Some(self.ic_node(owner, i).kind),
+            None => None,
+        };
+        let n = usize::try_from(count).unwrap_or(0);
+        let mut i = 0;
+        while i < n {
+            let t = parameter(i);
+            let end = t + (t.abs() + 1.0) * tol;
+            let (mut curvatures, mut directions, mut lengths) = (0, 0, 0);
+            let mut j = i;
+            while j < n {
+                // A NaN parameter stays in the group: the original tests `t > end`.
+                let beyond = parameter(j) > end;
+                if beyond {
+                    break;
+                }
+                match kind(j) {
+                    Some(4) => {
+                        curvatures += 1;
+                        if j + 1 >= n {
+                            *bad |= INTERP_TYPES;
+                            return false;
+                        }
+                    }
+                    Some(5) => directions += 1,
+                    Some(6) => lengths += 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if curvatures > 0 || directions != lengths {
+                *bad |= INTERP_TYPES;
+                return false;
+            }
+            i = j;
+        }
         true
     }
 
@@ -280,6 +707,11 @@ impl<F: Application> System<F> {
     pub(crate) fn write_spline_data(&mut self, g: Id<GNode>, data: &SplineInput<'_>, kind: DataChange) {
         let m = data.mask;
         let old = self.spline(g).clone();
+        assert!(
+            m & INTERP_N == 0 && old.conditions.is_empty(),
+            "update_spline (0x99c9f0) and replace_spline (0x991be0) of a spline with interpolation conditions come \
+             with task B.3"
+        );
         let mut spline = old.clone();
         if m & RIGIDITY != 0 {
             spline.rigidity = data.rigidity;
@@ -624,8 +1056,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "check_spline_update_data (0x996600) of a part of the fields (the mask 0x341)")]
-    fn a_part_of_the_fields_stops() {
+    #[should_panic(expected = "the copy of the data of a spline with no knots")]
+    fn a_part_of_the_fields_with_no_knots_passes_the_check_and_stops_in_the_copy() {
         let (mut s, g, p) = model();
         let cp: Vec<_> = p[..4].iter().copied().map(Some).collect();
         let input = SplineInput {

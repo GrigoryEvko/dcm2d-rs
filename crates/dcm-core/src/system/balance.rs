@@ -468,7 +468,6 @@ impl<F: Application> System<F> {
     fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         self.stop_at_pattern_node_slot(g, 195);
         let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
-        super::prepare::assert_counted_geometry(kind);
         let copy = self.g_nodes[g].copy_of.is_some();
         let data = &mut self.partitions[p].global_data;
         // `DCM2_copy_g_node::activate` (0x31db10) counts the copy (+24) before the base function.

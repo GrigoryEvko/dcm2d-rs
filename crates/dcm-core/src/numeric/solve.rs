@@ -1037,10 +1037,12 @@ impl<F: Application> System<F> {
                         *d *= scale;
                     }
                 }
+                // LABEL_131: in the mode 0, slot 336 of the rows (v81) before `check_step`.
+                let hit = mode == 0 && self.rows_hit_limit(s, &delta);
                 if !self.check_step(s, &mut delta, true) {
                     break 'step None;
                 }
-                self.trial_steps(s, &mut delta, &mut r, sum)
+                self.trial_steps(s, &mut delta, &mut r, sum, hit)
             };
             let Some(trial) = step else {
                 if jiggled {
@@ -1462,7 +1464,7 @@ impl<F: Application> System<F> {
     ///
     /// For a curve that is not an ellipse or a spline (the evaluator of slot 61), and for the panics of
     /// [`dm_get_parameter`].
-    pub(super) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
+    pub(crate) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
         let (curve, other) = if first { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
         let (curve, other) = (self.bond_geometry(curve), self.bond_geometry(other));
         let globals = self.bond_globals();
@@ -1494,7 +1496,7 @@ impl<F: Application> System<F> {
     /// [`System::renormalised_effective_written`]: if no member of its ring has the byte +320, the slot writes
     /// nothing, and the two start values stay. Then the type 1 (ANGLE) gives `angle_in_range(v62)`
     /// ([`RowTarget::resolve`]).
-    fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
+    pub(super) fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
         let node = &self.d_nodes[d];
         if !self.d_renormalised(d) {
             let root = CircleRoot(node.circle_roots[1]);
