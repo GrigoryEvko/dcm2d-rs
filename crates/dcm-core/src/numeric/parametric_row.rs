@@ -1275,10 +1275,14 @@ impl<F: Application> System<F> {
             if !limits.limited {
                 return false;
             }
-            let scale = record.parameter_scale;
-            let e = self.globals.linear_accuracy / scale;
-            let t = delta[c] / scale + p.numeric.value;
-            t > limits.hi - e || e + limits.lo > t
+            parameter_hits_limit(
+                p.numeric.value,
+                delta[c],
+                record.parameter_scale,
+                self.globals.linear_accuracy,
+                limits.lo,
+                limits.hi,
+            )
         })
     }
 
@@ -1348,9 +1352,43 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The test of `DCM2_subdiagram_parameter::hit_limit(δ)` (0xacfbf0, the instructions 0xacfc60 thru 0xacfca7) for a
+/// help parameter with the value `t`, the step `delta` of its column, the scale `scale` (record +48), the linear
+/// accuracy `linear` (g2 globals +88), and the limits `lo` and `hi` of slot 69. O(1).
+///
+/// With e = L/S and t' = δ/S + t: `true` if t' > hi − e (`comisd` with `ja`), else if e + lo > t' (`setnbe`). A NaN
+/// gives `false`.
+fn parameter_hits_limit(t: f64, delta: f64, scale: f64, linear: f64, lo: f64, hi: f64) -> bool {
+    let e = linear / scale;
+    let moved = delta / scale + t;
+    moved > hi - e || e + lo > moved
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_limit_gives_the_results_of_the_original() {
+        // Measured with `gdb` at 0xacfc60 and 0xacfc32 in the `pgm` seed 1921: L, S, δ[c], t, then the two values of
+        // slot 69 (hi = 1, lo = 0), and the result byte.
+        let bits = f64::from_bits;
+        let (linear, scale) = (bits(0x3d88_8300_0000_0000), bits(0x4007_3333_3333_3340));
+        let cases = [
+            (0xbf85_c107_954e_4eb1, 0x3f5e_9d36_9853_af90, true),
+            (0xbf75_59ad_2560_6f7c, 0x3ed7_d4b9_21b4_7f00, true),
+            (0xbf7c_6b82_5d81_a05e, 0x3f66_9034_1dc7_6ec7, false),
+            (0x3f7e_4171_de26_5a2f, 0x3fef_dac0_e4a5_f638, false),
+        ];
+        for (delta, t, expected) in cases {
+            assert_eq!(
+                parameter_hits_limit(bits(t), bits(delta), scale, linear, 0.0, 1.0),
+                expected,
+                "{delta:#x} {t:#x}"
+            );
+        }
+        assert!(!parameter_hits_limit(f64::NAN, 0.0, scale, linear, 0.0, 1.0));
+    }
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;

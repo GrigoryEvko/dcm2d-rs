@@ -211,9 +211,9 @@ impl<F: Application> System<F> {
         if !(matches!(kind, 4 | 5) || (18..=21).contains(&kind)) {
             return None;
         }
-        let node = &self.d_nodes[d];
-        let end = node.bonds.iter().position(|&b| self.bonds[b].g_node == g)?;
-        node.data.parameters[end]?;
+        if !self.has_help_parameter_on(d, g) {
+            return None;
+        }
         if self.get_g_of_d(d, 1).count != 1 {
             return None;
         }
@@ -228,6 +228,18 @@ impl<F: Application> System<F> {
                 0x81_4e50,
             ),
         }
+    }
+
+    /// The test of the slots 165 and 166 on the dimension data of `d`: slot 16 (`enquire_help_point(geometry)`,
+    /// 0x382d00) gives the help object of the first end whose geometry is that of `g` (`matches_fp`, end 0 first) and
+    /// that has a help point, and its slot 19 is not null only for a help parameter. O(1).
+    fn has_help_parameter_on(&self, d: Id<DNode>, g: Id<GNode>) -> bool {
+        let geometry = self.g_nodes[g].geometry;
+        let data = &self.d_nodes[d].data;
+        self.d_ends(d)
+            .iter()
+            .position(|&e| self.matches_fp(self.g_nodes[e].geometry, geometry))
+            .is_some_and(|end| data.help_points[end] && data.parameters[end].is_some())
     }
 
     /// Slot 163 `get_p_node(d, g, application, make)` (0x8125b0): the p node of the bond of `d` on `g`. O(1).
@@ -293,9 +305,9 @@ impl<F: Application> System<F> {
         if !(matches!(kind, 4 | 5) || (18..=21).contains(&kind)) {
             return None;
         }
-        let node = &self.d_nodes[d];
-        let end = node.bonds.iter().position(|&b| self.bonds[b].g_node == g)?;
-        node.data.parameters[end]?;
+        if !self.has_help_parameter_on(d, g) {
+            return None;
+        }
         let walk = self.get_g_of_d(d, 2);
         if walk.count != 2 {
             return None;
