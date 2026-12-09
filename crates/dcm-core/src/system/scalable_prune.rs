@@ -1,5 +1,6 @@
-//! The set rules of `prune_overconstrained` (0x644410, task C.1ev): `DCM2_move_passive_in_set` (0x79a370, decompiled
-//! line 407) and `DCM2_process_scalable_sets` (0x93d270, decompiled lines 666 and 2013).
+//! The set rules of `prune_overconstrained` (0x644410, task C.1ev): `DCM2_process_scalable_sets` (0x93d270,
+//! decompiled lines 666 and 2013). The module `passive_in_set` has `DCM2_move_passive_in_set` (0x79a370, decompiled
+//! line 407).
 //!
 //! Each function walks the sets of the unknown list. The port has the walks and the tests that select the sets and
 //! the members that a rule can change. Where a rule can change the graph, a guard stops with the name of the rule. A
@@ -22,12 +23,8 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
-/// The bit 1 of d node +296: a d node between two fixed geometries, or between two members of a set.
-const D_BETWEEN_FIXED: u32 = 2;
 /// The bit 0 of d node +296: an identity d node.
 const D_IDENTITY: u32 = 1;
-/// The bit 0x20 of g node +488, which `stack_passive_in_set` (0x79b750) tests.
-const G_FLAG_20: u32 = 0x20;
 
 impl<F: Application> System<F> {
     /// The sets of the unknown list of `p` that the two rules read: an application set (the type bits 0x4000380)
@@ -36,74 +33,11 @@ impl<F: Application> System<F> {
     /// The rules skip the internal rigid set of a spline (`process_spline_and_set_stack`, 0x9a1ad0), whose slot 55 is
     /// `true`. `gdb` measured the `wide` model of the seed 6615: the count +116 is 1 at the second
     /// `prune_overconstrained`, and `move_passive_set_members` has no hit.
-    fn rule_sets(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
+    pub(super) fn rule_sets(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
         nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
             .into_iter()
             .filter(|&g| self.is_app_set(g) && !self.system_node(g))
             .collect()
-    }
-
-    /// `DCM2_move_passive_in_set(unknown_list)` (0x79a370, decompiled line 407 of `prune_overconstrained`). The result
-    /// is `true` if `move_passive_set_members` (0x960b20) of a set gives `true`. O(n + m·b) in the nodes, the members,
-    /// and their bonds.
-    ///
-    /// For each set with members, `DCM2_passive_in_set_repository::store_passive_set_members` (0x79ba60) makes three
-    /// flags of the members (`flag_dependees_in_set`, the lines through an active point, and the useful points), then
-    /// `stack_passive_in_set` (0x79b750) stacks the members that the flags do not hold. The stacked members become
-    /// passive: their active bonds and the pairs of the bonds get `passify`, and the members leave the set. The flags
-    /// only remove members from the stack, thus [`Self::passive_in_set_candidates`] (the stack without the flags) is
-    /// a superset of the stack. With no candidate, the stack is empty: the repository gives `false` and the set does
-    /// not change. Then `DCM2_restore_passive_in_set` (decompiled line 2285) does not act.
-    ///
-    /// # Panics
-    ///
-    /// For a set with a candidate: the flags and the moves of the stacked members come with task C.1ev.
-    pub(crate) fn move_passive_in_set(&self, p: Id<Partition>) -> bool {
-        for set in self.rule_sets(p) {
-            if self.set_members(set).is_empty() {
-                continue;
-            }
-            assert!(
-                self.passive_in_set_candidates(set).is_empty(),
-                "DCM2_passive_in_set_repository::store_passive_set_members (0x79ba60) of a set with a passive member \
-                 comes with task C.1ev"
-            );
-        }
-        false
-    }
-
-    /// The tests of `stack_passive_in_set` (0x79b750) without the three flags: the members of `set` from the tail of
-    /// the member list. O(m·b) in the members and their bonds.
-    ///
-    /// A candidate is a point or a line (the type 0 or 1), is not fixed or frozen in a set that is not fixed (+140), is
-    /// not dragged directly (`being_dragged_directly(false)`), has no bit 0x20 in +488, has the resolving bias kind 1,
-    /// and is passive in the set ([`Self::passive_in_set`]).
-    fn passive_in_set_candidates(&self, set: Id<GNode>) -> Vec<Id<GNode>> {
-        let set_not_fixed = self.g_nodes[set].fixed != FixedState::FIXED;
-        let mut members = self.set_members(set);
-        members.reverse();
-        members
-            .into_iter()
-            .filter(|&g| {
-                let node = &self.g_nodes[g];
-                u32::try_from(self.geometry(g).kind.0).is_ok_and(|t| t <= 1)
-                    && !(node.fixed.0 <= 1 && set_not_fixed)
-                    && !self.being_dragged_directly(g, false)
-                    && node.flags & G_FLAG_20 == 0
-                    && self.resolving_bias_kind(g) == 1
-                    && self.passive_in_set(set, g)
-            })
-            .collect()
-    }
-
-    /// `DCM2_passive_in_set_repository::is_passive_in_set(g)` (0x79b630): the dormant lists of a g node are null
-    /// (0x42a590 and 0x42a5a0), thus the result is `true` if the d node of each active bond of `g` has the bit 1 of
-    /// +296 and the other end of the bond is in `set` (`my_set`). O(b) in the active bonds.
-    fn passive_in_set(&self, set: Id<GNode>, g: Id<GNode>) -> bool {
-        self.active_bonds(g).into_iter().all(|h| {
-            self.d_nodes[self.bonds[h].d_node].flags & D_BETWEEN_FIXED != 0
-                && self.my_set(self.other_node(h)) == Some(set)
-        })
     }
 
     /// `DCM2_process_scalable_sets(system, a2)` (0x93d270). The result is `false`: each rule that the port has gives
@@ -537,29 +471,6 @@ mod tests {
         let main = s.main;
         s.partitions[main].global_data.count_geometry(GeometryKind(7));
         (s, main, set, [points[0], points[1]])
-    }
-
-    #[test]
-    fn a_member_with_a_bond_out_of_the_set_is_not_passive() {
-        let (s, _, set, [p2, p3]) = scalable_set(true);
-        assert!(!s.passive_in_set(set, p2));
-        assert!(s.passive_in_set(set, p3));
-        assert_eq!(s.passive_in_set_candidates(set), vec![p3]);
-    }
-
-    #[test]
-    fn a_fixed_member_of_a_free_set_is_not_a_candidate() {
-        let (mut s, _, set, [p2, p3]) = scalable_set(true);
-        s.g_nodes[p3].fixed = crate::system::nodes::FixedState::FIXED;
-        assert!(s.passive_in_set_candidates(set).is_empty());
-        assert!(!s.passive_in_set(set, p2));
-    }
-
-    #[test]
-    #[should_panic(expected = "store_passive_set_members (0x79ba60) of a set with a passive member")]
-    fn a_member_with_no_bond_stops_the_move_of_the_passive_members() {
-        let (s, main, _, _) = scalable_set(true);
-        let _ = s.move_passive_in_set(main);
     }
 
     #[test]
