@@ -366,7 +366,9 @@ impl<F: Application> System<F> {
     ///   conditions gives `INTERP_TYPES`.
     fn interp_groups_ok(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
         let tol = self.globals.resolutions.relative;
-        let params = data.interp.parameters;
+        // The loop ends at interp_n (`v48`): a periodic spline has one more parameter, which the groups do not read.
+        let n = usize::try_from(data.interp_n).unwrap_or(0);
+        let params = &data.interp.parameters[..n];
         let mut coi: Option<f64> = None;
         let mut i = 0;
         while i < params.len() {
