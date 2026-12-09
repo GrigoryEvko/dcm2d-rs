@@ -2133,7 +2133,9 @@ pub fn spline_line_dimension_points(
 /// For other types or other help points (task B.3), for an end 1 with no help parameter, for the bit 0 with
 /// `use_best_code` (the turning point with an `nr_info`, task B.3), for the bit 0 with a parametric curve of the
 /// application (task CB.P), and for the panics of [`help_parameter_point`] and [`parametric_line_turning_point`]. A
-/// parametric curve of the application with no bit 0 takes the same steps as a spline.
+/// parametric curve of the application with no bit 0 takes the same steps as a spline. A conic takes the steps of a
+/// spline on each path: its type bit 0x40 is in the masks of the function (as in [`spline_point_dimension_points`]),
+/// and its evaluator calls nothing.
 #[must_use]
 pub fn line_spline_dimension_points(
     line: &BondGeometry,
@@ -2142,8 +2144,10 @@ pub fn line_spline_dimension_points(
     globals: &BondGlobals,
 ) -> (i32, HelpVector, HelpParameter) {
     assert!(
-        matches!(spline.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC)
-            && line.kind == GeometryKind::LINE
+        matches!(
+            spline.kind,
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
+        ) && line.kind == GeometryKind::LINE
             && help_point_available_at(data, false, spline.kind)
             && !help_point_available_at(data, true, line.kind),
         "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
