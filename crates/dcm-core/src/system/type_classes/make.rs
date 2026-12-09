@@ -582,8 +582,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::merge_implicit_equivalents()` (0x27e6b0) on `unknown_list`, as far as the port has it. O(n).
     ///
     /// An offset node (its root, slot 13 of the node data, is a different node) joins the classes of its root (the
-    /// decompiled lines 64 thru 87). The other offset types (18, 20, and 21), which have no classes in the port (refer
-    /// to [`sub_class`]), and a split child of an offset node mark the tables. Two or more fixed relative transform
+    /// decompiled lines 64 thru 87), for each of the offset types 18 thru 21. A split child of an offset node marks the
+    /// tables. Two or more fixed relative transform
     /// nodes (the type 26 with +140 = 0, whose classes `can_be_merged`) also mark the tables. A list with no such node
     /// gets no change.
     pub fn merge_implicit_equivalents(&mut self, p: Id<Partition>) {
@@ -591,9 +591,10 @@ impl<F: Application> System<F> {
         let mut fixed_transforms = 0;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let kind = self.geometry(g).kind;
-            if kind == GeometryKind::OFFSET_ELLIPSE && self.g_nodes[g].original.is_none() {
+            let offset = (18..=21).contains(&kind.0);
+            if offset && self.g_nodes[g].original.is_none() {
                 self.merge_offset_type_classes(p, g, tt);
-            } else if (18..=21).contains(&kind.0) {
+            } else if offset {
                 self.mark_type_classes_unported(
                     p,
                     tt,
@@ -1241,9 +1242,7 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 /// The offsets of a parametric curve, a conic, and a spline (the types 18, 20, and 21) read `CSWTCH.1362` (0xbaa2b0),
 /// `CSWTCH.1363` (0xbaa2a0), and `CSWTCH.1361` (0xbaa2c0), read with `objdump` on the file: the direction (1), the
 /// class of the base type (8193, 4353, or 16385), and the class of the offset type ([`GComp::OFFSET_PARAMETRIC`],
-/// [`GComp::OFFSET_CONIC`], or [`GComp::OFFSET_SPLINE`]). The port gives `None` for them: with their classes, the
-/// `matrix` session of the seed 3682 gets to `seek_numerical` (0x648f90), where the original moves the internal set
-/// of a rigid spline before the offset of the spline in the unresolved list, and the port does not.
+/// [`GComp::OFFSET_CONIC`], or [`GComp::OFFSET_SPLINE`]).
 ///
 /// A parametric curve (the type 4) gives 1 and then 8193, with the same type class data as a spline. A circular
 /// pattern (the type 17) gives 512 and then 520. Slot 41 of `DCM2_circular_pattern_node` is 0x6157e0, thus its type
@@ -1268,6 +1267,14 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (19, 0) => Some(GComp::DIRECTION),
         (19, 1) => Some(GComp::POSITION),
         (19, 3) => Some(GComp::OFFSET_ELLIPSE),
+        // `CSWTCH.1362` (0xbaa2b0), `CSWTCH.1363` (0xbaa2a0), and `CSWTCH.1361` (0xbaa2c0).
+        (18 | 20 | 21, 0) => Some(GComp::DIRECTION),
+        (18, 1) => Some(GComp::PARAMETRIC),
+        (18, 2) => Some(GComp::OFFSET_PARAMETRIC),
+        (20, 1) => Some(GComp::CONIC),
+        (20, 2) => Some(GComp::OFFSET_CONIC),
+        (21, 1) => Some(GComp::SPLINE),
+        (21, 2) => Some(GComp::OFFSET_SPLINE),
         (5, 1) => Some(GComp::SPLINE),
         (6, 1) => Some(GComp::CONIC),
         (11 | 13, 0) => Some(GComp::SCALAR),
@@ -1719,6 +1726,17 @@ pub(crate) mod tests {
         assert_eq!(sub_class(circular, 0), Some(GComp::POSITION));
         assert_eq!(sub_class(circular, 1), Some(GComp::CIRCULAR_PATTERN));
         assert_eq!(sub_class(circular, 2), None);
+        // `CSWTCH.1362` (0xbaa2b0), `CSWTCH.1363` (0xbaa2a0), and `CSWTCH.1361` (0xbaa2c0), read with `objdump`:
+        // (1, 0x2001, 0x2081), (1, 0x1101, 0x1181), and (1, 0x4001, 0x4081) for the offsets 18, 20, and 21.
+        for (kind, words) in [
+            (18, [1, 0x2001, 0x2081]),
+            (20, [1, 0x1101, 0x1181]),
+            (21, [1, 0x4001, 0x4081]),
+        ] {
+            let classes: Vec<_> = (0..4).map(|i| sub_class(GeometryKind(kind), i).map(|c| c.0)).collect();
+            assert_eq!(classes, [Some(words[0]), Some(words[1]), Some(words[2]), None]);
+            assert_eq!(super::n_sub_classes(GeometryKind(kind)), 3);
+        }
         assert_eq!(GComp::CIRCULAR_PATTERN.index(), Some(13));
         assert_eq!(GComp::of_kind(circular), GComp::CIRCULAR_PATTERN);
     }

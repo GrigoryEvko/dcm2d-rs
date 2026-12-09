@@ -47,6 +47,37 @@ pub fn product(a: &Matrix, b: &Matrix) -> Matrix {
     c
 }
 
+/// The sum `a + b` of two matrices of the same size: `operator+(matrix const&, matrix const&)`. O(m·n).
+///
+/// # Panics
+///
+/// If the sizes differ.
+#[must_use]
+pub fn sum(a: &Matrix, b: &Matrix) -> Matrix {
+    assert_eq!(
+        (a.rows(), a.cols()),
+        (b.rows(), b.cols()),
+        "the sum of two matrices of one size"
+    );
+    let mut c = a.clone();
+    for (x, y) in c.as_column_major_mut().iter_mut().zip(b.as_column_major()) {
+        *x += y;
+    }
+    c
+}
+
+/// The identity matrix of the side `n`: `matrix(n, n)` and `matrix::set_identity`. O(n²).
+#[must_use]
+pub fn identity(n: usize) -> Matrix {
+    let mut m = Matrix::zeros(n, n);
+    for k in 0..n {
+        if let Some(slot) = m.get_mut(k, k) {
+            *slot = 1.0;
+        }
+    }
+    m
+}
+
 /// `matrix::copy_submatrix(src)` (0x6bcff0) into a new matrix of `rows` × `cols`: the common block of `src`, and 0.0
 /// elsewhere. O(rows·cols).
 #[must_use]

@@ -204,6 +204,18 @@ pub struct TDNodeClass {
     pub tcl_star: Option<Id<GNode>>,
 }
 
+/// The fields of a `DCM2_application_equal_t_node` (0x140 bytes, vtable 0xe26e48, constructor 0xaf7860) after the d
+/// node base: the EQUAL_T (72) of `DCM_add_dp` between two t parameter nodes. The two ends are the t nodes of the
+/// bonds (`tact`, 0xaf7930, and `toth`, 0xaf7950).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct AppEqualT {
+    /// The byte +312: `initialise` (0xaf79c0) writes 1 if the two t nodes are fixed. The constructor writes 0.
+    pub both_fixed: bool,
+    /// The byte +313: `initialise` writes 1 if the two fixed t nodes have different values, else 0. The constructor
+    /// writes 0.
+    pub values_differ: bool,
+}
+
 /// The d node types that `model_supported_for_foa` (0x535ae0) accepts: the mask 0x2F7 for the types 0 thru 9, and
 /// the mask 0x10000000000C4FFF for the types 12 thru 72. O(1).
 const fn foa_supported_d_type(kind: i32) -> bool {

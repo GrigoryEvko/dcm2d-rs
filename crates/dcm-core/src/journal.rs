@@ -514,7 +514,11 @@ const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
 ///
 /// `open_journal_file` writes `DCM_JOU_OPT_MATHS_FRU_ON` into the manager globals byte +145 first
 /// ([`crate::system::Globals::maths_journal`]).
-fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
+///
+/// With a profile manager of the PGM, slot 103 (`journal_opened(named, flag)`) follows `jou_header`, and slot 105
+/// (`journal_started`) follows `fake_state`. `flag` is the bit 6 of the options inverted in `journal_by_name`
+/// (0x3b1fb0), and 1 in `journal` (0x3b2670). A name of the port is never null.
+fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool, flag: bool) {
     let text = String::from_utf8_lossy(name).into_owned();
     let journaller = s.app.journaller().clone();
     s.globals.maths_journal = options & MATHS_FRU_ON != 0;
@@ -552,6 +556,9 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
         file.write_string("# DCM2 Build Date/Time Mar 27 2025 10:10:38\n");
         file.write_string(MACHINE_LINES);
     });
+    if let Some(manager) = s.pgm.shared_manager() {
+        manager.journal_opened(true, flag);
+    }
     if let Some((linear, size)) = s.globals.requested {
         let warning = format!(
             "# Warning: Out of bounds resolutions res_linear = {}, size = {}.\n# \n",
@@ -593,6 +600,9 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
         }
     }
     fake_state(s);
+    if let Some(manager) = s.pgm.shared_manager() {
+        manager.journal_started();
+    }
 }
 
 /// The counts of `jou_init` (0x39b620) over the partitions of the manager: `g_node_count` (0x68b570, the g lists +56,
@@ -724,6 +734,10 @@ fn already_opened(journaller: &Journaller, name: &[u8]) -> bool {
 /// opened before makes no open while a file is open (`D3U_journaller::already_opened`, 0xb6a040), thus the open file
 /// stays open.
 ///
+/// With a profile manager of the PGM (manager globals +344): slot 109 after `set_jou_opts` (0x6949e0), the slots
+/// 103 and 105 of the open, then slot 108, whose answer `true` skips the two lines. Without `DCM_JOU_OPT_ON`, slot 106
+/// comes before the close.
+///
 /// # Panics
 ///
 /// Where the open panics.
@@ -740,26 +754,36 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
     }
     let journaller = s.app.journaller().clone();
     journaller.set_options(options, n);
+    let manager = s.pgm.shared_manager();
+    if let Some(manager) = &manager {
+        manager.journal_options_changed();
+    }
     let bytes = name.map(CStr::to_bytes);
     if options & ON != 0 && !already_opened(&journaller, bytes.unwrap_or_default()) {
-        open(s, bytes.unwrap_or_default(), options, options & XMIT_START != 0);
+        let flag = options & 0x40 == 0;
+        open(s, bytes.unwrap_or_default(), options, options & XMIT_START != 0, flag);
     }
     let on = options & ON != 0;
     let write = |l: &mut Line<'_>| {
         l.quoted(bytes);
         options_and_n(l, options, n);
     };
-    api(
-        s,
-        "DCM_journal_by_name",
-        write,
-        |_| (),
-        |l, ()| {
-            write(l);
-            l.returning().boolean(i32::from(on));
-        },
-    );
+    if !manager.as_ref().is_some_and(|m| m.writes_journal_by_name()) {
+        api(
+            s,
+            "DCM_journal_by_name",
+            write,
+            |_| (),
+            |l, ()| {
+                write(l);
+                l.returning().boolean(i32::from(on));
+            },
+        );
+    }
     if !on {
+        if let Some(manager) = &manager {
+            manager.journal_closing();
+        }
         journaller.close();
     }
     on
@@ -778,7 +802,8 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
 ///    `integration_debug_message`).
 /// 4. Without `DCM_JOU_OPT_ON`, the journal closes (`close_journal_file`, 0x698910).
 ///
-/// The object at the manager globals +344 (slot 107, 0x856) has no port, as in [`journal_by_name`].
+/// With a profile manager of the PGM (manager globals +344): slot 109 after `set_jou_opts`, then slot 107. Its
+/// answer `true` skips the lines and the message. Slot 106 comes before the close.
 ///
 /// # Panics
 ///
@@ -797,6 +822,17 @@ pub fn journal_by_ptr<F: Application>(s: &mut System<F>, stream: usize, options:
     );
     let journaller = s.app.journaller().clone();
     journaller.set_options(options, n);
+    let manager = s.pgm.shared_manager();
+    if let Some(manager) = &manager {
+        manager.journal_options_changed();
+    }
+    if let Some(manager) = &manager
+        && manager.writes_journal_by_ptr()
+    {
+        manager.journal_closing();
+        journaller.close();
+        return false;
+    }
     let write = |l: &mut Line<'_>| {
         l.pointer(stream);
         options_and_n(l, options, n);
@@ -822,6 +858,9 @@ pub fn journal_by_ptr<F: Application>(s: &mut System<F>, stream: usize, options:
         let ds = s.ds_app;
         s.app
             .integration_debug_message(ds, DebugMessageType::InvalidArgument, c"invalid resolutions", &text);
+    }
+    if let Some(manager) = &manager {
+        manager.journal_closing();
     }
     journaller.close();
     false
@@ -866,7 +905,7 @@ pub fn journal<F: Application>(s: &mut System<F>, name: &CStr) -> bool {
     let opens = !s.app.journaller().is_open();
     if opens {
         s.app.journaller().set_options(ON, 0);
-        open(s, bytes, ON, false);
+        open(s, bytes, ON, false, true);
     }
     let short = bytes.is_empty() || bytes == b"dcm.jou";
     let entry = if short { "DCM_journal" } else { "DCM_journal2" };
@@ -886,6 +925,9 @@ pub fn journal<F: Application>(s: &mut System<F>, name: &CStr) -> bool {
         },
     );
     if !opens {
+        if let Some(manager) = s.pgm.shared_manager() {
+            manager.journal_closing();
+        }
         s.app.journaller().close();
     }
     opens

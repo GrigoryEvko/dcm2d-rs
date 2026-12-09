@@ -80,6 +80,13 @@ pub fn p_handle(p: Id<super::p_node::PNode>) -> AnyNode {
     AnyNode::P(handles::PNode::new(handle_index(p)).expect("an arena index is not 0"))
 }
 
+/// Return the public handle of a high-level PGM d node: the node argument of `erased_node` for the node type 1 of a
+/// loop dimension. O(1).
+#[must_use]
+pub fn l_handle(h: Id<crate::pgm::loops::HighLevelD>) -> AnyNode {
+    AnyNode::L(handles::LoopDNode::new(handle_index(h)).expect("an arena index is not 0"))
+}
+
 impl<F: Application> System<F> {
     /// `DCM_delete_dimension_system(ds)` (0x39a650): erase each node with its `erased_node` callback, delete the
     /// system, and give the application back.

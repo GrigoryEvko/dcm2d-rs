@@ -772,8 +772,8 @@ impl<F: Application> System<F> {
     ///
     /// The g stack gets the pattern nodes of the origins, the offset nodes of the offset list (+192), the g node at the
     /// other end of each bond, and last the references of a pattern node (`DCM2_pattern_node::associated`, 0x6a9120,
-    /// runs the function of the node data first) or the parent of an offset node. The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
-    /// nodes of the list +184.
+    /// runs the function of the node data first) or the parent of an offset node. The v stack gets the d nodes of the origins and the e nodes of the cf lists, the p stack the p
+    /// nodes of the list +184, and the t stack the t nodes of the bonds (+80).
     fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
         if self.g_nodes[x].t_node.is_some() {
             self.t_associated(x, group, walk);
@@ -799,6 +799,16 @@ impl<F: Application> System<F> {
             self.fill_equation(e, group, walk);
         }
         self.fill_p_nodes_of_g(x, walk);
+        // The t node (+80) of each bond of the bond list (+168), from the head, with no walk flag goes on the t stack
+        // (`DCM2_all_associated::add(t)`, slot 6).
+        for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+            if let Some(t) = self.bonds[bond].t_node
+                && !self.g_nodes[t].walk
+            {
+                self.g_nodes[t].walk = true;
+                walk.t.push(t);
+            }
+        }
         for i in 0..self.g_nodes[x].app_g_nodes.len() {
             let g = self.g_nodes[x].app_g_nodes[i];
             found(&mut self.g_nodes, g, &mut walk.g);
@@ -937,13 +947,20 @@ impl<F: Application> System<F> {
         self.fill_p_terms_of_e(e, walk);
     }
 
-    /// `DCM2_g_node_util::possible_partition_split_node` (0x603a50): a fixed line in no set, with no part parent,
-    /// and with no bond to a d node of type 15 or 24. O(bonds).
+    /// `DCM2_g_node_util::possible_partition_split_node` (0x603a50): a fixed line in no set (`my_set(false)`), with no
+    /// cf list (+344), and with no active bond to a d node of type 15 or 24. The walk reads only the first c bonds of
+    /// the bond list (+168), with c the active count (+16): a passive bond does not count. O(bonds).
+    ///
+    /// Measured with `gdb` in the feat model of the seed 3005 (with t nodes): the fill of the group of the fixed line
+    /// 2 tests the nodes 58, 57, and 2, and does not walk through the line 2 to the fixed line 43.
     fn is_split_node(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         self.geometries[node.geometry].kind == GeometryKind::LINE
             && node.fixed == FixedState::FIXED
-            && nodes_of(&self.bonds, &self.bond_lists, node.bonds)
+            && self.my_set(g).is_none()
+            && self.geometry_term_equation(g).is_none()
+            && self
+                .active_bonds(g)
                 .into_iter()
                 .all(|h| !matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 15 | 24))
     }

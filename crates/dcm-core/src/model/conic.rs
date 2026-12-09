@@ -349,11 +349,18 @@ fn nr(curve: &CcCurve, p: Vec2, start: f64) -> (Vec2, f64) {
     }
 }
 
+/// Return true if the three points are one point in the tolerance `tol`: `DCM2_collapsed_to_point` (0x8e9500). Each
+/// of |b − a|, |c − b|, and |a − c|, in this order, must be less than `tol` (`comisd tol, length` with `ja`, `jbe`, and
+/// `setnbe`: each is `tol > length`, thus a NaN length gives `false`). O(1).
+pub(crate) fn collapsed_to_point(a: Vec2, b: Vec2, c: Vec2, tol: f64) -> bool {
+    tol > (b - a).length() && tol > (c - b).length() && tol > (a - c).length()
+}
+
 /// Return true if `b` is on the line of `a` and `c` in the tolerances: `DCM2_colinear_points` (0x8e95b0).
 ///
 /// The points are colinear if the distance of `b` from the line `a c` is less than `tol`. Else they are colinear if
 /// the directions `a b` and `b c` have a scalar product more than `resnor` and a cross product less than `resnor`.
-fn colinear_points(a: Vec2, b: Vec2, c: Vec2, tol: f64, resnor: f64) -> bool {
+pub(crate) fn colinear_points(a: Vec2, b: Vec2, c: Vec2, tol: f64, resnor: f64) -> bool {
     let line = (c - a).normalised();
     if tol > (b - a).cross(line).abs() {
         return true;
@@ -1282,6 +1289,22 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// `DCM2_collapsed_to_point` (0x8e9500): the three distances must each be less than the tolerance, and a NaN
+    /// distance gives `false` (each compare is `tol > length`).
+    #[test]
+    fn three_points_collapse_only_if_each_distance_is_less_than_the_tolerance() {
+        let tol = 1.0e-8;
+        let a = Vec2::new(1.0, 2.0);
+        let near = Vec2::new(1.0 + 0.4e-8, 2.0);
+        assert!(collapsed_to_point(a, near, a, tol));
+        assert!(!collapsed_to_point(a, Vec2::new(1.0 + 2.0 * tol, 2.0), a, tol));
+        assert!(!collapsed_to_point(a, a, Vec2::new(f64::NAN, 2.0), tol));
+        // The three points of a circular conic in a line are colinear, and a turn of 90° is not.
+        let (b, c) = (Vec2::new(2.0, 2.0), Vec2::new(3.0, 2.0));
+        assert!(colinear_points(a, b, c, tol, 1.0e-10));
+        assert!(!colinear_points(a, b, Vec2::new(2.0, 3.0), tol, 1.0e-10));
+    }
 
     /// Make a Bezier curve with the accuracies of the measurements: 1e-14, 1e-8, and 1e-10.
     fn curve(points: [[f64; 2]; 3], rho: f64, circular: bool) -> CcCurve {
