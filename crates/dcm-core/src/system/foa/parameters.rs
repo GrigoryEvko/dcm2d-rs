@@ -337,19 +337,7 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].root_number == -1 {
             return;
         }
-        let data = pr.data.insert(FoaData {
-            kind: DataKind::PNode,
-            g,
-            constraints: None,
-            generation_index: -1.0,
-            step: 0,
-            centre: None,
-            freedoms: Vec::new(),
-            n_auxiliary: 0,
-            auxiliary: Vec::new(),
-            generalised: false,
-            generalised_freedoms: Vec::new(),
-        });
+        let data = pr.data.insert(FoaData::new(DataKind::PNode, g));
         pr.p_data.insert(p, data);
         let f = self.foa_p_node_initialise(pr, p);
         pr.data[data].freedoms = vec![f];

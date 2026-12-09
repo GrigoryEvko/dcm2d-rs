@@ -875,7 +875,8 @@ pub trait Control {
 
     /// Return the pointer of a node that the journal writes, for example in `DCM_erased_node`. The C interface gives
     /// the C pointer of the node. The default gives a value that no other live node has: the bits 36 thru 38 hold the
-    /// node type, the bits 4 thru 35 hold the index of the node, and the bits 41 thru 46 are set.
+    /// node type (6 for a high-level PGM d node), the bits 4 thru 35 hold the index of the node, and the bits 41 thru
+    /// 46 are set.
     fn journal_node_pointer(&self, node: AnyNode) -> usize {
         let (kind, index) = match node {
             AnyNode::G(n) => (0, n.index()),
@@ -884,6 +885,7 @@ pub trait Control {
             AnyNode::E(n) => (3, n.index()),
             AnyNode::V(n) => (4, n.index()),
             AnyNode::P(n) => (5, n.index()),
+            AnyNode::L(n) => (6, n.index()),
         };
         0x7e00_0000_0000 | (kind << 36) | ((index as usize) << 4)
     }
