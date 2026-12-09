@@ -858,12 +858,12 @@ impl<F: Application> System<F> {
     /// `centre_on_line` ([`Self::ladder_centre_on_line`]). An ellipse (3) uses `centre_on_line` only if it is parallel
     /// (0x48d0b0) or perpendicular (0x48d0d0) to `axis`. The node data of a spline (5,
     /// `DCM2_spline_g_node_data::self_symmetric`, 0x987f50) gives `false`. The node data of the patterns (the types 16
-    /// and 17) is the base `DCM2_g_node_data`, whose `default` case gives `false`.
+    /// and 17) is the base `DCM2_g_node_data`, whose `default` case gives `false`. A conic (6) uses
+    /// [`Self::conic_self_symmetric`], with no bond.
     ///
     /// # Panics
     ///
-    /// For the other types (task B.4), for example the node data of a conic (6, 0x308720). Also as
-    /// [`Self::ladder_centre_on_line`].
+    /// For the other types (task B.4). Also as [`Self::ladder_centre_on_line`].
     pub(super) fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
         match self.geometry(g).kind.0 {
             0 | 2 | 12 => self.ladder_centre_on_line(g, axis, flag),
@@ -872,6 +872,8 @@ impl<F: Application> System<F> {
                 self.ladder_centre_on_line(g, axis, flag)
             }
             3 | 5 | 16 | 17 => None,
+            // The node data of a conic (0x308720) writes null into the out bond.
+            6 => self.conic_self_symmetric(g, axis, flag).then_some(None),
             kind => panic!("self_symmetric (0xade9f0) of a ladder side of the type {kind} comes with task B.4"),
         }
     }

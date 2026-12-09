@@ -144,7 +144,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::t_make_symmetric_geometry`].
-    pub(super) fn gm_reflect_geometry(&self, geometry: &mut BondGeometry<'_>, axis: &BondGeometry<'_>) {
+    pub(crate) fn gm_reflect_geometry(&self, geometry: &mut BondGeometry<'_>, axis: &BondGeometry<'_>) {
         let view = self.bond_globals().view;
         let copy = *geometry;
         let mut t = Transform2d::IDENTITY;

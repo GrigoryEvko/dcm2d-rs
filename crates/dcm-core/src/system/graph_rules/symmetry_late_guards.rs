@@ -7,7 +7,10 @@
 
 use dcm_frustum::app::Application;
 
+use crate::branch::jbe;
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -581,54 +584,119 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `imply_equal_distance_symmetries(list)` (0xa6b2d0). O(d·e²).
+    /// `imply_equal_distance_symmetries(list)` (0xa6b2d0). The result is `true` if the rule makes a SYMMETRIC.
+    /// O(d·e²) for d d nodes and e equal distance bonds of a line.
     ///
-    /// For each type 41 d node of `list` whose star has two lines G (gact) and H (goth): each active equal distance
-    /// bond of G (`store_all_active_equal_dist`) to a line L1 not in the class of H, and each such bond of H to a line
-    /// L2 not in the class of G, H, or L1. The original also needs slot 274 of the two equal distance d nodes in one
-    /// class: the guard does not read it. If L1 and L2 are not symmetric about the axis (`DCM2_g_node::symmetric`),
-    /// the rule goes to the 4-argument `allowed_implication` and the test of the reflected directions.
+    /// For each type 41 d node D of `list` (the nodes of the list at the start: a new d node goes to the head) whose
+    /// star has two lines G (gact) and H (goth), with the axis X (slot 287):
+    ///
+    /// 1. Each active equal distance bond of G (`store_all_active_equal_dist`, from the bottom) with the d node E1, to
+    ///    a line L1 not in the identity class of H.
+    /// 2. Each such bond of H (a new stack, from the bottom) with the d node E2, where the equal sizes of E1 and E2
+    ///    (slot 274) have one identity class (more than 0), to a line L2 not in the class of G, H, or L1.
+    /// 3. L1 and L2 must not be symmetric about X (`DCM2_g_node::symmetric`, [`Self::g_symmetric`]), and
+    ///    `allowed_implication(L1, L2, X, SYMMETRIC)` ([`Self::allowed_implication_about`]) must be `true`.
+    /// 4. The test of the sides: refer to [`Self::equal_distance_symmetry_sides`].
+    /// 5. The SYMMETRIC of L1 and L2 about X ([`Self::make_symmetric_constraint`]). With
+    ///    `collect_constraint_loops(0)`, a `DCM2_constraint_loop` ("imply_equal_distance_symmetries") gets D, E1, E2,
+    ///    and the new d node (`add_implied`).
     ///
     /// # Panics
     ///
-    /// At that test: task B.4.
-    pub(super) fn guard_equal_distance_symmetries(&self, list: Id<NodeList<DNode>>) {
+    /// As [`Self::allowed_implication_about`] and [`Self::make_symmetric_constraint`].
+    pub(super) fn imply_equal_distance_symmetries(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) -> bool {
+        let line = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::LINE;
+        let mut made = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if self.d_nodes[d].kind != ConstraintKind::AXIS_SYMMETRY {
                 continue;
             }
-            let Some(star) = self.symmetry_star_of_d(d) else {
-                continue;
-            };
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a type 41 d node is a star d node of a symmetry star (slot 279)");
             let (g, h) = (self.gact_node(star), self.goth_node(star));
-            if self.geometry(g).kind != GeometryKind::LINE || self.geometry(h).kind != GeometryKind::LINE {
+            if !line(self, g) || !line(self, h) {
                 continue;
             }
             let axis = self.star_third_node(star);
-            let lines = |n: Id<GNode>| -> Vec<Id<GNode>> {
-                let mut bonds = Vec::new();
-                self.store_all_active_equal_dist(n, None, &mut bonds);
-                bonds
-                    .into_iter()
-                    .map(|k| self.other_node(k))
-                    .filter(|&x| self.geometry(x).kind == GeometryKind::LINE)
-                    .collect()
-            };
-            let second = lines(h);
-            for l1 in lines(g) {
-                if self.late_class_in(l1, &[h]) {
+            let mut first = Vec::new();
+            self.store_all_active_equal_dist(g, None, &mut first);
+            for k1 in first {
+                let (e1, l1) = (self.bonds[k1].d_node, self.other_node(k1));
+                if !line(self, l1) || self.late_class_in(l1, &[h]) {
                     continue;
                 }
-                let acts = second
-                    .iter()
-                    .any(|&l2| !self.late_class_in(l2, &[g, h, l1]) && !self.g_symmetric(l1, l2, axis));
-                assert!(
-                    !acts,
-                    "the 4-argument allowed_implication and the SYMMETRIC of imply_equal_distance_symmetries \
-                     (0xa6b2d0) come with task B.4"
-                );
+                let mut second = Vec::new();
+                self.store_all_active_equal_dist(h, None, &mut second);
+                for k2 in second {
+                    let e2 = self.bonds[k2].d_node;
+                    let size = |s: &Self, e: Id<DNode>| {
+                        let size = s
+                            .equal_size_of_d(e)
+                            .expect("an internal equal distance has its equal size (slot 274)");
+                        s.g_nodes[size].identity_class
+                    };
+                    let c = size(self, e1);
+                    if c <= 0 || c != size(self, e2) {
+                        continue;
+                    }
+                    let l2 = self.other_node(k2);
+                    if !line(self, l2)
+                        || self.late_class_in(l2, &[g, h, l1])
+                        || self.g_symmetric(l1, l2, axis)
+                        || !self.allowed_implication_about(l1, l2, axis, ConstraintKind::SYMMETRIC)
+                        || !self.equal_distance_symmetry_sides([g, h, l1, l2], axis)
+                    {
+                        continue;
+                    }
+                    let new = self.make_symmetric_constraint(l1, l2, axis, list);
+                    if self.collect_constraint_loops(p, 0) {
+                        self.partitions[p].plan.symmetry_star_loops.push(vec![d, e1, e2, new]);
+                    }
+                    made = true;
+                }
             }
         }
+        made
+    }
+
+    /// The test of the sides of `imply_equal_distance_symmetries` (0xa6b2d0, decompiled lines 125 thru 162) for the
+    /// lines G, H, L1, and L2 and the axis X. O(1).
+    ///
+    /// With the directions (slot 52 with `(true, true)`) and the base points (slot 51) of the lines, in the sequence
+    /// of the reads of the original:
+    ///
+    /// 1. The line R through the base point of H with the direction of H (`DCM2_line`), reflected in X
+    ///    (`DCM2_gm_reflect`, 0x5c88a0). c = r % g with the direction r of R and the direction g of G.
+    /// 2. s = ((b(L1) − b(G)) × g) · ((b(L2) − b(H)) × h), with the direction h of H.
+    /// 3. With A the angular resolution and L the linear resolution (the manager globals +96 and +88): if c ≤ (−A)·A
+    ///    (`comisd` with `jbe`, thus also for a NaN), the result is L·L ≤ s (`jbe`). Else the result is that
+    ///    s > L·(−L) is false (`ja`).
+    fn equal_distance_symmetry_sides(&self, [g, h, l1, l2]: [Id<GNode>; 4], axis: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let geometry = |x: Id<GNode>| self.bond_geometry(x);
+        let (gg, gh) = (geometry(g), geometry(h));
+        let hd = gh.line_direction(&view, true, true);
+        let hb = gh.line_base_point(&view);
+        let mut reflected = BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: hb,
+                direction: hd,
+            },
+        );
+        self.gm_reflect_geometry(&mut reflected, &geometry(axis));
+        let gd = gg.line_direction(&view, true, true);
+        let c = reflected.line_direction(&view, true, true).dot(gd);
+        let (a, l) = (self.globals.resolutions.angular, self.globals.resolutions.linear);
+        let limit = -a * a;
+        let gd = gg.line_direction(&view, true, true);
+        let gb = gg.line_base_point(&view);
+        let s1 = (geometry(l1).line_base_point(&view) - gb).cross(gd);
+        let hd = gh.line_direction(&view, true, true);
+        let hb = gh.line_base_point(&view);
+        let s = s1 * (geometry(l2).line_base_point(&view) - hb).cross(hd);
+        if jbe(c, limit) { jbe(l * l, s) } else { jbe(s, l * -l) }
     }
 
     /// The guard of `imply_sym_equal_radii_case_1(C, list)` (0xa5f110) for each circle C of `unknown_list` (the

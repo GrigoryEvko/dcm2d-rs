@@ -116,9 +116,11 @@ impl<F: Application> System<F> {
         let _ = self.prune_equivalent(p, false);
         let unknown = self.partitions[p].unknown;
         self.prune_pre_pre_resolve_case_1(unknown);
-        if level == 3 {
-            self.prune_pre_resolve_case_2(p, level);
-        }
+        let duplicate_stars = if level == 3 {
+            self.prune_pre_resolve_case_2(p, level)
+        } else {
+            HashSet::new()
+        };
         let flag_b = self.prg_flag_b(p, level);
         if self.g_lists[unknown].is_empty() {
             return;
@@ -132,7 +134,10 @@ impl<F: Application> System<F> {
         self.reset_int(unknown);
         let mut flag_c: HashSet<Id<GNode>> = candidates.iter().copied().collect();
         // The flags v363 and v365 (made at 0x86236b, decompiled line 952) live for all the candidates of the call.
-        let mut pp = pruned::PpFlags::default();
+        let mut pp = pruned::PpFlags {
+            duplicate_stars,
+            ..pruned::PpFlags::default()
+        };
         while let Some(g) = candidates.pop() {
             flag_c.remove(&g);
             let Some((next, second)) = self.prg_pre_resolve_nodes_with(g, level, &mut pp) else {
@@ -248,8 +253,8 @@ impl<F: Application> System<F> {
     ///    a level that is not 3, B is `true` if the same search finds a bond on a node of `stack_concentric(g, true)`
     ///    (0x60b630, from the top). Else B is `false`.
     /// 3. With no active bond, the result is `None`. Each active bond of a d node of [`Self::prg_prune_type`] with B
-    ///    is pruned. A d node with a star (slot 279) with the flag A is also pruned, but
-    ///    [`Self::prune_pre_resolve_case_2`] gives the flag A to no star in the port. The other bonds are kept.
+    ///    is pruned. A d node with a star (slot 279) with the flag A ([`Self::prune_pre_resolve_case_2`]) is also
+    ///    pruned. The other bonds are kept.
     /// 4. A circle goes to [`Self::prg_circle_kept`]. A point or a line with exactly one kept bond continues. A point
     ///    needs [`Self::prg_bond_resolvable`] and [`Self::prg_pre_resolvable_d_node`], or a CONCENTRIC (2), or an
     ///    identity (bit 0 of +296). A line needs [`Self::prg_pre_resolvable_d_node`] or an identity. Two kept bonds
@@ -294,9 +299,11 @@ impl<F: Application> System<F> {
         if active.is_empty() {
             return None;
         }
-        let (pruned, kept): (Vec<Id<Bond>>, Vec<Id<Bond>>) = active
-            .into_iter()
-            .partition(|&h| self.prg_prune_type(self.bonds[h].d_node, level) && b);
+        let (pruned, kept): (Vec<Id<Bond>>, Vec<Id<Bond>>) = active.into_iter().partition(|&h| {
+            let x = self.bonds[h].d_node;
+            self.star_of_d(x).is_some_and(|star| pp.duplicate_stars.contains(&star))
+                || (self.prg_prune_type(x, level) && b)
+        });
         let kind = self.geometry(g).kind.0;
         if kind > 2 {
             assert!(
@@ -489,11 +496,15 @@ impl<F: Application> System<F> {
     /// is N. A circle N (the types 2 and 12) needs an active EQUAL_RADIUS to the other node M
     /// (`constrained_directly_to` with `true`, 0x5e75f0), else the loop goes to the next d node. An ellipse N needs an
     /// EQUAL_MAJOR_RADIUS or an EQUAL_MINOR_RADIUS to M. Then `store_all_active(N, 40, 42, 64)`
-    /// gives the star bonds of N. A bond of a different d node, with a star that has no flag A, and with a star partner
-    /// Q that is not M and has the identity class of M (more than 0), is a candidate. If its star has the same third
-    /// node, and if `prg_multiplier` gives the same value for the two d nodes, its star gets the flag A.
+    /// gives the star bonds of N ([`Self::store_all_active_of_kinds`], from the bottom of the stack). A bond of a
+    /// different d node, with a star that has no flag A, and with a star partner Q that has the identity class of M
+    /// (more than 0), is a candidate, unless the bond is on N and Q is M. If its star has the same third node (slot
+    /// 281) as the star of the d node, and if `prg_multiplier` gives the same value for the two d nodes (with N and
+    /// M), its star gets the flag A.
     ///
-    /// The port stops at each candidate: thus no star gets the flag A, and the loop makes no change.
+    /// The result is the stars with the flag A. The flag lives until the end of `DCM2_pre_resolve_general` (the
+    /// destructor of v310 at decompiled line 2216): the candidates prune each bond of a d node whose star has the flag
+    /// (refer to [`Self::prg_candidate_data_with`]).
     ///
     /// Measured with `gdb` in `x2_comsol_mirror` (the symmetry of two circles in each solve): the two circles have 7
     /// active bonds and 8 bonds, thus N is the star partner. `constrained_directly_to(N, 12, M, true)` (the call at
@@ -502,12 +513,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a candidate (the third node and `prg_multiplier`, task B.4).
-    pub fn prune_pre_resolve_case_2(&self, p: Id<Partition>, level: i32) {
+    /// Where [`Self::prg_multiplier`] panics (a star d node of the type 64): task B.4.
+    pub fn prune_pre_resolve_case_2(&self, p: Id<Partition>, level: i32) -> HashSet<Id<GNode>> {
         let list = self.partitions[p].system_dimensions;
         let max_kind = if level == 3 { 3 } else { 2 };
+        let mut flagged = HashSet::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             if !self.prg_pre_res_support(d, level) {
+                continue;
+            }
+            let star = self
+                .star_of_d(d)
+                .expect("a supported d node of the pre-resolve is a star d node");
+            if flagged.contains(&star) {
                 continue;
             }
             let [h1, h2] = self.d_nodes[d].bonds;
@@ -518,9 +536,6 @@ impl<F: Application> System<F> {
             if self.geometry(g).kind.0 > max_kind {
                 continue;
             }
-            let star = self
-                .star_of_d(d)
-                .expect("a supported d node of the pre-resolve is a star d node");
             let partner = self
                 .star_partner_of(star, g)
                 .expect("an end of a star has a star partner (DCM2_h_node::star_partner)");
@@ -557,28 +572,35 @@ impl<F: Application> System<F> {
                 }
                 _ => {}
             }
+            let third = self.star_third_node(star);
             let class = self.g_nodes[m].identity_class;
-            let other = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[n].bonds)
-                .into_iter()
-                .any(|h| {
-                    let x = self.bonds[h].d_node;
-                    if x == d || self.bonds[h].passive || !matches!(self.d_nodes[x].kind.0, 40 | 42 | 64) {
-                        return false;
-                    }
-                    let Some(other_star) = self.star_of_d(x) else {
-                        return false;
-                    };
-                    let other_partner = self.star_partner_of(other_star, n);
-                    other_partner.is_some_and(|q| {
-                        let c = self.g_nodes[q].identity_class;
-                        c > 0 && c == class && q != m
-                    })
-                });
-            assert!(
-                !other,
-                "the duplicate stars of prune_pre_resolve_case_2 (0x860d70) come with task B.4"
-            );
+            let mut bonds = Vec::new();
+            self.store_all_active_of_kinds(n, STAR_KINDS, None, &mut bonds);
+            for h in bonds {
+                let x = self.bonds[h].d_node;
+                if x == d {
+                    continue;
+                }
+                let other = self
+                    .star_of_d(x)
+                    .expect("a bond of the types 40, 42, and 64 has a star (slot 279)");
+                if flagged.contains(&other) {
+                    continue;
+                }
+                let q = self
+                    .star_partner_of(other, self.bonds[h].g_node)
+                    .expect("an end of a star has a star partner (DCM2_h_node::star_partner)");
+                let c = self.g_nodes[q].identity_class;
+                if c <= 0 || c != class || (self.bonds[h].g_node == n && q == m) {
+                    continue;
+                }
+                if self.star_third_node(other) == third && self.prg_multiplier(d, n, m) == self.prg_multiplier(x, n, m)
+                {
+                    flagged.insert(other);
+                }
+            }
         }
+        flagged
     }
 
     /// `prune_pre_pre_resolve_case_1(list)` (0x861220). O(n·b) in the nodes and their bonds.
@@ -593,15 +615,21 @@ impl<F: Application> System<F> {
     /// no call, and the d nodes that follow have the creation numbers and the types of the original. In the whole
     /// scenario, `bad_bonds` gets 16 calls and gives `false` each time, and no partner has two such bonds.
     ///
-    /// For a circular pattern node and no bad bonds (`bad_bonds`, 0x860840), the partner of the point
-    /// (`DCM2_h_node::star_partner`) is read: a partner with two or more active bonds of the type 42 to the same
-    /// pattern node goes on to `DCM2_d_node_util::pattern_multiplier`, `find_p_n_plus_1` (0x8609a0), and `find_p1`
-    /// (0x860c50).
+    /// For a circular pattern node C and no bad bonds (`bad_bonds`, 0x860840), with the partner P of the point G
+    /// (`DCM2_h_node::star_partner`): P must have two or more active bonds of the type 42 to C. Then m is
+    /// `DCM2_d_node_util::pattern_multiplier(h, P, G)` ([`Self::util_pattern_multiplier`]). For each active COINCIDENT
+    /// bond of G, from the head, to a node Q with no bad bonds:
+    ///
+    /// 1. `find_p_n_plus_1` (0x8609a0) of Q, P, m, and C must give the d node E.
+    /// 2. Q must have exactly one active bond k of the type 42 to C. The star partner R of k must be coincident to P
+    ///    (`coincident_to`), and R must have two or more active bonds of the type 42 to C.
+    /// 3. If `find_p1` (0x860c50) of R, P, and C is `true`, E gets slot 58 (`prune(14)`, [`Self::prg_prune_d_node`]).
     ///
     /// # Panics
     ///
-    /// For a partner with two or more bonds of the type 42 to the pattern node: that path comes with task B.4.
-    pub fn prune_pre_pre_resolve_case_1(&self, list: Id<crate::model::list::NodeList<super::nodes::GNode>>) {
+    /// For a multiplier that `DCM2_d_node_util::pattern_multiplier` does not write: the original reads a value that
+    /// it did not set. Also as [`Self::prg_prune_d_node`].
+    pub fn prune_pre_pre_resolve_case_1(&mut self, list: Id<crate::model::list::NodeList<super::nodes::GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.geometry(g).kind != GeometryKind::POINT {
                 continue;
@@ -627,20 +655,202 @@ impl<F: Application> System<F> {
             let partner = self
                 .star_partner_of(star, g)
                 .expect("an end of a pattern star has a partner (DCM2_h_node::star_partner)");
-            let same = self
-                .active_bonds(partner)
-                .into_iter()
-                .filter(|&x| {
-                    self.d_nodes[self.bonds[x].d_node].kind == PATTERN_STAR_BOND
-                        && self.bond_pattern_node(x) == Some(node)
-                })
-                .count();
-            assert!(
-                same <= 1,
-                "DCM2_d_node_util::pattern_multiplier (0x418280) and find_p_n_plus_1 (0x8609a0) of \
-                 prune_pre_pre_resolve_case_1 (0x861220) come with task B.4"
-            );
+            if self.pattern_bonds_to(partner, node).len() <= 1 {
+                continue;
+            }
+            let m = self.written_multiplier(h, partner, g, "prune_pre_pre_resolve_case_1 (0x861220)");
+            for b in self.active_bonds(g) {
+                if self.d_nodes[self.bonds[b].d_node].kind != ConstraintKind::COINCIDENT {
+                    continue;
+                }
+                let q = self.other_node(b);
+                if self.bad_bonds(q, node) {
+                    continue;
+                }
+                let Some(e) = self.find_p_n_plus_1(q, partner, m, node) else {
+                    continue;
+                };
+                let [k] = self.pattern_bonds_to(q, node)[..] else {
+                    continue;
+                };
+                let r = self.pattern_bond_partner(k);
+                if !self.coincident_to(r, partner) || self.pattern_bonds_to(r, node).len() <= 1 {
+                    continue;
+                }
+                if self.find_p1(r, partner, node) {
+                    self.prg_prune_d_node(e);
+                }
+            }
         }
+    }
+
+    /// The active bonds of `g` of the type 42 whose pattern node ([`Self::bond_pattern_node`]) is `pattern`, in the
+    /// walk of the active count from the head of the bond list. O(b).
+    fn pattern_bonds_to(&self, g: Id<GNode>, pattern: Id<GNode>) -> Vec<Id<Bond>> {
+        self.active_bonds(g)
+            .into_iter()
+            .filter(|&x| {
+                self.d_nodes[self.bonds[x].d_node].kind == PATTERN_STAR_BOND
+                    && self.bond_pattern_node(x) == Some(pattern)
+            })
+            .collect()
+    }
+
+    /// `DCM2_h_node::star_partner(h)` (0x61dd70) of a bond `h` of the type 42: the partner of the node of `h` in its
+    /// pattern star. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the d node of `h` has no pattern star.
+    fn pattern_bond_partner(&self, h: Id<Bond>) -> Id<GNode> {
+        let star = self
+            .pattern_star_of_d(self.bonds[h].d_node)
+            .expect("a bond of the type 42 has a pattern star");
+        self.star_partner_of(star, self.bonds[h].g_node)
+            .expect("an end of a pattern star has a partner (DCM2_h_node::star_partner)")
+    }
+
+    /// `DCM2_d_node_util::pattern_multiplier(h, a2, a3, &out)` (0x418280) of the bond `h` of a pattern star d node D.
+    /// The result is the value that the function writes into `out`, or `None` if it gives 0 and writes nothing. O(1).
+    ///
+    /// With A and B the ends of the star (slots 282 and 283), c the identity class (+144), and s = slot 293 of D
+    /// (`pattern_multiplier(A, B)`, [`Self::signed_pattern_multiplier`]): c(A) must be more than 0, and c(B) too.
+    ///
+    /// - c(a2) = c(A): c(B) = c(a3) gives s. Else c(a2) = c(a3) and c(a2) = c(B) give −s.
+    /// - Else c(A) = c(a3) and c(a2) = c(B) give −s.
+    ///
+    /// Each other case gives `None`.
+    ///
+    /// # Panics
+    ///
+    /// If D is not a star d node of a pattern star.
+    #[must_use]
+    pub fn util_pattern_multiplier(&self, h: Id<Bond>, a2: Id<GNode>, a3: Id<GNode>) -> Option<i32> {
+        let d = self.bonds[h].d_node;
+        let (a, b) = (self.star_orig_gact(d), self.star_orig_goth(d));
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let (ca, cb, c2, c3) = (class(a), class(b), class(a2), class(a3));
+        if ca <= 0 || cb <= 0 {
+            return None;
+        }
+        let multiplier = || {
+            let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
+            self.signed_pattern_multiplier(origin, a, b)
+        };
+        if c2 == ca && cb == c3 {
+            return Some(multiplier());
+        }
+        let label_10 = if c2 == ca { c2 == c3 } else { ca == c3 };
+        (label_10 && c2 == cb).then(|| multiplier().wrapping_neg())
+    }
+
+    /// [`Self::util_pattern_multiplier`] where the caller reads the value that the function writes. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the function writes no value: `caller` reads a value that the original did not set.
+    fn written_multiplier(&self, h: Id<Bond>, a2: Id<GNode>, a3: Id<GNode>, caller: &str) -> i32 {
+        self.util_pattern_multiplier(h, a2, a3).unwrap_or_else(|| {
+            panic!(
+                "the multiplier of DCM2_d_node_util::pattern_multiplier (0x418280) in {caller} with no write is not \
+                 defined"
+            )
+        })
+    }
+
+    /// `find_p_n_plus_1(q, partner, m, pattern, &p, &d)` (0x8609a0): the d node of the COINCIDENT of `q` and the next
+    /// point of the pattern, or `None`. O(b²) in the bonds of `q` and of its points.
+    ///
+    /// For each active COINCIDENT bond of `q`, from the head, to a point V: the first two active bonds of V of the
+    /// type 42 to `pattern` (a third one skips V) are F and S. With no F, V is skipped. With S: the star partners of F
+    /// and S must be one node, and with the multipliers m1 of F and m2 of S (each with its star partner and V), m1 =
+    /// −1 makes S the bond F, else m2 must be −1. Then V must have no bad bonds, the star partner of F must have the
+    /// identity class of `partner` (more than 0), and slot 367 of `pattern` (`equal_multipliers(m3, m + 1, false)`,
+    /// [`Self::equal_multipliers`]) must be `true` with m3 the multiplier of F with `partner` and V. The result is
+    /// the d node of the COINCIDENT bond.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::written_multiplier`].
+    fn find_p_n_plus_1(&self, q: Id<GNode>, partner: Id<GNode>, m: i32, pattern: Id<GNode>) -> Option<Id<DNode>> {
+        const CALLER: &str = "find_p_n_plus_1 (0x8609a0)";
+        for b in self.active_bonds(q) {
+            let d = self.bonds[b].d_node;
+            if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+                continue;
+            }
+            let v = self.other_node(b);
+            if self.geometry(v).kind != GeometryKind::POINT {
+                continue;
+            }
+            let bonds = self.pattern_bonds_to(v, pattern);
+            let mut first = match bonds[..] {
+                [f] | [f, _] => f,
+                _ => continue,
+            };
+            if let [f, s] = bonds[..] {
+                let (pf, ps) = (self.pattern_bond_partner(f), self.pattern_bond_partner(s));
+                if pf != ps {
+                    continue;
+                }
+                let m1 = self.written_multiplier(f, pf, v, CALLER);
+                let m2 = self.written_multiplier(s, ps, v, CALLER);
+                if m1 == -1 {
+                    first = s;
+                } else if m2 != -1 {
+                    continue;
+                }
+            }
+            if self.bad_bonds(v, pattern) {
+                continue;
+            }
+            let c = self.g_nodes[self.pattern_bond_partner(first)].identity_class;
+            if c <= 0 || c != self.g_nodes[partner].identity_class {
+                continue;
+            }
+            let m3 = self.written_multiplier(first, partner, v, CALLER);
+            if self.equal_multipliers(pattern, m3, m.wrapping_add(1)) {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// `find_p1(r, partner, pattern)` (0x860c50): `true` if a point on `r` is the first point of the pattern. O(b²) in
+    /// the bonds of `r` and of its points.
+    ///
+    /// For each active COINCIDENT bond of `r`, from the head, to a point V with exactly one active bond k of the type
+    /// 42 (to any pattern node): the star partner of k must have the identity class of `partner` (more than 0), the
+    /// pattern node of k must be `pattern`, and the multiplier of k with `partner` and V
+    /// ([`Self::util_pattern_multiplier`]) must be 1.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::written_multiplier`].
+    fn find_p1(&self, r: Id<GNode>, partner: Id<GNode>, pattern: Id<GNode>) -> bool {
+        self.active_bonds(r).into_iter().any(|b| {
+            if self.d_nodes[self.bonds[b].d_node].kind != ConstraintKind::COINCIDENT {
+                return false;
+            }
+            let v = self.other_node(b);
+            if self.geometry(v).kind != GeometryKind::POINT {
+                return false;
+            }
+            let stars: Vec<_> = self
+                .active_bonds(v)
+                .into_iter()
+                .filter(|&x| self.d_nodes[self.bonds[x].d_node].kind == PATTERN_STAR_BOND)
+                .take(2)
+                .collect();
+            let [k] = stars[..] else {
+                return false;
+            };
+            let c = self.g_nodes[self.pattern_bond_partner(k)].identity_class;
+            c > 0
+                && c == self.g_nodes[partner].identity_class
+                && self.bond_pattern_node(k) == Some(pattern)
+                && self.written_multiplier(k, partner, v, "find_p1 (0x860c50)") == 1
+        })
     }
 
     /// `bad_bonds(g, pattern)` (0x860840) of the point `g` and the pattern node `pattern`. O(b) in the active bonds,
@@ -740,7 +950,7 @@ mod tests {
 
     #[test]
     fn the_case_1_does_not_change_the_points_of_an_equal_relative_transform_star() {
-        let (s, _) = system();
+        let (mut s, _) = system();
         let unknown = s.partitions[s.main].unknown;
         s.prune_pre_pre_resolve_case_1(unknown);
     }
@@ -760,8 +970,10 @@ mod tests {
         assert_eq!(kinds(0), [64, 64]);
     }
 
+    /// The stars of one pair get no flag A. A star to a point of the identity class of the partner has the same third
+    /// node, thus `prg_multiplier` of the type 64 follows.
     #[test]
-    #[should_panic(expected = "the duplicate stars of prune_pre_resolve_case_2 (0x860d70)")]
+    #[should_panic(expected = "prg_multiplier (0x85f410) of the type 64")]
     fn the_case_2_passes_the_stars_of_one_pair_and_stops_at_a_star_to_an_equivalent_point() {
         let (mut s, [g1, g2, node]) = system();
         s.app.dimensions.insert(21, (DType::EqualRelativeTransform, 0.0));
@@ -769,7 +981,7 @@ mod tests {
             .add_d3(AppPtr::from_addr(21), g1, g2, node)
             .expect("a second d node on the same pair");
         s.activate(d);
-        s.prune_pre_resolve_case_2(s.main, 3);
+        assert!(s.prune_pre_resolve_case_2(s.main, 3).is_empty());
         s.app.shapes.insert(3, Shape::Point([3.0, 0.0]));
         let g3 = s.add_g(AppPtr::from_addr(3)).expect("a point");
         for (a, (x, y)) in [(22, (g1, g3)), (23, (g2, g3))] {
@@ -813,17 +1025,22 @@ mod tests {
 
     /// For the star d node of the circle 2 in the first star, N is the circle 1 (4 active bonds, as the circle 2). The
     /// EQUAL_RADIUS from 1 to 2 lets the walk go on, and the second star of the circle 1 goes to the circle 4, which is
-    /// equivalent to the circle 2.
+    /// equivalent to the circle 2. The two stars have the same axis, and `prg_multiplier` gives 0 for each symmetry
+    /// star d node, thus the star of the circles 1 and 4 gets the flag A.
     #[test]
-    #[should_panic(expected = "the duplicate stars of prune_pre_resolve_case_2 (0x860d70)")]
-    fn the_case_2_of_two_circles_with_their_equal_radius_walks_the_star_bonds() {
+    fn the_case_2_of_two_circles_with_their_equal_radius_flags_the_duplicate_star() {
         let (s, g, radius) = mirror_circles();
         assert_eq!(
             s.constrained_directly_to(g[0], crate::model::kinds::ConstraintKind::EQUAL_RADIUS, g[1], true),
             Some(radius)
         );
         assert_eq!(s.g_nodes[g[0]].bond_counts.0[0], s.g_nodes[g[1]].bond_counts.0[0]);
-        s.prune_pre_resolve_case_2(s.main, 3);
+        let flagged = s.prune_pre_resolve_case_2(s.main, 3);
+        let ends: Vec<_> = flagged
+            .iter()
+            .map(|&star| (s.gact_node(star), s.goth_node(star)))
+            .collect();
+        assert_eq!(ends, [(g[0], g[2])]);
     }
 
     /// With a passive EQUAL_RADIUS from 1 to 2, the circles of the first star go to the next d node before the walk.
@@ -985,14 +1202,14 @@ mod tests {
 
     #[test]
     fn the_case_1_does_not_change_a_point_with_one_bond_of_a_linear_pattern_star() {
-        let s = pattern_of_points(false);
+        let mut s = pattern_of_points(false);
         let unknown = s.partitions[s.main].unknown;
         s.prune_pre_pre_resolve_case_1(unknown);
     }
 
     #[test]
     fn the_case_1_reads_the_bad_bonds_of_a_point_with_one_bond_of_a_circular_pattern_star() {
-        let s = pattern_of_points(true);
+        let mut s = pattern_of_points(true);
         let unknown = s.partitions[s.main].unknown;
         let points: Vec<_> = nodes_of(&s.g_nodes, &s.g_lists, unknown)
             .into_iter()

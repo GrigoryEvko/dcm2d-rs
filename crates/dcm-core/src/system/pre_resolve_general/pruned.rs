@@ -44,6 +44,9 @@ pub struct PpFlags {
     pub aligned: HashSet<Id<DNode>>,
     /// The flag `v365`: the d nodes of a search that found no alignment
     pub unaligned: HashSet<Id<DNode>>,
+    /// The flag A (`v357`): the stars of `prune_pre_resolve_case_2` (0x860d70). Each bond of a d node whose star
+    /// (slot 279) has the flag is pruned, and needs no mirror.
+    pub duplicate_stars: HashSet<Id<GNode>>,
 }
 
 /// The result of the loop of the pruned bonds of a candidate: refer to [`System::prg_pruned_bonds_with`].
@@ -64,9 +67,7 @@ impl<F: Application> System<F> {
     ///
     /// The loop takes the bonds from the top of the stack, thus the last bond of the list first. The d node of each
     /// bond goes onto the stack before its tests: refer to [`Self::prg_pruned_bond_has_mirror`]. The original first
-    /// tests the star (slot 279) of the d node for the flag A. Only a star with the flag A makes a pruned bond of a
-    /// star d node, and the port gives the flag A to no star (refer to [`Self::prune_pre_resolve_case_2`]). Thus the
-    /// d node has no star, and the test is false.
+    /// tests the star (slot 279) of the d node for the flag A: refer to [`Self::prg_pruned_bonds_with`].
     ///
     /// # Panics
     ///
@@ -95,7 +96,8 @@ impl<F: Application> System<F> {
     /// For a PARALLEL D (decompiled lines 1683 thru 1711), with no second d node yet and
     /// [`Self::prg_between_same`] of the kept d node and D: if the kept d node is a COINCIDENT, D becomes the second
     /// d node and does not go onto the stack. Each other PARALLEL goes onto the stack and gets the tests of
-    /// [`Self::prg_pruned_bond_has_mirror_with`].
+    /// [`Self::prg_pruned_bond_has_mirror_with`]. A d node whose star (slot 279) has the flag A of `pp`
+    /// ([`Self::prune_pre_resolve_case_2`]) goes onto the stack with no test (decompiled line 1751).
     ///
     /// # Measured (`gdb` in `x2_comsol_mirror`, n = 4172, 4972, 5776, 6588, and 7556)
     ///
@@ -142,6 +144,10 @@ impl<F: Application> System<F> {
                 }
             }
             stack.push(d);
+            // A d node whose star has the flag A needs no mirror (decompiled line 1751, LABEL_396).
+            if self.star_of_d(d).is_some_and(|star| pp.duplicate_stars.contains(&star)) {
+                continue;
+            }
             if !self.prg_pruned_bond_has_mirror_with(h, kept, pp) {
                 return None;
             }

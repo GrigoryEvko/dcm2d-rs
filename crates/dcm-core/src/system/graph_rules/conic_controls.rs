@@ -90,7 +90,7 @@ impl<F: Application> System<F> {
     }
 
     /// The control point `i` of the conic `g` (slot 33 of the node data, `control_point(i)`), or `None`. O(1).
-    fn conic_control_point(&self, g: Id<GNode>, i: usize) -> Option<Id<GNode>> {
+    pub(super) fn conic_control_point(&self, g: Id<GNode>, i: usize) -> Option<Id<GNode>> {
         self.conic(g).control_nodes.get(i).copied().flatten()
     }
 
