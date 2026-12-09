@@ -475,6 +475,15 @@ impl PortPlay {
             }
             18 => self.update_loop_d_gnodes(slot, args),
             70 => self.pgm_internal_evaluate_step(slot, index, args),
+            103 => {
+                // `DCM2_profile_itf_impl::last_evaluation_type` (0x811430): the dword +1124 of the manager
+                // (`DCM2_idim_sys_manager::last_evaluation_type`, 0x696fc0).
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.system.last_result as i32;
+                self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
+                Ok(())
+            }
             51 => {
                 let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
                 let inputs = self.pgm_inputs(slot, args)?;
