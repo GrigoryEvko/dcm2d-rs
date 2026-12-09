@@ -80,6 +80,28 @@ impl PartialEq for SplineRef<'_> {
     }
 }
 
+/// Return `true` for an offset of a parametric curve, of a conic, or of a spline (the types 18, 20, and 21). The type
+/// bits of the three types are in the mask 0xD0070 of `DCM2_dm_relax_parameter` (0x391ac0), thus the parametric paths
+/// of a spline take them, with the evaluator of the offset curve. O(1).
+#[must_use]
+pub const fn is_offset_curve(kind: GeometryKind) -> bool {
+    matches!(
+        kind,
+        GeometryKind::OFFSET_PARAMETRIC | GeometryKind::OFFSET_CONIC | GeometryKind::OFFSET_SPLINE
+    )
+}
+
+/// Return `true` for the types whose type bit is in the mask 0xD0070 (`DCM2_dm_relax_parameter`, 0x391ac0, and
+/// `DCM2_dm_like_minimum_distance`, 0x391440): a parametric curve, a spline, a conic, and the offsets of the three
+/// (the types 4 thru 6, 18, 20, and 21). These curves take `DCM2_parametric_turning_point`. O(1).
+#[must_use]
+pub const fn in_relax_mask(kind: GeometryKind) -> bool {
+    matches!(
+        kind,
+        GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
+    ) || is_offset_curve(kind)
+}
+
 /// Divide each component by `s`: `D3U_vec2::operator/(double)` (`divpd`).
 fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
@@ -123,6 +145,11 @@ impl<'a> BondGeometry<'a> {
     /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic or a parametric curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
+        if is_offset_curve(self.kind) {
+            // `DCM2_offset_curve::parametric_limits` (0x5d7e90): slot 66 of the base with its extensions off. The port
+            // has no extension of an offset curve or of its base.
+            return self.offset_base().spline_limits();
+        }
         if self.copy_parametric.is_some() {
             // `DCM2_copy_parametric::parametric_limits` (0x5d2150): slot 66 of the original.
             return self.copy_original().spline_limits();
@@ -145,6 +172,13 @@ impl<'a> BondGeometry<'a> {
     /// the `DCM2_gen_bound_handler` of a parametric curve with discontinuities ([`Nr1Limits::General`]). O(1).
     #[must_use]
     pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
+        if is_offset_curve(self.kind) {
+            let base = self.offset_base();
+            assert!(
+                base.nr1_curve_limits() != Nr1Limits::General,
+                "slot 199 (bounds_handler) of an offset of a parametric curve with discontinuities comes with task C.1ew"
+            );
+        }
         if let Some(curve) = self.parametric
             && matches!(
                 curve.curve.handler,
@@ -462,7 +496,8 @@ pub fn transformed_spline_evaluator(
 
 /// The point and the tangent at the parameter `t` of a parametric curve: slot 61 with `transformed` and the side
 /// `side`. An ellipse ([`BondGeometry::ellipse_evaluator`]) has no discontinuity, thus the side has no effect. A spline
-/// uses [`BondGeometry::spline_evaluator`]. O(p²) in the degree of a spline.
+/// uses [`BondGeometry::spline_evaluator`], and an offset curve [`BondGeometry::offset_curve_evaluator`] (which asks its
+/// base for P, P′, and P″). O(p²) in the degree of a spline.
 ///
 /// # Panics
 ///
@@ -484,6 +519,10 @@ pub fn parametric_point(curve: &BondGeometry, ctx: &ViewContext, t: f64, side: i
         }
         GeometryKind::OFFSET_ELLIPSE => {
             let e = curve.offset_evaluator(ctx, t, true, false);
+            (e.point, e.first)
+        }
+        kind if is_offset_curve(kind) => {
+            let e = curve.offset_curve_evaluator(ctx, t, true, side, false);
             (e.point, e.first)
         }
         GeometryKind::PARAMETRIC => {
@@ -558,6 +597,8 @@ pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: 
         curve.conic_evaluator(&globals.view, t, true)
     } else if curve.kind == GeometryKind::OFFSET_ELLIPSE {
         curve.offset_evaluator(&globals.view, t, true, true)
+    } else if is_offset_curve(curve.kind) {
+        curve.offset_curve_evaluator(&globals.view, t, true, side, true)
     } else if curve.kind == GeometryKind::PARAMETRIC {
         // `DCM2_curve_data(g, t, true, side)` (0x2c0370) asks slot 61 for P, P′, and P″.
         curve.parametric_app_evaluator(&globals.view, t, true, side, super::parametric::ALL_THREE)
@@ -2580,14 +2621,8 @@ pub fn dm_like_minimum_distance(
     globals: &BondGlobals,
 ) -> bool {
     let (spline_first, curve, other) = match (g1.kind, g2.kind) {
-        (
-            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC,
-            GeometryKind::POINT | GeometryKind::LINE,
-        ) => (true, g1, g2),
-        (
-            GeometryKind::POINT | GeometryKind::LINE,
-            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC,
-        ) => (false, g2, g1),
+        (k1, GeometryKind::POINT | GeometryKind::LINE) if in_relax_mask(k1) => (true, g1, g2),
+        (GeometryKind::POINT | GeometryKind::LINE, k2) if in_relax_mask(k2) => (false, g2, g1),
         (k1, k2) => panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             k1.0, k2.0
@@ -2683,9 +2718,9 @@ pub fn dm_get_parameter_in_mode(
     let mut hp = HelpParameter::new(unmapped);
     if spline_end_help_point(data, first, &mut hp, curve.spline_limits(), globals) {
         assert!(
-            curve.kind != GeometryKind::PARAMETRIC,
-            "dm_get_parameter (0x392ea0) of a locked help parameter of a parametric curve (the discontinuities of its \
-             bound handler) comes with task C.1gc"
+            !matches!(curve.kind, GeometryKind::PARAMETRIC | GeometryKind::OFFSET_PARAMETRIC),
+            "dm_get_parameter (0x392ea0) of a locked help parameter of a parametric curve or its offset (the \
+             discontinuities of its bound handler) comes with task C.1gc"
         );
         return (true, hp.parameter(globals.view.state, true));
     }

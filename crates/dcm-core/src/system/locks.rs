@@ -417,8 +417,7 @@ impl<F: Application> System<F> {
     /// radius bond back to its geometry node ([`Self::clean_up_radius_bond`]). Also the loop list clean-up
     /// (`DCM2_constraint_loop_list::clean_up`, decompiled line 45 of 0x640850) for the loops of the locks. O(n) in the r
     /// nodes.
-    ///
-    /// TODO(task G.7): slot 37 of a `DCM2_conic_circular_r_node` (0x943a40) is its own function.
+    /// Slot 37 of a `DCM2_conic_circular_r_node` (0x943a40) is [`Self::clean_up_conic_circular_r_node`].
     pub(crate) fn clean_up_lock_r_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].plan.lock_loops.clear();
         self.partitions[p].plan.zero_triangle_loops.clear();
@@ -453,10 +452,27 @@ impl<F: Application> System<F> {
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
             if self.r_nodes[r].lock.is_some() {
                 self.clean_up_lock_r_node(r);
+            } else if self.r_nodes[r].conic_circular.is_some() {
+                self.clean_up_conic_circular_r_node(r);
             } else {
                 self.clean_up_radius_bond(r);
             }
         }
+    }
+
+    /// `DCM2_conic_circular_r_node::clean_up()` (slot 37, 0x943a40). O(1).
+    ///
+    /// 1. The two pointers +256 (the e node) and +264 (the MIDPOINT d node) become null. The internal nodes are gone:
+    ///    the step 2 of `clean_up_nodes` erased the system lists.
+    /// 2. `set_circular(false)` (0x30d730) of the conic of the node of the list of the radius bond (+120): the byte
+    ///    +25 of the curve of "app-con".
+    /// 3. `DCM2_v_node::clean_up` has no state in the port. If the radius bond is not on the list of the geometry node
+    ///    (+240), `DCM2_hr_node::move_to_g_node` moves it there ([`Self::clean_up_radius_bond`]).
+    pub(crate) fn clean_up_conic_circular_r_node(&mut self, r: Id<RNode>) {
+        self.r_nodes[r].conic_circular = Some(super::nodes::ConicCircular::default());
+        let g = self.radius_bond_owner(r);
+        self.conic_mut(g).app.curve.set_circular(false);
+        self.clean_up_radius_bond(r);
     }
 
     /// `DCM2_lock_r_node::clean_up()` (slot 37, 0x943aa0). O(1).
