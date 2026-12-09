@@ -1424,6 +1424,14 @@ impl<F: Application> System<F> {
     ///   (`DCM2_g_node_list::update_cache`) reads the fixed point 8 before the fixed point 10 in the original, and
     ///   after it in the port: the sequence of the g node list of the partition is different.
     ///
+    /// Task C.1np2 measured more. With a state 4 for the two graphs, the satisfied branch of
+    /// `passify_unusable_dimensions` (0x6305b0, decompiled lines 266 thru 300) changes nothing in the original and in
+    /// the port. Thus the six differences come from later steps that the stop hides. In 579, `empty_unknown_list` moves
+    /// the nodes to `unresolved_list` in the same sequence in the two libraries. Then the first subdiagram of
+    /// `seek_numerical` in the second `re_evaluate` has a different sequence of members (`collect_members`, 0xabdff0,
+    /// with `gdb` on `DCM2_subdiagram::move_to_list`, 0xaaa000). The port has the line 12 as the third record, the
+    /// original after the point 4. The cause is not known: the walk reads the bond lists from the seed.
+    ///
     /// # Panics
     ///
     /// For an end that is not a point (task B.4), and for the panics of `dm_distance_with_globals`.
