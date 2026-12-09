@@ -458,8 +458,8 @@ pub unsafe extern "C" fn DCM_last_evaluation_type_e(
 }
 
 /// `DCM_last_evaluation_type_p(ds, pn)` (0x39ae70): `dimension_system::last_evaluation_type(p_node *)` (0x3b7160). A
-/// null p node gives the evaluation type of the system. For a p node, the original reads outside the p node (refer to
-/// `System::last_evaluation_type_p_api`), thus each other pointer stops the process.
+/// null p node gives the evaluation type of the system. For a p node, the original reads outside the p node, and the
+/// port gives the defined result of the p node method (refer to `System::last_evaluation_type_p_api`).
 ///
 /// # Safety
 ///

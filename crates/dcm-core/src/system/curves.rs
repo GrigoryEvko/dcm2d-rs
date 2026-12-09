@@ -19,6 +19,12 @@ pub enum HelpDimension {
     R(Id<RNode>),
 }
 
+/// The help parameter of an end with no help object for a defined implementation of
+/// `DCM2_dimension_data::dimension_parameter` (0x384810), which sets its local to 0.0 before slot 15: the value of an
+/// end with a help vector. The original returns its unset local (an undefined behaviour), thus the comparison of the
+/// generated models with this path has the rows of `dcm_oracle::known::ORIGINAL_UB`.
+pub const DEFINED_HELP_PARAMETER: f64 = 0.0;
+
 /// Stop at an entry of the curve subsystem that has no port.
 #[cold]
 #[track_caller]
@@ -55,11 +61,14 @@ impl<F: Application> System<F> {
     /// A dim end with a help object gives `DCM2_dim_end::help_parameter` (0x389800), thus
     /// `frustum_dimension_parameter` (0x386340). The manager globals byte +146 is set only while the journal or the
     /// transmit file is written, thus the value is slot 4 of the help object (`parameter(true)`) with no callback: the
-    /// parameter of a help parameter (0x61b340), and 0.0 for a help vector (0x619b50). A missing dim end or a dim end
-    /// with no help object writes no value into the local of `dimension_parameter`, and the original then copies an
-    /// unset stack value. That value is `None` here. The PGM conversion
+    /// parameter of a help parameter (0x61b340), and 0.0 for a help vector (0x619b50). The PGM conversion
     /// (`DCM2_internal_to_external_parameter_conversion`, 0x6992e0) does not change the values: the method writes the
     /// values that it read before the conversion back.
+    ///
+    /// A missing dim end (0x37fdf0) or a dim end with no help object (0x389800) makes slot 15 return 0 with no write
+    /// into the local `[rsp+8]` of `dimension_parameter`, and the original then returns that unset stack value: an
+    /// undefined behaviour (measured with `gdb`: often the stack-protector canary, which changes at each run). That
+    /// value is `None` here, and [`DEFINED_HELP_PARAMETER`] is the value of a defined implementation.
     #[must_use]
     pub fn help_parameters(&self, d: HelpDimension) -> (i32, [Option<f64>; 2]) {
         let v = match d {
