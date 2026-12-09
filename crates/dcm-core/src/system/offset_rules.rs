@@ -5,11 +5,12 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 
 impl<F: Application> System<F> {
     /// `DCM2_process_offset_angle_constraints(unknown_list, global_data)` (0xa36b40, decompiled line 660 of
@@ -17,21 +18,25 @@ impl<F: Application> System<F> {
     ///
     /// With an offset count (+36) that is not 0, each offset node (slot 12 of the node data) of the unknown list with
     /// an internal status other than 2 gets the walk of `store_all_active(4, 5)` and `store_all_active(1)`: its active
-    /// PARALLEL, PERPENDICULAR, and ANGLE bonds. For each bond whose d node has the bit 1 of +296 clear, the roots of
-    /// the two offset trees (slot 13 of the node data) give the identity classes (+144):
+    /// PARALLEL, PERPENDICULAR, and ANGLE bonds, on one stack. The loop reads the stack from the top (the ANGLE bonds
+    /// first). For each bond whose d node D has the bit 1 of +296 clear, the roots of the two offset trees (slot 13 of
+    /// the node data) give the identity classes (+144). The flag `result` holds over the whole rule:
     ///
-    /// - The same class (more than 0): a PARALLEL d node gets `prune(14)` (slot 58), and the other types set the
-    ///   internal status 2 of the partner (slot 29).
-    /// - Different classes: a d node that is not an ANGLE gets `prune(14)`, and a new constraint of its type joins the
-    ///   two roots (`make_constraint`, 0x5f12d0).
+    /// - The same class (more than 0): a PARALLEL D gets `prune(14)` (slot 58), whose result becomes `result`, only
+    ///   while `result` is `false`. An ANGLE or a PERPENDICULAR D gives the internal status 2 to the partner (slot 29).
+    /// - Different classes: a D that is not an ANGLE gets `prune(14)`. If the prune succeeds, `make_constraint(type of
+    ///   D, root of the partner, null, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on the root of the node
+    ///   joins the two roots with a d node of the system dimension list (+144), `copy_pp_alignment_from` (0x384c30)
+    ///   gives it the pp alignment of D, and `result` becomes `true`.
     ///
     /// # Panics
     ///
-    /// If the rule acts: the three actions have no port (task C.1ew).
+    /// For a D of the different classes that is not an ANGLE: the new constraint of the roots comes with task C.1ew.
     pub(crate) fn process_offset_angle_constraints(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.offsets == 0 {
             return false;
         }
+        let mut result = false;
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             if self.s_status(g) == 2 || self.g_nodes[g].offset_parent.is_none() {
@@ -46,23 +51,38 @@ impl<F: Application> System<F> {
             self.store_all_active_of_kinds(g, kinds, None, &mut stack);
             let angles = [ConstraintKind::ANGLE; 3];
             self.store_all_active_of_kinds(g, angles, None, &mut stack);
-            for h in stack {
+            for &h in stack.iter().rev() {
                 let d = self.bonds[h].d_node;
                 if self.d_nodes[d].flags & 2 != 0 {
                     continue;
                 }
                 let partner = self.other_node(h);
-                let class = self.g_nodes[self.offset_root(g)].identity_class;
-                let same = class > 0 && class == self.g_nodes[self.offset_root(partner)].identity_class;
-                assert!(
-                    !same && self.d_nodes[d].kind == ConstraintKind::ANGLE,
-                    "DCM2_process_offset_angle_constraints (0xa36b40) acts on a d node of the type {}: the prune and \
-                     the new constraint have no port (task C.1ew)",
-                    self.d_nodes[d].kind.0
-                );
+                let (root, partner_root) = (self.offset_root(g), self.offset_root(partner));
+                let class = self.g_nodes[root].identity_class;
+                let kind = self.d_nodes[d].kind;
+                if class > 0 && class == self.g_nodes[partner_root].identity_class {
+                    if kind == ConstraintKind::PARALLEL {
+                        if !result {
+                            result = self.prune_d_node(d, NodeStatus::Pruned);
+                        }
+                    } else {
+                        self.set_g_status(partner, 2);
+                    }
+                } else if kind != ConstraintKind::ANGLE {
+                    // Measured with `gdb` in the matrix model of the seed 4046: the prune succeeds, and the original
+                    // makes a PARALLEL between the conic root 14 and the line 20 (0x5f12d0). A port of that step
+                    // (`make_constraint`, `update_type_classes`, `update_parallel_class`, and
+                    // `copy_pp_alignment_from`) gave a different sequence of line reads later in the prune (entry
+                    // 578), whose cause is open.
+                    panic!(
+                        "DCM2_process_offset_angle_constraints (0xa36b40) of a d node of the type {} between two offset \
+                         trees: the new constraint of the roots (make_constraint, 0x5f12d0) comes with task C.1ew",
+                        kind.0
+                    );
+                }
             }
         }
-        false
+        result
     }
 
     /// `DCM2_prune_offset_equal_distances(unknown_list, global_data, dlist)` (0x8e2110): the imply form (decompiled line
@@ -219,12 +239,59 @@ impl<F: Application> System<F> {
                 if i == 0 && self.an_internal_equal_distance(d) && r1 == r2 {
                     stop("prune_offset_bonds_case_2 (0xa00dc0)");
                 }
+                // The first tests of the two cases need a circle with a concentric point at the other end. A port of
+                // only these tests let the matrix model of the seed 2397 past the stop (`gdb`: no prune of the two
+                // cases), and that model then gives a different sequence of line reads in the prune (entry 394),
+                // whose cause is open. Thus each TANGENT with an end in a tree with offsets stops here.
                 let in_tree = |r: Id<GNode>| !self.g_nodes[r].offsets.is_empty();
                 if self.d_nodes[d].kind == ConstraintKind::TANGENT && (in_tree(r1) || in_tree(r2)) {
                     stop("prune_offset_bonds_case_3 or _5 (0xa00980, 0xa112f0)");
                 }
             }
         }
+    }
+
+    /// `DCM2_imply_prune_from_offsets_case4::valid_seed(g)` (0xa0b730): `true` for a spline base `g` (the type 5)
+    /// that is rigid in effect, has no extension, has limits, and has an offset. O(n) in the control points.
+    ///
+    /// 1. A type other than 5 gives `false`.
+    /// 2. A spline that is not fixed (+140 is not 0) must be fixed in effect: its fixed info (`fixed_info`, the
+    ///    partition +2680) is fixed, or [`Self::case4_effectively_fixed`] holds, or it is in a set of the type 10, or
+    ///    slot 24 of its node data (`rigid`, the rigidity 0) is true. Else `false`.
+    /// 3. A lower or an upper extension (slots 108 and 109) gives `false`, after a call of slot 70 that has no effect.
+    ///    The port has no extension of a spline.
+    /// 4. Slot 70 (`has_limits`) of the geometry gives `false` for a periodic spline.
+    /// 5. The result is `n_offsets() != 0`.
+    fn case4_valid_seed(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind != GeometryKind::SPLINE {
+            return false;
+        }
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            let info_fixed = self.fixed_info(g).is_some_and(|info| self.fixed_info_fixed(&info));
+            let rigid_set = self.my_set(g).is_some_and(|s| self.geometry(s).kind.0 == 10);
+            if !info_fixed && !self.case4_effectively_fixed(g) && !rigid_set && self.spline(g).rigidity != 0 {
+                return false;
+            }
+        }
+        !self.spline(g).periodic && !self.g_nodes[g].offsets.is_empty()
+    }
+
+    /// `DCM2_imply_prune_from_offsets_case4::effectively_fixed(g)` (0xa01650, the spline part of 0xa0b960): `true` if
+    /// each control point of the spline `g` (slot 33 of the node data, from the index 0) is fixed (+140 is 0), has a
+    /// fixed info that is fixed, or is a spline that is effectively fixed. A spline with no control point gives
+    /// `true`, and a missing control g node gives `false`. O(n) in the control points.
+    fn case4_effectively_fixed(&self, g: Id<GNode>) -> bool {
+        for i in 0..self.spline(g).control_nodes.len() {
+            let Some(cp) = self.control_point(g, i) else {
+                return false;
+            };
+            let fixed = self.g_nodes[cp].fixed == FixedState::FIXED
+                || self.fixed_info(cp).is_some_and(|info| self.fixed_info_fixed(&info));
+            if !fixed && (self.geometry(cp).kind != GeometryKind::SPLINE || !self.case4_effectively_fixed(cp)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// `DCM2_mark_not_resolvable_offsets(dimension_list)` (0x76ac50, decompiled line 2226): with an offset count (+36)
@@ -290,8 +357,9 @@ impl<F: Application> System<F> {
                  has no port (task C.1ew)"
             );
             assert!(
-                self.geometry(g).kind.0 != 5,
-                "DCM2_imply_prune_from_offsets_case4 (0xa0cda0) of a spline base has no port (task C.1ew)"
+                !self.case4_valid_seed(g),
+                "DCM2_imply_prune_from_offsets_case4::gather_offset_constrained_circles (0xa0bb90) of a valid spline \
+                 seed has no port (task C.1ew)"
             );
             if !prune {
                 continue;

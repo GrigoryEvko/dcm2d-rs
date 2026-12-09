@@ -849,7 +849,17 @@ impl<F: Application> System<F> {
     /// After `all_con_hn`, `all_connected` reads the split children and the split parent. The data slots 13 and 14
     /// (`position_only_partner` and the computing object +304) are 0x269b00 (`false`) in `DCM2_subdiagram_data`.
     /// Slot 9 of the data (0x269ae0, `true`) gives the set of a member (`my_set(false)`). Then
-    /// [`Self::member_radius_bonds`] (`all_con_hr`) and the renormalised nodes ([`Self::member_renormalised`]).
+    /// [`Self::member_radius_bonds`] (`all_con_hr`), the renormalised nodes ([`Self::member_renormalised`]), the
+    /// offsets of the node, and its cf list.
+    ///
+    /// An offset node has its own slot 4 of the node data: `DCM2_offset_g_node_data::all_connected` (0x769c90) calls
+    /// the generic function, and then, also for a node with the flag of the walk or with a `g_hit` of `false`, gives
+    /// `next` to each offset of its offset list (+192, from the head, with no caller bond: data slot 18 is 0x269ae0,
+    /// `true`), and last to its offset base (slot 13 of the node data, the root of the tree) with the caller bond.
+    ///
+    /// Measured with `gdb` in the `matrix` model of the seed 3682: the subdiagram of the internal rigid set of a rigid
+    /// spline has the offset of the spline as a record, and `DCM2_subdiagram::move_to_list` (0xaaa000) moves the
+    /// offset and then the set.
     ///
     /// Measured with `gdb` in the `wide` model of the seed 10728 (the third `re_evaluate`): the subdiagram of the
     /// split child of the internal rigid set of a locked spline has the set child as one record of the type 10 with
@@ -865,6 +875,25 @@ impl<F: Application> System<F> {
             self.member_set(walk, g);
             return;
         }
+        self.member_next_generic(walk, g, arriving);
+        if self.g_nodes[g].offset_parent.is_some() {
+            self.member_offsets(walk, g);
+            self.member_next(walk, self.offset_root(g), arriving);
+        }
+    }
+
+    /// The loop of the offset list (+192) of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0) and in
+    /// `DCM2_offset_g_node_data::all_connected` (0x769c90): data slot 18 of `DCM2_subdiagram_data` (0x269ae0) gives
+    /// `true`, thus each offset, from the head (the newest offset), gets `next` with no caller bond. O(k) in the
+    /// offsets, plus the walk below each one.
+    fn member_offsets(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        for &o in self.g_nodes[g].offsets.iter().rev() {
+            self.member_next(walk, o, None);
+        }
+    }
+
+    /// `DCM2_g_node_data::all_connected` (0x5df9b0) with `DCM2_subdiagram_data`: refer to [`Self::member_next`].
+    fn member_next_generic(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(g) {
             return;
         }
@@ -901,6 +930,7 @@ impl<F: Application> System<F> {
         }
         self.member_radius_bonds(walk, g);
         self.member_renormalised(walk, g);
+        self.member_offsets(walk, g);
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
         } else {
@@ -1068,18 +1098,22 @@ impl<F: Application> System<F> {
     /// not 46. A new d node then gets `push_parameter_bonds` (0x26f050).
     ///
     /// The cf list of a public variable holds the terms (the newest first) and then the cf node of its d node. The
-    /// variable of a chain has the cf node of its d node.
+    /// variable of a chain has the cf node of its d node. The rho variable of a conic has the cf nodes of its e nodes.
     ///
     /// # Panics
     ///
-    /// For the rho variable of a conic (its cf list, task C.1et), for a d node of the type 25 (the curve length, task
-    /// B.3), and for `push_parameter_bonds` of a d node with a p node on a bond (task N.3).
+    /// For a d node of the type 25 (the curve length, task B.3), and for `push_parameter_bonds` of a d node with a p node on a bond (task N.3).
     fn member_cf_list(&self, walk: &mut MemberWalk, g: Id<GNode>) {
-        assert!(
-            self.g_nodes[g].rho_variable.is_none(),
-            "the cf list (+344) of a DCM2_rho_variable_g_node of a conic in DCM2_g_node_data::all_connected (0x5df9b0) \
-             comes with task C.1et"
-        );
+        if self.g_nodes[g].rho_variable.is_some() {
+            // The cf list of the rho variable of a conic holds only the cf nodes of the e nodes of the conic (the rho
+            // equations), which [`Self::cf_list`] gives from the newest.
+            for (owner, passive) in self.cf_list(g) {
+                if let (crate::system::e_node::CfOwner::E(e), false) = (owner, passive) {
+                    self.member_e_node(walk, e);
+                }
+            }
+            return;
+        }
         let cfs = match self.g_nodes[g].variable.as_ref() {
             Some(chain) if !self.is_public_variable(g) => vec![Cf::Dimension(chain.d_node)],
             _ => self.active_cfs(g),
