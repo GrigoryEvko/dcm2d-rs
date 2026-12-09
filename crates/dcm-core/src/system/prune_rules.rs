@@ -385,7 +385,7 @@
 //! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 168 | 195 | 423 | port (`constrained_to_fixed`) |
 //! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | port (`set_parallels`): it acts only with a set in the unknown list |
 //! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | 0 | 0 | guard |
-//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | none |
+//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | guard of the point branch of the third loop (`guard_prune_rigid_dimensions`, the `matrix` seed 1763) |
 //! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | 0 | 0 | none |
 //! | 2071, 2075 | `prune_between_parametric_bonds` (0x6332a0) | 0, 6,430 | 0, 0 | 405, 1,708 | port |
 //! | 2079 to 2091 | `prune_over_rigid_ts` (0xb0b020), `prune_parametric_tangents` (0xa188c0), `prune_tangent_cases` (0x8e93e0), `prune_equal_directions` (0xa0df00) | 0 | 0 | 0 | none |
@@ -807,7 +807,11 @@ impl<F: Application> System<F> {
     /// calls of 0x7a3fe0 from `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, 251 of
     /// the 253 `matrix` sessions that stop here went to other stops, but the solves of the sessions 1799 and 2550 gave
     /// different statuses (tasks C.1nj and C.1nm; in 2550 the original gives the six points of the pattern the
-    /// status 9 and the port solves them). Thus the walk stays a named stop.
+    /// status 9 and the port solves them). Thus the walk stays a named stop. Task C.1np measured the status 9 of
+    /// 2550 with a `gdb` watchpoint on the public status (+496) of the point 1: `keep_worse_g_node_status` in
+    /// `set_list_output_statuses` of `process_g_node_statuses`, from the second call site of `process_statuses` in
+    /// `tidy_up` (0x648826), in the second `re_evaluate` of the session. In 1799 the first difference is the
+    /// d status of the NORMAL 26 (8 in the original, 9 in the port).
     ///
     /// # Panics
     ///
