@@ -163,6 +163,19 @@ pub enum DataKind {
     /// `DCM2_foa_p_node_data` (vtable 0xD91BC0): the one freedom of a p node (+224 of the p node). Its generation is
     /// its `initialise` (0x523af0). The g node is the parametric of the p node.
     PNode,
+    /// `DCM2_foa_in_set_g_node_data` (vtable 0xD91600): a member of a set whose freedoms depend on the freedoms of
+    /// the set (`collect_supports` 0x51c400, `populate_derivative_matrices` 0x52d340, `fixed` 0x51c3c0)
+    InSet,
+    /// `DCM2_foa_subsequent_fix_data` (vtable 0xD90F60, a `DCM2_foa_indirect`): the fixed member of a set fixes the
+    /// freedoms that its own freedoms depend on. The processor deletes it at the end of `generate`.
+    SubsequentFix,
+    /// `DCM2_foa_subsequent_compute_data` (vtable 0xD90E60, a `DCM2_foa_indirect`): the d node of the single bond of a
+    /// set that the compute of the set solves (`single_bond_compute_case`), on the freedoms that the freedoms of its
+    /// ends depend on. The processor deletes it at the end of `generate`.
+    SubsequentCompute,
+    /// A plain `DCM2_foa_data` (vtable 0xD90358): the source data (+176) of a `DCM2_foa_indirect`, with the freedoms
+    /// whose dependence the indirect data writes. Its g node is the g node of its indirect data.
+    Source,
 }
 
 /// The FOA data of a g node: `DCM2_foa_g_data` (0xB0 bytes) and its subclasses.
@@ -190,9 +203,38 @@ pub struct FoaData {
     pub generalised: bool,
     /// The generalised freedoms (+152, the count +148)
     pub generalised_freedoms: Vec<Id<FreedomNode>>,
+    /// The system variables of a `DCM2_foa_indirect` (+120, the count +112): the freedoms that go to the local
+    /// supports in `collect_supports`
+    pub indirect_supports: Vec<Id<FreedomNode>>,
+    /// The source data of a `DCM2_foa_indirect` (+176)
+    pub source: Option<Id<FoaData>>,
+    /// The v nodes of a `DCM2_foa_subsequent_compute_data` (+184, the count +192)
+    pub v_nodes: Vec<VNode>,
 }
 
 impl FoaData {
+    /// The data of the class `kind` for the g node `g` as the constructors write it (`DCM2_foa_g_data`, 0x520600 and
+    /// the others): no constraint list, the generation index −1, no centre, and no freedom. O(1).
+    #[must_use]
+    pub fn new(kind: DataKind, g: Id<GNode>) -> Self {
+        Self {
+            kind,
+            g,
+            constraints: None,
+            generation_index: -1.0,
+            step: 0,
+            centre: None,
+            freedoms: Vec::new(),
+            n_auxiliary: 0,
+            auxiliary: Vec::new(),
+            generalised: false,
+            generalised_freedoms: Vec::new(),
+            indirect_supports: Vec::new(),
+            source: None,
+            v_nodes: Vec::new(),
+        }
+    }
+
     /// The freedoms of the present form: the generalised freedoms with the byte +144, else the freedoms.
     #[must_use]
     pub fn current(&self) -> &[Id<FreedomNode>] {
@@ -380,6 +422,15 @@ impl FoaProcessor {
             unsatisfied_not_covered: false,
             generating: Vec::new(),
         }
+    }
+
+    /// `DCM2_foa_data::all_freedoms_fixed()` (0x5201b0): each freedom of the present form of `data` is fixed. O(n).
+    #[must_use]
+    pub fn all_freedoms_fixed(&self, data: Id<FoaData>) -> bool {
+        self.data[data]
+            .current()
+            .iter()
+            .all(|&f| self.freedoms[f].status == FIXED)
     }
 
     /// Push an error code onto the error stack (+2560). O(1).

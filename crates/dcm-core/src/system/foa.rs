@@ -80,6 +80,7 @@ pub mod generate;
 pub mod linear;
 pub mod model;
 pub mod parameters;
+pub mod sets;
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::SolvingMode;
