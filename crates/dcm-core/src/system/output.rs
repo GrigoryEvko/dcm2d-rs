@@ -153,6 +153,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 self.apply_transform_output(node);
+                self.spline_apply_current_transform_to_cache(node);
             }
         }
         // `update_internal_freedoms` (option 1038200 off gives `true`), then `DCM2_g_node_list::update_internal_geometry`
@@ -176,6 +177,37 @@ impl<F: Application> System<F> {
         }
         self.globals.last_apply_state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
+    }
+
+    /// The spline part of `DCM2_spline_g_node_data::apply_transform()` (node data slot 22, 0x988df0) after the base
+    /// function: with the manager globals byte +32 clear (always in the port) and a spline that is not a regenerated
+    /// parametric (`a_regenerated_parametric(false)`), slot 148 of the geometry. For a `DCM2_spline` that is
+    /// `apply_current_transform_to_cache` (0x5dbe90): the transform T of the present state
+    /// (`DCM2_geometry::transform`) goes into the curve with `DCM2_spl_2d::apply` (0x984250). Each control point
+    /// (x, y, w) becomes (w·x′, w·y′, w), with (x′, y′) = `DCM2_transform_2d::apply(x/w, y/w)` (0xb18e00, no
+    /// tolerance). The `DCM2_copy_geometry` of a split child has the base slot 148 with no body. O(n) in the control
+    /// points.
+    ///
+    /// Measured with `gdb` and a hardware watchpoint in the `pgm` seed 168: the first write of the control point 0 of
+    /// the spline after the start is this function in the output of `DCM_evaluate`. The port keeps a copy of the curve
+    /// in each node of the split family, thus each copy gets the write (as `spline_update_control_point` does).
+    fn spline_apply_current_transform_to_cache(&mut self, node: Id<GNode>) {
+        let geometry = self.geometry(node);
+        if geometry.spline.is_none() || geometry.original.is_some() || self.a_regenerated_parametric(node, false) {
+            return;
+        }
+        let r = &self.globals.resolutions;
+        let t = geometry.slots.read(self.globals.apply_state, r.angular, r.relative);
+        for g in self.split_family(node) {
+            let Some(spline) = self.geometry_mut(g).spline.as_deref_mut() else {
+                continue;
+            };
+            for point in &mut spline.curve.points {
+                let [x, y, w] = *point;
+                let v = t.apply(d3u::geom::Vec2::new(x / w, y / w));
+                *point = [w * v.x, w * v.y, w];
+            }
+        }
     }
 
     /// `DCM2_external_equal_dist::apply_transform()` (slot 207, 0x4bddb0) of a size. O(1).

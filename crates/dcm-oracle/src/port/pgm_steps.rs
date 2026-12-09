@@ -690,6 +690,93 @@ impl PortPlay {
                 self.pgm_return(slot, nodes, Some(Value::Int(walk.count.into())));
                 Ok(())
             }
+            119 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
+                let (a1, a2) = (flag(1), flag(2));
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_propagate_not_changed(g, a1, a2))?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
+            157 => {
+                // `DCM2_idim_sys_manager::get_d_of_g(g, n, list, apps)`, the walk of `DCM_get_d_of_g`.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                let n = match inputs.get(1) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 157 has no count: {other:?}")),
+                };
+                self.pgm_call(slot, inputs);
+                let walk = self.guarded(|s| s.get_d_of_g(g, n))?;
+                let mut nodes = vec![Value::Null; pgm::LIST_BUFFER];
+                let mut apps = vec![Value::Null; pgm::LIST_BUFFER];
+                for &(i, node, app) in &walk.written {
+                    if i < pgm::LIST_BUFFER {
+                        nodes[i] = self.system.app.number(super::walked_pointer(node));
+                        apps[i] = self.system.app.app_value(app);
+                    }
+                }
+                nodes.extend(apps);
+                self.pgm_return(slot, nodes, Some(Value::Int(walk.count.into())));
+                Ok(())
+            }
+            113 => {
+                // `set_d_root_number` calls slot 28 of the node with no null test.
+                let d = match self.pgm_d_arg(index, args)? {
+                    Some(DArg::D(d)) => d,
+                    Some(DArg::Loop(_)) => return Err(dcm_core::pgm::slot_stop_text(index) + " for a loop d node"),
+                    None => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let all = matches!(args.get(1), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_set_bond_root(d, all))?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
+            160 => {
+                // `DCM2_idim_sys_manager::get_v_of_d(d, &v, null)` (0x697c60) calls slot 28 of the node with no null
+                // test, then `DCM2_d_node::get_v` (slot 308, 0x28a2e0, also of a loop d node): the variable of the
+                // first cf node (+128), and the count 1, or 0 with no write.
+                // A loop d node has a cf node only as a variable dimension (+400, `make_variable_dimension`), which
+                // has no port.
+                let d = match self.pgm_d_arg(index, args)? {
+                    Some(DArg::D(d)) => Some(d),
+                    Some(DArg::Loop(h)) if self.system.pgm.nodes[h].variable.is_none() => None,
+                    Some(DArg::Loop(_)) => {
+                        return Err(dcm_core::pgm::slot_stop_text(index) + " for a variable loop d node");
+                    }
+                    None => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let walk = match d {
+                    Some(d) => self.guarded(|s| s.get_v_of_d(d))?,
+                    None => dcm_core::system::queries::Walk::default(),
+                };
+                let out = match walk.written.first() {
+                    Some(&(_, dcm_core::system::queries::Walked::V(g), _)) => self.system.app.number(PortPointer::V(g)),
+                    Some(&(_, dcm_core::system::queries::Walked::G(g), _)) => self.system.app.number(PortPointer::G(g)),
+                    Some(other) => return Err(format!("get_v_of_d gave the entry {other:?}")),
+                    None => Value::Null,
+                };
+                self.pgm_return(slot, vec![out], Some(Value::Int(walk.count.into())));
+                Ok(())
+            }
             111 => {
                 let d = match self.pgm_d_arg(index, args)? {
                     Some(DArg::D(d)) => Some(d),
