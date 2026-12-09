@@ -497,7 +497,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
-    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    /// an alias parametric other than an ellipse, a spline, a parametric curve, or a conic (`snapped_parameter`).
     pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
         let _ = s;
         for p in parameters.iter_mut() {
@@ -512,7 +512,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
-    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    /// an alias parametric other than an ellipse, a spline, a parametric curve, or a conic (`snapped_parameter`).
     pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
         if let Some(value) = self.help_parameter_value(d, p.g, p.end) {
             p.numeric.value = value;
@@ -530,16 +530,18 @@ impl<F: Application> System<F> {
             return None;
         }
         // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
-        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A
-        // parametric curve of the application snaps the value with its map.
+        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A conic
+        // has no discontinuity (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), thus
+        // `construct_internal_discontinuities` (0x3c05b0) leaves the byte +48 of its map clear, and the value does not
+        // change either. A parametric curve of the application snaps the value with its map.
         let kind = self.geometry(g).kind;
         assert!(
             matches!(
                 kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
             ),
-            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, or a parametric \
-             curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, a parametric \
+             curve, or a conic in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
         let Some(e) = self.d_nodes[d].data.parameters[end] else {
             return Some(self.dimension_point_without_help(d, g, end));
