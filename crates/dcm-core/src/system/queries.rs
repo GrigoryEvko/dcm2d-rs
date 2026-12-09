@@ -332,7 +332,7 @@ impl<F: Application> System<F> {
     ///
     /// For a directed distance with a line, and for a class with a different override of slot 307: the port does not
     /// have these walks (task X.1, part r).
-    fn d_node_g(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn d_node_g(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.initial_g_node(h));
         match node.kind.0 {

@@ -26,6 +26,28 @@ fn pgm_status(status: i32) -> i32 {
         .unwrap_or(15)
 }
 
+/// `DCM2_is_interpolation_point(g, data, other)` (0x383c90) with the geometry type `g` of the curve, the constraint
+/// type `kind` of the dimension data (+8), and the geometry type `other` of the other g node. O(1).
+///
+/// The types 18 thru 22, 36, and 43 give `true`. The types 0 and 7 give `true` unless the two geometries are lines. The
+/// type 6 gives `true` if the curve is a point or the other g node is a point. Each other type gives `false`.
+const fn is_interpolation_point(g: i32, kind: i32, other: i32) -> bool {
+    if kind < 0 || kind > 0x2b {
+        return false;
+    }
+    let bit = 1_u64 << kind;
+    if bit & 0x810_007C_0000 != 0 {
+        return true;
+    }
+    if bit & 0x81 != 0 {
+        return !(g == 1 && other == 1);
+    }
+    if kind != 6 {
+        return false;
+    }
+    g == 0 || other == 0
+}
+
 impl<F: Application> System<F> {
     /// The internal status of the d node argument `d` (`DCM2_s_node::status`): a d node of a partition in the apply
     /// state of the g2 globals of its partition, a high-level node in that of the main partition. O(1).
@@ -126,6 +148,162 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn pgm_is_fixed(&self, g: Option<Id<GNode>>) -> bool {
         g.is_some_and(|g| self.g_nodes[g].fixed == FixedState::FIXED)
+    }
+
+    /// Slot 153 `is_fixed(p)` (0x80e4e0) of a p node: its fixed state (+248) is 0. The step gives `false` for a null
+    /// node with no call. O(1).
+    #[must_use]
+    pub fn pgm_p_is_fixed(&self, p: Id<crate::system::p_node::PNode>) -> bool {
+        self.p_nodes.nodes[p].fixed == FixedState::FIXED
+    }
+
+    /// The bond of `d` for `g` in the slots 163 and 164 (0x8125b0, 0x813fc0): the first bond (+120) if `g` is the g
+    /// node of its list or the first reference of `d` (+256, `initial_g_node`), else the second bond (+64 of
+    /// the first) if `g` is the g node of its list or the second reference (+264). `None` for each other g node. O(1).
+    fn bond_of_reference(&self, d: Id<DNode>, g: Id<GNode>) -> Option<Id<crate::system::nodes::Bond>> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        [h1, h2]
+            .into_iter()
+            .find(|&h| self.bonds[h].g_node == g || self.initial_g_node(h) == g)
+    }
+
+    /// Slot 164 `get_t_node(d, g, free, make)` (0x813fc0): the t node of the bond of `d` on `g` (+80). O(1).
+    ///
+    /// The port makes no t node (refer to the module `t_nodes`): with no t node in the partition of `d` and no
+    /// `make`, the bond has no t node, and the result is null for each `g`.
+    ///
+    /// # Panics
+    ///
+    /// With `make` (`DCM2_idim_sys_manager::t_parameter_node`, 0xaf7f50), and with t nodes in the partition of `d`.
+    pub fn pgm_get_t_node(&self, d: Id<DNode>, make: bool) -> Option<Id<GNode>> {
+        if self.use_t_nodes(self.partition_of_d(d)) {
+            not_ported("get_t_node with t nodes (the h node +80)", 0x81_3fc0);
+        }
+        if make {
+            not_ported(
+                "get_t_node with make (DCM2_idim_sys_manager::t_parameter_node, 0xaf7f50)",
+                0x81_3fc0,
+            );
+        }
+        None
+    }
+
+    /// Slot 166 `has_interpolation_help_parameters(g, d, values)` (0x814e50): the two help parameters of `d` if `d`
+    /// has one geometry `g` and `g` is an interpolation curve of it, else `None` (the result 0 with no write). O(1).
+    ///
+    /// The tests of slot 165 ([`Self::pgm_interpolation_help_parameter`]), with `get_g_of_d(d, 1)` that gives 1 and
+    /// `DCM2_is_interpolation_point` of the geometry of `g` two times. Then `DCM2_idim_sys_manager::help_parameters(d,
+    /// values)` (0x692b90) writes the two values ([`Self::help_parameters`]).
+    ///
+    /// # Panics
+    ///
+    /// For an end with no help object: the original then writes an unset stack value.
+    pub fn pgm_interpolation_help_parameters(&self, g: Id<GNode>, d: Id<DNode>) -> Option<[f64; 2]> {
+        let kind = self.geometry(g).kind.0;
+        if !(matches!(kind, 4 | 5) || (18..=21).contains(&kind)) {
+            return None;
+        }
+        let node = &self.d_nodes[d];
+        let end = node.bonds.iter().position(|&b| self.bonds[b].g_node == g)?;
+        node.data.parameters[end]?;
+        if self.get_g_of_d(d, 1).count != 1 {
+            return None;
+        }
+        if !is_interpolation_point(kind, self.d_nodes[d].data.kind.0, kind) {
+            return None;
+        }
+        let (_, values) = self.help_parameters(crate::system::curves::HelpDimension::D(d));
+        match values {
+            [Some(first), Some(second)] => Some([first, second]),
+            _ => not_ported(
+                "has_interpolation_help_parameters with an end with no help object (an unset stack value)",
+                0x81_4e50,
+            ),
+        }
+    }
+
+    /// Slot 163 `get_p_node(d, g, application, make)` (0x8125b0): the p node of the bond of `d` on `g`. O(1).
+    ///
+    /// The bond is that of `bond_of_reference`. The p node of the bond (+88) is the result if `application` is clear or the p node has the bit
+    /// [`crate::system::p_node::APPLICATION`], and if `DCM2_p_node::system_for_PGM(false)` (0x8577a0's bit 3,
+    /// [`crate::system::p_node::ASKED`]) is false. With `make`, the other cases call
+    /// `DCM2_idim_sys_manager::parameter_node(null, g, d, true)` (0x692d20).
+    ///
+    /// # Panics
+    ///
+    /// For the paths with `make`: the system p node of `parameter_node(…, true)` (0x8577a0) has no port.
+    pub fn pgm_get_p_node(
+        &self,
+        d: Id<DNode>,
+        g: Id<GNode>,
+        application: bool,
+        make: bool,
+    ) -> Option<Id<crate::system::p_node::PNode>> {
+        use crate::system::p_node::{APPLICATION, ASKED};
+        let make_node = || -> ! {
+            not_ported(
+                "get_p_node with make (DCM2_idim_sys_manager::parameter_node with a system p node)",
+                0x81_25b0,
+            )
+        };
+        let p = self
+            .bond_of_reference(d, g)
+            .and_then(|h| self.p_nodes.by_bond.get(&h).copied());
+        if let Some(p) = p {
+            let flags = self.p_nodes.nodes[p].flags;
+            if !application || flags & APPLICATION != 0 {
+                if flags & ASKED != 0 {
+                    return Some(p);
+                }
+                if make {
+                    make_node();
+                }
+                return None;
+            }
+        }
+        if make {
+            make_node();
+        }
+        None
+    }
+
+    /// Slot 165 `has_interpolation_help_parameter(g, d, &value)` (0x813bf0): the help parameter of `d` on `g` if `g`
+    /// is an interpolation curve of `d`, else `None` (the result 0 with no write). O(1).
+    ///
+    /// The tests in sequence: `g` has a geometry and `d` has dimension data (slot 40); the geometry is
+    /// `DCM2_is_application_parameterised` (0x5c8b70: the types 4, 5, and 18 thru 21); slot 16 of the data gives the
+    /// help object of the end on the geometry, and its slot 19 the help parameter (a help vector gives null);
+    /// `DCM2_idim_sys_manager::get_g_of_d(d, 2)` gives 2; and `DCM2_is_interpolation_point` (0x383c90) of the geometry,
+    /// the data, and the geometry of the other g node. Then `DCM2_idim_sys_manager::help_parameter(g, d)` (0x692b30)
+    /// gives the value.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::enquire_help_parameter`].
+    pub fn pgm_interpolation_help_parameter(&mut self, g: Id<GNode>, d: Id<DNode>) -> Option<f64> {
+        let kind = self.geometry(g).kind.0;
+        if !(matches!(kind, 4 | 5) || (18..=21).contains(&kind)) {
+            return None;
+        }
+        let node = &self.d_nodes[d];
+        let end = node.bonds.iter().position(|&b| self.bonds[b].g_node == g)?;
+        node.data.parameters[end]?;
+        let walk = self.get_g_of_d(d, 2);
+        if walk.count != 2 {
+            return None;
+        }
+        let node_of = |entry: &(usize, crate::system::queries::Walked, dcm_types::AppPtr)| match entry.1 {
+            crate::system::queries::Walked::G(x) | crate::system::queries::Walked::V(x) => Some(x),
+            _ => None,
+        };
+        let first = walk.written.first().and_then(node_of)?;
+        let second = walk.written.get(1).and_then(node_of)?;
+        let other = if second == g { first } else { second };
+        let d_kind = self.d_nodes[d].data.kind.0;
+        if !is_interpolation_point(kind, d_kind, self.geometry(other).kind.0) {
+            return None;
+        }
+        Some(self.help_parameter(g, crate::system::curves::HelpDimension::D(d)))
     }
 
     /// Slot 17 `get_loop_d_value(app, &value)` (0x80f120, `DCM2_idim_sys_manager::get_loop_d_value` 0x68f4a0): the
@@ -463,6 +641,58 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn pgm_get_solved_value(&self, r: Option<Id<crate::system::nodes::RNode>>) -> f64 {
         r.map_or(0.0, |r| self.r_solved_value(r))
+    }
+
+    /// Slot 161 `is_onto(d, g, identicals)` (0x814180): `true` if one of the first four g nodes of slot 307 of `d`
+    /// (`get_g(4, nodes, null)`, the walk of `get_g_of_d` with no part parent) is `g` or has the flag of the walk. The
+    /// flag is on `g`, and with `identicals` also on each node of `DCM2_g_node::set_flag_on_identicals(g, flag, stack,
+    /// null, false)` (0x5fc6f0): the walk over the active identity bonds, which is the set of
+    /// `stack_identicals`. O(n + b) in the identicals.
+    ///
+    /// # Panics
+    ///
+    /// For the walks of slot 307 that the port does not have.
+    #[must_use]
+    pub fn pgm_is_onto(&self, d: Id<DNode>, g: Id<GNode>, identicals: bool) -> bool {
+        let flagged = if identicals { self.stack_identicals(g) } else { vec![g] };
+        self.d_node_g(d)
+            .into_iter()
+            .take(4)
+            .any(|x| x == g || flagged.contains(&x))
+    }
+
+    /// Slot 167 `has_interpolation_help_point(g, d, point)` (0x8126b0): the help point of `d` on `g` if `g` is not a
+    /// curve of the parameter types and the other g node of `d` is an interpolation curve of it. `None` gives the
+    /// result 0 with no write, and `Some(None)` the result 1 with no write. O(1) plus the geometry reads.
+    ///
+    /// The tests in sequence: `g` has a geometry, `d` has dimension data (slot 40), the geometry is not
+    /// `DCM2_is_application_parameterised` (0x5c8b70), `get_g_of_d(d, 2)` gives 2, and `DCM2_is_interpolation_point`
+    /// (0x383c90) of the geometry of `g`, the data, and the geometry of the other g node. Then
+    /// `DCM2_idim_sys_manager::help_point(g, d, point)` ([`Self::help_point`]).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::help_point`].
+    pub fn pgm_interpolation_help_point(&mut self, g: Id<GNode>, d: Id<DNode>) -> Option<Option<[f64; 2]>> {
+        let kind = self.geometry(g).kind.0;
+        if matches!(kind, 4 | 5) || (18..=21).contains(&kind) {
+            return None;
+        }
+        let walk = self.get_g_of_d(d, 2);
+        if walk.count != 2 {
+            return None;
+        }
+        let node_of = |entry: &(usize, crate::system::queries::Walked, dcm_types::AppPtr)| match entry.1 {
+            crate::system::queries::Walked::G(x) | crate::system::queries::Walked::V(x) => Some(x),
+            _ => None,
+        };
+        let first = walk.written.first().and_then(node_of)?;
+        let second = walk.written.get(1).and_then(node_of)?;
+        let other = if second == g { first } else { second };
+        if !is_interpolation_point(kind, self.d_nodes[d].data.kind.0, self.geometry(other).kind.0) {
+            return None;
+        }
+        Some(self.help_point(g, d).map(|v| [v.x, v.y]))
     }
 
     /// Slot 162 `is_onto(type, g)` (0x812480): `true` if a node of `DCM2_g_node::stack_all_identicals(g)` has a bond

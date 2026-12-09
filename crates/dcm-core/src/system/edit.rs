@@ -563,7 +563,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::fix()` (0x5f74f0) for an application node (the long path).
-    fn fix_node(&mut self, node: Id<GNode>) {
+    pub(crate) fn fix_node(&mut self, node: Id<GNode>) {
         let before = self.dcm_status(node);
         let g = &mut self.g_nodes[node];
         g.previous_status[1] = before;
