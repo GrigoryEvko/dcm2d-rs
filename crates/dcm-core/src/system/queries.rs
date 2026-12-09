@@ -326,6 +326,7 @@ impl<F: Application> System<F> {
     ///   or +320) with no filter. g3 is not in the result if it is g1 or g2, or if slot 55 of g3 is true. The same for
     ///   `DCM2_arc_length_d_node::get_g` (0x284360) with the circle (+312), and for `DCM2_patterned_d_node::get_g`
     ///   (0x289cc0) with the pattern node (+312).
+    /// - `DCM2_equal_dimension_d_node::get_g` (0x2897b0) of an EQUAL_DISTANCE: [`Self::equal_dimension_g`].
     ///
     /// # Panics
     ///
@@ -349,7 +350,8 @@ impl<F: Application> System<F> {
                     .filter(|&g3| g3 != g1 && g3 != g2 && !self.system_node(g3));
                 [g1, g2].into_iter().chain(g3).collect()
             }
-            13 | 16 | 17 | 26 | 30 => not_ported(
+            13 => self.equal_dimension_g(d),
+            16 | 17 | 26 | 30 => not_ported(
                 &format!(
                     "the override of DCM2_d_node::get_g (slot 307) for the d node type {}",
                     node.kind.0
@@ -373,6 +375,37 @@ impl<F: Application> System<F> {
                 }
                 out
             }
+        }
+    }
+
+    /// `DCM2_equal_dimension_d_node::get_g` (0x2897b0) of the EQUAL_DISTANCE `d`: g1 and g2 (+256 and +264) with no
+    /// filter, then g3 and g4 (+312 and +320, [`super::nodes::DNode::extra`]). O(1).
+    ///
+    /// - g3 that is not null and is not g1 or g2 takes the third place. The count is 3, or 2 if slot 55 of g3
+    ///   (`system(false)`) is true. If g4 is not null, not g1, g2, or g3, and slot 55 of g4 is false, the count
+    ///   increases by 1 and g4 takes the fourth place. Thus a system g3 with such a g4 gives g1, g2, and g3.
+    /// - Else g4 that is not null, not g1 or g2, and not a system node takes the third place, and the count is 3.
+    ///   Else the count is 2.
+    fn equal_dimension_g(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = node.bonds.map(|h| self.initial_g_node(h));
+        let [g3, g4] = node.extra;
+        let g4 = g4.filter(|&g4| g4 != g1 && g4 != g2);
+        match g3.filter(|&g3| g3 != g1 && g3 != g2) {
+            Some(g3) => {
+                let mut count = 3 - usize::from(self.system_node(g3));
+                let mut out = vec![g1, g2, g3];
+                if let Some(g4) = g4.filter(|&g4| g4 != g3 && !self.system_node(g4)) {
+                    count += 1;
+                    out.push(g4);
+                }
+                out.truncate(count);
+                out
+            }
+            None => [g1, g2]
+                .into_iter()
+                .chain(g4.filter(|&g4| !self.system_node(g4)))
+                .collect(),
         }
     }
 

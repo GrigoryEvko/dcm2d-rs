@@ -1692,8 +1692,22 @@ impl<F: Application> System<F> {
     /// The resolve levels of the four free segment ends of the step 362 of `x2_comsol_polygon` agree with the original
     /// (measured with `gdb` at 0x6402fa in `empty_unknown_list`: each level, the code +288, and the sequence).
     pub fn equal_sizes_at_prune_end(&mut self, p: Id<Partition>) {
+        self.prune_end_steps(p, None);
+    }
+
+    /// The steps of [`Self::equal_sizes_at_prune_end`] with `DCM2_restore_passive_in_set` (0x79a460, line 2285)
+    /// between the steps 2 and 3, if `restore` holds its counts (the module `passive_in_set`). The counts come back
+    /// into the partition +2508 (the identity count) and +2512 (the class counts). O(n + h²).
+    pub(crate) fn prune_end_steps(&mut self, p: Id<Partition>, restore: Option<super::passive_in_set::RestoreCounts>) {
         self.mark_unresolvable_equal_distances(p);
         self.mark_not_resolvable_parallelograms(p);
+        if let Some(mut counts) = restore {
+            let a5 = self.partitions[p].autocon_prune;
+            self.restore_passive_in_set(p, &mut counts, a5);
+            let plan = &mut self.partitions[p].plan;
+            plan.identity_count = counts.identities;
+            plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
+        }
         self.unify_statuses_after_preprocessing(p);
         // The line 2307: `reset_move_transforms(null)` with the last command 4 or 7 and the byte +2537 set (by the
         // `apply_move_transforms` of `post_process_bf_bonds`).
