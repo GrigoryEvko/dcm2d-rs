@@ -135,6 +135,9 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_pgm_loop_dimension_row` (vtable 0xdf2220), or `None` for the other rows. The row has no
     /// v record: `v` is `usize::MAX`, and no slot of the row reads `d`. Refer to `pgm/loop_row.rs`.
     pub loop_row: Option<Box<crate::pgm::loop_row::LoopRow>>,
+    /// The fields of a `DCM2_curve_length_row` (vtable 0xdf1c80), or `None` for the other rows. `d` is the curve
+    /// length d node of the row. Refer to `numeric/curve_length_row.rs`.
+    pub curve_length: Option<Box<super::curve_length_row::CurveLengthRow>>,
     /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
     /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
     /// The constructor (0x6da2b0) writes the word +68 = 257, thus the byte is 1 (measured with `gdb`). The port
@@ -175,6 +178,7 @@ impl MatrixRow {
             parameter: None,
             scale: None,
             loop_row: None,
+            curve_length: None,
             occ: false,
         }
     }
@@ -212,6 +216,7 @@ impl MatrixRow {
             parameter: None,
             scale: None,
             loop_row: None,
+            curve_length: None,
             occ: false,
         }
     }
@@ -259,6 +264,8 @@ impl MatrixRow {
             &p.parameters[..p.n_numeric_parameters()]
         } else if let Some(e) = &self.equal_derivative {
             core::slice::from_ref(&e.parameter)
+        } else if let Some(c) = &self.curve_length {
+            &c.parameters
         } else {
             &[]
         }
@@ -274,6 +281,8 @@ impl MatrixRow {
     pub fn parameters_key(&self) -> Option<usize> {
         if let Some(p) = &self.parametric {
             Some(std::ptr::from_ref::<ParametricRow>(&**p).addr())
+        } else if let Some(c) = &self.curve_length {
+            Some(std::ptr::from_ref::<super::curve_length_row::CurveLengthRow>(&**c).addr())
         } else {
             self.equal_derivative
                 .as_ref()
@@ -288,6 +297,8 @@ impl MatrixRow {
             &mut p.parameters[..n]
         } else if let Some(e) = &mut self.equal_derivative {
             core::slice::from_mut(&mut e.parameter)
+        } else if let Some(c) = &mut self.curve_length {
+            &mut c.parameters
         } else {
             &mut []
         }
@@ -2204,6 +2215,21 @@ impl<F: Application> System<F> {
                 s.rows.push(row);
                 continue;
             }
+            if let Some(d) = state.curve_length.take() {
+                // The constructor (0x6dff80): the base `DCM2_matrix_row` with the v record of the d node and one row,
+                // the regenerate of the two ends, then the two numeric parameters.
+                assert!(
+                    !minimum,
+                    "the curve length row of a minimum d node (d_node_row, 0xab1720) is not in the slice"
+                );
+                self.regenerate_row_ends(s, d, &mut regenerated);
+                s.v[j].set_nrows(1);
+                let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
+                row.curve_length = Some(Box::new(self.make_curve_length_row(s, d)));
+                s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
             if let Some(row) = state.dependence.take() {
                 // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
                 // into the list +344, not into +304. Thus m does not change. The fields of the row do not read the
@@ -2569,10 +2595,12 @@ impl<F: Application> System<F> {
                 state.parameter = Some((d, kind));
                 Some(1)
             }
-            25 => panic!(
-                "the DCM2_curve_length_row (0x6dff80) of d_node_row (0xab1720) of a curve length d node comes with \
-                 task C.1nd"
-            ),
+            // Case 0x19 with no t node (slot 222 gives null) and the row list: a `DCM2_curve_length_row(first, d,
+            // list)` (0x6dff80) with one row. Refer to `numeric/curve_length_row.rs`.
+            25 => {
+                state.curve_length = Some(d);
+                Some(1)
+            }
             42 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
@@ -3102,6 +3130,8 @@ impl<F: Application> System<F> {
             Some("equal derivative row")
         } else if state.parameter.is_some() {
             Some("parameter row")
+        } else if state.curve_length.is_some() {
+            Some("curve length row")
         } else if state.dependence.is_some() {
             Some("dependence row")
         } else if state.parametric.is_some() {

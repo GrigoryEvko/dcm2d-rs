@@ -134,6 +134,9 @@ pub struct SingularRowState {
     /// `DCM2_equal_parameter_row` for it (the type 46). `make_rows` calls the constructor, because its base
     /// `DCM2_dimension_row` part regenerates the ends first.
     pub parameter: Option<(Id<DNode>, super::parameter_row::ParameterRowKind)>,
+    /// The last d node, if `d_node_row` (0xab1720) made a `DCM2_curve_length_row` for it (the type 25). `make_rows`
+    /// calls the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
+    pub curve_length: Option<Id<DNode>>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
@@ -451,6 +454,7 @@ impl<F: Application> System<F> {
             parameter: None,
             scale: None,
             loop_row: None,
+            curve_length: None,
             occ: false,
         }
     }

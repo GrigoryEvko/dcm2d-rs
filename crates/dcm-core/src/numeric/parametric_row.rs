@@ -611,6 +611,9 @@ impl<F: Application> System<F> {
             if let Some(e) = row.equal_derivative.as_deref_mut() {
                 n += i32::from(Self::allocate_parameter_variable(&mut e.parameter, n));
             }
+            if let Some(c) = row.curve_length.as_deref_mut() {
+                n += Self::curve_length_allocate_variables(c, n);
+            }
         }
         s.n = n;
     }

@@ -18,6 +18,12 @@
 //!
 //! The port keeps the class in the d node type: a d node of the type 25 is a curve length d node. Each path of the
 //! port that reads one of the replaced slots of such a d node is a named stop, or the port of the slot.
+//!
+//! The solve object (+312, [`SolveObjects`]) has these slots of the port: the make in `initialise`, the base slots
+//! of `sum_constraints`, `all_connected` (0x2694e0) in the two walks of the port, and `resolvable` (0x2f5470). Its
+//! `resolve` (0x2f38f0, with the prune of the d node, 0x2f4570), its `compute` (0x2f3b80), its erase (0x2f4c30), and
+//! the `DCM2_curve_length_solver` of the curve length scaling are named stops. The row of the d node in a numerical
+//! subdiagram is in `numeric/curve_length_row.rs`.
 
 use std::collections::HashMap;
 

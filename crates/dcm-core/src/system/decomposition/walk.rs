@@ -207,9 +207,12 @@ impl<F: Application> System<F> {
     ///    309 of the g node of the cf node, `variable_g`) goes into `next`. Else an internal distance of an
     ///    EQUAL_DISTANCE gives its equal size (slot 77), with its hes node (slot 76) as the caller node.
     ///
+    /// A d node with its two ends on `g` gives no partner. A curve length d node (the type 25) with no t nodes gives its
+    /// solve object (slot 305) with no caller node.
+    ///
     /// # Panics
     ///
-    /// For a d node of the type 25 with its two ends on `g` (task B.3): the original reads its solve object.
+    /// For a curve length d node with no solve object (before its first `initialise`).
     fn search_all_con_hn(&self, g: Id<GNode>, caller: Option<Caller>, search: &mut Search, next: &mut NextNodes) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if caller == Some(Caller::Bond(h)) {

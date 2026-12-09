@@ -1356,6 +1356,10 @@ impl<F: Application> System<F> {
             self.parametric_write_residual(s, row, r);
             return;
         }
+        if row.curve_length.is_some() {
+            self.curve_length_write_residual(row, r);
+            return;
+        }
         if Self::is_equal_curvature_row(row) {
             self.equal_curvature_write_residual(s, row, r);
             return;
@@ -1872,6 +1876,8 @@ impl<F: Application> System<F> {
     pub fn matrix_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
         if let Some(p) = &row.parametric {
             self.parametric_row_solved(row, p, r, tol1, tol2)
+        } else if row.curve_length.is_some() {
+            Self::curve_length_row_solved(row, r, tol1)
         } else if row.loop_row.is_some() {
             self.loop_row_solved(s, row, r, tol1)
         } else if row.scale.is_some() {

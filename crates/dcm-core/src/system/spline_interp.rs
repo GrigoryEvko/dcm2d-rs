@@ -419,24 +419,22 @@ impl<F: Application> System<F> {
     /// The degree must be positive (else `DEGREE`). The freedoms of the conditions (2 for the types 0 thru 4, 1 for 5
     /// and 6, refer to the decompiled line 127) must be at least 2 degree + 2, or 4 for a periodic spline (else
     /// `INTERP_N`). Each `G_COI` g node must not be null and must be a point (else `INTERP_G_NODES`). The parameters must
-    /// not decrease by more than (|t| + 1) tol (else `INTERP_PARAMETERS`).
+    /// not decrease by more than (|t| + 1) tol (else `INTERP_PARAMETERS`). A periodic spline has interp_n + 1
+    /// parameters.
     ///
     /// Data with no types counts 2 freedoms for each condition: the node data (`a8`) of the add is null.
     ///
     /// # Panics
     ///
-    /// For a periodic spline: its parameters have one more value (task B.3).
+    /// For a periodic spline with only interp_n parameters: the original reads the value after the end of the array.
     fn check_interp_data(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
         let m = data.mask;
         if data.degree <= 0 {
             *bad |= DEGREE;
             return false;
         }
-        assert!(
-            data.periodicity != 1,
-            "check_data (0x989e40) of a periodic interpolating spline comes with task B.3"
-        );
-        let need = 2 * data.degree + 2;
+        let periodic = data.periodicity == 1;
+        let need = if periodic { 4 } else { 2 * data.degree + 2 };
         if data.interp_n <= 0 {
             *bad |= INTERP_N;
             return false;
@@ -463,10 +461,16 @@ impl<F: Application> System<F> {
             }
         }
         if m & INTERP_PARAMETERS != 0 {
+            // A periodic spline has one more parameter: the end of the period (decompiled line 177).
+            let count = n + usize::from(periodic);
+            assert!(
+                data.interp.parameters.len() >= count,
+                "the interpolation parameters of the data have {} values, but check_data (0x989e40) reads {count}: the \
+                 original reads the value after the end of the array",
+                data.interp.parameters.len()
+            );
             let tol = self.globals.resolutions.relative;
-            if data
-                .interp
-                .parameters
+            if data.interp.parameters[..count]
                 .windows(2)
                 .any(|w| w[0] > (w[1].abs() + 1.0) * tol + w[1])
             {
