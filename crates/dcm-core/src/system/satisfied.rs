@@ -1059,11 +1059,10 @@ impl<F: Application> System<F> {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
         }
-        assert!(
-            self.r_nodes[r].conic_circular.is_none(),
-            "satisfied (slot 107, 0x93e770) of a conic circular r node: DCM2_conic::valid_circle (0x305d00) comes with \
-             task C.1et"
-        );
+        if self.r_nodes[r].conic_circular.is_some() {
+            // Slot 107 of a `DCM2_conic_circular_r_node` is its own function (0x93e770).
+            return self.conic_valid_circle(self.radius_bond_owner(r));
+        }
         // Without the manager globals byte +19, slot 82 decides first: `DCM2_renormalise_r_node::renormalised`
         // (0x93dec0) gives 1, thus a renormalise r node is satisfied with no measure. Measured with `gdb` in the
         // COMSOL model 9244: the two RADIUS renormalise r nodes of `numerical_occs_solved` give 1 at once.

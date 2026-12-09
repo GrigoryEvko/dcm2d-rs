@@ -572,6 +572,53 @@ impl<F: Application> System<F> {
         self.set_r_status(r, PRUNED);
     }
 
+    /// `DCM2_conic_circular_r_node::satisfied(option, i, b)` (slot 107, 0x93e770) of the r node on the conic `g`:
+    /// `DCM2_conic_g_node_data::valid_circle` (0x30a630), which is slot 167 of the geometry, `DCM2_conic::valid_circle`
+    /// (0x305d00). The arguments of slot 107 have no effect. O(1).
+    ///
+    /// L and A are the linear and the angular resolutions (the manager globals +88 and +96).
+    ///
+    /// - With the bits 0x780 of the valid mask of "app-con" (`valid_information`, +680), the result is
+    ///   `sqrt(A + A) > e`, with e the eccentricity of "app-con" (+640).
+    /// - Else P0, P1, and P2 are the control points of the selected cache (+720, or "app-con"), each with
+    ///   `apply_transform_to` in an apply state that is not 0. The result is `true` if the three points collapse to a
+    ///   point (`DCM2_collapsed_to_point(P0, P1, P2, L)`, 0x8e9500), or if L > |P2 − P0|. Else the result is
+    ///   `DCM2_colinear_points(P0, P1, P2, L, A)` (0x8e95b0).
+    ///
+    /// # Panics
+    ///
+    /// For a split copy of a conic: `DCM2_copy_geometry::valid_circle` (0x306eb0) asks its original (task C.1et).
+    pub(crate) fn conic_valid_circle(&self, g: Id<GNode>) -> bool {
+        assert!(
+            self.geometry(g).original.is_none(),
+            "DCM2_copy_geometry::valid_circle (0x306eb0) of a split copy of a conic comes with task C.1et"
+        );
+        let r = &self.globals.resolutions;
+        let (linear, angular) = (r.linear, r.angular);
+        let conic = self.conic(g);
+        if conic.app.valid & 0x780 == 0x780 {
+            return d3u::maths::sqrt(angular + angular) > conic.app.eccentricity;
+        }
+        let bond = self.bond_geometry(g);
+        let ctx = self.bond_globals().view;
+        let point = |i: usize| {
+            let p = conic.active().curve.conic_control_point(i);
+            if ctx.state.0 == 0 {
+                p
+            } else {
+                bond.apply_transform_to(p, &ctx)
+            }
+        };
+        let (p0, p1, p2) = (point(0), point(1), point(2));
+        if crate::model::conic::collapsed_to_point(p0, p1, p2, linear) {
+            return true;
+        }
+        if linear > (p2 - p0).length() {
+            return true;
+        }
+        crate::model::conic::colinear_points(p0, p1, p2, linear, angular)
+    }
+
     /// `DCM2_conic_g_node_data::null_system_pointers()` (0x308ea0) of the conic `g`, from `clean_up_nodes`: each
     /// control g node becomes its original (slot 62), or null if the original is a system node (slot 55 with `true`):
     /// the internal point of a control vector. O(n) in the control points.

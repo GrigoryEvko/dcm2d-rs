@@ -83,6 +83,8 @@ fn parametric_accuracy(b: &BondGeometry<'_>, globals: &crate::construct::bond::B
     let limits = match b.kind {
         GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
         GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => b.spline_limits(),
+        // `DCM2_offset_curve::parametric_accuracy` (0x5d6c90): slot 187 of the base curve (+392).
+        kind if (18..=21).contains(&kind.0) => return parametric_accuracy(&b.offset_base(), globals),
         kind => panic!(
             "parametric_accuracy (slot 187) of the geometry type {} of an equal derivative comes with task B.3",
             kind.0
@@ -98,8 +100,8 @@ pub const fn is_equal_derivative_type(kind: i32) -> bool {
 }
 
 /// The first and the second derivatives (P′(t), P″(t)) of slot 61 (`parametric_evaluator(t, null, &P′, &P″, null,
-/// true, side, false)`) of an ellipse, a copy of an ellipse, or a spline. `lg` is Lg (g2 globals +88). O(p²) in the
-/// degree of a spline.
+/// true, side, false)`) of an ellipse, a copy of an ellipse, a spline, a conic, or an offset curve. `lg` is Lg (g2
+/// globals +88). O(p²) in the degree of a spline.
 ///
 /// # Panics
 ///
@@ -126,6 +128,11 @@ pub(crate) fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side:
             let e = b.offset_evaluator(ctx, t, true, true);
             (e.first, e.second)
         }
+        // `DCM2_offset_curve::parametric_evaluator` (0x5d8b60) gives the side to the base curve.
+        GeometryKind::OFFSET_PARAMETRIC | GeometryKind::OFFSET_CONIC | GeometryKind::OFFSET_SPLINE => {
+            let e = b.offset_curve_evaluator(ctx, t, true, side, true);
+            (e.first, e.second)
+        }
         kind => panic!(
             "slot 61 (parametric_evaluator) of the geometry type {} in current_alignment (0x45ee00) comes with task B.3",
             kind.0
@@ -135,7 +142,9 @@ pub(crate) fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side:
 
 /// One derivative of slot 61 with the other outputs null: P′ (`parametric_evaluator(t, null, &P′, null, null, true,
 /// side, false)`), or P″ with `second`. A parametric curve of the application asks the application for that output
-/// only. Each other curve gives the output of [`derivatives`]. O(p²) in the degree of a spline.
+/// only. An offset of a parametric curve, a conic, or a spline asks its base for P‴ only for Q″ (the base of a
+/// parametric curve gives one callback with its three outputs). Each other curve gives the output of [`derivatives`].
+/// O(p²) in the degree of a spline.
 ///
 /// # Panics
 ///
@@ -144,6 +153,14 @@ fn derivative(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f6
     if b.kind == GeometryKind::PARAMETRIC {
         let wanted = [false, !second, second];
         let e = b.parametric_app_evaluator(ctx, t, true, side, wanted);
+        return if second { e.second } else { e.first };
+    }
+    if matches!(
+        b.kind,
+        GeometryKind::OFFSET_PARAMETRIC | GeometryKind::OFFSET_CONIC | GeometryKind::OFFSET_SPLINE
+    ) {
+        // With a null Q″, `DCM2_offset_curve::parametric_evaluator` (0x5d8b60) does not ask the base for P‴.
+        let e = b.offset_curve_evaluator(ctx, t, true, side, second);
         return if second { e.second } else { e.first };
     }
     let (first, second_derivative) = derivatives(b, ctx, t, side, lg);
