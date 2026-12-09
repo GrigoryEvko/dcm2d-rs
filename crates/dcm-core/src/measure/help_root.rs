@@ -438,7 +438,8 @@ pub fn measured_circle_root_with_help(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
 }
 
-/// The measured root of a curve (an ellipse with no extension, a spline, or a parametric curve of the application) and
+/// The measured root of a curve (an ellipse with no extension, a spline, a parametric curve of the application, or a
+/// conic, which is a `DCM2_parametric` with the alias 3 and takes the path of a spline) and
 /// a circle (the type 2 or 12), in the two orders: `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070). `data` is the dimension data,
 /// and `second` selects the end +40 for g1 (E1) and the end +32 for g2 (E2). O(k) in the iterations of the
 /// projections and of the near point.
@@ -480,7 +481,7 @@ pub fn measured_curve_circle_root(
     let is_curve = |g: &BondGeometry| {
         matches!(
             g.kind,
-            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
         )
     };
     let ellipse_first = is_curve(g1);

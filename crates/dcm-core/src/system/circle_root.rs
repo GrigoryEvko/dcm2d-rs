@@ -177,9 +177,9 @@ impl<F: Application> System<F> {
     /// are the geometries of the two ends, and `second` exchanges them. O(1).
     ///
     /// Two geometries with no radius give the root 0 before the help points (`measured_circle_root` tests the type bits
-    /// 0x404 first), also for an end with a help point, for example a point and an ellipse. An ellipse, a spline, or a
-    /// parametric curve and a circle get [`crate::measure::help_root::measured_curve_circle_root`], with or without a
-    /// help point. Other d nodes with a
+    /// 0x404 first), also for an end with a help point, for example a point and an ellipse. An ellipse, a spline, a
+    /// parametric curve, or a conic and a circle get [`crate::measure::help_root::measured_curve_circle_root`], with or
+    /// without a help point. Other d nodes with a
     /// help point get [`crate::measure::help_root::measured_circle_root_with_help`].
     ///
     /// # Panics
@@ -201,7 +201,7 @@ impl<F: Application> System<F> {
         let curve = |g| {
             matches!(
                 self.geometry(g).kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
             )
         };
         if curve(g1) || curve(g2) {

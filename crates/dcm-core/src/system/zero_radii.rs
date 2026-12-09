@@ -328,7 +328,7 @@ impl<F: Application> System<F> {
     /// `unmovable(false)`) or in a set (`my_set(true)`) gives `true`. Else each of the first (the active count +16)
     /// radius bonds of the member (+176) from the head whose r node has the type of the member (+68), no variable
     /// (+128), and the rigid bit (+232 bit 0) gives `true`.
-    fn freedom_directly_fixed(&self, f: Id<InternalFreedom>) -> bool {
+    pub(crate) fn freedom_directly_fixed(&self, f: Id<InternalFreedom>) -> bool {
         let freedom = &self.type_classes.freedoms[f];
         if freedom.value.state != FcState::Fixed {
             return false;

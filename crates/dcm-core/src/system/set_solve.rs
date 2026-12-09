@@ -16,6 +16,7 @@ use super::set_node::SetKind;
 use super::{Partition, System};
 use crate::compute::ComputeArgs;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::status::TStatus;
 use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
@@ -385,26 +386,56 @@ impl<F: Application> System<F> {
     /// `DCM2_non_rigid_set::deduce_scaling_centre()` (0x734a70) of the set `set`. O(m · b) in the members and their
     /// bonds.
     ///
-    /// A set with no member does not change. A set with the scaling centre code (+688) other than 1 does not
-    /// change. Else the centre of [`Self::deduced_scaling_centre`], if one, goes into +680
-    /// ([`super::set_node::SetNodeData::deduced_centre`]). A result `None` keeps the last value.
+    /// A set with no member does not change. A system set (slot 440, `system(false)`: the internal scalable set of a
+    /// spline, `process_spline_and_set_stack` 0x9a1ad0) first reads the first spline member (the type 5) from the head
+    /// of the member list. With one, the centre (+680) of the set gets the centre (node data +56) of the spline, and the
+    /// code (+688) of the set gets the code (node data +64) of the spline. If the spline is dragged directly
+    /// (`being_dragged_directly(false)`), the function stops there.
+    ///
+    /// Then a set with the scaling centre code (+688) other than 1 does not change. Else the centre of
+    /// [`Self::deduced_scaling_centre`], if one, goes into +680 ([`super::set_node::SetNodeData::deduced_centre`]),
+    /// and into +56 of the spline data of a system set. A result `None` keeps the last value.
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 4381: the internal scalable set of a spline has the
+    /// code 1 and a null centre at the entry, and a point of its members at the exit.
     ///
     /// # Panics
     ///
-    /// For a system set (slot 440): the search of a spline member and its centre data comes with task C.1jn.
+    /// For a spline centre geometry of the application (the code 2): its g node is not in the port (task C.1jr).
     fn deduce_scaling_centre(&mut self, set: Id<GNode>) {
         if self.set_members(set).is_empty() {
             return;
         }
-        assert!(
-            !self.geometry_internal(set),
-            "the spline centre of deduce_scaling_centre (0x734a70) of a system set comes with task C.1jn"
-        );
+        let spline = if self.geometry_internal(set) {
+            self.set_members(set)
+                .into_iter()
+                .find(|&m| self.geometry(m).kind == GeometryKind::SPLINE)
+        } else {
+            None
+        };
+        if let Some(sp) = spline {
+            let data = self.spline(sp);
+            assert!(
+                data.scaling_centre_geometry.is_null(),
+                "the centre geometry of the application of a spline in deduce_scaling_centre (0x734a70) comes with \
+                 task C.1jr"
+            );
+            let (centre, code) = (data.deduced_centre, data.scaling_centre);
+            let set_data = self.app_set_data_mut(set);
+            set_data.deduced_centre = centre;
+            set_data.scaling_centre = code;
+            if self.being_dragged_directly(sp, false) {
+                return;
+            }
+        }
         if self.app_set_data(set).scaling_centre != DEDUCED_CENTRE_CODE {
             return;
         }
         if let Some(centre) = self.deduced_scaling_centre(set) {
             self.app_set_data_mut(set).deduced_centre = Some(centre);
+            if let Some(sp) = spline {
+                self.spline_mut(sp).deduced_centre = Some(centre);
+            }
         }
     }
 
@@ -729,5 +760,25 @@ mod tests {
         s.clean_up_set(set);
         assert_eq!(s.app_set_data(set).deduced_centre, None);
         assert_eq!(s.app_set_data(set).scaling_centre, 1);
+    }
+
+    /// A system set with no spline member deduces its centre as a set of the application does.
+    #[test]
+    fn a_system_scalable_set_with_no_spline_deduces_its_centre_from_its_points() {
+        let mut app = TestApp::default();
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = [2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.add_d(AppPtr::from_addr(10), p[0], p[1]).expect("a dimension");
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let set = s.new_internal_set_of(unknown, crate::system::set_node::SetKind::Scalable);
+        s.add_to_set(p[0], set);
+        s.add_to_set(p[1], set);
+        assert!(s.geometry_internal(set));
+        s.process_non_rigid_sets(main);
+        assert_eq!(s.app_set_data(set).deduced_centre, Some(p[1]));
     }
 }

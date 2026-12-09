@@ -300,8 +300,8 @@
 //! The handler has a port (the module `pp_alignment`). The type 41 loop has none: it prunes a symmetry star only if
 //! its two star geometries are offset nodes, which the port does not have.
 //!
-//! The guard of `DCM2_prune_identical_pins` (0x847510, line 696) reads the pins of the PATTERNED and of the
-//! EQUAL_RELATIVE_TRANSFORM constraints.
+//! `DCM2_prune_identical_pins` (0x847510, line 696) has a guard for the pins of the PATTERNED and of the
+//! EQUAL_RELATIVE_TRANSFORM constraints, and a port of the start values of the circular patterns.
 //!
 //! ## The rules of the lines 1283 to 2308 (task C.1gk)
 //!
@@ -423,7 +423,10 @@ use dcm_frustum::app::Application;
 
 use super::e_node::EType;
 use super::nodes::{DNode, GNode};
+use super::type_classes::internal_freedom::RADIUS;
+use super::type_classes::{FcState, GComp};
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -439,6 +442,8 @@ const PATTERN_STAR_D: i32 = 42;
 const SYMMETRY_STAR_D: i32 = 40;
 /// The index of the types table of the scalars (the mask 0x40000): the list +152 of `DCM2_types_tables`.
 const SCALAR_TABLE: usize = 17;
+/// The index of the types table of the circles (the mask 514): the list +40 of `DCM2_types_tables`.
+const CIRCLE_TABLE: usize = 3;
 /// The bit 1 of d node +296: a d node between two fixed geometries, with its own slot 58.
 const D_BETWEEN_FIXED: u32 = 2;
 /// The bit 0 of d node +296: an identity d node.
@@ -665,26 +670,89 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of `DCM2_occ_circle_radius_distances(system, imply)` (0xa10d50, decompiled line 695 with `imply`
-    /// true and line 1579 with `imply` false). O(d).
+    /// true and line 1579 with `imply` false): the walk of the rule up to its act. O(c·i) for c circle classes with i
+    /// items in their centre classes.
     ///
-    /// The rule acts only if [`Self::use_type_classes`] is `true`. Then it walks the type classes with a fixed radius
-    /// (`DCM2_internal_freedom::fixed` of the type RADIUS) and looks for a DISTANCE d node from the centre class with
-    /// no class number, no variable (+128), the rigidity bit (+232 bit 0), and a value equal to the radius. Such a d
-    /// node gives a COINCIDENT on the circle. Thus the rule cannot act without a rigid DISTANCE d node.
+    /// The rule acts only if [`Self::use_type_classes`] is `true`. Then it walks the classes of the circle table (the
+    /// index 3) of the active tt from the head. A class that is empty or contradicted is skipped. Then the internal
+    /// freedom of the type RADIUS of its first member (`DCM2_type_class::internal_freedom`, 0xb35230) must be fixed
+    /// (the state 3) with a radius r, and the linear resolution L (manager globals +88) must not be more than |r|
+    /// (`comisd` with `ja`, 0xa10e37). With `imply` false, the freedom must also be `directly_fixed` (0x65fa00). The
+    /// centre class (`type_class(512)`, 0xb33f30) must not be contradicted. Then the walk of the bond items of the
+    /// centre class from the head: a passive item (+52) stops the walk of this circle. An item whose partner class is
+    /// a different class of the mask 512, not contradicted, with a DISTANCE d node (+236 is 0) with no class number,
+    /// no variable (+128), and the rigidity bit (+232 bit 0) gives the test |v − r| ≤ L (`comisd` with `ja`,
+    /// 0xa11067). After that test, slot 256 of the partner class looks for a constraint, and the rule can make a
+    /// COINCIDENT (with `imply`) or prune the d node (without `imply`).
+    ///
+    /// Measured with `gdb` in the `matrix` sessions of the seeds 457 and 2004: the rule is called, and no circle class
+    /// gets to the test of the radius (0xa10e23).
     ///
     /// # Panics
     ///
-    /// For a rigid DISTANCE d node when the type classes are on: task B.4.
-    pub(crate) fn guard_occ_circle_radius_distances(&self, p: Id<Partition>) {
+    /// For a d node that passes the test |v − r| ≤ L: the act comes with task B.4.
+    pub(crate) fn guard_occ_circle_radius_distances(&self, p: Id<Partition>, imply: bool) {
         if !self.use_type_classes() {
             return;
         }
-        for d in self.prune_d_nodes(p) {
-            let node = &self.d_nodes[d];
-            assert!(
-                node.kind != ConstraintKind::DISTANCE || !node.rigid,
-                "DCM2_occ_circle_radius_distances (0xa10d50) for a rigid DISTANCE comes with task B.4"
-            );
+        let tt = self.active_tt(p);
+        let tc = &self.type_classes;
+        let linear = self.globals.resolutions.linear;
+        for c in tc.classes_of(p, tt, CIRCLE_TABLE) {
+            let class = tc.class(c);
+            let Some(&first) = class.members.first() else {
+                continue;
+            };
+            if class.includes_contradiction() {
+                continue;
+            }
+            let Some(f) = self.internal_freedom_of(first, RADIUS, tt) else {
+                continue;
+            };
+            let value = &tc.freedoms[f].value;
+            if value.state != FcState::Fixed {
+                continue;
+            }
+            let r = value.values[0];
+            if !jbe(linear, r.abs()) || !(imply || self.freedom_directly_fixed(f)) {
+                continue;
+            }
+            let Some(centre) = tc.type_class(first, GComp::POSITION, tt) else {
+                continue;
+            };
+            let centre_class = tc.class(centre);
+            if centre_class.includes_contradiction() {
+                continue;
+            }
+            for &t in &centre_class.items {
+                let Some(item) = tc.item(t) else {
+                    continue;
+                };
+                if item.passive {
+                    break;
+                }
+                let Some(other) = item.partner.and_then(|q| tc.item(q)).map(|q| q.class) else {
+                    continue;
+                };
+                let other_class = tc.class(other);
+                if other_class.kind() != GComp::POSITION || other == centre || other_class.includes_contradiction() {
+                    continue;
+                }
+                let d = self.bonds[item.bond].d_node;
+                let node = &self.d_nodes[d];
+                if node.kind != ConstraintKind::DISTANCE
+                    || self.class_number(d) != 0
+                    || self.dimension_variables.contains_key(&d)
+                    || !node.rigid
+                {
+                    continue;
+                }
+                assert!(
+                    !jbe((self.solved_value(d) - r).abs(), linear),
+                    "DCM2_occ_circle_radius_distances (0xa10d50) for a rigid DISTANCE at the radius of a fixed circle \
+                     comes with task B.4"
+                );
+            }
         }
     }
 
@@ -716,8 +784,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696 of
-    /// `prune_overconstrained`). O(n·k²) for n nodes with k pins each.
+    /// `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696 of `prune_overconstrained`). O(n·k²)
+    /// for n nodes with k pins each, plus the start values of the circular patterns.
     ///
     /// The rule returns at once if the PATTERNED count (+80) and the EQUAL_RELATIVE_TRANSFORM count (+168) are both 1
     /// or less. Else the static `prune_identical_pins(list, flag)` (0x846310) reads each node of the list with the
@@ -734,20 +802,37 @@ impl<F: Application> System<F> {
     /// pair goes to slot 279.
     ///
     /// After the static function, the walk of the list from the head gives each circular pattern node (the type 17)
-    /// slot 138 (the circular pattern node, which is the node itself) and slot 373 (`initialise_value`, 0x7a3fe0).
-    /// Measured with `gdb` in the `matrix` session of the seed 18: 75 calls of 0x7a3fe0 from
-    /// `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, the port gave the values of the
-    /// original in the session of the seed 2550, but the solves of the sessions 1799 and 2550 then gave different
-    /// statuses (task C.1nj): the walk stays a named stop.
+    /// slot 138 (the circular pattern node, which is the node itself) and slot 373 (`initialise_value`, 0x7a3fe0,
+    /// [`Self::circular_pattern_initialise_value`]). Measured with `gdb` in the `matrix` session of the seed 18: 75
+    /// calls of 0x7a3fe0 from `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, 251 of
+    /// the 253 `matrix` sessions that stop here went to other stops, but the solves of the sessions 1799 and 2550 gave
+    /// different statuses (tasks C.1nj and C.1nm; in 2550 the original gives the six points of the pattern the
+    /// status 9 and the port solves them). Thus the walk stays a named stop.
     ///
     /// # Panics
     ///
     /// For a pair of bonds that goes to slot 279, and for a circular pattern in the list: task B.4.
-    pub(crate) fn guard_prune_identical_pins(&self, p: Id<Partition>) {
+    pub(crate) fn prune_identical_pins(&self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
         if data.patterned <= 1 && data.type_30 <= 1 {
             return;
         }
+        self.guard_identical_pin_pairs(p);
+        assert!(
+            nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+                .iter()
+                .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
+            "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
+        );
+    }
+
+    /// The guard of the static `prune_identical_pins(list, flag)` (0x846310) in [`Self::prune_identical_pins`].
+    /// O(n·k²) for n nodes with k pins each.
+    ///
+    /// # Panics
+    ///
+    /// For a pair of bonds that goes to slot 279: task B.4.
+    fn guard_identical_pin_pairs(&self, p: Id<Partition>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         for &g in &nodes {
             if self.geometry(g).kind.type_bit() & 0x40F == 0 {
@@ -769,12 +854,6 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        assert!(
-            nodes
-                .iter()
-                .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
-            "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
-        );
     }
 
     /// The guard of `DCM2_imply_alignments_from_symmetry_q_classes(unknown_list)` (0x8f3470, decompiled line 1035 of
@@ -1635,7 +1714,7 @@ mod tests {
             0.0,
         );
         s.guard_process_zero_distance_rigid(s.main);
-        s.guard_occ_circle_radius_distances(s.main);
+        s.guard_occ_circle_radius_distances(s.main, true);
     }
 
     #[test]
@@ -1661,17 +1740,50 @@ mod tests {
         s.guard_process_zero_distance_rigid(s.main);
     }
 
-    #[test]
-    #[should_panic(expected = "DCM2_occ_circle_radius_distances (0xa10d50)")]
-    fn a_rigid_distance_stops_at_the_circle_radius_rule_with_the_type_classes() {
-        let (mut s, _, d) = two_with_dimension(
-            &[Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])],
-            DType::Distance,
-            1.0,
-        );
+    /// The fixed circle 1 (radius 2), its centre point 2 (a CONCENTRIC), and the point 3 at the distance `value` from
+    /// the centre point (a rigid DISTANCE), with option 10510 and the type classes of the tt 0. The result is the model,
+    /// the three g nodes, and the DISTANCE.
+    fn circle_with_a_centre_distance(value: f64) -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 2.0));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([value, 0.0]));
+        app.dimensions.insert(10, (DType::Concentric, 0.0));
+        app.dimensions.insert(11, (DType::Distance, value));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.fix(g[0]);
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("the CONCENTRIC");
+        let d = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("the DISTANCE");
         s.d_nodes[d].rigid = true;
         s.globals.options.set_key(EQUIVALENCE_PROCESSING, 1, || false);
-        s.guard_occ_circle_radius_distances(s.main);
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        (s, g, d)
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_occ_circle_radius_distances (0xa10d50) for a rigid DISTANCE at the radius")]
+    fn a_rigid_distance_at_the_radius_from_the_centre_stops_at_the_circle_radius_rule() {
+        let (s, g, _) = circle_with_a_centre_distance(2.0);
+        let main = s.main;
+        let f = s.internal_freedom_of(g[0], RADIUS, 0).expect("the radius freedom");
+        assert_eq!(s.type_classes.freedoms[f].value.state, FcState::Fixed);
+        s.guard_occ_circle_radius_distances(main, true);
+    }
+
+    #[test]
+    fn a_rigid_distance_that_is_not_the_radius_passes_the_circle_radius_guard() {
+        let (mut s, _, d) = circle_with_a_centre_distance(3.0);
+        let main = s.main;
+        s.guard_occ_circle_radius_distances(main, true);
+        // A DISTANCE that is not rigid does not get to the test of the value.
+        s.d_nodes[d].rigid = false;
+        s.guard_occ_circle_radius_distances(main, true);
     }
 
     #[test]
@@ -1684,7 +1796,7 @@ mod tests {
         s.d_nodes[d].rigid = true;
         s.globals.options.set_key(EQUIVALENCE_PROCESSING, 0, || false);
         assert!(!s.use_type_classes());
-        s.guard_occ_circle_radius_distances(s.main);
+        s.guard_occ_circle_radius_distances(s.main, true);
     }
 
     #[test]
@@ -1819,13 +1931,13 @@ mod tests {
         assert!(s.partitions[main].global_data.type_30 >= 2);
         s.g_nodes[g[1]].identity_class = 5;
         s.g_nodes[g[2]].identity_class = 6;
-        s.guard_prune_identical_pins(main);
+        s.prune_identical_pins(main);
         // The partners in the class of the node itself give no test.
         s.g_nodes[g[0]].identity_class = 5;
         s.g_nodes[g[2]].identity_class = 5;
-        s.guard_prune_identical_pins(main);
+        s.prune_identical_pins(main);
         s.g_nodes[g[0]].identity_class = 1;
-        s.guard_prune_identical_pins(main);
+        s.prune_identical_pins(main);
     }
 
     #[test]
@@ -1835,6 +1947,6 @@ mod tests {
         s.g_nodes[g[1]].identity_class = 5;
         s.g_nodes[g[2]].identity_class = 5;
         s.partitions[main].global_data.type_30 = 1;
-        s.guard_prune_identical_pins(main);
+        s.prune_identical_pins(main);
     }
 }

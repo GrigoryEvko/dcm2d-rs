@@ -198,8 +198,9 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 66 (`parametric_limits`) of the geometry of `g`: the limits of a spline (`DCM2_spline::parametric_limits`,
-    /// 0x5dbfe0), of a parametric curve of the application ([`ParametricGeometry::limits`]), or of a conic ([0, 1]).
-    /// O(1).
+    /// 0x5dbfe0), of a parametric curve of the application ([`ParametricGeometry::limits`]), of a conic ([0, 1]), or
+    /// of an offset of these curves (`DCM2_offset_curve::parametric_limits`, 0x5d7e90: the limits of the base curve
+    /// with its extensions off). O(1), O(k) in the depth of an offset tree.
     ///
     /// # Panics
     ///
@@ -207,6 +208,12 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn curve_limits(&self, g: Id<GNode>) -> ParametricLimits {
         let geometry = self.geometry(g);
+        if matches!(
+            geometry.kind,
+            GeometryKind::OFFSET_PARAMETRIC | GeometryKind::OFFSET_CONIC | GeometryKind::OFFSET_SPLINE
+        ) {
+            return self.offset_curve_limits(g);
+        }
         if geometry.copy_parametric.is_some() {
             // `DCM2_copy_parametric::parametric_limits` (0x5d2150): slot 66 of the original.
             return self.copy_curve_limits(g).0;
@@ -229,6 +236,47 @@ impl<F: Application> System<F> {
             geometry.kind.0
         );
         self.spline(g).limits
+    }
+
+    /// Slot 66 of an offset of a parametric curve, a conic, or a spline (the types 18, 20, and 21):
+    /// `DCM2_offset_curve::parametric_limits` (0x5d7e90). O(k) in the depth of the offset tree.
+    ///
+    /// 1. `DCM2_disable_parametric_extensions` (0x5d5080) clears the active byte (+40) of the two extensions of the
+    ///    base curve (+392) for the call.
+    /// 2. Slot 66 of the base curve gives the limits and the result. With no active extension, a parametric curve of
+    ///    the application gives its stored limits, and its result is `has_limits` (the byte +424 or an extension
+    ///    object).
+    /// 3. The extensions of the offset (slots 108 and 109, +432 and +440) replace the limits of their ends if they are
+    ///    active, and an extension object makes the result `true`. The port has no extension of an offset curve:
+    ///    `update_extensions` (0x5d7f80) gets them from the application, and no generated model gives one (measured
+    ///    with `gdb` in the `matrix` session of the seed 2449: +432 and +440 are null at
+    ///    `frustum_dimension_parameter`, 0x386860, of an offset spline).
+    ///
+    /// The base curve of an offset is the base of its parent (`offset_base`, slot 114), thus the root of the offset
+    /// tree ([`Self::offset_root`]).
+    ///
+    /// # Panics
+    ///
+    /// If the base is not the geometry of the root of the offset tree, and for a base that is a copy of a curve (a
+    /// `DCM2_copy_parametric`): task B.3.
+    fn offset_curve_limits(&self, g: Id<GNode>) -> ParametricLimits {
+        let root = self.offset_root(g);
+        assert!(
+            self.g_nodes[root].geometry == self.offset_geometry(g).base,
+            "slot 66 (0x5d7e90) of an offset curve whose base is not the root of its offset tree comes with task B.3"
+        );
+        let base = self.geometry(root);
+        assert!(
+            base.copy_parametric.is_none(),
+            "slot 66 (0x5d7e90) of an offset of a copy of a curve comes with task B.3"
+        );
+        match base.parametric.as_deref() {
+            Some(curve) => ParametricLimits {
+                limited: curve.has_limits(),
+                ..curve.stored
+            },
+            None => self.curve_limits(root),
+        }
     }
 
     /// The cases 4, 5, 6, and 18 thru 21 of `DCM2_gm_box(g, box, false)` (0x5bf330) for the parametric curve `g`: five

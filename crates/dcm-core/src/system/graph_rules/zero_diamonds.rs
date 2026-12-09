@@ -363,11 +363,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal distance to a point (task G.7). With the tests of the original, the `matrix` sessions of
-    /// the seeds 579, 1763, 3284, and 4181 gave different statuses and reads later (task C.1nj): 579 and 1763 the
-    /// sequence of the over-defined statuses, and 3284 the sequence of the rows of `make_rows` after a rejected
-    /// internal equal distance. Thus such a bond stays a named stop before its tests. Also for the errors of
-    /// `DCM2_g_node::relative_alignment` (an alignment table case that the port does not have).
+    /// For an internal equal distance to a point (task G.7). With the tests of the original, 9 of the 435 `matrix`
+    /// sessions that stop here gave a difference later (tasks C.1nj and C.1nm): 579, 855, 1403, 1763, 2865, 3284,
+    /// 3600, 3903, and 4181. In 1403 the original and the port find no zero diamond (no call of `analyse_diamond`,
+    /// 0x378ce0). The difference is the sequence of the over-defined g statuses: the records of the first subdiagram
+    /// of `seek_numerical` (0x648f90, `DCM2_subdiagram::move_to_list` 0xaaa000) are in a different sequence. In the
+    /// original the member walk goes from the point 5 to a star node and then to the line 9; the port goes from the
+    /// point 5 to the point 10, and its records have one internal node fewer (22 and 23). Thus such a bond stays a
+    /// named stop before its tests. Also for the errors of `DCM2_g_node::relative_alignment` (an alignment table case
+    /// that the port does not have).
     fn create_triples(&self, stack: &[Id<Bond>], triples: &mut Vec<Triple>, capacity: usize) {
         let end = |h: Id<Bond>| {
             let other = self.other_node(h);

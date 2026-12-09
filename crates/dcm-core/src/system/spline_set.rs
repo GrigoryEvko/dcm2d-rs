@@ -55,7 +55,8 @@ impl<F: Application> System<F> {
     /// For each spline g:
     ///
     /// 1. The set S is the set of g (`my_set`), and the flag `own` is `true`. Else the rigidity `RIGID` makes a new
-    ///    internal set ([`Self::new_internal_set`]), slot 194 (`initialise`), and `add_to_set(g, S)`.
+    ///    internal set, and the rigidity `SCALABLE` a new internal scalable set ([`Self::new_internal_set_of`]). Then
+    ///    slot 194 (`initialise`), and `add_to_set(g, S)`.
     /// 2. A frozen g (+140 is 1) with no bit 3 of +492 freezes S (slot 91, `freeze(true)`). The bit 19 of +488 of g
     ///    goes to S.
     /// 3. Each control point (slot 23, `n_control_points`) that is in no set goes into S. A control point in S with
@@ -67,7 +68,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the other rigidities (the scalable sets), for an interpolation dependent spline (`DCM2_ic_node::move_to_set`,
+    /// For the rigidities `UNI_SCALABLE` and `BI_SCALABLE`, for an interpolation dependent spline (`DCM2_ic_node::move_to_set`,
     /// 0x6251f0), for a control point in a different set (a `DCM2_clone_g_node`, 0x2f5b40), for a spline with fixed
     /// offsets (`gather_offset_tree`, 0x76aa90), and where the called functions panic: task C.1gm.
     pub(crate) fn process_spline_and_set_stack(
@@ -80,12 +81,16 @@ impl<F: Application> System<F> {
             let (set, mut own) = match self.my_set(g) {
                 Some(set) => (set, true),
                 None => {
-                    assert!(
-                        rigidity == "RIGID",
-                        "process_spline_and_set_stack (0x9a1ad0) with the rigidity {rigidity} comes with task C.1gm"
-                    );
+                    let kind = match rigidity {
+                        "RIGID" => SetKind::Rigid,
+                        "SCALABLE" => SetKind::Scalable,
+                        _ => panic!(
+                            "process_spline_and_set_stack (0x9a1ad0) with the rigidity {rigidity} comes with task \
+                             C.1gm"
+                        ),
+                    };
                     let p = self.partition_of(g);
-                    let set = self.new_internal_set(list);
+                    let set = self.new_internal_set_of(list, kind);
                     self.initialise_g_node(p, set);
                     self.add_to_set(g, set);
                     (set, false)
@@ -143,7 +148,27 @@ impl<F: Application> System<F> {
     /// (`set_creation_number`, 0x5e46c0). The byte +608 is `true`. The set has no application pointer and no
     /// application member.
     pub(crate) fn new_internal_set(&mut self, list: Id<NodeList<GNode>>) -> Id<GNode> {
-        let mut geometry = Geometry::new(GeometryKind(10), AppPtr::NULL, false);
+        self.new_internal_set_of(list, SetKind::Rigid)
+    }
+
+    /// [`Self::new_internal_set`] for a set of the class `kind`: for `SetKind::Scalable`, the constructors
+    /// `DCM2_geometry(7, null, g2, mg, true)` and `DCM2_scalable_set_g_node(geometry, list, gd, mg, true)` (0x735570)
+    /// of `process_spline_and_set_stack`. That constructor calls the `DCM2_set_g_node` constructor with the type 7 and
+    /// the byte +608 `true`, then writes the scaling centre code 1 (+688) and a null centre (+672, +680). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the uni- and the bi-scalable sets, whose geometry gets the scale direction of the spline (task C.1gm).
+    pub(crate) fn new_internal_set_of(&mut self, list: Id<NodeList<GNode>>, kind: SetKind) -> Id<GNode> {
+        let geometry_kind = match kind {
+            SetKind::Rigid => GeometryKind::SET,
+            SetKind::Scalable => GeometryKind::SCALABLE_SET,
+            SetKind::UniScalable | SetKind::BiScalable => panic!(
+                "the internal uni- or bi-scalable set of process_spline_and_set_stack (0x9a1ad0) comes with task \
+                 C.1gm"
+            ),
+        };
+        let mut geometry = Geometry::new(geometry_kind, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());
         let set = self.insert_g_node(geometry, bonds);
@@ -151,7 +176,7 @@ impl<F: Application> System<F> {
         let members = self.g_lists.insert(NodeList::new());
         self.set_lists.insert(members, set);
         self.g_nodes[set].app_set = Some(Box::new(SetNodeData {
-            kind: SetKind::Rigid,
+            kind,
             members,
             byte_608: true,
             mean: d3u::geom::Vec2::ZERO,
@@ -537,5 +562,40 @@ impl<F: Application> System<F> {
                 self.process_spline_and_set_stack(stack, list, name);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::TestApp;
+
+    #[test]
+    fn an_internal_scalable_set_has_the_type_7_and_the_scaling_centre_code_1() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let unknown = s.partitions[s.main].unknown;
+        let rigid = s.new_internal_set(unknown);
+        let scalable = s.new_internal_set_of(unknown, SetKind::Scalable);
+        assert_eq!(s.geometry(rigid).kind, GeometryKind::SET);
+        assert_eq!(s.geometry(scalable).kind, GeometryKind::SCALABLE_SET);
+        let data = s.app_set_data(scalable);
+        assert_eq!(
+            (data.kind, data.byte_608, data.scaling_centre),
+            (SetKind::Scalable, true, 1)
+        );
+        assert!(s.geometry(scalable).internal);
+        assert_eq!(
+            s.g_lists[unknown].head(),
+            Some(scalable),
+            "the new set is at the head of the list"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the internal uni- or bi-scalable set of process_spline_and_set_stack")]
+    fn an_internal_uni_scalable_set_stops() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let unknown = s.partitions[s.main].unknown;
+        s.new_internal_set_of(unknown, SetKind::UniScalable);
     }
 }
