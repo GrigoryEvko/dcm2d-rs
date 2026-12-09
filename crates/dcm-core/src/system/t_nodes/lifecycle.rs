@@ -24,7 +24,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with a bond: the dim end of the bond (step 3) and the t star (step 5) have no port.
+    /// For the panics of [`Self::t_lock_help`] and of [`Self::construct_t_star`].
     pub(crate) fn initialise_t_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
         let epsilon = self.globals.resolutions.relative;
@@ -39,37 +39,91 @@ impl<F: Application> System<F> {
             undone,
             epsilon,
         );
-        if data.bond.is_some() {
-            super::t_node_stop(
-                "DCM2_t_node::initialise of a t node with a bond (the dim end and construct_t_star)",
-                0xb0_2580,
-            );
+        let (from_h, bond) = (data.value_from_h(), data.bond);
+        if from_h {
+            // `DCM2_g_node::free` (0x5e5510): the fixed state +140 is more than 1.
+            let free = self.g_nodes[g].fixed.0 > 1;
+            self.t_lock_help(g, !free);
         }
         self.initialise_base_g_node(p, g);
         // A fixed node (+140 is 0) counts at +152, and each other node at +148: the port keeps the sum.
         self.partitions[p].global_data.t_nodes += 1;
+        if let Some(h) = bond {
+            self.construct_t_star(g, h);
+        }
+    }
+
+    /// `DCM2_t_node::construct_t_star(h)` (0xafed40) of the t node `t` with its bond `h`. O(1).
+    ///
+    /// A bond whose d node has one of the types 19 thru 22 (the equal derivatives) gets no star. Else:
+    ///
+    /// 1. A `DCM2_t_star(globals, global data, h, unknown_list)` (0xb2d750): a star g node of the kind
+    ///    [`StarKind::T`] ([`Self::new_star_g_node`]) in the partition of `t` (slot 28), with the bond at +552, thus
+    ///    with the d node of `h` as its originating d node (`DCM2_t_star::original_d_node`, 0xb2d790). It goes to +536
+    ///    of `t`.
+    /// 2. Three `DCM2_t_star_d_node(g, star, system_dimension_list)` (0xb2d680): star d nodes of the type 71
+    ///    (`T_VALUE`, [`Self::new_star_d_node`]) on the curve (slot 377), on the other g node of the bond (slot 372,
+    ///    `other_g_node`, 0xafdbd0: the g node of the pair of `h`), and on `t`. Each one writes the byte +312 = 1,
+    ///    which the port does not keep. Then `set_star` (0x9ccec0).
+    /// 3. Slot 194 of the star: the base `DCM2_g_node::initialise` (0x5fa9b0, [`Self::initialise_g_node`]).
+    /// 4. Slot 39 of each star d node: the base `just_constructed` (0x412f50). Then slot 51 of each:
+    ///    `DCM2_star_d_node::initialise(false, true, false)` (0x9cca40, [`Self::initialise_star_d_node`]).
+    /// 5. The dword +580 of `t` becomes 0 (not kept).
+    ///
+    /// # Panics
+    ///
+    /// With `collect_constraint_loops(2)`: the `DCM2_constraint_loop` "t_node::construct_t_star" has no port.
+    pub(crate) fn construct_t_star(&mut self, t: Id<GNode>, h: Id<crate::system::nodes::Bond>) {
+        let d = self.bonds[h].d_node;
+        if (19..=22).contains(&self.d_nodes[d].kind.0) {
+            return;
+        }
+        let p = self.partition_of(t);
+        let star = self.new_star_g_node(p, StarKind::T, d);
+        if let Some(data) = self.g_nodes[t].t_node.as_deref_mut() {
+            data.star = Some(star);
+        }
+        let curve = self.t_parametric(t).expect("a t node with a bond has its curve");
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let other = self.bonds[pair].g_node;
+        let list = self.partitions[p].system_dimensions;
+        let stars = [curve, other, t].map(|g| self.new_star_d_node(list, ConstraintKind::T_VALUE, g, star));
+        self.g_nodes[star].star.as_mut().expect("the star has its data").d_nodes = stars.map(Some);
+        self.initialise_g_node(p, star);
+        for x in stars {
+            self.just_constructed(x);
+        }
+        for x in stars {
+            self.initialise_star_d_node(x, true);
+        }
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "the DCM2_constraint_loop \"t_node::construct_t_star\" of construct_t_star (0xafed40) comes with task {}",
+            super::TASK
+        );
     }
 
     /// `DCM2_t_node::initialise_after_constraints()` (slot 197, 0xafe380) of the t node `t`. O(1).
     ///
-    /// With no start value (+544 is 0, as `initialise` leaves it), slot 367 (`initialise_value`, 0xafddd0): a node with
-    /// the bond of a t d node (+600) takes the parameter of its dim end in the apply state 0, as
-    /// `initialise_value_from_td` ([`Self::initialise_value_from_td`]), and a node with no bond takes the value of its
-    /// geometry in the state 0, its start value. The byte +545 (the curve is regenerating, with no read of the
-    /// application) is not kept.
-    ///
-    /// # Panics
-    ///
-    /// For a node whose value comes from its own bond (slot 375): its parameter in the present state has no port.
+    /// With no start value (+544 is 0, as `initialise` leaves it), slot 367 (`initialise_value`, 0xafddd0): a node whose
+    /// value comes from its own bond (slot 375) takes slot 368 (`parameter_value`, [`Self::t_parameter_value`]) in the
+    /// present apply state. A node with the bond of a t d node (+600) takes the parameter of its dim end in the apply
+    /// state 0, as `initialise_value_from_td` ([`Self::initialise_value_from_td`]), and a node with no bond takes the
+    /// value of its geometry in the state 0, its start value. Then the byte +544 becomes 1. The byte +545 (the curve is
+    /// regenerating, with no read of the application) is not kept.
     pub(crate) fn t_initialise_after_constraints(&mut self, t: Id<GNode>) {
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
         if data.value_set {
             return;
         }
-        if data.value_from_h() {
-            super::t_node_stop("DCM2_t_node::initialise_value of a t node with a bond", 0xaf_ddd0);
+        if !data.value_from_h() {
+            self.initialise_value_from_td(t);
+            return;
         }
-        self.initialise_value_from_td(t);
+        let value = self.t_parameter_value(t, self.globals.apply_state);
+        let data = self.g_nodes[t].t_node.as_deref_mut().expect("a t node has its data");
+        data.start = value;
+        data.value_set = true;
     }
 
     /// The dim end of the t node `t` (`DCM2_t_node::dim_end`, 0xb01280): the end of its own bond (+528) for a node whose
@@ -146,7 +200,10 @@ impl<F: Application> System<F> {
         }
         let short = self.t_system(t) || self.part_parent(t) != t || self.fixing_by_lock(t);
         if short {
-            super::t_node_stop("the short path of DCM2_t_node::fix", 0xb0_36d0);
+            let state = if free { FixedState::FIXED } else { FixedState::FREE };
+            self.set_fixed_state(t, state, 5);
+            self.t_lock_help(t, free);
+            return;
         }
         let node = &mut self.g_nodes[t];
         node.previous_underdefined[1] = node.underdefined;
@@ -170,6 +227,32 @@ impl<F: Application> System<F> {
         let node = &mut self.g_nodes[t];
         node.previous_status[1] = node.status;
         node.previous_underdefined[1] = node.underdefined;
+    }
+
+    /// The first part of `DCM2_application_equal_t_node::initialise(a1, a2, a3)` (slot 51, 0xaf79c0) of the d node `d`:
+    /// the test of the two t nodes (`tact` and `toth`). O(1).
+    ///
+    /// The function runs the base `DCM2_d_node::initialise(false, true, false)` (0x414740). Then a t node that is not
+    /// fixed (+140 is not 0) gives +313 = 0 and `DCM2_t_node::make_equal_t_value(tact, toth, null)` (0xb04690), which
+    /// makes or merges the t value g nodes of the two t nodes. Two fixed t nodes give +312 = 1 and +313 = not
+    /// `DCM2_t_node::value_equal_to` (0xb007c0). At the end, slot 58 (`prune(14)`).
+    ///
+    /// # Panics
+    ///
+    /// Always: the t value g nodes (`verify_t_value_g_node`, 0xb04590) and the parameter of a t node with a bond
+    /// (`DCM2_t_node::parameter`, 0xaff2e0) have no port.
+    pub(crate) fn initialise_application_equal_t(&self, d: Id<DNode>) {
+        let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        if ends.iter().any(|&t| self.g_nodes[t].fixed != FixedState::FIXED) {
+            super::t_node_stop(
+                "DCM2_t_node::make_equal_t_value (the t value g nodes) of DCM2_application_equal_t_node::initialise",
+                0xb0_4690,
+            );
+        }
+        super::t_node_stop(
+            "DCM2_t_node::value_equal_to of two fixed t nodes in DCM2_application_equal_t_node::initialise",
+            0xb0_07c0,
+        );
     }
 
     /// `DCM2_t_equal_derivative_d_node::set_alignment(null)` (slot 258, 0xaf59a0) of the t d node `d`. O(1).
