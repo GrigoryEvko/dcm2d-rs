@@ -1684,11 +1684,19 @@ mod tests {
         assert!(log.iter().all(|line| !line.starts_with("spline_update")), "{log:?}");
     }
 
+    /// `DCM2_spline_g_node_data::on_erase` (0x98cd00) in the origins step of the erase of a control point: the spline
+    /// loses its links (`clear_arrays`) and goes first, then the point sends its `erased_node`.
     #[test]
-    #[should_panic(expected = "DCM2_spline_g_node_data::on_erase (0x98cd00) of the spline")]
-    fn the_erase_of_a_control_point_stops() {
-        let (mut s, _, first) = linked();
+    fn the_erase_of_a_control_point_erases_its_spline() {
+        let (mut s, g, first) = linked();
+        let others: Vec<_> = (1..4)
+            .map(|i| s.control_point(g, i).expect("a control g node"))
+            .collect();
+        s.app.take_log();
         s.erase_g(first);
+        assert_eq!(s.app.take_log(), ["erased_node(0, 9)", "erased_node(0, 1)"]);
+        assert!(!s.g_nodes.contains(g) && !s.g_nodes.contains(first));
+        assert!(others.iter().all(|&cp| s.g_nodes[cp].app_g_nodes.is_empty()));
     }
 
     #[test]

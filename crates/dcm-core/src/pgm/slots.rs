@@ -857,6 +857,21 @@ impl<F: Application> System<F> {
             self.check_constraints_satisfied(p, kind, true, false);
         }
     }
+
+    /// `DCM2_idim_sys_manager::update_cache(g)` (0x8177e0) of slot 121 (`DCM2_profile_itf_impl::update_cache`,
+    /// 0x8118d0): slot 45 of the node (`update_cache(true, true, all, 0)`, `update_g_cache`) with `all` set if
+    /// the `e_status` (+2788) of the partition of the node is not 1. Then `reset_checkers` (0x68bc00): the re-evaluate
+    /// checker and the dynamic evaluate checker go. A null node does nothing. O(1) and the cost of the refresh.
+    pub fn pgm_update_g_cache(&mut self, g: Option<Id<GNode>>) {
+        let Some(g) = g else {
+            return;
+        };
+        let p = self.partition_of(g);
+        let all = self.partitions[p].e_status != 1;
+        self.update_g_cache(g, all, 0);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+    }
 }
 
 /// The bit 1 of the d node flags +296: the d node is between fixed geometries.

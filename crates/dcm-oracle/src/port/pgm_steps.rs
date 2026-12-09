@@ -484,6 +484,20 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
                 Ok(())
             }
+            121 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_update_g_cache(g))?;
+                self.pgm_return(slot, Vec::new(), None);
+                Ok(())
+            }
             51 => {
                 let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
                 let inputs = self.pgm_inputs(slot, args)?;
