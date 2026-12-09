@@ -289,6 +289,37 @@ pub unsafe extern "C" fn unit_tests(ds: *mut c_void) -> c_int {
     unsafe { on_system(ds, "DCM2_unit_tests", 1, |_| 1) }
 }
 
+/// `DCM2_test_FO_generation(ds, mode)` (0x2b2b40): the first-order test of each partition (refer to
+/// `System::test_fo_generation_backdoor`). The result is a new array of `int` that starts with its count. A null
+/// object gives null.
+///
+/// The original makes the array with `operator new[]`, and the caller owns it. This library uses `malloc`, as
+/// `DCM2_my_partition` does, thus the `delete[]` of the caller releases it.
+///
+/// # Safety
+///
+/// `ds` must be null or an object of a constructor of this library.
+#[unsafe(export_name = "_Z23DCM2_test_FO_generationPv16DCM_solving_mode")]
+pub unsafe extern "C" fn test_fo_generation(ds: *mut c_void, mode: ffi::DCM_solving_mode) -> *mut c_int {
+    const NAME: &str = "DCM2_test_FO_generation";
+    let Ok(mode) = dcm_types::enums::SolvingMode::try_from(mode) else {
+        fatal(NAME, "the solving mode is not a value of DCM_solving_mode")
+    };
+    let work = |s: &mut System<CApp>| {
+        let array = s.test_fo_generation_backdoor(mode);
+        // SAFETY: `malloc` has no precondition.
+        let out = unsafe { malloc(core::mem::size_of_val(array.as_slice())) }.cast::<c_int>();
+        if out.is_null() {
+            fatal(NAME, "malloc gives no memory for the array");
+        }
+        // SAFETY: `out` has room for the values of `array`, and the two do not overlap.
+        unsafe { core::ptr::copy_nonoverlapping(array.as_ptr(), out, array.len()) };
+        out
+    };
+    // SAFETY: the caller obeys the contract.
+    unsafe { on_system(ds, NAME, core::ptr::null_mut(), work) }
+}
+
 /// `DCM2_number_of_partitions(ds)` (0x2b0080): refer to `System::number_of_partitions`. A null object gives 0.
 ///
 /// # Safety

@@ -641,8 +641,8 @@ impl<F: Application> System<F> {
     /// 4), or perpendicular (`DCM2_geometries_perpendicular`, 0x5c0160) for a PERPENDICULAR (type 5). The other types
     /// are not aligned. A record with no angle component gives `true`. Two angle components with different columns
     /// give `true` if one has the fixed type 0 or the geometries are not aligned. Else (LABEL_6) the result is `true`
-    /// only if the geometries are not aligned. Thus the other types always give `true`. The g2 globals byte +104
-    /// (`solving_for_foa`) is clear, and a point or a line is not an anisotropically scalable set (slot 936). The
+    /// only if the geometries are not aligned, and `false` with the g2 globals byte +104 (`solving_for_foa`). Thus the
+    /// other types give `true` without it. A point or a line is not an anisotropically scalable set (slot 936). The
     /// geometries are the ends of the first bond (+120) and of its pair.
     #[must_use]
     pub fn make_angle_constraint_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
@@ -671,6 +671,10 @@ impl<F: Application> System<F> {
         };
         if x.columns[a] != y.columns[b] && (x.fixed[a] == 0 || y.fixed[b] == 0 || !aligned()) {
             return true;
+        }
+        // LABEL_6: the g2 globals byte +104 (`solving_for_foa`) of the subdiagram (+16) gives `false`.
+        if x.columns[a] == y.columns[b] && self.subdiagram_solving_for_foa(s) {
+            return false;
         }
         !aligned()
     }

@@ -105,6 +105,17 @@ pub enum Class {
         /// The first error entry
         reason: String,
     },
+    /// The model is in the list of proven undefined behaviour of the original ([`crate::known::ORIGINAL_UB`]), and
+    /// the port gave all entries or a difference. The log of the original depends on memory that its object does not
+    /// own, thus the comparison has no meaning. A stop of the port stays a stop, because the port has work before it
+    OriginalUb {
+        /// The function of the original and its address
+        function: String,
+        /// The proof of the row
+        reason: String,
+        /// The class that the comparison gave: `agree` or `difference`
+        compared: String,
+    },
 }
 
 impl Class {
@@ -119,6 +130,25 @@ impl Class {
             Self::PortHang { .. } => "port_hang",
             Self::PortFailed { .. } => "port_failed",
             Self::GeneratorError { .. } => "generator_error",
+            Self::OriginalUb { .. } => "original_ub",
+        }
+    }
+
+    /// Return the class of a model of `profile` and `seed` after the list of proven undefined behaviour of the
+    /// original ([`crate::known::original_ub`]): [`Self::OriginalUb`] for a listed model whose comparison gave
+    /// [`Self::Agree`] or [`Self::Difference`], else the class itself. O(n) in the length of the list.
+    #[must_use]
+    pub fn with_original_ub(self, profile: GeneratorProfile, seed: u64) -> Self {
+        let Some(row) = crate::known::original_ub(profile, seed) else {
+            return self;
+        };
+        match self {
+            Self::Agree { .. } | Self::Difference { .. } => Self::OriginalUb {
+                function: format!("{} ({:#x})", row.function, row.address),
+                reason: row.reason.to_owned(),
+                compared: self.name().to_owned(),
+            },
+            other => other,
         }
     }
 }
@@ -237,7 +267,8 @@ impl Outcome {
             Class::OriginalFailed { .. }
             | Class::PortHang { .. }
             | Class::PortFailed { .. }
-            | Class::GeneratorError { .. } => None,
+            | Class::GeneratorError { .. }
+            | Class::OriginalUb { .. } => None,
         }
     }
 }
@@ -318,6 +349,7 @@ pub fn run_seed(seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Ou
 pub fn run_seed_with(variant: Variant, seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Outcome, Error> {
     let scenario = variant.scenario(seed, size);
     let mut outcome = run_scenario(&scenario, on_original)?;
+    outcome.class = outcome.class.with_original_ub(variant.profile, seed);
     outcome.seed = seed;
     outcome.size = size;
     outcome.profile = variant.profile;
@@ -458,7 +490,7 @@ impl Case {
     #[must_use]
     pub fn check(&self) -> Outcome {
         let checked = check_port(&self.scenario, &self.log, self.files.as_deref(), self.millis);
-        let mut outcome = self.outcome(checked.class);
+        let mut outcome = self.outcome(checked.class.with_original_ub(self.variant.profile, self.seed));
         outcome.millis = checked.millis;
         outcome.statuses = checked.statuses;
         outcome
@@ -866,6 +898,14 @@ impl Summary {
                 let reason = format!("the port did not stop in {seconds} s");
                 add_to(&mut self.failures, "port_hang", "port_hang", &reason, outcome);
             }
+            Class::OriginalUb {
+                function,
+                reason,
+                compared,
+            } => {
+                let key = format!("original_ub {function}");
+                add_to(&mut self.failures, &key, compared, reason, outcome);
+            }
         }
     }
 
@@ -1089,6 +1129,54 @@ mod tests {
             classify(&original, &short, None),
             Class::Difference { index: 1, .. }
         ));
+    }
+
+    #[test]
+    fn a_listed_original_ub_model_gets_its_own_class() {
+        let difference = Class::Difference {
+            index: 3604,
+            key: "return DCM_enquire_transform_from_initial2".to_owned(),
+            detail: "result: expected 288, actual 0".to_owned(),
+            expected: String::new(),
+            actual: String::new(),
+        };
+        let ub = difference.clone().with_original_ub(GeneratorProfile::Wide, 7804);
+        let Class::OriginalUb { function, compared, .. } = &ub else {
+            panic!("not original_ub: {ub:?}");
+        };
+        assert_eq!(
+            (function.as_str(), compared.as_str(), ub.name()),
+            ("DCM2_geometry::inverted (0x6637f0)", "difference", "original_ub")
+        );
+        let agree = Class::Agree { entries: 9 }.with_original_ub(GeneratorProfile::Wide, 7804);
+        assert!(matches!(&agree, Class::OriginalUb { compared, .. } if compared == "agree"));
+        // Only the listed pair: the same seed in a different profile, and a different seed, keep their class.
+        assert_eq!(
+            difference.clone().with_original_ub(GeneratorProfile::Cad, 7804),
+            difference
+        );
+        assert_eq!(
+            difference.clone().with_original_ub(GeneratorProfile::Wide, 7805),
+            difference
+        );
+        let stop = Class::PortStop {
+            cause: "c".to_owned(),
+            key: "c".to_owned(),
+            step: 1,
+            op: "re_evaluate".to_owned(),
+            agreed: 5,
+        };
+        assert_eq!(stop.clone().with_original_ub(GeneratorProfile::Wide, 7804), stop);
+        let mut outcome = Outcome::for_scenario(&generate(1, 4), ub);
+        outcome.original_entries = 4000;
+        assert_eq!(outcome.agreed_entries(), None);
+        let mut summary = Summary::default();
+        summary.add(&outcome);
+        assert_eq!(summary.classes["original_ub"], 1);
+        assert_eq!(
+            summary.failures["original_ub DCM2_geometry::inverted (0x6637f0)"].ops["difference"],
+            1
+        );
     }
 
     #[test]

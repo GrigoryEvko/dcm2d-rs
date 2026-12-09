@@ -1,7 +1,3 @@
 # The C++ symbols of the original (type T in nm -D) that the drop-in library does not export yet. The test
 # exports.rs reads this file: the drop-in library must export each other C++ symbol of the original, and none of
 # these. Remove a line when its symbol gets a port. Lines that start with # are comments.
-
-# The generation test of the first order (0x539b30): its first-order analysis (create_first_order_representation,
-# 0x539430, and the DCM2_foa_* classes) has no port.
-_Z23DCM2_test_FO_generationPv16DCM_solving_mode

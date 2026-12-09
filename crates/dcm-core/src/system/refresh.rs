@@ -72,15 +72,17 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::any_compute_failures()` (0x5358e0): a node with the status 5 (+216) in the dimension
-    /// list (+104), the PGM d list (+2392, empty in the port), the radius list (+160), or the e node list (+184), or a
-    /// g node of the resolved list (+72) with a public status (+496) of 6 thru 9 (an unsigned compare). O(n).
+    /// list (+104), the high-level PGM d list (+2392, the main partition only), the radius list (+160), or the e node
+    /// list (+184), or a g node of the resolved list (+72) with a public status (+496) of 6 thru 9 (an unsigned
+    /// compare). O(n).
     #[must_use]
     pub fn any_compute_failures(&self, p: Id<Partition>) -> bool {
         const FAILED: i32 = 5;
         let partition = &self.partitions[p];
         let d = nodes_of(&self.d_nodes, &self.d_lists, partition.dimensions)
             .into_iter()
-            .any(|d| self.d_nodes[d].status == FAILED);
+            .any(|d| self.d_nodes[d].status == FAILED)
+            || (p == self.main && self.pgm.order.iter().any(|&h| self.pgm.nodes[h].status == FAILED));
         let r = partition.radii.is_some_and(|l| {
             nodes_of(&self.r_nodes, &self.r_lists, l)
                 .into_iter()

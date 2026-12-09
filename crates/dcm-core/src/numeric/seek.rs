@@ -201,9 +201,10 @@ impl<F: Application> System<F> {
         let temp = self.g_lists.insert(NodeList::new());
         self.owner.insert(temp, p);
         move_list(self, unresolved, temp);
-        // `inserted` of the decompiled text (0x6491e5): a numeric solve of a result 3. +3280 is null, and
-        // `solving_for_foa` is false.
-        let solve_singular = a4 || (a3 && !single) || (!self.globals.singular_mode && !matches!(mode, 4 | 5));
+        // `inserted` of the decompiled text (0x6491e5): a numeric solve of a result 3. +3280 is null.
+        let solve_singular = a4
+            || (a3 && !single)
+            || (!self.globals.singular_mode && !matches!(mode, 4 | 5) && !self.solving_for_foa(p));
         let mut result = false;
         while let Some(seed) = self.g_lists[temp].head() {
             if self.not_a_numeric_seed(seed) {
@@ -291,8 +292,23 @@ impl<F: Application> System<F> {
             let node = self.new_numerical_g_node(p, subdiagram);
             let (resolved, unknown) = (self.partitions[p].resolved, self.partitions[p].unknown);
             self.subdiagram_resolve(p, node, resolved, unknown);
-            // The byte +2428 and `solving_for_foa`: `n_constraints_correction` gives 0 in the slice (the assert of
-            // `subdiagram_resolve`), thus no solve status changes (LABEL_43).
+            // The decompiled lines 365 thru 375: with the byte +2428 (the balance is valid) or `solving_for_foa`, the
+            // constraints (+2452) lose `n_constraints_correction`, and a correction more than 0 sets the solve status
+            // 10 (`NumOccUsed`) of the g2 globals.
+            if self.partitions[p].balance_valid || self.solving_for_foa(p) {
+                let sub = self.g_nodes[node]
+                    .subdiagram
+                    .as_deref()
+                    .expect("the numerical node of seek_numerical (0x648f90) has its subdiagram");
+                let correction = self.n_constraints_correction(sub);
+                let counts = &mut self.partitions[p].balance_counts;
+                counts[1] = counts[1].wrapping_sub(correction);
+                if correction > 0 {
+                    self.partitions[p]
+                        .solve_statuses
+                        .set_value(crate::system::solve_statuses::Stat::NumOccUsed, 1);
+                }
+            }
             result = true;
             break;
         }

@@ -7,6 +7,10 @@
 //! that entry: refer to [`capi_index`].
 //!
 //! The test fails if a difference moves or goes away, thus each fix also changes this list.
+//!
+//! [`ORIGINAL_UB`] is a different list: the generated models in which the original has a proven undefined behaviour.
+
+use crate::generate::GeneratorProfile;
 
 /// The known differences: the scenario name (with the suffix of the variant), the index of the first different entry
 /// in the log of the core, and the task that removes the difference.
@@ -140,9 +144,58 @@ pub const fn capi_index(index: usize) -> usize {
     index + REGISTRATION_ENTRIES
 }
 
+/// A generated model in which the original has undefined behaviour: it reads memory that its object does not own, and
+/// its log depends on that memory. The port gives a defined result at that point. Thus the comparison of such a model
+/// has no meaning, and `fuzz --check` gives it the class `original_ub` (refer to
+/// [`crate::generate::run::Class::OriginalUb`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct OriginalUb {
+    /// The profile of the generator
+    pub profile: GeneratorProfile,
+    /// The seed of the generator
+    pub seed: u64,
+    /// The function of the original that reads the memory
+    pub function: &'static str,
+    /// The address of that function
+    pub address: u64,
+    /// The proof: what the function reads, and the measurement
+    pub reason: &'static str,
+}
+
+/// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
+/// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair.
+pub const ORIGINAL_UB: &[OriginalUb] = &[OriginalUb {
+    profile: GeneratorProfile::Wide,
+    seed: 7804,
+    function: "DCM2_geometry::inverted",
+    address: 0x6637f0,
+    reason: "DCM2_idimension_system::transform_from_initial (0x631de0, the call at 0x631f5f) of DCM_enquire_transform_\
+             from_initial2 before a solve gives the inversion bits of the geometry (g node +208) of an application \
+             size. That object is a DCM2_scalar_freedom of 136 bytes, and inverted reads its dword +376: heap memory \
+             after its end (measured with gdb: 0x64, thus the result 288)",
+}];
+
+/// The row of [`ORIGINAL_UB`] of a model, or `None`. O(n) in the length of the list.
+#[must_use]
+pub fn original_ub(profile: GeneratorProfile, seed: u64) -> Option<&'static OriginalUb> {
+    ORIGINAL_UB
+        .iter()
+        .find(|row| row.profile == profile && row.seed == seed)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{capi_index, journal_difference_in, known_difference, known_journal_difference};
+    use super::{
+        GeneratorProfile, capi_index, journal_difference_in, known_difference, known_journal_difference, original_ub,
+    };
+
+    #[test]
+    fn an_original_ub_row_is_for_one_profile_and_one_seed() {
+        let row = original_ub(GeneratorProfile::Wide, 7804).expect("the row of wide 7804");
+        assert_eq!((row.function, row.address), ("DCM2_geometry::inverted", 0x6637f0));
+        assert_eq!(original_ub(GeneratorProfile::Cad, 7804), None);
+        assert_eq!(original_ub(GeneratorProfile::Wide, 7805), None);
+    }
 
     #[test]
     fn a_known_difference_has_its_index_in_the_two_logs() {

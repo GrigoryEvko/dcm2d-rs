@@ -40,6 +40,8 @@ pub struct G2Globals {
     pub prepare_undone: bool,
     /// The byte +138: the root writes
     pub root_writes: bool,
+    /// The byte +104: `solving_for_foa` (refer to [`Globals::solving_for_foa`])
+    pub solving_for_foa: bool,
 }
 
 impl G2Globals {
@@ -60,6 +62,7 @@ impl G2Globals {
             cache_status: 0,
             prepare_undone: false,
             root_writes: true,
+            solving_for_foa: false,
         }
     }
 
@@ -76,6 +79,7 @@ impl G2Globals {
             cache_status: globals.cache_status,
             prepare_undone: globals.prepare_undone,
             root_writes: globals.root_writes,
+            solving_for_foa: globals.solving_for_foa,
         }
     }
 
@@ -90,6 +94,7 @@ impl G2Globals {
         globals.cache_status = self.cache_status;
         globals.prepare_undone = self.prepare_undone;
         globals.root_writes = self.root_writes;
+        globals.solving_for_foa = self.solving_for_foa;
     }
 }
 

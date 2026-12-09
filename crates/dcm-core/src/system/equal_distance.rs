@@ -1413,9 +1413,9 @@ impl<F: Application> System<F> {
     /// through the measure, `verify_min_dist_satisfied`, and `DCM2_equal_distance_handler::half_spaces_satisfied`
     /// (0x46f230). Measured with `gdb` in the `matrix` session of the seed 44: 27 calls of 0x46f230 and no specified
     /// half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, gets no call). The full slot 107 of the port
-    /// ([`Self::d_node_satisfied_option`]) on these internal distances gave a different sequence of
-    /// `circle_allow_zero_radius` calls later in the `matrix` session of the seed 1343 (task C.1nj), thus they stay
-    /// a named stop.
+    /// ([`Self::d_node_satisfied_option`]) on these internal distances moved 259 of the 260 `matrix` sessions that
+    /// stop here to other stops, but the session of the seed 1343 gave a different sequence of
+    /// `circle_allow_zero_radius` calls later (tasks C.1nj and C.1nm), thus they stay a named stop.
     ///
     /// # Panics
     ///

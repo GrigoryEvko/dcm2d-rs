@@ -347,7 +347,7 @@ impl<F: Application> System<F> {
         self.apply_prune_move_transforms(p);
         // `DCM2_prune_identical(unknown_list, true)` (line 1577).
         self.prune_identical(p, true);
-        self.guard_occ_circle_radius_distances(p);
+        self.guard_occ_circle_radius_distances(p, false);
         if self.abort_tests(1) {
             return false;
         }
@@ -641,8 +641,8 @@ impl<F: Application> System<F> {
         if self.imply_parallels_from_symmetries(p, handler) || self.process_rigid_inequalities(p) {
             return Err(PassStop::AgainAfterEqualDistances);
         }
-        self.guard_occ_circle_radius_distances(p);
-        self.guard_prune_identical_pins(p);
+        self.guard_occ_circle_radius_distances(p, true);
+        self.prune_identical_pins(p);
         self.aborts(1)?;
         if !flags.last_result {
             again(self.implied_parallels_of_the_prune(p))?;

@@ -1343,13 +1343,13 @@ impl<F: Application> System<F> {
     ///
     /// The mode m goes to +2432. `DCM_evaluate` gives `DCM_STANDARD_SOLVE` (1), and the manager casts the C enum
     /// to `DCM2_solving_mode` with no change. The g2 globals byte +8 becomes `true` for the localised modes 4 and
-    /// 5 (interpretation, not read: `solving_for_foa`, g2 byte +104, is 0; partition +3280 is null). The modes 4 and 5 set "use best
-    /// code". The other modes clear it, unless option 1038100 is on. The manager globals byte +20 is 0, thus its
-    /// byte +21 has no effect. The mode 4 becomes 5 with option 1038100 on.
+    /// 5 and with `solving_for_foa` (g2 byte +104, the first-order test); the partition +3280 is null. The modes 4
+    /// and 5 set "use best code". The other modes clear it, unless option 1038100 is on. The manager globals byte +20
+    /// is 0, thus its byte +21 has no effect. The mode 4 becomes 5 with option 1038100 on.
     pub fn set_solving_mode(&mut self, p: Id<Partition>, mode: i32) {
         self.partitions[p].mode = mode;
         let localised = matches!(mode, 4 | 5);
-        self.globals.correct_s_indices_required = localised;
+        self.globals.correct_s_indices_required = localised || self.globals.solving_for_foa;
         let x2d = self.globals.options.flag(X2D_BEHAVIOUR);
         if localised {
             self.globals.use_best_code = true;
