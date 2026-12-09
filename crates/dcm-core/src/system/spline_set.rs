@@ -189,6 +189,7 @@ impl<F: Application> System<F> {
             deduced_centre: None,
             direction: None,
             app_members: Vec::new(),
+            passive: None,
         }));
         self.set_creation_number(set);
         set

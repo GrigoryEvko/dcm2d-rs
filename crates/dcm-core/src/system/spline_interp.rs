@@ -192,12 +192,12 @@ impl<F: Application> System<F> {
     /// The tests: the control point arrays, or else the interpolation g nodes or vectors; the null pointers of the
     /// interpolation arrays; the parameterisation; the parameters (or the parameterisation `CHORD_LENGTH` or
     /// `CENTRIPETAL`); the types (a `G_COI` needs the g nodes, a `COI` the vectors). A parameterisation of 2 thru 4
-    /// needs the dependence `INTERP` and the types. Then the groups of equal parameters, [`Self::check_interp_data`],
-    /// and the scale direction of a scalable spline.
+    /// needs the dependence `INTERP` and the types. Then the groups of equal parameters, [`Self::check_data`] of the
+    /// interpolation form, and the scale direction of a scalable spline.
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::rule_conditions_ok`] and [`Self::check_interp_data`].
+    /// For the panics of [`Self::rule_conditions_ok`] and [`Self::check_data`].
     pub(crate) fn is_interp_spline(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
         let m = data.mask;
         let nodes_or_vectors = m & (INTERP_G_NODES | INTERP_VECTORS);
@@ -276,7 +276,16 @@ impl<F: Application> System<F> {
         if groups && parameters && !self.interp_groups_ok(data, bad) {
             return false;
         }
-        if !self.check_interp_data(data, bad) {
+        // `check_data(true, periodic, degree, 0, interp_n, data, tol, null)`: the node data of the add is null.
+        let check = super::spline::CheckData {
+            interp: true,
+            periodic: data.periodicity == 1,
+            degree: data.degree,
+            cp_n: 0,
+            interp_n: data.interp_n,
+            node: None,
+        };
+        if !self.check_data(&check, data, bad) {
             return false;
         }
         if m & SCALE_DIRECTION == 0 && matches!(data.rigidity, 2 | 4) {
@@ -409,70 +418,6 @@ impl<F: Application> System<F> {
                 return false;
             }
             i = j;
-        }
-        true
-    }
-
-    /// `check_data(true, periodic, degree, 0, interp_n, data, tol, null)` (0x989e40) of the interpolation form. O(n)
-    /// in the conditions.
-    ///
-    /// The degree must be positive (else `DEGREE`). The freedoms of the conditions (2 for the types 0 thru 4, 1 for 5
-    /// and 6, refer to the decompiled line 127) must be at least 2 degree + 2, or 4 for a periodic spline (else
-    /// `INTERP_N`). Each `G_COI` g node must not be null and must be a point (else `INTERP_G_NODES`). The parameters must
-    /// not decrease by more than (|t| + 1) tol (else `INTERP_PARAMETERS`).
-    ///
-    /// Data with no types counts 2 freedoms for each condition: the node data (`a8`) of the add is null.
-    ///
-    /// # Panics
-    ///
-    /// For a periodic spline: its parameters have one more value (task B.3).
-    fn check_interp_data(&self, data: &SplineInput<'_>, bad: &mut u32) -> bool {
-        let m = data.mask;
-        if data.degree <= 0 {
-            *bad |= DEGREE;
-            return false;
-        }
-        assert!(
-            data.periodicity != 1,
-            "check_data (0x989e40) of a periodic interpolating spline comes with task B.3"
-        );
-        let need = 2 * data.degree + 2;
-        if data.interp_n <= 0 {
-            *bad |= INTERP_N;
-            return false;
-        }
-        let typed = m & INTERP_TYPES != 0;
-        let n = usize::try_from(data.interp_n).unwrap_or(0);
-        let freedoms: i32 = (0..n)
-            .map(|i| {
-                let kind = if typed { data.interp.types[i] } else { COI };
-                if kind <= 4 { 2 } else { i32::from(kind - 5 < 2) }
-            })
-            .sum();
-        if freedoms < need {
-            *bad |= INTERP_N;
-            return false;
-        }
-        if m & INTERP_G_NODES != 0 && typed {
-            let bad_node = data.interp.types.iter().zip(data.interp.g_nodes).any(|(&kind, g)| {
-                kind == G_COI && g.is_none_or(|g| self.geometry(g).kind != crate::model::kinds::GeometryKind::POINT)
-            });
-            if bad_node {
-                *bad |= INTERP_G_NODES;
-                return false;
-            }
-        }
-        if m & INTERP_PARAMETERS != 0 {
-            let tol = self.globals.resolutions.relative;
-            if data
-                .interp
-                .parameters
-                .windows(2)
-                .any(|w| w[0] > (w[1].abs() + 1.0) * tol + w[1])
-            {
-                *bad |= INTERP_PARAMETERS;
-                return false;
-            }
         }
         true
     }
@@ -1768,6 +1713,39 @@ mod tests {
     }
 
     /// The add of the spline 10 of `x2_comsol_spline`. Return the system, the spline, and its partition.
+    #[test]
+    fn an_update_of_an_interpolating_spline_with_the_rationality_gives_bad_data_and_its_bit() {
+        // The record of the api seed 3: `DCM_update_spline` of the mask 0x17e06f gives `BAD_DATA` and the second mask
+        // 4, because the data and the node data have no control g node or vector.
+        let (mut s, g, _) = added();
+        let nodes: Vec<_> = s.spline(g).conditions.iter().map(|c| c.g_node).collect();
+        let params = [0.0, 0.361_657_621_677_470_5, 0.685_852_021_469_182_1, 1.0];
+        let curve = s.spline(g).curve.clone();
+        let changed = s.update_spline(g, Some(&interpolating(&nodes, &params, &[G_COI; 4])));
+        assert_eq!(
+            changed,
+            super::super::spline::SplineChange {
+                status: dcm_types::enums::BsStatus::BadData,
+                bad_mask: Some(RATIONALITY)
+            }
+        );
+        assert_eq!(s.spline(g).curve, curve);
+        let replaced = s.replace_spline(g, Some(&interpolating(&nodes, &params, &[G_COI; 4])));
+        assert_eq!(replaced.bad_mask, Some(RATIONALITY));
+    }
+
+    #[test]
+    fn the_knot_check_needs_increasing_knots_and_distinct_ends() {
+        let tol = 1.0e-8;
+        let cubic = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        assert!(super::super::spline_replace::check_knot_vector(4, 8, &cubic, tol));
+        assert!(!super::super::spline_replace::check_knot_vector(3, 8, &cubic, tol));
+        let down = [0.0, 0.0, 0.0, 0.0, 1.0, 0.5, 1.0, 1.0];
+        assert!(!super::super::spline_replace::check_knot_vector(4, 8, &down, tol));
+        let flat = [0.0; 8];
+        assert!(!super::super::spline_replace::check_knot_vector(8, 8, &flat, tol));
+    }
+
     fn added() -> (System<TestApp>, Id<GNode>, Id<Partition>) {
         let (mut s, nodes) = system();
         let params = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];

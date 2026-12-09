@@ -282,12 +282,14 @@ impl<F: Application> System<F> {
         while let Some(o) = self.newest_offset(g) {
             self.erase_all_g_node(o);
         }
-        // `DCM2_set_g_node::erase` (0x961d90) of a set: `remove_members_from_set` (0x72db10, `remove_set` of each
+        // `DCM2_set_g_node::erase` (0x961d90) of a set: the passive members come back (`restore_passive_set_members`
+        // with no counts, the module `passive_in_set`), `remove_members_from_set` (0x72db10, `remove_set` of each
         // member), then `DCM2_node_list::move_to_list` (0x730b20) puts the members into the list of the set, where
         // `erase_all` erases them after the set. The member list goes with the set.
         if self.geometry(g).type_bit & 0x0400_0380 != 0
             && let Some(members) = self.g_nodes[g].app_set.as_deref().map(|d| d.members)
         {
+            self.restore_passive_set_members_of(g, None, false);
             let list = self.g_nodes[g].links.list_field();
             for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
                 self.g_nodes[m].original_set = None;

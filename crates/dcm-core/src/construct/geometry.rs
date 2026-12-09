@@ -342,19 +342,24 @@ impl BondGeometry<'_> {
     }
 
     /// The two directions of a 2D pattern: slot 91, `DCM2_patt2d::patt2d_directions(&u1, &u2, true)` (0x5b07e0), that
-    /// is slot 172 (`direction(true, true)`) of the two reference geometries in the present view.
+    /// is slot 172 (`direction(true, true)`) of the two reference geometries in the present view. The reads of a
+    /// reference with no cache go into the read log at each call ([`record_frustum_read`]), as the original asks the
+    /// application at each call. O(1).
     ///
     /// # Panics
     ///
     /// If the geometry is not a 2D pattern.
     #[must_use]
     pub fn patt2d_directions(&self) -> [Vec2; 2] {
-        let GeometryValue::Pattern2d { directions, .. } = self.value else {
+        let GeometryValue::Pattern2d { directions, reads, .. } = self.value else {
             panic!(
                 "patt2d_directions (slot 91) of a geometry that is not a 2D pattern: {:?}",
                 self.value
             );
         };
+        for read in reads.into_iter().flatten() {
+            record_frustum_read(read);
+        }
         directions
     }
 

@@ -1100,6 +1100,8 @@ impl<F: Application> AppFrustum<F> {
         distance
     }
 
+    /// `DCM2_application_frustum::update_offset_data` (0x545770): two equal lines `( %offset %parent side distance n
+    /// )`, with the `DCM_offset_side` text, around the callback. The function has no default, thus no comment.
     pub(crate) fn update_offset_data(
         &self,
         offset: AppPtr,
@@ -1108,8 +1110,16 @@ impl<F: Application> AppFrustum<F> {
         distance: f64,
         n: i32,
     ) {
-        self.unported("DCM_update_offset_data");
-        self.app.update_offset_data(offset, parent, side, distance, n);
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.pointer(offset.addr())
+                .pointer(parent.addr())
+                .enumeration(texts::DCM_offset_side(side.0), side.0)
+                .double(distance)
+                .int(n);
+        };
+        self.same_lines("DCM_update_offset_data", write, || {
+            self.app.update_offset_data(offset, parent, side, distance, n);
+        });
     }
 }
 

@@ -132,6 +132,7 @@ pub mod parallel_profiles;
 pub mod parametric;
 pub mod parametric_shape;
 pub mod partition;
+pub mod passive_in_set;
 pub mod pattern_star;
 pub mod patterns;
 pub mod plan;
