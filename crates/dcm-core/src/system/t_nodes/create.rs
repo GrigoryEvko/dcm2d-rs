@@ -224,19 +224,21 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_idimension_system::t_parameter_node` (0xaf7cd0) of a t d node (slot 233): the t node of the first end
     /// (`tact`) if its curve (slot 377) is `g`, else the t node of the second end (`toth`) if its curve is `g`, made
-    /// external (`make_external`, 0xafec70). Else the result is `None`. Slot 135 of the d node (`dormant`) is false in
-    /// the port, which has no dormant list. The manager hook `new_g_node` does nothing.
+    /// external (`make_external`, 0xafec70). Else the result is `None`.
     ///
-    /// # Panics
-    ///
-    /// For a d node that is not a t d node: `DCM2_g_node::make_t_node(d, &t, false)` (0xafd7c0) makes the t node of a
-    /// bond, which has no port.
+    /// For a d node that is not a t d node: `DCM2_g_node::make_t_node(d, &t, false)` (0xafd7c0, `g_make_t_node`), the
+    /// t node of the bond of `d` on `g`. With the result `true`, the geometry of the t node gets `ad` (+40) and +32 = 1. Slot
+    /// 135 of the d node (`dormant`) is false in the port, which has no dormant list. The manager hook `new_g_node`
+    /// does nothing.
     pub fn t_parameter_node(&mut self, ad: AppPtr, g: Id<GNode>, d: Id<DNode>) -> Option<Id<GNode>> {
         if self.d_nodes[d].t_d.is_none() {
-            super::t_node_stop(
-                "DCM2_g_node::make_t_node of DCM2_idimension_system::t_parameter_node",
-                0xaf_d7c0,
-            );
+            let (t, made) = self.g_make_t_node(g, d);
+            if made && let Some(t) = t {
+                let geometry = self.geometry_mut(t);
+                geometry.internal = false;
+                geometry.app = ad;
+            }
+            return t;
         }
         let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let t = ends
@@ -244,6 +246,47 @@ impl<F: Application> System<F> {
             .find(|&e| self.g_nodes[e].t_node.is_some() && self.t_parametric(e) == Some(g))?;
         self.make_t_external(t, ad);
         Some(t)
+    }
+
+    /// `DCM2_g_node::make_t_node(d, &t, false)` (0xafd7c0) of the g node `g`: the t node of the bond of `d` on `g`.
+    /// The result is the t node (the output `t`) and the result flag of the original. O(1).
+    ///
+    /// 1. Two bonds on one g node with slot 129 (`system(false)`) false give `(None, false)`.
+    /// 2. The bond: +120 if `g` is the g node of the first bond (+256), its pair if `g` is the g node of the second
+    ///    bond (+264). A bond with a t node (+80) gives that t node and `true`.
+    /// 3. `DCM2_combination_ok_for_p_node(g, d)` (0x856090) false gives `(None, false)`.
+    /// 4. A new `DCM2_t_node(globals, global data, h, unknown_list, false)` (0xafea90) in the partition of the g node
+    ///    of the bond, with no initialise, goes to +80 of the bond. The result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a `g` that is not a g node of a bond of `d`: `DCM_check_list_for_p_node` and the walk of the children
+    /// (`find_suitable_h_on_family`) have no port.
+    pub(crate) fn g_make_t_node(&mut self, g: Id<GNode>, d: Id<DNode>) -> (Option<Id<GNode>>, bool) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if g1 == g2 && !self.d_system(d) {
+            return (None, false);
+        }
+        let h = if g == g1 {
+            h1
+        } else if g == g2 {
+            h2
+        } else {
+            super::t_node_stop("DCM_check_list_for_p_node of DCM2_g_node::make_t_node", 0xaf_d7c0)
+        };
+        if let Some(t) = self.bonds[h].t_node {
+            return (Some(t), true);
+        }
+        if !self.combination_ok_for_p_node(g, d) {
+            return (None, false);
+        }
+        let p = self.partition_of(self.bonds[h].g_node);
+        let mut data = TNodeData::new(TNodeKind::Bond);
+        data.bond = Some(h);
+        let t = self.new_t_g_node(p, data);
+        self.bonds[h].t_node = Some(t);
+        (Some(t), true)
     }
 
     /// `DCM2_t_d_node::just_constructed()` (slot 39, 0xaf2ac0) of the t d node `d`: the base
@@ -314,6 +357,34 @@ mod tests {
         let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
         s.globals.backdoor.create_t_nodes = true;
         (s, g)
+    }
+
+    #[test]
+    fn the_parameter_node_at_an_end_is_the_external_llt_node_and_its_fix_locks_the_help_parameter() {
+        let (mut s, g) = ellipse_with_t_nodes();
+        let d = s.add_d(AppPtr::from_addr(10), g, g).expect("a curve length");
+        let t = s
+            .t_parameter_node_at_end(AppPtr::from_addr(20), d, 1)
+            .expect("a t node");
+        assert_eq!(t, s.bonds[s.d_nodes[d].bonds[1]].g_node);
+        assert!(!s.geometry(t).internal && s.geometry(t).app == AppPtr::from_addr(20));
+        let data = s.g_nodes[t].t_node.as_deref().expect("a t node");
+        assert!(!data.long_lived_internal);
+        assert_eq!(
+            s.t_parameter_node(AppPtr::from_addr(21), g, d),
+            Some(s.bonds[s.d_nodes[d].bonds[0]].g_node)
+        );
+        s.fix(t);
+        assert_eq!(s.g_nodes[t].fixed, crate::system::nodes::FixedState::FIXED);
+        let help = s.d_nodes[d].data.parameters[1].expect("a help parameter").help;
+        assert_eq!(help.dword_28, 1, "lock_parameter writes +28 of the help object");
+        assert_eq!(s.g_nodes[t].status, 1);
+        s.fix(t);
+        assert_eq!(s.g_nodes[t].fixed, crate::system::nodes::FixedState::FREE);
+        assert_eq!(
+            s.d_nodes[d].data.parameters[1].expect("a help parameter").help.dword_28,
+            0
+        );
     }
 
     #[test]

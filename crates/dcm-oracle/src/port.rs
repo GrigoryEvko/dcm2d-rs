@@ -3632,8 +3632,17 @@ impl PortPlay {
 
     /// `fix` on the geometry `id`, or `DCM_fix_p` on the p node `id`. A null p node gets the record of the C runner.
     fn fix(&mut self, id: u32) -> StepOutcome {
-        if let Some(PortNode::T(_)) = self.nodes.get(&id).copied() {
-            return Err(t_parameter_node_stop("DCM_fix_p"));
+        if let Some(PortNode::T(node)) = self.nodes.get(&id).copied() {
+            // `dimension_system::fix(p_node *)` (0x3a6140) with the manager globals byte +16 takes the pointer as a g
+            // node: `DCM2_idim_sys_manager::fix(g)` (0x692e70) of the t node.
+            let Some(t) = node else {
+                return Err(t_parameter_node_stop("DCM_fix_p of a null node"));
+            };
+            let args = vec![self.system.app.number(PortPointer::G(t))];
+            self.call("DCM_fix_p", args);
+            self.guarded(|system| system.fix(t))?;
+            self.finish_return("DCM_fix_p", None);
+            return Ok(());
         }
         if let Some(PortNode::P(Some(p))) = self.nodes.get(&id).copied() {
             let args = vec![self.system.app.number(PortPointer::P(p))];
