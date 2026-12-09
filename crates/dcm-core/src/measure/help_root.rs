@@ -34,6 +34,12 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
+/// Return `true` for an ellipse or an offset of an ellipse (the types 3 and 19): the curves of
+/// [`measured_curve_circle_root`] that take the help points and the turning point of an ellipse. O(1).
+fn is_ellipse_class(kind: GeometryKind) -> bool {
+    matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+}
+
 /// Return `true` if the geometry has a radius: a type bit of 0x404.
 fn has_radius(g: &BondGeometry) -> bool {
     g.type_bit() & RADIUS_TYPE_BITS != 0
@@ -479,8 +485,7 @@ pub fn measured_curve_circle_root(
     second: bool,
     globals: &BondGlobals,
 ) -> CircleRoot {
-    let is_curve =
-        |g: &BondGeometry| g.kind == GeometryKind::ELLIPSE || crate::construct::spline_root::in_relax_mask(g.kind);
+    let is_curve = |g: &BondGeometry| is_ellipse_class(g.kind) || crate::construct::spline_root::in_relax_mask(g.kind);
     let ellipse_first = is_curve(g1);
     let (ellipse, circle) = if ellipse_first { (g1, g2) } else { (g2, g1) };
     assert!(
@@ -489,7 +494,7 @@ pub fn measured_curve_circle_root(
         g1.kind.0,
         g2.kind.0
     );
-    let spline = ellipse.kind != GeometryKind::ELLIPSE;
+    let spline = !is_ellipse_class(ellipse.kind);
     let view = &globals.view;
     let state = view.state;
     let mut p1 = g1.value(view);
@@ -590,11 +595,11 @@ pub fn measured_curve_circle_root(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, reference)
 }
 
-/// `vector(true)` of the help parameter of a curve: [`help_parameter_point`] of an ellipse, or
-/// [`crate::construct::spline_root::help_parameter_point`] of a spline or a parametric curve. O(p²) in the degree of a
-/// spline.
+/// `vector(true)` of the help parameter of a curve: [`help_parameter_point`] of an ellipse or of an offset of an
+/// ellipse, or [`crate::construct::spline_root::help_parameter_point`] of a spline or a parametric curve. O(p²) in the
+/// degree of a spline.
 fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewContext) -> Vec2 {
-    if curve.kind != GeometryKind::ELLIPSE {
+    if !is_ellipse_class(curve.kind) {
         crate::construct::spline_root::help_parameter_point(curve, help, view)
     } else {
         help_parameter_point(curve, help, view)
@@ -607,6 +612,9 @@ fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewConte
 /// 0). O(k) in the iterations of the projection.
 ///
 /// - An ellipse: [`ellipse_circle_turning_point`]. It reads the input help parameter before it writes it.
+/// - An offset of an ellipse with no extension: `DCM2_offset_ellipse_turning_point` (0x5dab60) gives
+///   `DCM2_ellipse_turning_point` of its base ellipse (slot 114) with the same help points, thus the same function on
+///   the base.
 /// - A spline or a parametric curve: `DCM2_parametric_turning_point` (0x781de0) with
 ///   [`crate::construct::spline_root::parametric_circle_turning_point`] from `parameter(true)` of the help parameter.
 ///   A success writes `new_parameter(t)` and the point of the circle. The `nr_info` of the projection goes into the
@@ -622,6 +630,11 @@ fn curve_circle_turning_point(
     if curve.kind == GeometryKind::ELLIPSE {
         let input = *help;
         ellipse_circle_turning_point(curve, &input, circle, hk, help, hk_out, globals);
+        return None;
+    }
+    if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        let input = *help;
+        ellipse_circle_turning_point(&curve.offset_base(), &input, circle, hk, help, hk_out, globals);
         return None;
     }
     let t0 = help.parameter(globals.view.state, true);

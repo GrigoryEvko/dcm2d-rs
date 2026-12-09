@@ -178,7 +178,7 @@ impl<F: Application> System<F> {
     ///
     /// Two geometries with no radius give the root 0 before the help points (`measured_circle_root` tests the type bits
     /// 0x404 first), also for an end with a help point, for example a point and an ellipse. An ellipse, a spline, a
-    /// parametric curve, a conic, or an offset of one of the last three, and a circle get
+    /// parametric curve, a conic, or an offset of one of the four, and a circle get
     /// [`crate::measure::help_root::measured_curve_circle_root`], with or without a help point. Other d nodes with a
     /// help point get [`crate::measure::help_root::measured_circle_root_with_help`].
     ///
@@ -200,7 +200,8 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let curve = |g| {
             let kind = self.geometry(g).kind;
-            kind == GeometryKind::ELLIPSE || crate::construct::spline_root::in_relax_mask(kind)
+            matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+                || crate::construct::spline_root::in_relax_mask(kind)
         };
         if curve(g1) || curve(g2) {
             return crate::measure::help_root::measured_curve_circle_root(
