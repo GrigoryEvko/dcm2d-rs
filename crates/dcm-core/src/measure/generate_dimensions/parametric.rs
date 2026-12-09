@@ -872,10 +872,14 @@ pub(super) fn generate_pa_pa(
 /// solution (o₁, o₂) goes into h1 and h2 (slot 8, `new_parameter`), also after a failed solve (then o₁ = t₁ and o₂ =
 /// t₂). The result is the success of the solve.
 ///
+/// The other pairs of `DCM2_gm_turning_point` go to [`crate::construct::curve_pair::turning_point_of_curves`] from
+/// the parameters of h1 and h2: an ellipse with a spline, a conic, a parametric curve, or an offset ellipse, and two
+/// curves of the types 4 to 6. The two help parameters get the parameters of the result, also after a failed solve.
+///
 /// # Panics
 ///
-/// For the other pairs of curves: `DCM2_parametric_turning_point` (0x781600) and `DCM2_parametric_normal_tp` (0x783620)
-/// of two curves are not in the port.
+/// For the other pairs of curves of `DCM2_gm_normal_tp`: `DCM2_parametric_normal_tp` (0x783620) of two curves is not
+/// in the port. For the panics of the turning point.
 fn curves_turning_point(
     c1: &Curve,
     h1: &mut HelpParameter,
@@ -894,13 +898,38 @@ fn curves_turning_point(
         c2.new_parameter(h2, o2);
         return ok;
     }
-    let function = if alternative {
-        "DCM2_gm_normal_tp"
-    } else {
-        "DCM2_gm_turning_point"
-    };
+    let offset_with_curve =
+        |a: GeometryKind, b: GeometryKind| a == GeometryKind::OFFSET_ELLIPSE && matches!(b.0, 4..=6);
+    if offset_with_curve(c1.g.kind, c2.g.kind) || offset_with_curve(c2.g.kind, c1.g.kind) {
+        // The case 0x13 of `DCM2_parametric_turning_point` (0x781de0) goes to the 2-D solve of two curves (0x781600)
+        // with the offset ellipse as a curve: its bounds handler (+448) and its limits are not in the port. The
+        // turning point of the base ellipse of `crate::construct::curve_pair` moved 9 api sessions of the types 4 and
+        // 19 to a difference.
+        not_ported(&format!(
+            "DCM2_parametric_turning_point (0x781600) of the curve types {} and {} with an offset ellipse",
+            c1.g.kind.0, c2.g.kind.0
+        ));
+    }
+    if c1.g.kind == GeometryKind::PARAMETRIC || c2.g.kind == GeometryKind::PARAMETRIC {
+        // The walk of `generate_pa_pa` after this turning point evaluates a parametric curve of the application at the
+        // end of its parameter range: the original asks for P(−1.0) where the port asks for P(1.0) (the api sessions of
+        // the seeds 1742, 3910, and 399, with the limits −1 and 1). Each failed 2-D solve of the original
+        // (`DCM2_parametric_turning_point`, 0x781de0) starts at the parameter 1.0 of the curve.
+        not_ported(&format!(
+            "DCM2_gm_turning_point of the curve types {} and {} with a parametric curve of the application in the walk \
+             of generate_pa_pa (the help parameter at the end of the range)",
+            c1.g.kind.0, c2.g.kind.0
+        ));
+    }
+    if !alternative {
+        let (t1, t2) = (c1.parameter(h1), c2.parameter(h2));
+        let (ok, [o1, o2]) = crate::construct::curve_pair::turning_point_of_curves(c1.g, c2.g, t1, t2, c1.globals);
+        c1.new_parameter(h1, o1);
+        c2.new_parameter(h2, o2);
+        return ok;
+    }
     not_ported(&format!(
-        "{function} of the curve types {} and {}",
+        "DCM2_gm_normal_tp of the curve types {} and {}",
         c1.g.kind.0, c2.g.kind.0
     ))
 }

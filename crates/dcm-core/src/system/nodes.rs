@@ -591,6 +591,13 @@ pub struct GNode {
     /// The dependee solver of the node (+368): `DCM2_g_node::initialise_dependee_solver` (0x35a660) makes it for a
     /// hub. Refer to [`super::dependee_solver`].
     pub dependee_solver: Option<Id<super::dependee_solver::DependeeSolver>>,
+    /// The data of a t node (`DCM2_t_node` and its subclasses, the type 27, +528 thru +624), or `None` for each other
+    /// node. Refer to [`super::t_nodes`].
+    pub t_node: Option<Box<super::t_nodes::TNodeData>>,
+    /// The llt nodes of a curve (the list +400, which `verify_llt_on_g_list`, 0xafd980, makes for the first one), the
+    /// newest first: the constructor of `DCM2_llt_node` (0xb01160) puts each new node at the head. Empty for a node
+    /// with no llt node.
+    pub llt_nodes: Vec<Id<GNode>>,
 }
 
 impl GNode {
@@ -684,6 +691,8 @@ impl GNode {
             pgm_hub: None,
             ds_master: None,
             dependee_solver: None,
+            t_node: None,
+            llt_nodes: Vec::new(),
         }
     }
 
@@ -788,6 +797,10 @@ pub struct DNode {
     /// The fields of a `DCM2_equal_derivative_d_node` (vtable 0xdbf128, the types 19 thru 22 and 36 of `add_d`), or
     /// `None` for a d node of a different class. Refer to [`super::equal_derivative`].
     pub equal_derivative: Option<super::equal_derivative::EqualDerivativeClass>,
+    /// The fields of a `DCM2_t_d_node` (vtable 0xe23848) and of its subclass `DCM2_t_curve_length_d_node` (vtable
+    /// 0xe22dc0): a d node with its two bonds on two t nodes. The curve (+312) is in [`Self::extra`] with its hx node
+    /// (+304). `None` for a d node of a different class. Refer to [`super::t_nodes`].
+    pub t_d: Option<super::t_nodes::TDNodeClass>,
 }
 
 impl Linked for DNode {
@@ -817,6 +830,9 @@ pub struct Bond {
     /// The integer of the node (+48). The node constructor (0x730330) writes 0. Only the backdoors of the module
     /// `list_ints` read and write it.
     pub number: i32,
+    /// The t node of the bond (+80): `DCM2_h_node::make_t_node` (0xafd100) writes it, and `DCM2_t_node::erase`
+    /// (0xb02470) writes `None`. The constructor (0x61dae0) writes null. Refer to [`super::t_nodes`].
+    pub t_node: Option<Id<GNode>>,
 }
 
 impl Linked for Bond {
@@ -886,6 +902,19 @@ pub struct RNode {
     /// The fields of a `DCM2_int_patt_val_r_node` (0x120 bytes, constructor 0x7aa0d0, vtable 0xe02f58), or `None` for
     /// each other r node. Refer to [`super::patterns::IntPattVal`].
     pub int_patt_val: Option<super::patterns::IntPattVal>,
+    /// The fields of a `DCM2_conic_circular_r_node` (0x110 bytes, constructor 0x9428e0, vtable 0xe11be8), the type 37
+    /// (`DCM_CONIC_CIRCULAR`), or `None` for each other r node
+    pub conic_circular: Option<ConicCircular>,
+}
+
+/// The fields of a `DCM2_conic_circular_r_node` (the type 37): the internal nodes that
+/// `pre_process_circular` (0x944070) makes. The constructor and `clean_up` (0x943a40) write null into both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ConicCircular {
+    /// The e node of the `DCM2_conic_circular_rho_equation` (+256)
+    pub equation: Option<Id<super::e_node::ENode>>,
+    /// The internal MIDPOINT d node of the three control points (+264)
+    pub midpoint: Option<Id<DNode>>,
 }
 
 impl RNode {

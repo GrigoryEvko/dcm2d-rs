@@ -250,6 +250,60 @@ pub fn gm_generate_dimensions(
     order(pairs, swapped)
 }
 
+/// `generate_p_pa(A, C, h1, h2, u, n)` (0x5aee50) and `generate_c_pa` (0x5af000) of `DCM2_gm_generate_dimensions(G1,
+/// G2, h1, h2, u, n)` (0x5af950): the pairs of a point or a circle `a` and a curve with a parameter `curve`, for the
+/// candidate distances along the vector u. O(k) in the steps of the walk, a maximum of n pairs.
+///
+/// With p the position of a point (slot 50 with `true`) or the centre c of a circle (slot 53), a temporary `DCM2_line`
+/// through p with the direction (u.y, −u.x) and the globals of `a` takes the walk of a line and the curve: a curve with
+/// limits (slot 66) takes `generate_g_pa_non_periodic` with its limits, else `generate_g_pa_periodic`, with no
+/// alternative. For a point, the help vector of each pair becomes p. For a circle, the walk gives a maximum of n/2
+/// pairs, with r the radius (slot 54) and w = `operator*(r, u)`: the help vectors of the pairs become c + w, and then
+/// the same help parameters come again with c − w.
+///
+/// # Panics
+///
+/// For a geometry `a` that is not a point or a circle, and for the panics of the walks.
+#[must_use]
+pub fn vector_curve_pairs(
+    a: &BondGeometry<'_>,
+    curve: &BondGeometry<'_>,
+    u: Vec2,
+    n: usize,
+    globals: &BondGlobals,
+) -> Vec<(Vec2, HelpParameter)> {
+    let view = &globals.view;
+    let circle = matches!(a.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+    assert!(
+        circle || a.kind == GeometryKind::POINT,
+        "generate_p_pa and generate_c_pa (0x5aee50, 0x5af000) of the geometry type {}",
+        a.kind.0
+    );
+    let p = a.value(view);
+    let w = if circle { u * a.radius(view) } else { Vec2::ZERO };
+    let line = BondGeometry::new(
+        GeometryKind::LINE,
+        crate::model::geometry::GeometryValue::Line {
+            point: p,
+            direction: Vec2::new(u.y, -u.x),
+        },
+    );
+    let c = parametric::Curve { g: curve, globals };
+    let limits = c.limits();
+    let k = if circle { n / 2 } else { n };
+    let pairs = if limits.limited {
+        parametric::generate_g_pa_non_periodic(&line, &c, k, limits.lo, limits.hi, false)
+    } else {
+        parametric::generate_g_pa_periodic(&line, &c, k, false)
+    };
+    if !circle {
+        return pairs.into_iter().map(|(_, hp)| (p, hp)).collect();
+    }
+    let plus = pairs.iter().map(|&(_, hp)| (p + w, hp));
+    let minus = pairs.iter().map(|&(_, hp)| (p - w, hp));
+    plus.chain(minus).collect()
+}
+
 /// The pairs in the order of the arguments: the help point on G1 first. O(n).
 fn order(pairs: Vec<(GeneratedHelp, GeneratedHelp)>, swapped: bool) -> Vec<(GeneratedHelp, GeneratedHelp)> {
     if !swapped {

@@ -40,6 +40,10 @@ pub enum StarKind {
     /// `DCM2_equal_relative_transform_star` (vtable 0xe13f70): the star of an EQUAL_RELATIVE_TRANSFORM d node. Refer
     /// to [`super::ert_star`].
     EqualRelativeTransform,
+    /// `DCM2_tcl_star` (vtable 0xe220a8): the star of a `DCM2_t_curve_length_d_node`, with three star d nodes of the
+    /// type 25 (`DCM2_tcl_star_d_node`, vtable 0xe21618) on its two t nodes and its curve. Refer to
+    /// [`super::t_nodes`].
+    TCurveLength,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.
@@ -144,20 +148,7 @@ impl<F: Application> System<F> {
     /// midpoint, task B.4).
     pub fn prepare_midpoint_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
         let p = self.partition_of_d(d);
-        let mut geometry = Geometry::new(GeometryKind::STAR_NODE, AppPtr::NULL, false);
-        geometry.internal = true;
-        let bonds = self.bond_lists.insert(NodeList::new());
-        let star = self.insert_g_node(geometry, bonds);
-        let unknown = self.partitions[p].unknown;
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, star, Some(unknown), None);
-        let node = &mut self.g_nodes[star];
-        node.freedoms = 0;
-        node.identity_class = -1;
-        node.star = Some(Box::new(StarData {
-            kind: StarKind::Midpoint,
-            d_nodes: [None; 3],
-            origin: d,
-        }));
+        let star = self.new_star_g_node(p, StarKind::Midpoint, d);
         self.d_nodes[d].star = Some(star);
         self.initialise_g_node(p, star);
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -180,6 +171,30 @@ impl<F: Application> System<F> {
         );
         self.make_passive(d);
         self.set_d_status(d, 15);
+    }
+
+    /// `DCM2_star_node(unknown_list, global data, globals)` (0x9cce20) of the class `kind` in the partition `p`, with
+    /// the originating d node `origin` (+552). O(1).
+    ///
+    /// The g node constructor (0x5e4ee0) with no application geometry and the type 15 (`STAR_NODE`) puts the node at
+    /// the head of `unknown_list` (+56). The star constructor writes +136 (the freedoms) = 0, +144 (the identity class)
+    /// = −1, and +528 thru +551 = null.
+    pub(crate) fn new_star_g_node(&mut self, p: Id<super::Partition>, kind: StarKind, origin: Id<DNode>) -> Id<GNode> {
+        let mut geometry = Geometry::new(GeometryKind::STAR_NODE, AppPtr::NULL, false);
+        geometry.internal = true;
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let star = self.insert_g_node(geometry, bonds);
+        let unknown = self.partitions[p].unknown;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, star, Some(unknown), None);
+        let node = &mut self.g_nodes[star];
+        node.freedoms = 0;
+        node.identity_class = -1;
+        node.star = Some(Box::new(StarData {
+            kind,
+            d_nodes: [None; 3],
+            origin,
+        }));
+        star
     }
 
     /// `DCM2_star_d_node(type, g, star, list)` (0x9cbdd0): the d node constructor (0x405980) with no dimension, no
@@ -234,6 +249,7 @@ impl<F: Application> System<F> {
             directed_class: None,
             normal: None,
             equal_derivative: None,
+            t_d: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));

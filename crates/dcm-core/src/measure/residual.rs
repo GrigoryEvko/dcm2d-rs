@@ -270,6 +270,23 @@ pub fn d_node_effective_value(
     }
 }
 
+/// Return the distance `m` from the centre of a circle as a distance from the circle:
+/// `DCM2_dm_distance_to_circle(circle, root, first, m, v)` (0x38d390). O(1).
+///
+/// With r the radius of the circle (slot 54 with `true`) and (s1, s2, s3) the signs of `root`, a circle as the
+/// first end gives `(r·s1 + m·s3) − s2·v`, and a circle as the second end gives `s1·v + (s3·m − r·s2)`. The
+/// sums are in the order of the machine code (0x38d413 and 0x38d486). The decompiled text shows
+/// `(s1·v + s3·m) − r·s2` for the second end.
+#[must_use]
+pub fn dm_distance_to_circle(radius: f64, root: CircleRoot, first: bool, m: f64, v: f64) -> f64 {
+    let [s1, s2, s3] = root.signs().map(f64::from);
+    if first {
+        (radius * s1 + m * s3) - s2 * v
+    } else {
+        s1 * v + (s3 * m - radius * s2)
+    }
+}
+
 /// Put an angle into `[0, 2π)`: `DCM2_mr_util::angle_in_range` (0x71f6a0).
 ///
 /// The function gives `fmod(v, 2π)`, plus 2π if the result is less than 0. `fmod` has no rounding error.
@@ -1175,5 +1192,36 @@ mod tests {
         assert!(!d_node_angle(ConstraintKind(49), false));
         assert!(d_node_angle(ConstraintKind(49), true));
         assert!(!d_node_angle(ConstraintKind::DISTANCE, true));
+    }
+
+    /// `DCM2_dm_distance_to_circle` (0x38d390) of a circle as the first end, recorded with `gdb` in the api session of
+    /// the seed 366 (the residuals of a parametric row with the root 86 and the radius 0x3FDB005252CABAAC): the
+    /// signs (−1, 1, 1) give m − r.
+    #[test]
+    fn the_distance_to_a_circle_of_the_session_366_agrees_with_the_record() {
+        let r = f64::from_bits(0x3fdb_0052_52ca_baac);
+        let root = CircleRoot(86);
+        assert_eq!(root.signs(), [-1, 1, 1]);
+        for (m, out) in [
+            (0x3fe7_5422_5774_44d4, 0x3fd3_a7f2_5c1d_cefc),
+            (0x3fe7_5422_5774_4432, 0x3fd3_a7f2_5c1d_cdb8),
+            (0x3fe7_5422_5774_45dc, 0x3fd3_a7f2_5c1d_d10c),
+        ] {
+            let d = dm_distance_to_circle(r, root, true, f64::from_bits(m), 0.0);
+            assert_eq!(d.to_bits(), out);
+        }
+    }
+
+    /// The circle as the second end gives s1·v + (s3·m − r·s2): with v = 0 and the signs (1, 1, −1) of the root 5,
+    /// −m − r. The first end gives (r·s1 + m·s3) − s2·v.
+    #[test]
+    fn the_distance_to_a_circle_as_the_second_end_uses_the_sum_of_the_machine_code() {
+        let root = CircleRoot(5);
+        assert_eq!(root.signs(), [1, 1, -1]);
+        assert_eq!(dm_distance_to_circle(0.5, root, false, 2.0, 0.0), -2.5);
+        assert_eq!(dm_distance_to_circle(0.5, root, true, 2.0, 1.0), -2.5);
+        // −0.0 for m = 0, r = 0, and v = −0: s1·v = −0.0 and (s3·m − r·s2) = −0.0 − 0.0 = −0.0.
+        let d = dm_distance_to_circle(0.0, root, false, 0.0, -0.0);
+        assert_eq!(d.to_bits(), (-0.0f64).to_bits());
     }
 }

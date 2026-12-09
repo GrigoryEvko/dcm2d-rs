@@ -897,26 +897,67 @@ impl<F: Application> System<F> {
     /// `DCM2_spline_g_node_data::update_spline_internal_geometries_from_spline(true)` (0x8241d0) of the spline `g`.
     /// O(1) for a spline with no control g nodes and no interpolation conditions.
     ///
-    /// Only the original of a split (slot 62) acts. The function reads three lists of control points: those of the
-    /// "inter" copy, those of the "previous" copy, and the current ones in the present apply state. Each control g node
-    /// for which slot 55 gives 1 gets the three points (the slots 205, 218, and 219 of its geometry), and each
-    /// interpolation condition writes its measured vector into its dependent g node and its variables. With no control
-    /// g node and no condition, nothing changes.
+    /// Only the original of a split (slot 62) acts. The function reads three lists of control points: P, those of the
+    /// "inter" copy (`get_previous_control_point_positions`, the list +2488), I, those of the "previous" copy
+    /// (`get_initial_control_point_positions`, the list +3200), and C, the current ones in the present apply state
+    /// (slot 142, `spline_control_point(i, false, true)`). Each control g node i for which slot 55 gives 1 (a node of
+    /// the system) acts on the geometry of its original (slot 177):
+    ///
+    /// 1. `initialise_point(P[i])` (slot 205): the cached value becomes P\[i\].
+    /// 2. `transform_initial_point_to(I[i], false)` (slot 218, 0x825ad0): slot 1 becomes the translation from the
+    ///    value with no transform to I\[i\].
+    /// 3. `transform_current_point_to(C[i], false)` (slot 219, 0x825c10): the slot of the present state gets the
+    ///    translation from the value in the present state to C\[i\] (`then_translate`).
+    ///
+    /// Then each interpolation condition writes its measured vector into its dependent g node and its variables.
+    /// With no control g node of the system and no condition, nothing changes. O(n) in the control points.
     ///
     /// # Panics
     ///
-    /// For a spline with a control g node for which slot 55 gives 1, or with an interpolation condition: these steps
-    /// have no port.
-    pub(crate) fn update_spline_internal_geometries_from_spline(&self, g: Id<GNode>) {
+    /// For a spline with an interpolation condition (the walk of the conditions has no port), and for an internal
+    /// control g node that is not a point or whose geometry is a copy.
+    pub(crate) fn update_spline_internal_geometries_from_spline(&mut self, g: Id<GNode>) {
         if self.split_original(g) != g {
             return;
         }
         let spline = self.spline(g);
-        let internal = spline.control_nodes.iter().flatten().any(|&cp| self.system_node(cp));
-        if internal || !spline.conditions.is_empty() {
+        let internal: Vec<(usize, Id<GNode>)> = spline
+            .control_nodes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cp)| cp.filter(|&cp| self.system_node(cp)).map(|cp| (i, cp)))
+            .collect();
+        let has_conditions = !spline.conditions.is_empty();
+        if !internal.is_empty() {
+            let inter = control_point_positions(&spline.inter);
+            let initial = control_point_positions(&spline.previous);
+            let view = self.bond_globals().view;
+            let current: Vec<Vec2> = {
+                let geometry = self.bond_geometry(g);
+                (0..self.spline(g).curve.points.len())
+                    .map(|i| crate::construct::identical::spline_control_point(&geometry, i, &view))
+                    .collect()
+            };
+            for (i, cp) in internal {
+                let geometry = self.geometry(cp);
+                if geometry.original.is_some() || geometry.kind != crate::model::kinds::GeometryKind::POINT {
+                    not_ported(
+                        "update_spline_internal_geometries_from_spline of an internal control g node that is not a \
+                         point or whose geometry is a copy",
+                        0x82_41d0,
+                    );
+                }
+                self.initialise_geometry(cp, Position::Point(inter[i]));
+                let mut t = Transform2d::IDENTITY;
+                t.set_translation(initial[i] - inter[i]);
+                self.geometry_mut(cp).slots.slots[1].copy_from(&t);
+                let v = self.bond_geometry(cp).value(&view);
+                self.geometry_mut(cp).slots.slots[view.state.slot()].then_translate(current[i] - v);
+            }
+        }
+        if has_conditions {
             not_ported(
-                "update_spline_internal_geometries_from_spline of a spline with internal control g nodes or \
-                 interpolation conditions",
+                "update_spline_internal_geometries_from_spline of a spline with interpolation conditions",
                 0x82_41d0,
             );
         }
@@ -954,10 +995,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::update_spline_internal_geometries_from_splines` (0x824720) of the list `list`. O(n).
-    fn update_spline_internals_of_list(&self, list: Id<crate::model::list::NodeList<GNode>>) {
+    fn update_spline_internals_of_list(&mut self, list: Id<crate::model::list::NodeList<GNode>>) {
         for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if let Some(data) = &self.g_nodes[g].app_set {
-                self.update_spline_internals_of_list(data.members);
+            if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members) {
+                self.update_spline_internals_of_list(members);
                 continue;
             }
             if let Some(id) = self.g_nodes[g].dependee_solver {
@@ -1259,12 +1300,13 @@ impl<F: Application> System<F> {
     /// which the port does not make). Then `set_previous_control_point_positions` (0x826550) writes the value of the
     /// entry (+520) into the control points of the curve +2104 ("inter" in the port), and
     /// `set_initial_control_point_positions` (0x8265f0) writes the position (+168) into the curve +2816 ("previous"
-    /// in the port): `DCM2_spl_2d::set_cp` with the weights of the curve. An entry with no flag +872 then gets
-    /// `store_computed` (0x5dd350): the argument `a1` keeps the current control points.
+    /// in the port): `DCM2_spl_2d::set_cp` with the weights of the curve. An entry with the flag +872 then gets the
+    /// rigid transforms ([`Self::update_rigid_spline_entry`]). Each entry then gets `store_computed` (0x5dd350): the
+    /// argument `a1` keeps the current control points.
     ///
     /// # Panics
     ///
-    /// For an entry with the flag +872 (a rigid spline): `calculate_scalably_rigid_transform` (0x613690) has no port.
+    /// As [`Self::update_rigid_spline_entry`].
     fn update_spline_entry(&mut self, g: Id<GNode>, s: &SplineEntry) {
         if self.spline(g).curve.points.len() != s.value.len() {
             return;
@@ -1279,14 +1321,81 @@ impl<F: Application> System<F> {
         set_cp(&mut spline.inter, &s.value);
         set_cp(&mut spline.previous, &s.position);
         if s.rigid {
-            not_ported(
-                "update_geometry_transforms_from_cache of a rigid spline entry (calculate_scalably_rigid_transform)",
-                0x61_3690,
-            );
+            self.update_rigid_spline_entry(g, s);
         }
         let i = crate::system::spline_regenerate::computed_index(self.globals.apply_state);
         let spline = self.spline_mut(g);
         spline.computed[i] = spline.curve.clone();
+    }
+
+    /// The path of the flag +872 of `DCM2_spline_position_cache::update_geometry_transforms_from_cache(true, false)`
+    /// (0x586a00, the decompiled lines 146 thru 296) for the entry `s` of the spline `g`. O(n) in the control points.
+    ///
+    /// 1. C0 and C5 are the control points of the spline in the present apply state and in the state 5
+    ///    (`get_current_control_point_positions`, 0x826610: `spline_control_point(i, false, true)`).
+    /// 2. Each control point i gets a new `DCM2_point` at the value i of the entry (+520). Its slot 1 gets the
+    ///    translation from the value to the position i (+168, `transform_initial_point_to`, 0x825ad0). Then
+    ///    `transform_current_point_to(C0[i], false)` (0x825c10) in the present state and `transform_current_point_to(
+    ///    C5[i], false)` in the state 5 add the translation from the value of the point in that state to the control
+    ///    point (`then_translate` of the slot of the state).
+    /// 3. A `DCM2_scalably_rigid_geometry_analyser` of the points ([`ScalablyRigidAnalyser`]) gives T1
+    ///    (`calculate_scalably_rigid_transform(1)`). The geometry has no PGM frustum pointer (only slot 31 writes it),
+    ///    thus T0 is `calculate_scalably_rigid_transform(0)`. The argument `a2` is `false`: no slot 2.
+    /// 4. The control points of the spline get the value of the entry (`set_current_control_point_positions`), the
+    ///    transform slot 1 gets T1, and the slot 0 gets T0.
+    ///
+    /// # Panics
+    ///
+    /// As [`ScalablyRigidAnalyser::calculate`].
+    fn update_rigid_spline_entry(&mut self, g: Id<GNode>, s: &SplineEntry) {
+        use crate::construct::geometry::{BondGeometry, ViewContext};
+        use crate::construct::scalably_rigid::{Resolutions, ScalablyRigidAnalyser};
+        let state = self.globals.apply_state;
+        let r = self.globals.resolutions;
+        let ctx = |state: ApplyState| ViewContext {
+            state,
+            angular: r.angular,
+            epsilon: r.relative,
+            renorm: false,
+        };
+        let (present, state_5) = (ctx(state), ctx(ApplyState(5)));
+        let (now, at_5): (Vec<Vec2>, Vec<Vec2>) = {
+            let spline = self.bond_geometry(g);
+            let n = self.spline(g).curve.points.len();
+            let point = |i: usize, c: &ViewContext| crate::construct::identical::spline_control_point(&spline, i, c);
+            (
+                (0..n).map(|i| point(i, &present)).collect(),
+                (0..n).map(|i| point(i, &state_5)).collect(),
+            )
+        };
+        let mut points = Vec::with_capacity(s.value.len());
+        for (i, (&value, &position)) in s.value.iter().zip(&s.position).enumerate() {
+            let mut p = BondGeometry::new(
+                crate::model::kinds::GeometryKind::POINT,
+                GeometryValue::Point { position: value },
+            );
+            let mut t = Transform2d::IDENTITY;
+            t.set_translation(position - value);
+            p.slots.slots[1] = t;
+            for (c, target) in [(&present, now[i]), (&state_5, at_5[i])] {
+                let v = p.value(c);
+                p.slots.slots[c.state.slot()].then_translate(target - v);
+            }
+            points.push((p, false));
+        }
+        let res = Resolutions {
+            linear: r.linear,
+            angular: r.angular,
+            epsilon: r.relative,
+            accuracy: self.globals.linear_accuracy,
+        };
+        let analyser = ScalablyRigidAnalyser::new(points, res, state);
+        let (_, t1) = analyser.calculate(1);
+        let (_, t0) = analyser.calculate(0);
+        self.set_current_control_point_positions(g, &s.value);
+        let geometry = self.geometry_mut(g);
+        geometry.slots.slots[1].copy_from(&t1);
+        geometry.slots.slots[0].copy_from(&t0);
     }
 
     /// `DCM2_help_point_positions_cache::set_starting_positions(mode)` (0x6193b0), or `set_starting_positions()`

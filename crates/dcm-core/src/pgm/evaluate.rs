@@ -262,19 +262,24 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::internal_prepare(&last, undo_mode)` (0x65d140) of the partition `p`. The result is
-    /// `None` after a user abort, else the out-parameter: `true` for the last status 1. O(n log n) in the nodes, as
-    /// `order_dcm`.
+    /// `None` after a user abort, else the result of the incremental path. O(n log n) in the nodes, as `order_dcm`.
     ///
     /// After the byte +2785 = 0 and the abort test, `enable_parametric_cacheing` on the unknown, the resolved, and the
     /// unresolved list. The incremental path (the last command 1, 2, or 6): for `e_status` 2, `toggle_status` and
     /// `undo_spline_and_conic_control_points(false)`. Then `inter_eq_current`,
     /// `splines_and_conics_inter_eq_current(false)` (only with a spline or a conic in the global data), and
-    /// `update_inversion_inter_caches`. The out-parameter is `e_status` = 1. Then `re_initialise(false)` on the
-    /// resolved, the unknown, and the unresolved list in the apply state 0, `e_status` 1, and the last command 6.
+    /// `update_inversion_inter_caches`. Then `re_initialise(false)` on the resolved, the unknown, and the unresolved
+    /// list in the apply state 0, `e_status` 1, and the last command 6. The result is `true` (v3, the test of the
+    /// last command) for each `e_status`.
+    ///
+    /// The out-parameter of the original (the last status 1 for `e_status` 1) has no reader: `internal_evaluate`
+    /// (0x65d330) keeps the return value v15, and not the out-parameter v28. Measured in the `pgm` seed 2163: a
+    /// partition with `e_status` 2 counts as a success, and the evaluation type of slot 70 is 2.
     ///
     /// The full path: `reset(false, false, false, false)`, the last command 1, the apply state 1,
     /// `reset_inversion_caches`, `order_dcm` with the manager globals byte +244, and `initialise_nodes(true)`. The
-    /// out-parameter is `false`. The `undo_mode` argument has no reader.
+    /// result is `false` there: the original returns 1, and `internal_evaluate` writes 0 after the resolve. The
+    /// `undo_mode` argument has no reader.
     fn pgm_internal_prepare(&mut self, p: Id<Partition>, _undo_mode: bool) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
         if self.user_abort(false) {
@@ -326,7 +331,7 @@ impl<F: Application> System<F> {
         let partition = &mut self.partitions[p];
         partition.e_status = 1;
         partition.last_command = 6;
-        Some(e_status == 1)
+        Some(true)
     }
 
     /// `DCM2_idimension_system::initialise_for_resolve(false)` (0x6382d0): `initialise_for_resolve(false)` on the
@@ -371,12 +376,12 @@ impl<F: Application> System<F> {
     ///
     /// The list function first asks slot 20 of the profile manager. Then each parametric curve (the types 4 thru 6)
     /// that is not a regenerated parametric acts with its entry of the geometry positions cache: with no entry, the
-    /// result is `false`.
+    /// result of the list is `false`. The original does not read the results of the five list walks.
     ///
     /// # Panics
     ///
-    /// For a parametric curve that is not a regenerated parametric, for a set (its member list), and for a copy
-    /// geometry (slot 360 of `update_copy_geometry_transforms_from_originals`).
+    /// For the stops of the list function ([`Self::starting_positions_of_list`]), and for a copy geometry (slot 360
+    /// of `update_copy_geometry_transforms_from_originals`).
     fn set_starting_positions_for_non_regenerated_parametrics(&mut self, p: Id<Partition>, _undo_mode: bool) -> bool {
         let q = &self.partitions[p];
         let lists = [
@@ -413,18 +418,25 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics(mode, globals)` (0x820170) on the
     /// list `list`. O(n).
     ///
-    /// The function first asks slot 20 of the profile manager. Then for each node from the head: the function on the
-    /// member list of a set (slot 26), the function on the g node list (+16) of the dependee solver of the node
-    /// (+368), and then the node itself. A set of the application (the types 7 thru 10) walks its member list.
+    /// The function first asks slot 20 of the profile manager (the answer v19). Then for each node from the head: the
+    /// function on the member list of a set (slot 26), the function on the g node list (+16) of the dependee solver of
+    /// the node (+368), and then the node itself. A set of the application (the types 7 thru 10) walks its member
+    /// list.
+    ///
+    /// A parametric curve (the types 4 thru 6) that is not a regenerated parametric acts only with an entry of the
+    /// geometry positions cache (+384), and only if its geometry is its own original (slot 1416). The port gives an
+    /// entry only to such a geometry ([`Self::cache_geometry_position`]). With no entry, the result of the walk is
+    /// `false`, which the caller (0x820b30) does not read. With the answer 1, slot 4 of the entry (+32,
+    /// `set_starting_position`) acts. With another answer, only the type 4 acts
+    /// (`DCM2_parametric_position_cache::place_geometry_in_cached_fvalue_position`): a spline and a conic do not
+    /// change. The mock of the profile manager answers 0.
     ///
     /// # Panics
     ///
-    /// For a resolved set (the type 23, its member list), and for a parametric curve that is not a regenerated
-    /// parametric.
+    /// For a resolved set (the type 23, its member list), and for a parametric curve with an entry and the answer 1
+    /// or the type 4.
     fn starting_positions_of_list(&self, list: Id<NodeList<GNode>>) {
-        if let Some(manager) = self.pgm.shared_manager() {
-            let _ = manager.iteration_query();
-        }
+        let answer = self.pgm.shared_manager().map_or(0, |manager| manager.iteration_query());
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.g_nodes[g].set.is_some() {
                 not_ported(
@@ -443,10 +455,20 @@ impl<F: Application> System<F> {
                 kind,
                 GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
             );
-            if parametric && !self.a_regenerated_parametric(g, false) {
+            if !parametric || self.a_regenerated_parametric(g, false) || self.geometry(g).position_cache.is_none() {
+                continue;
+            }
+            if answer == 1 {
                 not_ported(
-                    "set_starting_positions_for_non_regenerated_parametrics of a parametric curve that is not \
-                     regenerated",
+                    "set_starting_position (slot 4) of the cache entry of a parametric curve that is not regenerated, \
+                     with the answer 1 of slot 20",
+                    0x82_0170,
+                );
+            }
+            if kind == GeometryKind::PARAMETRIC {
+                not_ported(
+                    "place_geometry_in_cached_fvalue_position of a parametric curve of the application in \
+                     set_starting_positions_for_non_regenerated_parametrics",
                     0x82_0170,
                 );
             }

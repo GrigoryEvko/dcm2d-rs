@@ -51,6 +51,7 @@ use dcm_core::system::spline::bits::{
     INTERP_V_NODES, INTERP_VECTORS, KNOT_VECTOR,
 };
 use dcm_core::system::spline::{InterpInput, SplineInput};
+use dcm_core::system::spline_replace::SplineInfo;
 use dcm_frustum::app::{
     AppPtr, ConicUpdateAnswer, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput,
     GeometryProperty, GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput,
@@ -2142,6 +2143,14 @@ fn delete(system: System<PortApp>, index: usize) -> Result<(), Stop> {
     Ok(())
 }
 
+/// The stop of the function `name` of the C API on a parameter node that is a t node ([`PortNode::T`]).
+fn t_parameter_node_stop(name: &str) -> String {
+    format!(
+        "{name} of a parameter node that is a t node has no port (task {})",
+        dcm_core::system::t_nodes::TASK
+    )
+}
+
 /// A node of the port, by the scenario id. `None` is the null node of a rejected add.
 #[derive(Clone, Copy, Debug)]
 enum PortNode {
@@ -2157,6 +2166,9 @@ enum PortNode {
     V(Id<GNode>),
     /// A p node from `parameter_node` or `parameter_node_at_end`
     P(Option<Id<PNode>>),
+    /// The t node that `parameter_node` or `parameter_node_at_end` gives with the manager globals byte +16 (the t
+    /// nodes): the library gives it to the application as a p node
+    T(Option<Id<GNode>>),
     /// A high-level PGM d node from the slots 13 thru 15 of the PGM interface
     L(Option<Id<HighLevelD>>),
 }
@@ -2576,6 +2588,7 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_status_v", PortPointer::V(v)),
             Some(PortNode::E(Some(e))) => ("DCM_status_e", PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ("DCM_status_p", PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(t_parameter_node_stop("DCM_status_p")),
             Some(PortNode::L(Some(h))) => {
                 if self.system.app.journaller().options().0 & 1 != 0 {
                     return Err(format!(
@@ -2654,6 +2667,7 @@ impl PortPlay {
             PortNode::E(e) => ("DCM_erase_e", e.map(PortPointer::E)),
             PortNode::V(v) => ("DCM_erase_v", Some(PortPointer::V(v))),
             PortNode::P(p) => ("DCM_erase_p", p.map(PortPointer::P)),
+            PortNode::T(_) => return Err(t_parameter_node_stop("DCM_erase_p")),
             PortNode::L(_) => {
                 return Err(format!(
                     "DCM_erase_d of a high-level PGM d node has no port (task {})",
@@ -2807,6 +2821,7 @@ impl PortPlay {
             Some(PortNode::V(v)) => ("DCM_add_v_to_e", PortPointer::V(v)),
             Some(PortNode::G(Some(g))) => ("DCM_add_g_to_e", PortPointer::G(g)),
             Some(PortNode::P(Some(p))) => ("DCM_add_p_to_e", PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(t_parameter_node_stop("DCM_add_p_to_e")),
             Some(PortNode::P(None)) => {
                 self.not_done("add", format!("the library gave a null node for {node}"));
                 return Ok(());
@@ -3340,29 +3355,40 @@ impl PortPlay {
         // `( %g DATA ) : DCM_bs_status`, with the second mask in the second DATA (`DCM2_journal_bs_data`, 0x669930).
         let changed = self.guarded(|system| {
             let pointer = journal_pointer(system, g_handle(g)).addr();
-            let controls: Vec<usize> = input
-                .cp_g_nodes
-                .iter()
-                .map(|node| node.map_or(0, |node| journal_pointer(system, g_handle(node)).addr()))
-                .collect();
+            let journal_pointers = |system: &System<PortApp>, nodes: &[Option<Id<GNode>>]| -> Vec<usize> {
+                nodes
+                    .iter()
+                    .map(|node| node.map_or(0, |node| journal_pointer(system, g_handle(node)).addr()))
+                    .collect()
+            };
+            let controls = journal_pointers(system, input.cp_g_nodes);
+            let conditions = journal_pointers(system, input.interp.g_nodes);
+            let tol = system.globals.resolutions.relative;
+            // `update_spline` (0x39d3b0) gives the spline info of the node data at each line, and `replace_spline`
+            // (0x39d950) gives none.
+            let info_before = if update { system.spline_info(g, &input) } else { None };
             let first = |l: &mut d3u::journal::Line<'_>| {
                 l.pointer(pointer);
-                spline_data_token(l, &input, &controls, None);
+                spline_data_token(l, &input, &controls, &conditions, None, info_before, tol);
             };
             let work = |system: &mut System<PortApp>| {
-                if update {
+                let changed = if update {
                     system.update_spline(g, Some(&input))
                 } else {
                     system.replace_spline(g, Some(&input))
-                }
+                };
+                let info = if update { system.spline_info(g, &input) } else { None };
+                (changed, info)
             };
-            journal::api_call(system, name, first, work, |l, changed| {
+            journal::api_call(system, name, first, work, |l, (changed, info)| {
                 l.pointer(pointer);
-                spline_data_token(l, &input, &controls, Some(changed.bad_mask.unwrap_or(0)));
+                let second = Some(changed.bad_mask.unwrap_or(0));
+                spline_data_token(l, &input, &controls, &conditions, second, *info, tol);
                 let status = ffi::DCM_bs_status::from(changed.status).0;
                 l.returning()
                     .enumeration(dcm_types::texts::DCM_bs_status(status), status);
             })
+            .0
         })?;
         // The C runner gives a second mask of 0 before the call.
         self.system.app.push(Entry::Return {
@@ -3410,6 +3436,12 @@ impl PortPlay {
                 self.system.app.number(PortPointer::D(d)),
             ];
             self.call("DCM_parameter_node", args);
+            // `dimension_system::parameter_node` (0x3a5ba0) takes the t node form with the manager globals byte +16.
+            if self.system.create_t_nodes() {
+                let added = self.guarded(|system| system.t_parameter_node(ap, g, d))?;
+                self.finish_t(id, "DCM_parameter_node", added);
+                return Ok(());
+            }
             let added = self.guarded(|system| system.parameter_node(ap, g, d))?;
             self.finish_p(id, "DCM_parameter_node", added);
         } else {
@@ -3420,6 +3452,12 @@ impl PortPlay {
                 Value::Int(end.into()),
             ];
             self.call("DCM_parameter_node_at_end", args);
+            // `dimension_system::parameter_node` (0x3a5db0) takes the t node form with the manager globals byte +16.
+            if self.system.create_t_nodes() {
+                let added = self.guarded(|system| system.t_parameter_node_at_end(ap, d, end))?;
+                self.finish_t(id, "DCM_parameter_node_at_end", added);
+                return Ok(());
+            }
             let added = self.guarded(|system| system.parameter_node_at_end(ap, d, end))?;
             self.finish_p(id, "DCM_parameter_node_at_end", added);
         }
@@ -3433,11 +3471,21 @@ impl PortPlay {
         self.nodes.insert(id, PortNode::P(added));
     }
 
+    /// Record the return of the add function `name` of the parameter node `id` that is a t node, and keep the node.
+    fn finish_t(&mut self, id: u32, name: &str, added: Option<Id<GNode>>) {
+        let result = added.map_or(Value::Null, |t| self.system.app.number(PortPointer::G(t)));
+        self.finish_return(name, Some(result));
+        self.nodes.insert(id, PortNode::T(added));
+    }
+
     /// `DCM_add_dp(ds, ad, p1, p2)` for the dimension `id` between the p nodes `pair`, as the C runner records it. A
     /// null p node goes to the core as `None`.
     fn add_dp(&mut self, id: u32, pair: [u32; 2]) -> StepOutcome {
         let mut p = [None; 2];
         for (slot, pid) in p.iter_mut().zip(pair) {
+            if let Some(PortNode::T(_)) = self.nodes.get(&pid).copied() {
+                return Err(t_parameter_node_stop("DCM_add_dp"));
+            }
             let Some(PortNode::P(node)) = self.nodes.get(&pid).copied() else {
                 self.not_done("add", format!("the node {pid} is not in the system"));
                 return Ok(());
@@ -3596,6 +3644,18 @@ impl PortPlay {
 
     /// `fix` on the geometry `id`, or `DCM_fix_p` on the p node `id`. A null p node gets the record of the C runner.
     fn fix(&mut self, id: u32) -> StepOutcome {
+        if let Some(PortNode::T(node)) = self.nodes.get(&id).copied() {
+            // `dimension_system::fix(p_node *)` (0x3a6140) with the manager globals byte +16 takes the pointer as a g
+            // node: `DCM2_idim_sys_manager::fix(g)` (0x692e70) of the t node.
+            let Some(t) = node else {
+                return Err(t_parameter_node_stop("DCM_fix_p of a null node"));
+            };
+            let args = vec![self.system.app.number(PortPointer::G(t))];
+            self.call("DCM_fix_p", args);
+            self.guarded(|system| system.fix(t))?;
+            self.finish_return("DCM_fix_p", None);
+            return Ok(());
+        }
         if let Some(PortNode::P(Some(p))) = self.nodes.get(&id).copied() {
             let args = vec![self.system.app.number(PortPointer::P(p))];
             self.call("DCM_fix_p", args);
@@ -3963,32 +4023,52 @@ const fn is_contents_walk(to: char, from: char) -> bool {
     matches!((to, from), ('g', 'r') | ('s', 'g'))
 }
 
-/// `DCM2_journal_bs_data(j, data, true, second, info, E)` (0x669930) of the data of `DCM_replace_spline` and
-/// `DCM_update_spline`: `&(`, the names of the set bits 0 thru 24 of the mask in `[ ]`, the second mask (+4) in `[ ]`
-/// for the second line (`second`), the enum fields of the set bits 0 thru 5, the degree, the knots (`degree + cp_n + 1`
-/// values), `cp_n`, the control g nodes (`controls`, the journal pointers, 0 for a null pointer), the control vectors
-/// (`2 cp_n` values), the weights (`cp_n` values), and `)`. A null array writes `NULL`, or `ERROR-> NULL` if its count
-/// is not 0 (`pointer_error`, 0xb6e4c0). With DEGREE, PERIODICITY, and CP_N in the mask and no interpolation
-/// conditions, the writer does not read the spline info (`DCM2_spline_info`). O(n) in the control points.
+/// `DCM2_journal_bs_data(j, data, true, second, info, tol)` (0x669930) of the data of `DCM_replace_spline` and
+/// `DCM_update_spline`. O(n + m) in the control points and the m conditions.
+///
+/// The tokens: `&(`, the names of the set bits 0 thru 24 of the mask in `[ ]`, the second mask (+4) in `[ ]` for the
+/// second line (`second`), the enum fields of the set bits 0 thru 5, the degree (with DEGREE), the knots (`degree +
+/// n + 1` values), the number n of control points (with CP_N), the control g nodes (`controls`, the journal pointers,
+/// 0 for a null pointer), the control vectors (`2 n` values), the weights (n values), `interp_n` (with INTERP_N), the
+/// condition g nodes (`conditions`), the v nodes (`2 m` pointers), the vectors (`2 m` values), the parameters (m
+/// values, one more for a periodic spline), the types, the weights, the durations, and `)`. A null array writes
+/// `NULL`, or `ERROR-> NULL` if its count is not 0 (`pointer_error`, 0xb6e4c0).
+///
+/// The counts: the degree is the degree of the data, else the order of `info` − 1, else −1. The periodicity is the
+/// periodicity of the data, else the flag of `info`, else 0. n is `cp_n` of the data with CP_N, else the control
+/// points of `info`. With no `info` and no CP_N, n is −1, or with INTERP_N and INTERP_PARAMETERS the number of points
+/// of the groups of equal parameters (refer to [`condition_points`]) + the degree for a periodic spline. m is
+/// `interp_n` of the data with INTERP_N, else the conditions of `info`, else −1.
+///
+/// With INTERP_TYPES, the condition g nodes are the g nodes of the `G_COI` conditions and null for the types 0 and 2
+/// thru 6 (a temporary array).
 ///
 /// # Panics
 ///
-/// For a mask with SOLVING_MODE, CP_FREEDOMS, an interpolation bit (0x2000 thru 0x800000), or SCALE_DIRECTION, or
-/// without DEGREE, PERIODICITY, or CP_N: the counts of the spline info and these fields have no port (task B.7, part
-/// a). For an array that is shorter than its count: the original reads after the end of the array.
-fn spline_data_token(l: &mut d3u::journal::Line<'_>, data: &SplineInput<'_>, controls: &[usize], second: Option<u32>) {
+/// For CP_FREEDOMS, the statuses, the d statuses, the bit 0x400000, and SCALE_DIRECTION (the port has no values of
+/// these fields), for a v node that is not null, for a type more than 6 with INTERP_G_NODES and INTERP_TYPES (the
+/// original writes an unset entry of a new array): task B.7, part a. For an array that is shorter than its count: the
+/// original reads after the end of the array.
+fn spline_data_token(
+    l: &mut d3u::journal::Line<'_>,
+    data: &SplineInput<'_>,
+    controls: &[usize],
+    conditions: &[usize],
+    second: Option<u32>,
+    info: Option<SplineInfo>,
+    tol: f64,
+) {
     use dcm_core::system::spline::bits;
     use dcm_types::texts;
     /// The bits that the writer reads: 0 thru 24.
     const MASK_BITS: u32 = 0x1FF_FFFF;
-    /// The fields with no port in this writer.
-    const UNPORTED: u32 = bits::SOLVING_MODE | bits::CP_FREEDOMS | 0x00FF_E000 | bits::SCALE_DIRECTION;
-    const NEEDED: u32 = bits::DEGREE | bits::PERIODICITY | bits::CP_N;
+    /// The fields with no values in the port.
+    const UNPORTED: u32 = bits::CP_FREEDOMS | 0x00E0_0000 | bits::SCALE_DIRECTION;
     let mask = data.mask;
     assert!(
-        mask & UNPORTED == 0 && mask & NEEDED == NEEDED,
-        "DCM2_journal_bs_data (0x669930) of the mask {mask:#x}: the spline info and the fields of the interpolation \
-         conditions have no port (task B.7, part a)"
+        mask & UNPORTED == 0,
+        "DCM2_journal_bs_data (0x669930) of the mask {mask:#x}: CP_FREEDOMS, the statuses, and the scale direction \
+         have no port (task B.7, part a)"
     );
     // A null array: `NULL`, or `ERROR-> NULL` for a count that is not 0.
     let null = |l: &mut d3u::journal::Line<'_>, count: i64| {
@@ -4022,11 +4102,12 @@ fn spline_data_token(l: &mut d3u::journal::Line<'_>, data: &SplineInput<'_>, con
     }
     /// The text function of a C enum.
     type Text = fn(i32) -> Option<&'static str>;
-    let fields: [(u32, i32, Text); 5] = [
+    let fields: [(u32, i32, Text); 6] = [
         (bits::RIGIDITY, data.rigidity, texts::DCM_bs_rigidity),
         (bits::PERIODICITY, data.periodicity, texts::DCM_bs_periodicity),
         (bits::RATIONALITY, data.rationality, texts::DCM_bs_rationality),
         (bits::DEPENDENCE, data.dependence, texts::DCM_bs_dependence),
+        (bits::SOLVING_MODE, data.solving_mode, texts::DCM_bs_solving_mode),
         (
             bits::PARAMETERISATION,
             data.parameterisation,
@@ -4038,28 +4119,77 @@ fn spline_data_token(l: &mut d3u::journal::Line<'_>, data: &SplineInput<'_>, con
             l.enumeration(text(value), value);
         }
     }
-    l.int(data.degree);
-    let cp_n = i64::from(data.cp_n);
+    let degree = if mask & bits::DEGREE != 0 {
+        l.int(data.degree);
+        i64::from(data.degree)
+    } else {
+        info.map_or(-1, |info| i64::from(info.order) - 1)
+    };
+    let periodic = if mask & bits::PERIODICITY != 0 {
+        data.periodicity == 1
+    } else {
+        info.is_some_and(|info| info.periodic)
+    };
+    let interp_n = mask & bits::INTERP_N != 0;
+    let cp_n = if mask & bits::CP_N != 0 {
+        i64::from(data.cp_n)
+    } else if let Some(info) = info {
+        i64::from(info.control_points)
+    } else if mask & (bits::INTERP_N | bits::INTERP_PARAMETERS) == bits::INTERP_N | bits::INTERP_PARAMETERS {
+        let points = condition_points(data, tol);
+        if periodic { points + degree } else { points }
+    } else {
+        -1
+    };
+    let m = if interp_n {
+        i64::from(data.interp_n)
+    } else {
+        info.map_or(-1, |info| i64::from(info.conditions))
+    };
     if mask & bits::KNOT_VECTOR != 0 {
-        doubles(l, bits::KNOT_VECTOR, data.knots, i64::from(data.degree) + cp_n + 1);
+        doubles(l, bits::KNOT_VECTOR, data.knots, degree + cp_n + 1);
     }
-    l.int(data.cp_n);
-    if mask & bits::CP_G_NODES != 0 {
-        if data.given & bits::CP_G_NODES == 0 {
-            null(l, cp_n);
-        } else {
-            let n = usize::try_from(cp_n).unwrap_or(0);
-            assert!(
-                controls.len() >= n,
-                "DCM2_journal_bs_data (0x669930) reads {n} control g nodes of an array of {}",
-                controls.len()
-            );
-            l.token("[");
-            for &pointer in &controls[..n] {
-                l.pointer(pointer);
-            }
-            l.token("]");
+    if mask & bits::CP_N != 0 {
+        l.int(data.cp_n);
+    }
+    // An array of journal pointers (`D3U_jarray_void_cptr`).
+    let pointers = |l: &mut d3u::journal::Line<'_>, bit: u32, values: &[usize], count: i64| {
+        if data.given & bit == 0 {
+            null(l, count);
+            return;
         }
+        let n = usize::try_from(count).unwrap_or(0);
+        assert!(
+            values.len() >= n,
+            "DCM2_journal_bs_data (0x669930) reads {n} pointers of an array of {}",
+            values.len()
+        );
+        l.token("[");
+        for &pointer in &values[..n] {
+            l.pointer(pointer);
+        }
+        l.token("]");
+    };
+    // An array of enum values (`jarray_itype`, `jarray_iduration`).
+    let enums = |l: &mut d3u::journal::Line<'_>, bit: u32, values: &[i32], count: i64, text: Text| {
+        if data.given & bit == 0 {
+            null(l, count);
+            return;
+        }
+        let n = usize::try_from(count).unwrap_or(0);
+        assert!(
+            values.len() >= n,
+            "DCM2_journal_bs_data (0x669930) reads {n} enum values of an array of {}",
+            values.len()
+        );
+        l.token("[");
+        for &value in &values[..n] {
+            l.enumeration(text(value), value);
+        }
+        l.token("]");
+    };
+    if mask & bits::CP_G_NODES != 0 {
+        pointers(l, bits::CP_G_NODES, controls, cp_n);
     }
     if mask & bits::CP_VECTORS != 0 {
         doubles(l, bits::CP_VECTORS, data.cp_vectors.as_flattened(), 2 * cp_n);
@@ -4067,7 +4197,108 @@ fn spline_data_token(l: &mut d3u::journal::Line<'_>, data: &SplineInput<'_>, con
     if mask & bits::CP_WEIGHTS != 0 {
         doubles(l, bits::CP_WEIGHTS, data.cp_weights, cp_n);
     }
+    if interp_n {
+        l.int(data.interp_n);
+    }
+    let typed = mask & bits::INTERP_TYPES != 0;
+    if mask & bits::INTERP_G_NODES != 0 {
+        if typed {
+            // The temporary array of the `G_COI` g nodes: the original allocates it and reads the types with no test
+            // of the pointer.
+            let n = usize::try_from(m).unwrap_or(0);
+            let nodes: Vec<usize> = data.interp.types[..n]
+                .iter()
+                .zip(conditions)
+                .map(|(&kind, &pointer)| {
+                    assert!(
+                        kind <= 6,
+                        "DCM2_journal_bs_data (0x669930) writes an unset entry for the condition type {kind} (task B.7, \
+                         part a)"
+                    );
+                    if kind == 1 { pointer } else { 0 }
+                })
+                .collect();
+            l.token("[");
+            for pointer in nodes {
+                l.pointer(pointer);
+            }
+            l.token("]");
+        } else {
+            pointers(l, bits::INTERP_G_NODES, conditions, m);
+        }
+    }
+    if mask & bits::INTERP_V_NODES != 0 {
+        assert!(
+            !data.interp.v_nodes.contains(&true),
+            "DCM2_journal_bs_data (0x669930) of a v node that is not null (task B.7, part a)"
+        );
+        let nulls = vec![0; data.interp.v_nodes.len()];
+        pointers(l, bits::INTERP_V_NODES, &nulls, 2 * m);
+    }
+    if mask & bits::INTERP_VECTORS != 0 {
+        doubles(l, bits::INTERP_VECTORS, data.interp.vectors.as_flattened(), 2 * m);
+    }
+    if mask & bits::INTERP_PARAMETERS != 0 {
+        doubles(
+            l,
+            bits::INTERP_PARAMETERS,
+            data.interp.parameters,
+            m + i64::from(periodic),
+        );
+    }
+    if typed {
+        enums(l, bits::INTERP_TYPES, data.interp.types, m, texts::DCM_bs_itype);
+    }
+    if mask & bits::INTERP_WEIGHTS != 0 {
+        doubles(l, bits::INTERP_WEIGHTS, data.interp.weights, m);
+    }
+    if mask & bits::INTERP_DURATIONS != 0 {
+        enums(
+            l,
+            bits::INTERP_DURATIONS,
+            data.interp.durations,
+            m,
+            texts::DCM_bs_iduration,
+        );
+    }
     l.token(")");
+}
+
+/// The number of control points of the conditions in `DCM2_journal_bs_data` (0x669930) with no spline info: for each
+/// group of the next conditions whose parameter is at most t + (|t| + 1) tol (the parameter t of the first condition
+/// of the group), the freedoms f of the group ([`dcm_core::system::spline_interp::n_dof`] of the types, or of `COI`
+/// with no INTERP_TYPES) give (f − 1) / 2 + 1 points if f > 0. O(m) in the m conditions.
+///
+/// # Panics
+///
+/// For a NaN parameter: the loop of the original does not end.
+fn condition_points(data: &SplineInput<'_>, tol: f64) -> i64 {
+    use dcm_core::system::spline::bits;
+    let n = usize::try_from(data.interp_n).unwrap_or(0);
+    let params = data.interp.parameters;
+    let typed = data.mask & bits::INTERP_TYPES != 0;
+    let mut points = 0;
+    let mut i = 0;
+    while i < n {
+        let t = params[i];
+        assert!(
+            !t.is_nan(),
+            "DCM2_journal_bs_data (0x669930) of a NaN parameter does not end"
+        );
+        let margin = (t.abs() + 1.0) * tol;
+        let mut freedoms = 0;
+        let mut j = i;
+        while j < n && margin >= params[j] - t {
+            let kind = if typed { data.interp.types[j] } else { 0 };
+            freedoms += dcm_core::system::spline_interp::n_dof(kind);
+            j += 1;
+        }
+        if freedoms > 0 {
+            points += i64::from((freedoms - 1) / 2 + 1);
+        }
+        i = j;
+    }
+    points
 }
 
 /// Write `contents` of an output buffer of pointers (0xb6e610): `NULL` for a null buffer (`present` false) or for a
@@ -4128,8 +4359,8 @@ fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name
 /// records them.
 impl PortPlay {
     /// Return the object of the live node of an id, or record why the runner does not do the step, with the texts of
-    /// the C runner.
-    fn live_object(&self, id: u32, op: &str) -> Option<PortPointer> {
+    /// the C runner. The error is the stop of a parameter node that is a t node.
+    fn live_object(&self, id: u32, op: &str) -> Result<Option<PortPointer>, String> {
         let object = match self.nodes.get(&id).copied() {
             Some(PortNode::G(Some(g))) => PortPointer::G(g),
             Some(PortNode::D(Some(d))) => PortPointer::D(d),
@@ -4137,21 +4368,22 @@ impl PortPlay {
             Some(PortNode::E(Some(e))) => PortPointer::E(e),
             Some(PortNode::V(v)) => PortPointer::V(v),
             Some(PortNode::P(Some(p))) => PortPointer::P(p),
+            Some(PortNode::T(Some(_))) => return Err(t_parameter_node_stop(&format!("the step {op}"))),
             Some(_) => {
                 self.not_done(op, format!("the library gave a null node for {id}"));
-                return None;
+                return Ok(None);
             }
             None => {
                 self.not_done(op, format!("the node {id} is not in the system"));
-                return None;
+                return Ok(None);
             }
         };
-        Some(object)
+        Ok(Some(object))
     }
 
     /// The step `application_pointer`: `DCM_application_*_pointer` by the kind of the node.
     fn application_pointer(&mut self, id: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "application_pointer") else {
+        let Some(object) = self.live_object(id, "application_pointer")? else {
             return Ok(());
         };
         let letter = kind_letter(object);
@@ -4181,7 +4413,7 @@ impl PortPlay {
     /// The step `change_pointer`: `DCM_change_*_pointer` by the kind of the node, with the application pointer of the
     /// id `app`.
     fn change_pointer(&mut self, id: u32, app: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "change_pointer") else {
+        let Some(object) = self.live_object(id, "change_pointer")? else {
             return Ok(());
         };
         let name = format!("DCM_change_{}_pointer", kind_letter(object));
@@ -4215,7 +4447,7 @@ impl PortPlay {
             self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
-        let Some(object) = self.live_object(id, "last_evaluation_type") else {
+        let Some(object) = self.live_object(id, "last_evaluation_type")? else {
             return Ok(());
         };
         let name = format!("DCM_last_evaluation_type_{}", kind_letter(object));
@@ -4239,7 +4471,7 @@ impl PortPlay {
     /// The step `get_nodes`: the walk `DCM_get_<to>_of_<kind of the node>`, as the C runner records it. `arrays`
     /// gives `false` for a null array: the nodes first, then the application pointers.
     fn get_nodes(&mut self, id: u32, to: char, n: i32, arrays: [bool; 2]) -> StepOutcome {
-        let Some(object) = self.live_object(id, "get_nodes") else {
+        let Some(object) = self.live_object(id, "get_nodes")? else {
             return Ok(());
         };
         let from = kind_letter(object);
@@ -4317,7 +4549,7 @@ impl PortPlay {
 
     /// The step `set_label`: `DCM_set_<kind>_label` of the port, as the C runner records it.
     fn set_label(&mut self, id: u32, text: Option<&str>) -> StepOutcome {
-        let Some(object) = self.live_object(id, "set_label") else {
+        let Some(object) = self.live_object(id, "set_label")? else {
             return Ok(());
         };
         let text = text
@@ -4370,7 +4602,7 @@ impl PortPlay {
 
     /// The step `reset_node`: `DCM_reset_<kind>` of the port, as the C runner records it.
     fn reset_node(&mut self, id: u32) -> StepOutcome {
-        let Some(object) = self.live_object(id, "reset_node") else {
+        let Some(object) = self.live_object(id, "reset_node")? else {
             return Ok(());
         };
         let name = format!("DCM_reset_{}", kind_letter(object));
@@ -4506,7 +4738,7 @@ impl PortPlay {
         };
         let object = match id {
             None => None,
-            Some(id) => match self.live_object(id, "measured_value") {
+            Some(id) => match self.live_object(id, "measured_value")? {
                 Some(PortPointer::D(d)) => Some(d),
                 Some(_) => {
                     self.not_done("measured_value", format!("the node {id} is not a d node"));
@@ -4594,7 +4826,7 @@ impl PortPlay {
             self.finish_return(NAME, Some(Value::Int(result.into())));
             return Ok(());
         };
-        let Some(object) = self.live_object(id, "satisfied") else {
+        let Some(object) = self.live_object(id, "satisfied")? else {
             return Ok(());
         };
         if !matches!(object, PortPointer::D(_) | PortPointer::R(_) | PortPointer::E(_)) {
@@ -4680,7 +4912,7 @@ impl PortPlay {
         const NAME: &str = "DCM_underdefined_status";
         let object = match id {
             None => None,
-            Some(id) => match self.live_object(id, "underdefined_status") {
+            Some(id) => match self.live_object(id, "underdefined_status")? {
                 Some(object @ (PortPointer::G(_) | PortPointer::V(_))) => Some(object),
                 Some(_) => {
                     self.not_done(
