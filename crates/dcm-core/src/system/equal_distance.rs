@@ -1439,8 +1439,24 @@ impl<F: Application> System<F> {
     /// prunes the one to the point 9 (`gdb` with a backtrace on `DCM2_h_node::passify`). With that fix and the full
     /// slot 107 here, the 617 `matrix` sessions of the stop of task C.1np2 give 1 agreement and 6 differences (1343,
     /// 2121, 2865, 3142, 3600, and 3903). In 3142 the original makes an IDENTICAL of the lines 17 and 20 in
-    /// `DCM2_prune_circle_normals_2` (0x73f190), in the pass after the COINCIDENT of `DCM2_prune_implied_circle_on_curve`.
-    /// The port makes no IDENTICAL there (its guard of that make does not stop).
+    /// `DCM2_prune_circle_normals_2` (0x73f190), after the second walk of `DCM2_prune_implied_circle_on_curve`
+    /// (0x9f1920) makes the COINCIDENT of a NORMAL support point and the line 20. The port has that walk since task
+    /// C.1oc. After the merge of main (1102e1c3), 834 sessions stop here. With the full slot 107 they give 1 agreement
+    /// (192) and 6 differences, with these first causes:
+    ///
+    /// - 575 and 3903: the cache refresh of a `re_evaluate` reads two nodes in the other sequence (the points 10
+    ///   and 11 of 575 in the list of the partition, which `seek_numerical` does not get: the sequence of the
+    ///   constructive resolve).
+    /// - 1343: the sequence of `circle_allow_zero_radius` of `variable_restriction` in a numeric solve (the sequence of
+    ///   the records of the subdiagram).
+    /// - 2121: an extra d status in the port before the return of a `re_evaluate`.
+    /// - 2865: the second count of `DCM_constraint_balance` (29 in the original, 30 in the port).
+    /// - 3600: after the first compute, the original reads the help parameters of the ellipse 20 again
+    ///   (`compute_jiggled_from_solved`), and the port goes on with `circle_allow_zero_radius` of the circle 9.
+    ///
+    /// The other sessions go to later stops, mostly at the circle ends of internal distances: the circle signs of
+    /// `DCM2_equal_distance_handler::effective_value` (0x46ef08), `distance_delta` (0x462a70) of an end that is not a
+    /// point, and the radii of `write_residual` (0x719da0).
     ///
     /// # Panics
     ///

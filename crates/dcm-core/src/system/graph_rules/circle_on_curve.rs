@@ -195,7 +195,115 @@ impl<F: Application> System<F> {
                 self.prune_repeated_equal_distance_of_used(d, &repeated);
             }
         }
+        if let Some(list) = list {
+            result |= self.circle_on_curve_coincidents(p, list);
+        }
         result
+    }
+
+    /// The second walk of `DCM2_prune_implied_circle_on_curve(unknown_list, list)` (0x9f1920) with a list: the
+    /// COINCIDENT of a point Q and a line N that is perpendicular to a tangent line L of a circle, through a point P on
+    /// L. The result is `true` after a make. O(n·t²·c²·b) in the circles, their TANGENT and COINCIDENT bonds, and the
+    /// COINCIDENT bonds of P.
+    ///
+    /// The walk of the unknown list from its head takes each circle (the types 2 and 12) with no flag. The circle and
+    /// its identicals get a new flag (`set_flag_on_identicals`). T is the stack of `store_all_active(TANGENT)` of the
+    /// circle and K the stack of `store_all_active(COINCIDENT)`, both read from the top. With one T bond or more and
+    /// two K bonds or more:
+    ///
+    /// 1. For each bond of T to a line L, and each bond of K to a point P that is `coincident_to` L:
+    /// 2. For each bond of T to a line M parallel to L (`DCM2_g_node::parallel`) and not in the identity class of L:
+    ///    each bond of K to a point Q that is not in the identity class of P and that is `coincident_to` M. For each
+    ///    active COINCIDENT bond of P (`store_all_active(6)`, from the top) to a line N perpendicular to L
+    ///    (`DCM2_g_node::perpendicular`) with Q not `coincident_to` N: `make_constraint(Q, COINCIDENT, N, list, null,
+    ///    null, NOT_SPECIFIED, false, true)` (0x5f12d0, [`Self::make_triangle_constraint`]).
+    /// 3. A last line M of step 2 that is not parallel (or in the class of L) ends the walk of the points P of this L
+    ///    (the `break` of 0x9f1df8, read in the decompiled text). The walk goes on with the next L.
+    ///
+    /// The stacks T and K do not change with the makes. The flags of the circles go at the end.
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 3142 (task C.1oc): the walk makes the COINCIDENT of
+    /// two internal points of NORMAL supports and the lines 17 and 20. Then `DCM2_prune_circle_normals_2` makes the
+    /// IDENTICAL of the lines 17 and 20.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_triangle_constraint`].
+    fn circle_on_curve_coincidents(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) -> bool {
+        let unknown = self.partitions[p].unknown;
+        let Some(mut g) = self.g_lists[unknown].head() else {
+            return false;
+        };
+        let mut flagged = HashSet::new();
+        let mut result = false;
+        loop {
+            if is_circle(self.geometry(g).kind) && !flagged.contains(&g) {
+                self.flag_active_identicals(g, &mut flagged);
+                result |= self.circle_on_curve_coincidents_of(g, list);
+            }
+            let head = self.g_lists[unknown].head();
+            match self.g_nodes[g].links.next() {
+                Some(next) if Some(next) != head => g = next,
+                _ => return result,
+            }
+        }
+    }
+
+    /// The steps 1 thru 3 of [`Self::circle_on_curve_coincidents`] for the circle `c`. The result is `true` after a
+    /// make. O(t²·c²·b).
+    fn circle_on_curve_coincidents_of(&mut self, c: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
+        let tangents = self.active_stack(c, ConstraintKind::TANGENT);
+        if tangents.is_empty() {
+            return false;
+        }
+        let coincidents = self.active_stack(c, ConstraintKind::COINCIDENT);
+        if coincidents.len() <= 1 {
+            return false;
+        }
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind;
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        let same = |s: &Self, a: Id<GNode>, b: Id<GNode>| class(s, a) > 0 && class(s, a) == class(s, b);
+        let mut made = false;
+        for &ht in &tangents {
+            let l = self.other_node(ht);
+            if kind(self, l) != GeometryKind::LINE {
+                continue;
+            }
+            for &hp in &coincidents {
+                let point = self.other_node(hp);
+                if kind(self, point) != GeometryKind::POINT || !self.coincident_to(point, l) {
+                    continue;
+                }
+                let mut last_parallel = false;
+                for &hm in &tangents {
+                    let m = self.other_node(hm);
+                    last_parallel = kind(self, m) == GeometryKind::LINE && self.g_parallel(l, m) && !same(self, l, m);
+                    if !last_parallel {
+                        continue;
+                    }
+                    for &hq in &coincidents {
+                        let q = self.other_node(hq);
+                        if kind(self, q) != GeometryKind::POINT || same(self, q, point) || !self.coincident_to(q, m) {
+                            continue;
+                        }
+                        for hn in self.active_stack(point, ConstraintKind::COINCIDENT) {
+                            let n = self.other_node(hn);
+                            if kind(self, n) == GeometryKind::LINE
+                                && self.perpendicular(n, l)
+                                && !self.coincident_to(q, n)
+                            {
+                                self.make_triangle_constraint(q, n, ConstraintKind::COINCIDENT, list);
+                                made = true;
+                            }
+                        }
+                    }
+                }
+                if !last_parallel {
+                    break;
+                }
+            }
+        }
+        made
     }
 
     /// The static `prune_implied_circle_on_curve(g, D, stack, stack)` (0x9f1720) of `g`. O(b⁴) in the bonds of the
