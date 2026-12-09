@@ -497,7 +497,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
-    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    /// an alias parametric other than an ellipse, a spline, a parametric curve, or a conic (`snapped_parameter`).
     pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
         let _ = s;
         for p in parameters.iter_mut() {
@@ -512,7 +512,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
-    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
+    /// an alias parametric other than an ellipse, a spline, a parametric curve, or a conic (`snapped_parameter`).
     pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
         if let Some(value) = self.help_parameter_value(d, p.g, p.end) {
             p.numeric.value = value;
@@ -530,16 +530,18 @@ impl<F: Application> System<F> {
             return None;
         }
         // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
-        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A
-        // parametric curve of the application snaps the value with its map.
+        // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A conic
+        // has no discontinuity (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), thus
+        // `construct_internal_discontinuities` (0x3c05b0) leaves the byte +48 of its map clear, and the value does not
+        // change either. A parametric curve of the application snaps the value with its map.
         let kind = self.geometry(g).kind;
         assert!(
             matches!(
                 kind,
-                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC
+                GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
             ),
-            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, or a parametric \
-             curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+            "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, a parametric \
+             curve, or a conic in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
         let Some(e) = self.d_nodes[d].data.parameters[end] else {
             return Some(self.dimension_point_without_help(d, g, end));
@@ -872,10 +874,14 @@ impl<F: Application> System<F> {
     /// autodimension DISTANCE between an ellipse and a point gets the relaxed help parameter 0x3ff3d483d1afa2b6 of
     /// the ellipse after the pre-solve, before `matrix_rank` of `resolvable` (0xaca400).
     ///
+    /// With no fixed and no locked parameter: `DCM2_dm_relax_parameters(&t0, &t1, g, partner, data, null)` (0x393080,
+    /// [`crate::construct::curve_pair::dm_relax_parameters`]) with the geometries of the records of the two help
+    /// parameters and the dimension data of the d node (+56). A success gives `set_value` of t0 and t1 to the two
+    /// numeric parameters, then `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0) of the two geometries.
+    ///
     /// # Panics
     ///
-    /// With no fixed and no locked parameter: `DCM2_dm_relax_parameters` (0x393080) of the two ends (task N.3). Also
-    /// for the panics of [`Self::parameter_relax_parameter`].
+    /// For the panics of [`Self::parameter_relax_parameter`] and of `DCM2_dm_relax_parameters`.
     pub fn parametric_relax_variables(&mut self, s: &mut Subdiagram, index: usize) {
         let parameters = s.rows[index]
             .parametric
@@ -883,13 +889,37 @@ impl<F: Application> System<F> {
             .expect("a parametric row")
             .parameters;
         let held = |p: &SubdiagramParameter| p.numeric.fixed == PARAMETER_FIXED || p.numeric.locked;
-        assert!(
-            parameters.iter().any(held),
-            "DCM2_dm_relax_parameters (0x393080) of DCM2_subdiagram_parameter::relax_variables (0xace690) comes with \
-             task N.3"
+        if parameters.iter().any(held) {
+            if !self.parameter_relax_parameter(s, index, 0) {
+                let _ = self.parameter_relax_parameter(s, index, 1);
+            }
+            return;
+        }
+        // `DCM2_dm_relax_parameters(&t0, &t1, g, partner, data, null)` reads end 0 (+32) of the data with the geometry
+        // of the first help parameter and end 1 (+40) with the geometry of the partner.
+        let [p, partner] = parameters;
+        let g = s.record(p.record).node;
+        let other = s.record(partner.record).node;
+        let d = self.bonds[p.bond].d_node;
+        let globals = self.bond_globals();
+        let (ok, t0, t1) = crate::construct::curve_pair::dm_relax_parameters(
+            &self.d_nodes[d].data,
+            &self.bond_geometry(g),
+            &self.bond_geometry(other),
+            &globals,
         );
-        if !self.parameter_relax_parameter(s, index, 0) {
-            let _ = self.parameter_relax_parameter(s, index, 1);
+        if !ok {
+            return;
+        }
+        row_numeric(s, index, 0).value = t0;
+        row_numeric(s, index, 1).value = t1;
+        for (q, node, t) in [(p, g, t0), (partner, other, t1)] {
+            let kind = self.g_kind(node);
+            let dq = self.bonds[q.bond].d_node;
+            let data = &self.d_nodes[dq].data;
+            if crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[q.end] {
+                self.dim_end_set_help_parameter(dq, q.end, t);
+            }
         }
     }
 

@@ -44,6 +44,10 @@ pub enum StarKind {
     /// type 25 (`DCM2_tcl_star_d_node`, vtable 0xe21618) on its two t nodes and its curve. Refer to
     /// [`super::t_nodes`].
     TCurveLength,
+    /// `DCM2_t_star` (vtable 0xdd81f8): the star of the t node of a bond, with three star d nodes of the type 71
+    /// (`DCM2_t_star_d_node`, vtable 0xe2c678) on the curve, on the other g node of the bond, and on the t node. The
+    /// originating d node is the d node of the bond (+552 holds the bond). Refer to [`super::t_nodes`].
+    T,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.
@@ -250,6 +254,7 @@ impl<F: Application> System<F> {
             normal: None,
             equal_derivative: None,
             t_d: None,
+            app_equal_t: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));

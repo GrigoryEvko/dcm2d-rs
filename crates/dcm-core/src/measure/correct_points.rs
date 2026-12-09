@@ -498,6 +498,18 @@ pub fn dm_distance_with_globals(
     if crate::measure::m_1d::takes_m_1d(g1, g2, data, root) {
         return crate::measure::m_1d::dm_distance_m_1d(g1, g2, data, root, *globals);
     }
+    if is_curve_pair(g1.kind, g2.kind) {
+        assert!(
+            data.flags & DATA_HELP_POINTS == 0,
+            "the help points of the data in DCM2_dm_distance (0x395570) of two curves come with task G.7"
+        );
+        assert!(
+            !correct,
+            "DCM2_correct_dimension_points (0x38f3c0) of two curves of the types {} and {} comes with task B.3",
+            g1.kind.0, g2.kind.0
+        );
+        return crate::construct::curve_pair::curves_measured_distance(g1, g2, data, globals);
+    }
     if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {
         return crate::construct::ellipse::point_ellipse_dm_distance_at(
             g1,
@@ -513,6 +525,16 @@ pub fn dm_distance_with_globals(
         return curve_dm_distance(g1, g2, data, root, correct, target, globals, tol);
     }
     dm_distance(g1, g2, data, root, correct, target, &globals.view, tol)
+}
+
+/// Return `true` for two ends that take the path of two curves of [`dm_distance_with_globals`]
+/// ([`crate::construct::curve_pair::curves_measured_distance`]): two curves with a help parameter, but not two
+/// ellipses, which take the path of [`crate::construct::ellipse::point_ellipse_dm_distance`]. O(1).
+fn is_curve_pair(k1: GeometryKind, k2: GeometryKind) -> bool {
+    use crate::construct::curve_pair::is_help_parameter_curve;
+    is_help_parameter_curve(k1)
+        && is_help_parameter_curve(k2)
+        && !(k1 == GeometryKind::ELLIPSE && k2 == GeometryKind::ELLIPSE)
 }
 
 /// Return `true` for an end that takes the curve path of [`dm_distance_with_globals`]: a spline, a conic, or a

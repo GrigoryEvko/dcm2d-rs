@@ -164,8 +164,19 @@ impl<F: Application> System<F> {
     ///
     /// For a d node with a helper object (+288): `correct_non_rigid_bond` of its equal derivative handler. For a
     /// PARAMETER_VALUE with no p node (the original reads a null pointer).
+    ///
+    /// A `DCM2_tcl_star_d_node` (a star d node of the type 25 of a tcl star) has its own slot 206 (0xaec260), which
+    /// gives `false`.
     #[must_use]
     pub fn t_propagate_for_splitting(&self, d: Id<DNode>) -> bool {
+        let tcl_star_d = self.d_nodes[d].kind.0 == 25
+            && self
+                .star_of_d(d)
+                .and_then(|star| self.g_nodes[star].star.as_ref())
+                .is_some_and(|data| data.kind == super::star::StarKind::TCurveLength);
+        if tcl_star_d {
+            return false;
+        }
         let mut d = d;
         loop {
             if self.d_nodes[d].equal.is_some() {
