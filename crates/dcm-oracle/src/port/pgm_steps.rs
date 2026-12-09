@@ -327,6 +327,7 @@ impl PortPlay {
             Some(PortNode::R(Some(r))) => ('r', PortPointer::R(r)),
             Some(PortNode::E(Some(e))) => ('e', PortPointer::E(e)),
             Some(PortNode::P(Some(p))) => ('p', PortPointer::P(p)),
+            Some(PortNode::T(_)) => return Err(super::t_parameter_node_stop("a PGM slot")),
             Some(_) => return Err(format!("the library gave a null node for {id}")),
         };
         let (kind, object) = object;
@@ -666,12 +667,18 @@ impl PortPlay {
                     },
                     _ => None,
                 };
-                let g = matches!(args.get(1), Some(Arg::Node(_)));
+                let g = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
                 let make = matches!(args.get(3), Some(Arg::Int(value)) if *value != 0);
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
-                let t = match d {
-                    Some(d) if g => self.guarded(|s| s.pgm_get_t_node(d, make))?,
+                let t = match (d, g) {
+                    (Some(d), Some(g)) => self.guarded(|s| s.pgm_get_t_node(d, g, make))?,
                     _ => None,
                 };
                 let value = t.map_or(Value::Null, |t| self.system.app.number(PortPointer::G(t)));

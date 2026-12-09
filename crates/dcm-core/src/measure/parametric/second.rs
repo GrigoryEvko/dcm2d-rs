@@ -9,9 +9,8 @@
 //! its help parameter. A function writes the upper triangle of each diagonal block, then copies it to the lower
 //! triangle.
 //!
-//! The port has the cases of a parametric geometry with a point (or a circle) and with a line, in the order that the
-//! measured models give (refer to each function). The cases of two parametric geometries and of a line g1 stop by
-//! name.
+//! The port has the cases of a parametric geometry with a point (or a circle) and with a line, in the two orders of
+//! the dimension row (refer to each function). The cases of two parametric geometries stop by name.
 
 use d3u::geom::Vec2;
 use dcm_matrix::Matrix;
@@ -189,12 +188,12 @@ fn symmetrise(m: &mut Matrix, n: usize) {
 /// - A point or a circle g1 (the decompiled lines 1441 thru 1677): `point_parametric_2nd_derivatives`.
 /// - A parametric g1 and a point or a circle g2 (the lines 1080 thru 1311): `parametric_point_2nd_derivatives`.
 /// - A parametric g1 and a line g2 (the lines 1312 thru 1439): `parametric_line_2nd_derivatives`.
+/// - A line g1 (the lines 1678 thru 1792): `line_parametric_2nd_derivatives`.
 /// - A parametric g1 and a g2 of a different type gives the zero blocks.
 ///
 /// # Panics
 ///
-/// For two parametric ends (the decompiled lines 334 thru 1079) and a line g1 (the lines 1678 thru 1792), task N.3,
-/// and for the panics of the branches.
+/// For two parametric ends (the decompiled lines 334 thru 1079), task N.3, and for the panics of the branches.
 #[must_use]
 pub fn dm_parametric_2nd_derivatives(
     first: SecondEnd<'_>,
@@ -211,11 +210,82 @@ pub fn dm_parametric_2nd_derivatives(
         (Class::Parametric, Class::Parametric) => {
             panic!("the branch of two parametric ends of dm_parametric_2nd_derivatives (0x3c5a70) comes with task N.3")
         }
-        (Class::Line, _) => {
-            panic!("the branch of a line first end of dm_parametric_2nd_derivatives (0x3c5a70) comes with task N.3")
-        }
+        (Class::Line, _) => line_parametric_2nd_derivatives(first, second, sigma),
         _ => blocks(),
     }
+}
+
+/// The branch of a line g1 of [`dm_parametric_2nd_derivatives`] (the decompiled lines 1678 thru 1792): the mirror of
+/// [`parametric_line_2nd_derivatives`], with the curve block in B and the rows of C for the line. The function does
+/// not read the locks or the type of g2. O(1).
+///
+/// With d the direction of the line (slot 52), n(x) = (x.y, −x.x), r₁ the reference point and L₁ the angle scale of
+/// the line, P, P′, P″ the curve data of g2, r₂ its reference point, L₂ its angle scale, and k =
+/// [`parameter_component`] of g2:
+///
+/// 1. A(1, 1) = ((−(P − r₁))·n(d))/(L₁·L₁), B(2, 2) = (n(P − r₂)·d)/(L₂·L₂), C(1, 0) = d.x/L₁, C(1, 1) = d.y/L₁,
+///    C(1, 2) = (n(P − r₂)·d)/(L₂·L₁), B(k, k) = P″·n(d), C(1, k) = (P′·d)/L₁, and B(2, k) = (P′·d)/L₂.
+/// 2. An ellipse g2 (the type 3 or 19): with Pa and Pb of [`radii_derivatives`], the direction e and the radii a and
+///    b of the ellipse, (s, c) = `sincos(t)` of its parameter, Va = (−(a·e))·s, and Vb = ((−b)·n(e))·c: C(1, 3) =
+///    (Pa·d)/L₁, B(2, 3) = (Pa·d)/L₂, B(3, k) = Va·n(d), C(1, 4) = (Pb·d)/L₁, B(2, 4) = (Pb·d)/L₂, and B(4, k) =
+///    Vb·n(d).
+/// 3. A, B, and C get the factor σ (also the zeros).
+/// 4. A gets its lower triangle for the side 2, and B for the side k + 1.
+///
+/// # Panics
+///
+/// For an offset ellipse g2 (the type 19, `offset_parent` of the offset), and for the panics of
+/// [`radii_derivatives`].
+fn line_parametric_2nd_derivatives(first: SecondEnd<'_>, second: SecondEnd<'_>, sigma: f64) -> [Matrix; 3] {
+    let mut m = blocks();
+    let e = second.end;
+    let curve = second.curve;
+    let (_, d) = super::line_value(first.end);
+    let nd = perp(d);
+    let (r1, r2) = (first.end.reference, e.reference);
+    let (l1, l2) = (first.end.angle_scale, e.angle_scale);
+    let k = parameter_component(e.kind);
+    let [a, b, c] = &mut m;
+    put(a, 1, 1, (-(curve.point - r1)).dot(nd) / (l1 * l1));
+    put(b, 2, 2, perp(curve.point - r2).dot(d) / (l2 * l2));
+    put(c, 1, 0, d.x / l1);
+    put(c, 1, 1, d.y / l1);
+    put(c, 1, 2, perp(curve.point - r2).dot(d) / (l2 * l1));
+    put(b, k, k, curve.second.dot(nd));
+    put(c, 1, k, curve.first.dot(d) / l1);
+    put(b, 2, k, curve.first.dot(d) / l2);
+    if e.kind & !0x10 == 3 {
+        assert!(
+            e.kind != 19,
+            "offset_parent (slot 114) of an offset ellipse in dm_parametric_2nd_derivatives (0x3c5a70) comes with \
+             task N.3"
+        );
+        let (s, cs) = d3u::maths::sincos(curve.t);
+        let crate::model::geometry::GeometryValue::Ellipse {
+            direction: de,
+            major_radius: ra,
+            minor_radius: rb,
+            ..
+        } = e.value
+        else {
+            panic!("DCM2_ellipse_vector_a (0x43fab0) of a geometry with no ellipse value")
+        };
+        let r = radii_derivatives(e, curve.t).expect("an ellipse has radii derivatives");
+        let va = (-(de * ra)) * s;
+        let vb = (perp(de) * -rb) * cs;
+        put(c, 1, 3, r.point_major.dot(d) / l1);
+        put(b, 2, 3, r.point_major.dot(d) / l2);
+        put(b, 3, k, va.dot(nd));
+        put(c, 1, 4, r.point_minor.dot(d) / l1);
+        put(b, 2, 4, r.point_minor.dot(d) / l2);
+        put(b, 4, k, vb.dot(nd));
+    }
+    scale(a, sigma);
+    scale(b, sigma);
+    scale(c, sigma);
+    symmetrise(a, 2);
+    symmetrise(b, k + 1);
+    m
 }
 
 /// The branch of a parametric g1 and a point or a circle g2 of [`dm_parametric_2nd_derivatives`] (the decompiled
@@ -910,6 +980,32 @@ mod tests {
             (5, 1, 0xc005_59f7_1d9e_39fb),
         ];
         assert_eq!(bits(&cm), expected(n, &c_entries));
+    }
+
+    /// The branch of a line g1 (the decompiled lines 1678 thru 1792) is the mirror of the branch of a line g2: with the
+    /// ends of the `wide` session 6392 in the two orders, A and B change places and C is the transpose, with the same
+    /// bits (the original computes each entry with the same operands in the same order).
+    #[test]
+    fn the_line_parametric_blocks_mirror_the_parametric_line_blocks() {
+        let (e, l, c) = session_6392();
+        let z = CurveData::of_value(0.0);
+        let end = |end, curve| SecondEnd {
+            end,
+            curve,
+            locked: false,
+        };
+        let unused = |_: usize| -> Vec2 { unreachable!("the line branches do not read P‴") };
+        let [a, b, cm] = dm_parametric_2nd_derivatives(end(&e, &c), end(&l, &z), 2, 2.220_446_049_250_313e-15, unused);
+        let [a2, b2, cm2] =
+            dm_parametric_2nd_derivatives(end(&l, &z), end(&e, &c), 2, 2.220_446_049_250_313e-15, unused);
+        assert_eq!(bits(&a2), bits(&b));
+        assert_eq!(bits(&b2), bits(&a));
+        for i in 0..PARAMETRIC_BLOCK {
+            for j in 0..PARAMETRIC_BLOCK {
+                assert_eq!(at(&cm2, i, j).to_bits(), at(&cm, j, i).to_bits(), "C({i}, {j})");
+            }
+        }
+        assert_eq!(at(&cm2, 1, 5).to_bits(), 0xc005_59f7_1d9e_39fb);
     }
 
     /// The blocks of the help parameter of an ellipse g1 and a line g2, with the derivative scale

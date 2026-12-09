@@ -60,20 +60,149 @@
 //!
 //! # What the port has
 //!
-//! The byte +16 has its two kinds of readers: [`System::use_t_nodes`] and [`System::use_type_classes`]. The port
-//! makes no t node yet. Each function of the original that makes a t node, or that acts only on t nodes, is a named
-//! stop with its name and address (`t_node_stop` and `System::stop_with_t_nodes`), at the first point where the path of the original changes. Thus
-//! the readers of `use_t_nodes` whose t node branch needs an existing t node stay correct: the system has no t node.
+//! The byte +16 has its two kinds of readers: [`System::use_t_nodes`] and [`System::use_type_classes`].
+//!
+//! The data: [`TNodeData`] in [`GNode::t_node`] (the fields +528 thru +624 and the scalar value of the geometry), the
+//! t node of a bond in [`super::nodes::Bond::t_node`] (+80), the class of a t d node in [`DNode::t_d`], and the llt
+//! list of a curve in [`GNode::llt_nodes`] (+400).
+//!
+//! The paths (the submodules `create` and `lifecycle`):
+//!
+//! - The llt nodes, and the t forms of `add_d`: the CURVE_LENGTH (`DCM2_make_t_curve_length_d_node`, 0xaf2340) and
+//!   the equal derivatives on one curve and on two geometries (0xaf4fc0, 0xaf5140), with the start values of the llt
+//!   nodes (`initialise_value_from_td`, 0xaff200).
+//! - The t forms of `DCM_parameter_node_at_end` and of `DCM_parameter_node` of a t d node: the llt node becomes an
+//!   external node with the application pointer of the parameter node (`make_external`, 0xafec70).
+//! - The initialise of a t node (0xb02580) with its count in the global data, the initialise for the resolve of its
+//!   scalar freedom, and its clean up (an llt node stays).
+//! - The activate of a `DCM2_t_curve_length_d_node` (0xaf1fd0): the tcl star (a star g node of the kind
+//!   [`super::star::StarKind::TCurveLength`]) with its three star d nodes of the type 25, and the prune of the d node.
+//! - The alignment of a `DCM2_t_equal_derivative_d_node` (0xaf59a0) with `current_alignment` (0xaf56f0).
+//! - The t stack of the partition walk (`DCM2_t_node::associated`, 0x6a27d0, and `DCM2_t_d_node::associated`,
+//!   0x6a9350), and the curve of a t d node end as the geometry of its help object.
+//!
+//! Each other function of the original that makes a t node, or that acts only on t nodes, is a named stop with its
+//! name and address (`t_node_stop` and `System::stop_with_t_nodes`), at the first point where the path of the
+//! original changes: the t node of a bond (`make_fixed_parameter` and `make_t_node`, 0xafd100), its t star
+//! (`construct_t_star`, 0xafed40), the ted stars (0xaf70b0), the implications of the equal t values, the subdiagram
+//! with t nodes, the output and the erase of a t node, and the C functions on a parameter node that is a t node.
+//!
+//! # What is better structured than the original
+//!
+//! - The original has four C++ classes of t nodes, each with about 60 overrides of the g node vtable. The port keeps
+//!   one g node type with one optional box of data: the few slots that differ (the initialise, the associated walk,
+//!   the clean up) are explicit branches at their callers, and each other walk sees a t node as one more g node.
+//! - The test of slot 375 (`value_from_h`) comes from the two optional bonds (+528 and +600), not from a virtual call.
+//! - The class of a t d node is the enum [`TDKind`] in place of three vtables, and the curve of the d node is the
+//!   third geometry of the d node, as for the other d nodes with an hx node.
+//! - The tcl star uses the star g node of the midpoint star (`new_star_g_node`) with its own kind: no second star
+//!   class.
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
 
+mod create;
+mod lifecycle;
+
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";
+
+/// The class of a t node: the vtable that its constructor writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TNodeKind {
+    /// `DCM2_t_node` (0x268 bytes, vtable 0xe288f0): the t node of a bond on a curve
+    Bond,
+    /// `DCM2_llt_node` (0x278 bytes, vtable 0xe29508): a long-lived t node with no bond, on a curve
+    LongLived,
+}
+
+/// The data of a t node: the fields +528 thru +624 of `DCM2_t_node` and `DCM2_llt_node`, and the value of its
+/// geometry, a `DCM2_scalar_freedom` (0x88 bytes, constructor 0x59a3b0) of the type 27.
+///
+/// The constructors (0xafea90, 0xb01160) write −1.0 into +568 and 0 into the other fields. The port keeps the fields
+/// that a ported function reads or writes.
+#[derive(Clone, Debug)]
+pub struct TNodeData {
+    /// The class of the node
+    pub kind: TNodeKind,
+    /// The bond (+528) of a `DCM2_t_node`: the bond on the curve whose +80 holds this node. `None` for an llt node.
+    pub bond: Option<Id<Bond>>,
+    /// The t star (+536): `construct_t_star` (0xafed40) of `activate` makes it. `None` until then.
+    pub star: Option<Id<GNode>>,
+    /// The curve of an llt node (slot 377, `DCM2_llt_node::parametric`, 0xafdc40): the owner of the llt list of the
+    /// curve (+400) that holds the node of +624. `None` for a `DCM2_t_node`.
+    pub curve: Option<Id<GNode>>,
+    /// The bond of a t d node on this node (+600): the constructors of `DCM2_t_d_node` (0xaf2550, 0xaf2720) write it
+    /// for a t node whose value does not come from its own bond (slot 375). `None` until then.
+    pub t_d_bond: Option<Id<Bond>>,
+    /// The byte +544: the start value of the geometry is set (`initialise_value_from_td`, 0xaff200, writes 1).
+    /// `DCM2_t_node::initialise` (0xb02580) writes 0.
+    pub value_set: bool,
+    /// The start value (+568): −1.0 from the constructors
+    pub start_value: f64,
+    /// The start value of the scalar freedom (+56 of the geometry). The constructor writes 0.
+    pub start: f64,
+    /// The five transforms of the scalar freedom (+64 thru +96), refer to [`crate::model::scalar_freedom`]. The
+    /// constructor writes 0.
+    pub transforms: [f64; 5],
+    /// The byte +128 of the scalar freedom (`undo_for_dynamic`): the constructor writes the dword 1
+    pub undo_for_dynamic: bool,
+    /// The byte +616 of an llt node (`set_long_lived_internal`, slot 370, 0xb04a50): the constructor writes 1, and
+    /// `make_external` (0xafec70) writes 0. A `DCM2_t_node` has no such byte (its slot 370, 0xb04980, is empty).
+    pub long_lived_internal: bool,
+}
+
+impl TNodeData {
+    /// The data of a new t node of the class `kind`: the writes of the constructors. O(1).
+    #[must_use]
+    pub const fn new(kind: TNodeKind) -> Self {
+        Self {
+            kind,
+            bond: None,
+            star: None,
+            curve: None,
+            t_d_bond: None,
+            value_set: false,
+            start_value: -1.0,
+            start: 0.0,
+            transforms: [0.0; 5],
+            undo_for_dynamic: true,
+            long_lived_internal: matches!(kind, TNodeKind::LongLived),
+        }
+    }
+
+    /// Slot 375 (`DCM2_t_node::value_from_h`, 0xafda50): `true` if the node has a bond (+528) and no bond of a t d
+    /// node (+600). An llt node gives `false`. O(1).
+    #[must_use]
+    pub const fn value_from_h(&self) -> bool {
+        self.t_d_bond.is_none() && self.bond.is_some()
+    }
+}
+
+/// The class of a t d node: the vtable that its constructor writes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TDKind {
+    /// `DCM2_t_curve_length_d_node` (vtable 0xe22dc0) of `DCM2_make_t_curve_length_d_node` (0xaf2340)
+    CurveLength,
+    /// `DCM2_t_equal_derivative_d_node` (vtable 0xe263c0) of `DCM2_make_t_equal_derivative_d_node` (0xaf4fc0,
+    /// 0xaf5140). The function writes +328 = 1 and +336 = null.
+    EqualDerivative,
+}
+
+/// The fields of a `DCM2_t_d_node` (0x150 bytes, constructors 0xaf2550 and 0xaf2720) after the d node base. The curve
+/// (+312) and its hx node (+304) are in [`DNode::extra`], and the dimension data (+320) is the data of the d node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct TDNodeClass {
+    /// The class of the d node
+    pub kind: TDKind,
+    /// The tcl star (+328) of a `DCM2_t_curve_length_d_node`: its `activate` (0xaf1fd0) makes it. The constructor
+    /// writes null.
+    pub tcl_star: Option<Id<GNode>>,
+}
 
 /// The d node types that `model_supported_for_foa` (0x535ae0) accepts: the mask 0x2F7 for the types 0 thru 9, and
 /// the mask 0x10000000000C4FFF for the types 12 thru 72. O(1).
@@ -260,6 +389,20 @@ impl<F: Application> System<F> {
             22 | 24 => false,
             23 => a2,
             _ => true,
+        }
+    }
+
+    /// Slot 377 (`parametric`) of the t node `t`: the curve of the node. O(1).
+    ///
+    /// `DCM2_t_node::parametric` (0xafdb80) gives the g node of the bond (+528). The fields +552 and +608 of a node
+    /// with no bond belong to classes that the port does not make. `DCM2_llt_node::parametric` (0xafdc40) gives the
+    /// owner of its llt list: its curve. `None` for a g node that is not a t node.
+    #[must_use]
+    pub fn t_parametric(&self, t: Id<GNode>) -> Option<Id<GNode>> {
+        let data = self.g_nodes[t].t_node.as_deref()?;
+        match data.kind {
+            TNodeKind::LongLived => data.curve,
+            TNodeKind::Bond => data.bond.map(|h| self.bonds[h].g_node),
         }
     }
 

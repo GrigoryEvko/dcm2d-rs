@@ -221,6 +221,20 @@ pub fn spline_discontinuity_count(curve: &BsCurve) -> usize {
 }
 
 impl<F: Application> System<F> {
+    /// `true` if slot 73 (`parametric_n_discons`, the count +1232) of the spline `g` is not 0: an inner discontinuity
+    /// ([`spline_discontinuity_count`]), or the start knot of a periodic spline
+    /// ([`crate::system::spline_enquiry::periodic_start_discontinuity`]). O(k) in the knots.
+    #[must_use]
+    pub fn spline_has_discontinuity(&self, g: Id<GNode>) -> bool {
+        let spline = self.spline(g);
+        spline_discontinuity_count(&spline.curve) != 0
+            || (spline.periodic
+                && crate::system::spline_enquiry::periodic_start_discontinuity(
+                    &spline.curve,
+                    self.globals.resolutions.relative,
+                ))
+    }
+
     /// `DCM2_subdiagram::special_parametric_row(first, d, list, &row)` (0x458080): the special rows of a d node with a
     /// parametric end. The result is `true` if one of them made a row. O(1) for the types of the port.
     ///
@@ -500,13 +514,25 @@ impl<F: Application> System<F> {
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
     /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
     pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
-        if alias_kind(self.geometry(p.g).kind) != 3 {
-            return;
+        if let Some(value) = self.help_parameter_value(d, p.g, p.end) {
+            p.numeric.value = value;
+        }
+    }
+
+    /// The value of [`Self::initialise_parameter_value`] for the end `end` (0 or 1) of the d node `d` with the g node
+    /// `g`: `None` if the geometry of `g` does not have the alias 3. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::initialise_parameter_value`].
+    pub(crate) fn help_parameter_value(&self, d: Id<DNode>, g: Id<GNode>, end: usize) -> Option<f64> {
+        if alias_kind(self.geometry(g).kind) != 3 {
+            return None;
         }
         // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
         // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A
         // parametric curve of the application snaps the value with its map.
-        let kind = self.geometry(p.g).kind;
+        let kind = self.geometry(g).kind;
         assert!(
             matches!(
                 kind,
@@ -515,32 +541,31 @@ impl<F: Application> System<F> {
             "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, or a parametric \
              curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
-        let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
-            p.numeric.value = self.dimension_point_without_help(d, p);
-            return;
+        let Some(e) = self.d_nodes[d].data.parameters[end] else {
+            return Some(self.dimension_point_without_help(d, g, end));
         };
         let value = e.help.parameter(self.globals.apply_state, true);
-        p.numeric.value = if kind == GeometryKind::PARAMETRIC {
-            self.parametric_curve(p.g).discontinuities.snapped_parameter(value)
+        Some(if kind == GeometryKind::PARAMETRIC {
+            self.parametric_curve(g).discontinuities.snapped_parameter(value)
         } else {
             value
-        };
+        })
     }
 
-    /// `DCM2_dim_end::dm_parametric_dimension_point(&t, g, other)` (0x395140) of the end of the help parameter `p` of
-    /// the d node `d` with no help object (+24): [`dimension_point_without_help`] of the geometry of `p` and the
+    /// `DCM2_dim_end::dm_parametric_dimension_point(&t, g, other)` (0x395140) of the end `end` (with the g node `g`)
+    /// of the d node `d` with no help object (+24): [`dimension_point_without_help`] of the geometry of `g` and the
     /// geometry of the other end. The caller does not read the result of the function. O(k) in the iterations of the
     /// projection.
     ///
     /// # Panics
     ///
     /// For the panics of [`dimension_point_without_help`].
-    fn dimension_point_without_help(&self, d: Id<DNode>, p: &SubdiagramParameter) -> f64 {
+    fn dimension_point_without_help(&self, d: Id<DNode>, g: Id<GNode>, end: usize) -> f64 {
         let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
-        let other = ends[1 - p.end];
+        let other = ends[1 - end];
         let globals = self.bond_globals();
         let state = self.globals.apply_state;
-        dimension_point_without_help(&self.bond_geometry(p.g), &self.bond_geometry(other), &globals, state)
+        dimension_point_without_help(&self.bond_geometry(g), &self.bond_geometry(other), &globals, state)
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the
@@ -597,6 +622,9 @@ impl<F: Application> System<F> {
             if let Some(e) = row.equal_derivative.as_deref_mut() {
                 n += i32::from(Self::allocate_parameter_variable(&mut e.parameter, n));
             }
+            if let Some(c) = row.curve_length.as_deref_mut() {
+                n += Self::curve_length_allocate_variables(c, n);
+            }
         }
         s.n = n;
     }
@@ -630,7 +658,7 @@ impl<F: Application> System<F> {
             GeometryKind::SPLINE => {
                 let spline = self.spline(g);
                 assert!(
-                    spline_discontinuity_count(&spline.curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );
@@ -660,7 +688,7 @@ impl<F: Application> System<F> {
             GeometryKind::ELLIPSE => None,
             GeometryKind::SPLINE => {
                 assert!(
-                    spline_discontinuity_count(&self.spline(g).curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );

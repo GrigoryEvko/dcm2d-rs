@@ -52,6 +52,91 @@ fn point_ellipse_failed_help_parameter(
     crate::construct::ellipse::point_ellipse_dimension_points(point, ellipse, data, &globals.view, Some(globals)).3
 }
 
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) of a curve (an ellipse, a spline, or a
+/// parametric curve) with a help parameter at the end `end` and a circle at the other end: the result and the help
+/// parameter of the curve. An ellipse takes [`crate::construct::ellipse::point_ellipse_dimension_points`], and the
+/// other curves take [`crate::construct::spline_root::curve_circle_dimension_points`] with the circle root `root`
+/// and the tolerances `tol`. O(k) in the iterations of the projection or of the solve.
+///
+/// # Panics
+///
+/// For the panics of the two functions.
+fn curve_circle_dimension_points(
+    g1: &crate::construct::geometry::BondGeometry,
+    g2: &crate::construct::geometry::BondGeometry,
+    data: &DimensionData,
+    end: usize,
+    root: i32,
+    globals: &crate::construct::bond::BondGlobals,
+    tol: crate::measure::correct_points::PointTolerances,
+) -> (i32, crate::model::help_parameter::HelpParameter) {
+    use crate::model::kinds::GeometryKind;
+    let (curve, circle) = if end == 0 { (g1, g2) } else { (g2, g1) };
+    if curve.kind == GeometryKind::ELLIPSE {
+        let (r, _, _, help) =
+            crate::construct::ellipse::point_ellipse_dimension_points(g1, g2, data, &globals.view, Some(globals));
+        return (r, help);
+    }
+    let (r, help, _) =
+        crate::construct::spline_root::curve_circle_dimension_points(curve, circle, data, end, globals, (root, tol));
+    (r, help)
+}
+
+/// `failed_dimension_points(g1, g2, data, root, h1, h2)` (0x38fd90) of a curve with a help parameter at the end `end`
+/// and a circle at the other end, from `DCM2_dm_update_help_points` (0x395280) of a d node that is not solved: `None`
+/// for the result 0, else the help parameter of the curve. O(k) in the iterations of the dimension points.
+///
+/// The circle has a radius (the type bits 0x404), thus with the manager globals byte +32 clear:
+///
+/// 1. T1 and T2 are `transform_from_start` (0x5b4a80) of g1 and g2. Slot 38 of each geometry with the inverse of T
+///    moves it to its start position (the port moves two copies).
+/// 2. r = [`curve_circle_dimension_points`] of the moved geometries. A result 0 gives 0.
+/// 3. If r is not 3, `find_help_points` (0x38a0b0) with the cases 1 to 7 runs on new help points. Its outputs go only
+///    into the help points of the two ends that are vectors (`am_i_a_vector`, slot 9). The help point of the curve is a
+///    help parameter, and the caller keeps no help point of the circle. Thus only the result (1 or 3) can change,
+///    and the caller reads only a result of 0. The port does not run the cases.
+/// 4. The geometries go back to their slots. If T1 and T2 are the identity to E and Lg (`am_i_identity`), the help
+///    parameter of step 2 is the result.
+/// 5. Else the help vector of the circle gets T2 (which `DCM2_get_dimension_points` does not read), and the result is
+///    `DCM2_get_dimension_points` of g1 and g2 in their present positions.
+///
+/// C.1nk measured with `gdb` in the matrix session of the seed 1012 that the function gives 3 and writes the help
+/// points.
+///
+/// # Panics
+///
+/// For the panics of [`curve_circle_dimension_points`].
+fn failed_curve_circle_dimension_points(
+    g1: &crate::construct::geometry::BondGeometry,
+    g2: &crate::construct::geometry::BondGeometry,
+    data: &DimensionData,
+    end: usize,
+    root: i32,
+    globals: &crate::construct::bond::BondGlobals,
+    tol: crate::measure::correct_points::PointTolerances,
+) -> Option<crate::model::help_parameter::HelpParameter> {
+    let view = &globals.view;
+    let from_start = [g1, g2].map(|g| g.slots.slots[view.state.slot()]);
+    let back = from_start.map(|t| {
+        let mut inverse = Transform2d::IDENTITY;
+        inverse.set_inverse(&t, view.epsilon);
+        inverse
+    });
+    let (mut s1, mut s2) = (*g1, *g2);
+    s1.apply_transform(&back[0], view);
+    s2.apply_transform(&back[1], view);
+    let (r, help) = curve_circle_dimension_points(&s1, &s2, data, end, root, globals, tol);
+    if r == 0 {
+        return None;
+    }
+    let identity = |t: &Transform2d| t.am_i_identity(view.epsilon, tol.accuracy);
+    if identity(&from_start[0]) && identity(&from_start[1]) {
+        return Some(help);
+    }
+    let (r, help) = curve_circle_dimension_points(g1, g2, data, end, root, globals, tol);
+    (r != 0).then_some(help)
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_ellipse::update_cached_value(all)` (slot 175, 0x43f120) of an application ellipse `ag`: return the
     /// answers of the application and the cached value.
@@ -428,11 +513,6 @@ impl<F: Application> System<F> {
     /// loops): task B.3. Also for the panics of the corrections and of the dimension points.
     fn update_circle_curve_help_points(&mut self, d: Id<DNode>, end: usize, a1: bool, a2: f64) {
         use crate::model::kinds::GeometryKind;
-        assert!(
-            a1,
-            "failed_dimension_points (0x38fd90) of a curve and a circle in DCM2_dm_update_help_points (0x395280) \
-             comes with task B.3"
-        );
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let data = self.d_nodes[d].data;
@@ -441,6 +521,13 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let tol = self.point_tolerances();
         let ellipse = matches!(if end == 0 { bg1.kind } else { bg2.kind }, GeometryKind::ELLIPSE);
+        if !a1 {
+            // The label 10 of `DCM2_dm_update_help_points`: a result 0 changes no help point.
+            if let Some(help) = failed_curve_circle_dimension_points(&bg1, &bg2, &data, end, root, &globals, tol) {
+                self.set_end_help_parameter(d, end, &help);
+            }
+            return;
+        }
         let (result, help) = if ellipse {
             crate::construct::ellipse::point_ellipse_correct_dimension_points_at(
                 &bg1,
@@ -459,27 +546,7 @@ impl<F: Application> System<F> {
             self.set_end_help_parameter(d, end, &help);
             return;
         }
-        let (improved, help) = if ellipse {
-            let (r, _, _, help) = crate::construct::ellipse::point_ellipse_dimension_points(
-                &bg1,
-                &bg2,
-                &data,
-                &globals.view,
-                Some(&globals),
-            );
-            (r, help)
-        } else {
-            let (curve, circle) = if end == 0 { (&bg1, &bg2) } else { (&bg2, &bg1) };
-            let (r, help, _) = crate::construct::spline_root::curve_circle_dimension_points(
-                curve,
-                circle,
-                &data,
-                end,
-                &globals,
-                (root, tol),
-            );
-            (r, help)
-        };
+        let (improved, help) = curve_circle_dimension_points(&bg1, &bg2, &data, end, root, &globals, tol);
         assert!(
             improved == 3,
             "the result {improved} of DCM2_get_improved_dimension_points (0x38ed50) of a curve and a circle in \

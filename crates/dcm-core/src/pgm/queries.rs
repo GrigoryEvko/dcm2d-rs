@@ -169,15 +169,23 @@ impl<F: Application> System<F> {
 
     /// Slot 164 `get_t_node(d, g, free, make)` (0x813fc0): the t node of the bond of `d` on `g` (+80). O(1).
     ///
-    /// The port makes no t node (refer to the module `t_nodes`): with no t node in the partition of `d` and no
-    /// `make`, the bond has no t node, and the result is null for each `g`.
+    /// The bond is that of `bond_of_reference`. A bond with no t node, or no such bond, gives null with no `make`.
     ///
     /// # Panics
     ///
-    /// With `make` (`DCM2_idim_sys_manager::t_parameter_node`, 0xaf7f50), and with t nodes in the partition of `d`.
-    pub fn pgm_get_t_node(&self, d: Id<DNode>, make: bool) -> Option<Id<GNode>> {
-        if self.use_t_nodes(self.partition_of_d(d)) {
-            not_ported("get_t_node with t nodes (the h node +80)", 0x81_3fc0);
+    /// For a bond with a t node: the tests of the original (with `free`, the bit 0 of +32 of the freedom of the t
+    /// node, then slot 55 of the t node) have no port. With `make` (`DCM2_idim_sys_manager::t_parameter_node`,
+    /// 0xaf7f50).
+    pub fn pgm_get_t_node(&self, d: Id<DNode>, g: Id<GNode>, make: bool) -> Option<Id<GNode>> {
+        if self
+            .bond_of_reference(d, g)
+            .and_then(|h| self.bonds[h].t_node)
+            .is_some()
+        {
+            not_ported(
+                "get_t_node of a bond with a t node (the freedom test and slot 55 of the t node)",
+                0x81_3fc0,
+            );
         }
         if make {
             not_ported(

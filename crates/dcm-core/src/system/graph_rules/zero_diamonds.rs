@@ -363,15 +363,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal distance to a point (task G.7). With the tests of the original, 9 of the 435 `matrix`
-    /// sessions that stop here gave a difference later (tasks C.1nj and C.1nm): 579, 855, 1403, 1763, 2865, 3284,
-    /// 3600, 3903, and 4181. In 1403 the original and the port find no zero diamond (no call of `analyse_diamond`,
-    /// 0x378ce0). The difference is the sequence of the over-defined g statuses: the records of the first subdiagram
-    /// of `seek_numerical` (0x648f90, `DCM2_subdiagram::move_to_list` 0xaaa000) are in a different sequence. In the
-    /// original the member walk goes from the point 5 to a star node and then to the line 9; the port goes from the
-    /// point 5 to the point 10, and its records have one internal node fewer (22 and 23). Thus such a bond stays a
-    /// named stop before its tests. Also for the errors of `DCM2_g_node::relative_alignment` (an alignment table case
-    /// that the port does not have).
+    /// For the errors of `DCM2_g_node::relative_alignment` (an alignment table case that the port does not have).
     fn create_triples(&self, stack: &[Id<Bond>], triples: &mut Vec<Triple>, capacity: usize) {
         let end = |h: Id<Bond>| {
             let other = self.other_node(h);
@@ -382,11 +374,6 @@ impl<F: Application> System<F> {
         // `allowed_bond` (0x369710), also the test of the first bond: an internal equal distance needs a point at the
         // other end and a specified half space of its line end.
         let allowed_bond = |h: Id<Bond>, kind: i32| {
-            assert!(
-                !equal_distance(h) || kind != 0,
-                "an internal equal distance to a point in DCM2_zero_diamonds::create_triples (0x369790) comes with \
-                 task G.7"
-            );
             !equal_distance(h) || (kind == 0 && self.equal_distance_half_space(self.bonds[h].d_node) != 0)
         };
         for (i, &b1) in stack.iter().enumerate() {

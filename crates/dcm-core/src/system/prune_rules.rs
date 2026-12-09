@@ -13,7 +13,7 @@
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
 //! | 403, 666, 2013 | `DCM2_move_passive_in_set` and `DCM2_process_scalable_sets` | +104 thru +116 more than 0 | the guards of the module `scalable_prune` |
-//! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | `assert_counted_geometry` (module `prepare`) |
+//! | 909 | `DCM2_imply_in_parallel_with_dependence` | the parametric count | port (`imply_in_parallel_with_dependence`, module `parametric`) |
 //! | 660, 1314, 1331, 1691, 2099, 2226 | the rules of the offset count (+36) | refer to the module `offset_rules` | the tests of the rules where they can act |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | port of the cases 19 and 26 (module `identities_implied`, task C.1nh), and a guard of the case 21. Measured with `callgrind` (task C.1lz): the makes run in the seeds 260, 427, 515, and 748 of the 793 `matrix` scenarios |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0, and `use_type_classes` (option 10510 is 1 by default) | none. Task C.1nh removed the shape guard of the equal sizes: a `gdb` probe of 31 gated `matrix` models (task C.1ne) found no act of the rule, and the measure of the eight profiles gave no difference |
@@ -48,7 +48,7 @@
 //! | Line | Rule | State |
 //! |---|---|---|
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | port (the module `graph_rules::align_imply`): the result is `true` in 33 scenarios. The port gets to the rule in none of them, because it stops before |
-//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | port (the module `identities_implied`), with a guard of `imply_ed_constraints_case_21` (0x8c8940) |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | port (the module `identities_implied`), with `imply_ed_constraints_case_21` (0x8c8940) |
 //! | 834 | `DCM2_equivalent_and_patterned` (0x7f1ea0) | port (the module `graph_rules::equivalent_patterned`, task C.1md) with `coi_to_centre_from_closed_value_1` (0x7f1b10). The result is `true` in 12 scenarios (the makes at 0x7f2832, 0x7f294e, 0x7f2b4e, 0x7f2b9a, and 0x7f2d9c). The rule also gives the status 2 and prunes pattern star d nodes (slot 58) with no result `true`. Its body runs in 16,131 CAD models that agree. The constraint loops "equivalent_and_lpatterned" and "equivalent_and_cpatterned" are named stops |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | port (the module `graph_rules::collapsed_linear`, task C.1mf) with the static `imply_collapsed_linear_pattern` (0x7c6f70), `DCM2_pattern_node::collapse` (0x7a4680), and `zero_r_node` (0x7a0610). The result is `true` in the seed 748: checked with `gdb` (in the prunes 1, 6, 9, and later, the collapse makes the zero r node and three IDENTICAL d nodes, and prunes four star d nodes) |
 //! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | port (the module `graph_rules::pin_identical`) of `id_from_equal_mult` (its make runs in 13 scenarios) and of the pin loop. The result is `true` in 118 scenarios. Port of `DCM2_determine_closed_circular_patterns` (0x7d68a0, the module `graph_rules::closed_patterns`, task C.1md): its processor runs in 263 of the 800 scenarios, `set_closed_circular` in 34, `collapse_pattern_bonds_from` (0x7d63fd) in 89, and `set_not_resolvable` in 41 and 10. Checked with `gdb` in the seeds 8, 32, and 124. `DCM2_pattern_node::collapse`, `collapse_points_coi_to_lines`, and two calls of `collapse_pattern_bonds_from` get no hit. They have a port (tasks C.1mf and C.1mi), with the two constraint loops of the processor. With the count +540, `determine_sense` has the port of `pattern_sense_general`, `pattern_sense_from_two`, and `pattern_sense_closed_circular`, and the loader of a pattern d node has the `DCM2_r_oc_*` roots |
@@ -385,7 +385,7 @@
 //! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 168 | 195 | 423 | port (`constrained_to_fixed`) |
 //! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | port (`set_parallels`): it acts only with a set in the unknown list |
 //! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | 0 | 0 | guard |
-//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | none |
+//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | guard of the point branch of the third loop (`guard_prune_rigid_dimensions`, the `matrix` seed 1763) |
 //! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | 0 | 0 | none |
 //! | 2071, 2075 | `prune_between_parametric_bonds` (0x6332a0) | 0, 6,430 | 0, 0 | 405, 1,708 | port |
 //! | 2079 to 2091 | `prune_over_rigid_ts` (0xb0b020), `prune_parametric_tangents` (0xa188c0), `prune_tangent_cases` (0x8e93e0), `prune_equal_directions` (0xa0df00) | 0 | 0 | 0 | none |
@@ -807,7 +807,11 @@ impl<F: Application> System<F> {
     /// calls of 0x7a3fe0 from `DCM2_prune_identical_pins` on the one circular pattern node. With these calls, 251 of
     /// the 253 `matrix` sessions that stop here went to other stops, but the solves of the sessions 1799 and 2550 gave
     /// different statuses (tasks C.1nj and C.1nm; in 2550 the original gives the six points of the pattern the
-    /// status 9 and the port solves them). Thus the walk stays a named stop.
+    /// status 9 and the port solves them). Thus the walk stays a named stop. Task C.1np measured the status 9 of
+    /// 2550 with a `gdb` watchpoint on the public status (+496) of the point 1: `keep_worse_g_node_status` in
+    /// `set_list_output_statuses` of `process_g_node_statuses`, from the second call site of `process_statuses` in
+    /// `tidy_up` (0x648826), in the second `re_evaluate` of the session. In 1799 the first difference is the
+    /// d status of the NORMAL 26 (8 in the original, 9 in the port).
     ///
     /// # Panics
     ///

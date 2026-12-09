@@ -125,8 +125,7 @@ impl<F: Application> System<F> {
     ///     (`PlanState::identity_count`), which the constructor of a split child reads.
     /// 16. `process_spline_g_nodes` (0x9a3d80): refer to the module `spline_process`. `process_conic_g_nodes`
     ///     (0x312420): refer to the module `conic_process`.
-    /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
-    ///     null.
+    /// 17. `process_conic_circular` (0x30a0e0): refer to `process_conic_circular` in the module `conic_process`.
     /// 18. `process_non_rigid_sets` (0x63c990): only if the global data counts +104, +108, and +112 (the sets) are
     ///     not all 0. Refer to `System::process_non_rigid_sets` (module `set_solve`).
     /// 19. `process_curve_length_dimensions` (0x2f4bc0): it acts only on the active type 25.
@@ -166,6 +165,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.process_spline_g_nodes(p);
         self.process_conic_g_nodes(p);
+        self.process_conic_circular(p);
         self.process_non_rigid_sets(p);
         self.mark_unresolvable_equal_distances(p);
         self.mark_unresolvable_arc_length_dimensions(p);

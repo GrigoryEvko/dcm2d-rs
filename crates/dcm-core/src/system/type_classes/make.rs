@@ -582,9 +582,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::merge_implicit_equivalents()` (0x27e6b0) on `unknown_list`, as far as the port has it. O(n).
     ///
     /// An offset node (its root, slot 13 of the node data, is a different node) joins the classes of its root (the
-    /// decompiled lines 64 thru 87). The other offset types (18, 20, and 21) mark the tables. Two or more fixed
-    /// relative transform nodes (the type 26 with +140 = 0, whose classes `can_be_merged`) also mark the tables. A
-    /// list with no such node gets no change.
+    /// decompiled lines 64 thru 87). The other offset types (18, 20, and 21), which have no classes in the port (refer
+    /// to [`sub_class`]), and a split child of an offset node mark the tables. Two or more fixed relative transform
+    /// nodes (the type 26 with +140 = 0, whose classes `can_be_merged`) also mark the tables. A list with no such node
+    /// gets no change.
     pub fn merge_implicit_equivalents(&mut self, p: Id<Partition>) {
         let tt = self.active_tt(p);
         let mut fixed_transforms = 0;
@@ -614,10 +615,11 @@ impl<F: Application> System<F> {
 
     /// The offset branch of `merge_implicit_equivalents` (0x27e6b0, decompiled lines 64 thru 87) for the offset node
     /// `g` with the root `b` (slot 13 of the node data). Slot 35 (`include`) of each class of `b` takes the class of
-    /// `g` of the same component (`type_class`, slot 334), in this sequence: the position (512, because the component
-    /// 647 of the type 19 has the bit 0x200), the direction (1), then the direction alignment class
+    /// `g` of the same component (`type_class`, slot 334), in this sequence: the position (512) if the component of the
+    /// type of `g` (`DCM2_g_component`) has the bit 0x200 (647 of the type 19 has it, and 8321, 4481, and 16513 of the
+    /// types 18, 20, and 21 do not), the direction (1), then the direction alignment class
     /// (`DCM2_direction_alignment_class::include(.., 0)`), and last the class of the component of the type of `b`
-    /// (`DCM2_g_component(type of b)`, 519 for an ellipse). O(m + b) for m members and b items.
+    /// (`DCM2_g_component(type of b)`, 519 for an ellipse, 16385 for a spline). O(m + b) for m members and b items.
     ///
     /// A missing class, or a case of the include that the port does not have, marks the tables.
     fn merge_offset_type_classes(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
@@ -640,7 +642,9 @@ impl<F: Application> System<F> {
                 s.mark_type_classes_unported(p, tt, reason);
             }
         };
-        include(self, GComp::POSITION);
+        if GComp::of_kind(self.geometry(g).kind).0 & GComp::POSITION.0 != 0 {
+            include(self, GComp::POSITION);
+        }
         include(self, GComp::DIRECTION);
         match (self.alignment_node(p, tt, b), self.alignment_node(p, tt, g)) {
             (Some(this), Some(a1)) => {
@@ -1233,6 +1237,13 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
 /// an ellipse, an offset of an ellipse, a parametric curve, a spline, a fixed-radius circle, a variable g node, a
 /// linear pattern, a circular pattern, and a relative transform). `None` for the other types (task B.5, part t). O(1).
+///
+/// The offsets of a parametric curve, a conic, and a spline (the types 18, 20, and 21) read `CSWTCH.1362` (0xbaa2b0),
+/// `CSWTCH.1363` (0xbaa2a0), and `CSWTCH.1361` (0xbaa2c0), read with `objdump` on the file: the direction (1), the
+/// class of the base type (8193, 4353, or 16385), and the class of the offset type ([`GComp::OFFSET_PARAMETRIC`],
+/// [`GComp::OFFSET_CONIC`], or [`GComp::OFFSET_SPLINE`]). The port gives `None` for them: with their classes, the
+/// `matrix` session of the seed 3682 gets to `seek_numerical` (0x648f90), where the original moves the internal set
+/// of a rigid spline before the offset of the spline in the unresolved list, and the port does not.
 ///
 /// A parametric curve (the type 4) gives 1 and then 8193, with the same type class data as a spline. A circular
 /// pattern (the type 17) gives 512 and then 520. Slot 41 of `DCM2_circular_pattern_node` is 0x6157e0, thus its type
