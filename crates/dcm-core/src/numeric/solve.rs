@@ -1458,7 +1458,7 @@ impl<F: Application> System<F> {
     ///
     /// For a curve that is not an ellipse or a spline (the evaluator of slot 61), and for the panics of
     /// [`dm_get_parameter`].
-    pub(super) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
+    pub(crate) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
         let (curve, other) = if first { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
         let (curve, other) = (self.bond_geometry(curve), self.bond_geometry(other));
         let globals = self.bond_globals();

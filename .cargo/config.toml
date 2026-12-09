@@ -18,3 +18,15 @@ xtask = "run --quiet --package xtask --"
 #   does not make the tests of one binary wait for each other. The run takes 9 s in place of 42 s.
 [profile.dev]
 debug = 0
+
+# The release profile builds the `fuzz` and `play` examples of the oracle. Measured on 2026-12-09 (224 cores, load
+# average 90 to 100, a build of `fuzz` and `play`):
+# - With the defaults of cargo (no incremental build, 16 codegen units), the rebuild after a one-line edit in
+#   dcm-core takes 319 s, because dcm-core and each crate that depends on it compile again in full. A full build
+#   takes 326 s.
+# - With `incremental = true` and 256 codegen units, the same rebuild takes 13 s. A full build takes 327 s.
+# - The two binaries give the same class for each of the 39,996 CAD seeds, in 139 s and 136 s. Rust does not
+#   contract floating-point operations, thus the codegen units do not change a result bit.
+[profile.release]
+incremental = true
+codegen-units = 256

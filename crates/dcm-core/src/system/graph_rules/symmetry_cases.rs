@@ -45,11 +45,46 @@ impl<F: Application> System<F> {
         let dimensions = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions);
         let mut local = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
         local.reverse();
+        self.guard_prune_misc_case_7_reads(&local);
         for &d in dimensions.iter().chain(&local) {
             self.prune_midpoint_case_5(d);
         }
         self.equal_distance_coincident_points(&dimensions);
         self.equal_distance_coincident_points(&local);
+    }
+
+    /// The guard of the reads of `prune_misc_case_7(h)` (0xa50020) in `prune_miscellaneous_cases(local)` (0xa710c0)
+    /// of step 1. O(d) in the d nodes of the local list.
+    ///
+    /// The second walk of `prune_miscellaneous_cases` gives each active symmetry star d node (the type 41) of the local
+    /// list whose first end (slot 282) is a line the cases 2, 3, 4, 5, 7, and 12. Case 7 reads the axis A of the star
+    /// (slot 287): if A is fixed (+140 is 0), it reads the base point and the direction of A (slots 51 and 52) at
+    /// once. A part child calls the application at each read. Measured with `gdb` in the `matrix` seed 4881: the
+    /// fixed part child line 8 gives `line_point` in `DCM2_geometry::line_base_point` of `prune_misc_case_7`. The port
+    /// has no port of `prune_miscellaneous_cases`, thus a part child axis there is a named stop.
+    ///
+    /// # Panics
+    ///
+    /// For a fixed axis that is a part child: task K.3.
+    fn guard_prune_misc_case_7_reads(&self, local: &[Id<DNode>]) {
+        for &d in local {
+            let first = self.d_nodes[d].bonds[0];
+            if self.d_nodes[d].kind.0 != SYMMETRY_STAR || self.bonds[first].passive {
+                continue;
+            }
+            let star = self
+                .symmetry_star_of_d(d)
+                .expect("a d node of the type 41 is a star d node of a symmetry star");
+            if self.geometry(self.gact_node(star)).kind != GeometryKind::LINE {
+                continue;
+            }
+            let axis = self.star_third_node(star);
+            assert!(
+                self.g_nodes[axis].fixed.0 != 0 || !self.geometry(axis).frustum_reads,
+                "the reads of a fixed part child axis in prune_misc_case_7 (0xa50020) of prune_miscellaneous_cases \
+                 (0xa710c0) come with task K.3"
+            );
+        }
     }
 
     /// `prune_midpoint_case_5(d)` (0xa58a60) in `midpoint_occs` (0xa6f8c0) of step 1. O(b⁴) in the COINCIDENT and
