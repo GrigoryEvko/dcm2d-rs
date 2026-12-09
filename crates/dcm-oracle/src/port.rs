@@ -41,7 +41,7 @@ use dcm_core::pgm::loops::HighLevelD;
 use dcm_core::system::System;
 use dcm_core::system::conic::ConicInput;
 use dcm_core::system::curves::HelpDimension;
-use dcm_core::system::delete::{d_handle, e_handle, g_handle, p_handle, r_handle, v_handle};
+use dcm_core::system::delete::{d_handle, e_handle, g_handle, l_handle, p_handle, r_handle, v_handle};
 use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
@@ -179,6 +179,7 @@ impl PortState {
             PortPointer::E(e) => Some(e_handle(e)),
             PortPointer::V(v) => Some(v_handle(v)),
             PortPointer::P(p) => Some(p_handle(p)),
+            PortPointer::L(h) => Some(l_handle(h)),
             _ => None,
         };
         if let Some(handle) = handle {
@@ -258,7 +259,7 @@ struct JournalPointers {
     /// The pointer of each live node that has one
     live: HashMap<AnyNode, usize>,
     /// The number of pointers given for each node type, in the sequence of the bits of the default
-    given: [usize; 6],
+    given: [usize; 7],
 }
 
 impl JournalPointers {
@@ -273,6 +274,7 @@ impl JournalPointers {
             AnyNode::E(_) => 3,
             AnyNode::V(_) => 4,
             AnyNode::P(_) => 5,
+            AnyNode::L(_) => 6,
         };
         let given = &mut self.given;
         *self.live.entry(node).or_insert_with(|| {

@@ -366,6 +366,15 @@ impl<F: Application> System<F> {
         if !journaller.is_open() {
             return;
         }
+        if self.pgm.manager.is_some() {
+            // `debug_xmit_ostream` (0x694160) gives the PGM flag to `DCM2_debug_xmit::initialise` (0x337830): slot 110
+            // of the profile manager starts its part, and it asks the transmit tags of the interface.
+            crate::pgm::not_ported(
+                "the PGM parts of a transmit section of the journal with a profile manager (DCM2_debug_xmit::\
+                 initialise, xmit_pgm_list 0x348aa0, end_pgm_xmit 0x349ff0)",
+                0x69_9790,
+            );
+        }
         // The reads of the geometries with no cache before the section come before its first comment, and the reads
         // of the writer come between the two comments.
         self.send_frustum_reads();
