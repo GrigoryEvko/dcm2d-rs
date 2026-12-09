@@ -217,7 +217,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::prune_identity_class`].
-    fn partition_identities(&mut self, g: Id<GNode>, n: i32, a2: bool) -> i32 {
+    pub(crate) fn partition_identities(&mut self, g: Id<GNode>, n: i32, a2: bool) -> i32 {
         match identity_case(self.geometry(g).kind.0) {
             IdentityCase::Walk => n + i32::from(self.prune_identity_class(g, n, a2, None)),
             IdentityCase::Own => {

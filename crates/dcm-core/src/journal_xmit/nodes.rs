@@ -1549,6 +1549,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     fn d_nodes_walk(&mut self, nodes: &[Id<DNode>]) {
         let equal_parameter =
             |s: &System<F>, d: Id<DNode>| s.d_nodes[d].kind.0 == 17 && !s.use_t_nodes(s.partition_of_d(d));
+        // The tag of the last expression (`v71`): 0 at the start, and each dimension of the walk writes its own.
+        let mut expression = 0;
         for &d in nodes {
             if equal_parameter(self.s, d) {
                 continue;
@@ -1559,18 +1561,20 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
             }
             let g1 = self.s.initial_g_node(node.bonds[0]);
             let g2 = self.s.initial_g_node(node.bonds[1]);
+            let number = node.number;
             if [g1, g2].iter().any(|&g| self.s.geometry(g).kind.0 == 13) {
-                not_ported("a d node of a variable of xmit_dnodes (0x33dda0)");
+                // A d node of a variable (decompiled line 563): `write_dimension` with no help point arrays and the
+                // tag of the last expression, with no read of the ends.
+                self.write_dimension(d, number, expression, &HelpPointTags::default());
+                continue;
             }
             let p_nodes = node.bonds.map(|h| self.end_p_node(h));
-            let number = node.number;
             let dimension = crate::numeric::cache::a_dimension(node.kind);
             // The two ends (decompiled lines 297 thru 494): the end 1 (g1, the dimension end +32) and the end 2 (g2,
             // the end +40). Refer to `end_vector`.
             let mut tags = HelpPointTags::default();
             let first = self.end_vector(d, 0, [g1, g2], dimension, p_nodes[0], &mut tags);
             let second = self.end_vector(d, 1, [g2, g1], dimension, p_nodes[1], &mut tags);
-            let mut expression = 0;
             if dimension {
                 // The expression of the variable, and the `CLASS POINT` at the middle of the two points.
                 expression = self.write_expression(self.s.dimension_variables.get(&d).copied());
