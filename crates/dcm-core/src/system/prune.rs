@@ -521,7 +521,14 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_prune_sym_fixed_occ(p);
-        if self.abort_tests(1 + usize::from(!best) + 1) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        // Without the byte +19: the guard of `DCM2_prune_rigid_dimensions` (line 2058), then its abort test.
+        if !best {
+            self.guard_prune_rigid_dimensions(p);
+        }
+        if self.abort_tests(usize::from(!best) + 1) {
             return false;
         }
         let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);

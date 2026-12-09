@@ -200,7 +200,9 @@ impl<F: Application> System<F> {
     ///
     /// 0. Slot 67 of the node data (`on_erase_g_node`): a spline removes its links ([`Self::spline_on_erase_g_node`]).
     ///    Then the origins step: each g node of the application g list gets `on_erase` (slot 44) with the node. For a
-    ///    spline that links the node, that call erases the spline ([`Self::stop_at_spline_on_erase`]).
+    ///    spline whose control point or condition point is the node ([`Self::spline_links_point`]), that call removes
+    ///    the links of the spline (`clear_arrays`) and erases the spline. A conic stops
+    ///    ([`Self::stop_at_conic_on_erase`]).
     /// 1. Each d node of the bond list (+168), from the head, gets slot 21 ([`Self::erase_d_node`]). Each erase removes
     ///    the bond at the head. Then the bond list goes.
     ///    Then each offset of the offset list (+192), from the head (the newest offset), gets slot 21. An offset first
@@ -230,7 +232,7 @@ impl<F: Application> System<F> {
         self.conic_on_erase_g_node(g);
         self.offset_on_erase_g_node(g);
         // The origins step: `on_erase` (slot 44) of each g node of the application g list.
-        self.stop_at_spline_on_erase(g);
+        self.stop_at_conic_on_erase(g);
         // `DCM2_pattern_node::erase` (slot 21, 0x79db80): the reference loses the pattern node (its slot 155).
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
@@ -254,6 +256,10 @@ impl<F: Application> System<F> {
             remove_first(&mut self.g_nodes[i].app_g_nodes, &g);
             // `DCM2_copy_g_node::on_erase` (0x31dc20): a copy of `g` (slot 302 gives `g`) gets slot 21.
             if self.g_nodes[i].copy_of == Some(g) {
+                self.erase_g_node(i);
+            } else if self.spline_links_point(i, g) {
+                // `DCM2_spline_g_node_data::on_erase` (0x98cd00): `clear_arrays(g)`, then slot 21 of the spline.
+                self.clear_spline_arrays(i, Some(g));
                 self.erase_g_node(i);
             }
         }
@@ -337,6 +343,13 @@ impl<F: Application> System<F> {
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
+        if self.curve_length_solve.of_d.contains_key(&d) {
+            // Slot 21 of a curve length d node erases its solve object first (the g node erase of the type 23).
+            super::curve_length::not_ported(
+                "DCM2_curve_length_d_node::erase (0x2f4d20) of the solve object (0x2f4c30)",
+                0x2f_4d20,
+            );
+        }
         // `DCM2_equal_parameter_d_node::erase` (0x46a9b0) before the base erase.
         self.erase_equal_parameter_links(d);
         match kind {

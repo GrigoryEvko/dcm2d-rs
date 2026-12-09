@@ -905,6 +905,19 @@ pub struct RNode {
     /// The fields of a `DCM2_int_patt_val_r_node` (0x120 bytes, constructor 0x7aa0d0, vtable 0xe02f58), or `None` for
     /// each other r node. Refer to [`super::patterns::IntPattVal`].
     pub int_patt_val: Option<super::patterns::IntPattVal>,
+    /// The fields of a `DCM2_conic_circular_r_node` (0x110 bytes, constructor 0x9428e0, vtable 0xe11be8), the type 37
+    /// (`DCM_CONIC_CIRCULAR`), or `None` for each other r node
+    pub conic_circular: Option<ConicCircular>,
+}
+
+/// The fields of a `DCM2_conic_circular_r_node` (the type 37): the internal nodes that
+/// `pre_process_circular` (0x944070) makes. The constructor and `clean_up` (0x943a40) write null into both.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct ConicCircular {
+    /// The e node of the `DCM2_conic_circular_rho_equation` (+256)
+    pub equation: Option<Id<super::e_node::ENode>>,
+    /// The internal MIDPOINT d node of the three control points (+264)
+    pub midpoint: Option<Id<DNode>>,
 }
 
 impl RNode {

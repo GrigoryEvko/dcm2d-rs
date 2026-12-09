@@ -239,6 +239,7 @@ impl<F: Application> System<F> {
                     transform: data.transform,
                 })
         });
+        let curve = self.base_curve_of(geometry);
         BondGeometry {
             kind: geometry.kind,
             value: pattern.unwrap_or_else(|| {
@@ -248,6 +249,19 @@ impl<F: Application> System<F> {
             slots: geometry.slots,
             copy: geometry.original.is_some(),
             frustum: geometry.frustum_reads.then_some(geometry.app),
+            spline: curve.spline,
+            offset: None,
+            conic: curve.conic,
+            parametric: curve.parametric,
+            copy_parametric: self.copy_ref(g),
+            identity,
+        }
+    }
+
+    /// The spline, the conic, or the parametric curve of the application that a bond geometry of `geometry` borrows
+    /// from the system. O(1).
+    fn base_curve_of<'a>(&'a self, geometry: &'a super::nodes::Geometry) -> crate::construct::offset::BaseCurve<'a> {
+        crate::construct::offset::BaseCurve {
             spline: geometry
                 .spline
                 .as_deref()
@@ -260,7 +274,6 @@ impl<F: Application> System<F> {
                     linear: self.globals.resolutions.linear,
                     accuracy: self.globals.linear_accuracy,
                 }),
-            offset: None,
             conic: geometry
                 .conic
                 .as_deref()
@@ -279,8 +292,6 @@ impl<F: Application> System<F> {
                     callbacks: &self.app,
                     accuracy: self.globals.linear_accuracy,
                 }),
-            copy_parametric: self.copy_ref(g),
-            identity,
         }
     }
 
@@ -295,7 +306,7 @@ impl<F: Application> System<F> {
         &self,
         geometry: &super::nodes::Geometry,
         offset: &super::offset::OffsetGeometry,
-    ) -> BondGeometry<'static> {
+    ) -> BondGeometry<'_> {
         let base = &self.geometries[offset.base];
         BondGeometry {
             kind: geometry.kind,
@@ -311,6 +322,7 @@ impl<F: Application> System<F> {
                 distance: offset.distance,
                 parent_is_base: offset.parent == offset.base,
                 best_code: self.globals.use_best_code,
+                base_curve: self.base_curve_of(base),
             }),
             conic: None,
             parametric: None,
@@ -831,7 +843,13 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_g_g_root(h1, false, null)` ([`Self::g_g_root`]): the star types are in its mask, thus
     ///    `DCM2_rigid_set_g_root` with the star loader (0x682c30).
     /// 4. Slot 279 (`star_node`) is not null: the data (slot 40) of each star d node (d1, d2, d3) gets
-    ///    `set_root(root(1), g2 +138, 0)`. Slot 138 of the axis (`circular_pattern_node`) is null for a plain g node.
+    ///    `set_root(root(1), g2 +138, 0)`.
+    /// 5. Slot 138 (`circular_pattern_node`) of the g node of the first bond of d3 is null for a plain g node. A
+    ///    circular pattern node gives itself, and then
+    ///    `calculate_and_set_winding_root` (0x7a26d0, in the module `patterns::circular`) of the pattern star
+    ///    (slot 134 of the star) runs, in the apply state of step 2. Measured with `gdb` in the `matrix` session of
+    ///    the seed 1962: `cpattern_angle_from_dir` (0x7b5040) of two PATTERNED d nodes on a line with no cache reads
+    ///    the direction of the line in `DCM2_patterned_d_node::prepare_for_resolve` (0x7bda80).
     pub fn set_star_branch_root_number(&mut self, d: Id<DNode>, star: Id<GNode>, reference: i32) {
         let old = self.globals.apply_state;
         if reference == 0 {
@@ -840,10 +858,15 @@ impl<F: Application> System<F> {
         let h1 = self.d_nodes[d].bonds[0];
         self.g_g_root(h1);
         let root_writes = self.globals.root_writes;
-        for x in self.star_d_nodes(star) {
+        let nodes = self.star_d_nodes(star);
+        for x in nodes {
             let data = &mut self.d_nodes[x].data;
             let root = data.root(1);
             data.set_root(root, root_writes, 0);
+        }
+        let axis = self.bonds[self.d_nodes[nodes[2]].bonds[0]].g_node;
+        if self.geometry(axis).kind == GeometryKind::CIRCULAR_PATTERN {
+            self.calculate_and_set_winding_root(axis, star);
         }
         self.globals.apply_state = old;
     }

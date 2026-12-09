@@ -1067,7 +1067,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node that is not a DISTANCE with no help point (task B.4), as [`Self::equal_dist_sensible_value`].
+    /// For a d node that is not a DISTANCE with no direction (task B.4), as `measure_undirected_distance`.
     #[must_use]
     pub fn equal_dist_average_in_subdiagram(&self, g: Id<GNode>, in_subdiagram: &dyn Fn(Id<DNode>) -> bool) -> f64 {
         let es = self.equal_size(g);
@@ -1084,11 +1084,16 @@ impl<F: Application> System<F> {
 
     /// The sum and the count of the measures of the hes walk of `average_in_subdiagram` (0x483c80) and of
     /// `DCM2_external_equal_dist::initialise_variable` (0x4bdac0): each d node of the hes list, from the head, with a v
-    /// record in the subdiagram and a measure (slot 93) adds its measure (`addsd` from 0.0). O(h) in the hes nodes.
+    /// record in the subdiagram and a measure (slot 93, [`Self::measure_undirected_distance`]) adds its measure (`addsd`
+    /// from 0.0). O(h) in the hes nodes.
+    ///
+    /// Slot 93 reads the two ends through `DCM2_dm_distance` (0x395570). Measured with `gdb` in the `matrix` seed
+    /// 4181: the internal distance of a point and the fixed line 11 reads the direction of the line (`gm_direction_f`
+    /// in `DCM2_m_p_l`) in `initialise_variable` of `solve_constraints`.
     ///
     /// # Panics
     ///
-    /// For a d node that is not a DISTANCE with no help point (task B.4).
+    /// For a d node that is not a DISTANCE with no direction (task B.4), as [`Self::measure_undirected_distance`].
     fn equal_dist_measured_sum(&self, g: Id<GNode>, in_subdiagram: &dyn Fn(Id<DNode>) -> bool) -> (f64, i32) {
         let es = self.equal_size(g);
         let (mut sum, mut count) = (0.0_f64, 0_i32);
@@ -1096,15 +1101,7 @@ impl<F: Application> System<F> {
             if !in_subdiagram(d) {
                 continue;
             }
-            let node = &self.d_nodes[d];
-            assert!(
-                node.kind == ConstraintKind::DISTANCE && !node.data.help_points.contains(&true),
-                "measure_dimension (0x415ac0) of a d node of the type {} in DCM2_equal_dist::average_in_subdiagram \
-                 (0x483c80) comes with task B.4",
-                node.kind.0
-            );
-            let ends = self.equal_ends(d).map(|x| self.view_value(x));
-            if let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular) {
+            if let Some(m) = self.measure_undirected_distance(d) {
                 count += 1;
                 sum += m;
             }
@@ -1415,9 +1412,27 @@ impl<F: Application> System<F> {
     /// through the measure, `verify_min_dist_satisfied`, and `DCM2_equal_distance_handler::half_spaces_satisfied`
     /// (0x46f230). Measured with `gdb` in the `matrix` session of the seed 44: 27 calls of 0x46f230 and no specified
     /// half space (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, gets no call). The full slot 107 of the port
-    /// ([`Self::d_node_satisfied_option`]) on these internal distances moved 259 of the 260 `matrix` sessions that
-    /// stop here to other stops, but the session of the seed 1343 gave a different sequence of
-    /// `circle_allow_zero_radius` calls later (tasks C.1nj and C.1nm), thus they stay a named stop.
+    /// ([`Self::d_node_satisfied_option`]) on these internal distances moves the 531 `matrix` sessions that stop here
+    /// (task C.1np, after the fixes of `std_pp_pl`, `circle_resolvable_type`, and `average_in_subdiagram`, and the
+    /// guard of `DCM2_prune_rigid_dimensions`) to later stops, but six sessions give a difference later. Thus they
+    /// stay a named stop. The six differences, with their first causes:
+    ///
+    /// - 579 and 855: the sequence of the over-defined g statuses (`App_outputter`, `DCM2_g_node_list::output_status`).
+    /// - 1343: a different sequence of `circle_allow_zero_radius` calls.
+    /// - 2865: the second count of `DCM_constraint_balance` (29 in the original, 30 in the port).
+    /// - 3600: after the first compute of an evaluate, the original calls `compute_jiggled_from_solved` (its
+    ///   `reset_for_compute` reads the help parameters of the ellipse 20), and the port goes on with its compute.
+    /// - 3903: after `DCM_erase_d` of the DISTANCE 24, the cache refresh of the next `re_evaluate`
+    ///   (`DCM2_g_node_list::update_cache`) reads the fixed point 8 before the fixed point 10 in the original, and
+    ///   after it in the port: the sequence of the g node list of the partition is different.
+    ///
+    /// Task C.1np2 measured more. With a state 4 for the two graphs, the satisfied branch of
+    /// `passify_unusable_dimensions` (0x6305b0, decompiled lines 266 thru 300) changes nothing in the original and in
+    /// the port. Thus the six differences come from later steps that the stop hides. In 579, `empty_unknown_list` moves
+    /// the nodes to `unresolved_list` in the same sequence in the two libraries. Then the first subdiagram of
+    /// `seek_numerical` in the second `re_evaluate` has a different sequence of members (`collect_members`, 0xabdff0,
+    /// with `gdb` on `DCM2_subdiagram::move_to_list`, 0xaaa000). The port has the line 12 as the third record, the
+    /// original after the point 4. The cause is not known: the walk reads the bond lists from the seed.
     ///
     /// # Panics
     ///

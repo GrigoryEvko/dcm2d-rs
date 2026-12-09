@@ -448,8 +448,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two different concentric points (the pin of the points), and for a partner with no flag (the recursion):
-    /// task B.4. No scenario gives them.
+    /// For two different concentric points (the pin of the points): task B.4. No scenario gives them. Also at the end
+    /// of the recursion budget +2672 (5000 levels).
     fn concentric_pin_process(&self, hub: Id<GNode>, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) -> bool {
         flagged.insert(g);
         for h in self.active_bonds(g) {
@@ -468,10 +468,14 @@ impl<F: Application> System<F> {
                 !(a.is_some() && b.is_some() && a != b),
                 "the pin of the concentric points of DCM2_concentric_pin::process_int (0x846a50) comes with task B.4"
             );
-            assert!(
-                flagged.contains(&partner),
-                "the recursion of DCM2_concentric_pin::process_int (0x846a1d) comes with task B.4"
-            );
+            if !flagged.contains(&partner) {
+                // The recursion at 0x846a1d. Each level takes 80 of the recursion budget +2672 (400000).
+                assert!(
+                    flagged.len() < 5000,
+                    "the recursion budget (+2672) of DCM2_concentric_pin::process_int (0x8468a0) comes with task B.4"
+                );
+                let _ = self.concentric_pin_process(hub, partner, flagged);
+            }
         }
         false
     }
@@ -1090,10 +1094,14 @@ mod tests {
         assert_eq!(flagged, HashSet::from([a, b]), "the circle gets the flag");
     }
 
+    /// The first circle has the pin to its partner with no flag: the recursion gives the partner the flag. No circle
+    /// has a concentric point, thus no pin of points.
     #[test]
-    #[should_panic(expected = "the recursion of DCM2_concentric_pin::process_int (0x846a1d)")]
-    fn the_concentric_pins_stop_at_the_recursion_to_a_partner_with_no_flag() {
-        let (s, _, _) = patterned_circles();
-        let _ = s.concentric_pins(s.main);
+    fn the_concentric_pins_recurse_to_a_partner_with_no_flag() {
+        let (s, [a, b], pattern) = patterned_circles();
+        let mut flagged = HashSet::new();
+        assert!(!s.concentric_pin_process(pattern, a, &mut flagged));
+        assert_eq!(flagged, HashSet::from([a, b]));
+        assert!(!s.concentric_pins(s.main));
     }
 }

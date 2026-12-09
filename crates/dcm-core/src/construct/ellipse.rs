@@ -799,12 +799,13 @@ pub fn dm_relax_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
-    // The type bits 0x10 (parametric), 0x20 (spline), and 0x40 (conic) are in the mask 0xD0070:
-    // `DCM2_parametric_turning_point`.
+    // The type bits 0x10 (parametric), 0x20 (spline), 0x40 (conic), and the bits of the offsets of these curves are in
+    // the mask 0xD0070: `DCM2_parametric_turning_point`.
     if matches!(
         curve.kind,
         GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
-    ) {
+    ) || super::spline_root::is_offset_curve(curve.kind)
+    {
         return super::spline_root::dm_relax_parameter(data, first, curve, other, globals);
     }
     let state = globals.view.state;
@@ -900,7 +901,8 @@ pub fn dm_get_parameter(
     if matches!(
         curve.kind,
         GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
-    ) {
+    ) || super::spline_root::is_offset_curve(curve.kind)
+    {
         return super::spline_root::dm_get_parameter(data, first, curve, other, globals);
     }
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
@@ -954,7 +956,7 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
                 | GeometryKind::SPLINE
                 | GeometryKind::CONIC
                 | GeometryKind::OFFSET_ELLIPSE
-        ),
+        ) || super::spline_root::is_offset_curve(curve.kind),
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -1023,7 +1025,7 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
                 | GeometryKind::SPLINE
                 | GeometryKind::CONIC
                 | GeometryKind::OFFSET_ELLIPSE
-        ),
+        ) || super::spline_root::is_offset_curve(curve.kind),
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
     );
@@ -2404,8 +2406,7 @@ pub fn dm_like_minimum_distance(
         // point (the decompiled label 10).
         return false;
     }
-    let parametric =
-        |k: GeometryKind| matches!(k, GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC);
+    let parametric = super::spline_root::in_relax_mask;
     if parametric(g1.kind) || parametric(g2.kind) {
         return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
     }
@@ -2600,6 +2601,7 @@ mod tests {
                 distance: f64::from_bits(0x3fd0_55e6_feac_ae42),
                 parent_is_base: true,
                 best_code: false,
+                base_curve: crate::construct::offset::BaseCurve::default(),
             }),
             ..BondGeometry::new(
                 GeometryKind::OFFSET_ELLIPSE,

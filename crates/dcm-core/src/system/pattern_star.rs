@@ -652,8 +652,9 @@ impl<F: Application> System<F> {
     ///    the result is `true`.
     /// 3. If the centre test is false: the angle test runs for its side effect, and the result is `false`.
     ///
-    /// The ends can be two points, or two lines of a linear pattern (the PATTERNED d node of a directed distance with
-    /// a dd alignment, refer to `add_pattern_constraints`).
+    /// The ends can be two points, two lines (for example of a linear pattern, the PATTERNED d node of a directed
+    /// distance with a dd alignment, refer to `add_pattern_constraints`), two circles (the types 2 and 12), or two
+    /// ellipses.
     ///
     /// [`Self::d_node_satisfied_option`] uses this function for each option: the case 42 is in the first switch of
     /// 0x40f150, before the code that reads the option. Measured with `gdb` in the CAD models of the seeds 2514 (34
@@ -675,13 +676,14 @@ impl<F: Application> System<F> {
         let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
         let (a, b, p) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
         let kinds = [a, b].map(|g| self.geometry(g).kind);
-        let lines = kinds == [GeometryKind::LINE; 2]
-            && matches!(
-                self.geometry(p).kind,
-                GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
-            );
+        let pattern = matches!(
+            self.geometry(p).kind,
+            GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
+        );
+        let circles = kinds.iter().all(|&k| matches!(k.0, 2 | 12));
         assert!(
-            kinds == [GeometryKind::POINT; 2] || lines,
+            kinds == [GeometryKind::POINT; 2]
+                || (pattern && (circles || kinds == [GeometryKind::LINE; 2] || kinds == [GeometryKind::ELLIPSE; 2])),
             "satisfied (0x40f150) of a pattern star of the geometry types {} and {} comes with task B.4",
             kinds[0].0,
             kinds[1].0
@@ -716,8 +718,12 @@ impl<F: Application> System<F> {
     /// - A circular pattern of two lines (the case 1 of 0x5c4d60): qa and qb are the projections of c onto the lines
     ///   (`DCM2_gm_projected_point`). The result is `false` unless `L > ||qa − c| − |qb − c||` (`comisd` with `jbe`).
     ///   Then [`circular_positions_angle_patterned`] of qa and qb, with L and the angle π/2 (the double at 0xb879b0).
+    /// - A circular pattern of two ellipses (the case 3 of 0x5c4d60): the same test of the centres of `a` and then
+    ///   `b`, then [`circular_positions_angle_patterned`] of the centres with L and the angular resolution A.
     ///
-    /// The values of the points are slot 169 (`value(true)`). Each compare is `>`, thus a NaN gives `false`.
+    /// The values of the points are slot 169 (`value(true)`). A circle (the types 2 and 12) and an ellipse in a linear
+    /// pattern take the path of two points (the mask 0x100D of 0x5c3080). Each compare is `>`, thus a NaN gives
+    /// `false`.
     pub(crate) fn centre_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
         let view = self.bond_globals().view;
         let l = self.globals.resolutions.linear;
@@ -746,6 +752,18 @@ impl<F: Application> System<F> {
                 r.relative,
             );
         }
+        if pattern.kind == GeometryKind::CIRCULAR_PATTERN && self.geometry(a).kind == GeometryKind::ELLIPSE {
+            // The case 3 of 0x5c4d60: the centres of `a` and then `b`, the distance test (`comisd` with `jbe`), then
+            // the angle of the two centres with the angular resolution.
+            let pa = self.bond_geometry(a).value(&view);
+            let pb = self.bond_geometry(b).value(&view);
+            let c = self.pattern_centre(p);
+            if crate::branch::jbe(l, ((pa - c).length() - (pb - c).length()).abs()) {
+                return false;
+            }
+            let r = self.globals.resolutions;
+            return circular_positions_angle_patterned(&self.circular_pattern(p), pa, pb, m, l, r.angular, r.relative);
+        }
         let pb = self.bond_geometry(b).value(&view);
         let pa = self.bond_geometry(a).value(&view);
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
@@ -764,7 +782,8 @@ impl<F: Application> System<F> {
     ///
     /// - A linear pattern (0x5bdf60 and `positions_angle_patterned`, 0x5bde40) of two points: `L > |(a − b) % n|`,
     ///   with n = (u.y, −u.x) and u the normalised direction of the present view.
-    /// - A linear pattern of two lines (the mask 0xA, decompiled lines 92 thru 106): `A > |d(a) × d(b)|` with d the
+    /// - A linear pattern of two lines or two ellipses (the mask 0xA, decompiled lines 92 thru 106): `A > |d(a) ×
+    ///   d(b)|` with d the
     ///   direction (slot 172, `direction(true, true)`), read for `b` and then `a`. With the flag, the directions are
     ///   read again, and the flag becomes `normalised(d(a)) % d(b) > A`.
     /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
@@ -792,7 +811,9 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let pattern = self.bond_geometry(p);
-        if pattern.kind == GeometryKind::LINEAR_PATTERN && self.geometry(a).kind == GeometryKind::LINE {
+        if pattern.kind == GeometryKind::LINEAR_PATTERN
+            && matches!(self.geometry(a).kind, GeometryKind::LINE | GeometryKind::ELLIPSE)
+        {
             let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
             let db = gb.direction(&view);
             let da = ga.direction(&view);
