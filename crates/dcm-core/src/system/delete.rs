@@ -255,6 +255,14 @@ impl<F: Application> System<F> {
     ///    (slot 67 of its node data, [`Self::offset_on_erase_g_node`]). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
     ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
     pub(crate) fn erase_all_g_node(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].t_node.is_some() || !self.g_nodes[g].llt_nodes.is_empty() {
+            // Slot 21 of an llt node (0xb02530) takes the node from its t d node and from the llt list of its curve,
+            // and an external t node sends `erased_node` with the node type 5.
+            super::t_nodes::t_node_stop(
+                "the erase of a t node or of a curve with llt nodes in erase_all",
+                0xb0_2530,
+            );
+        }
         // `DCM2_copy_g_node::erase` (slot 21, 0x31dba0): the copy leaves the list +200 of its original first.
         if let Some(original) = self.g_nodes[g].copy_of {
             super::erase::remove_first(&mut self.g_nodes[original].copies, &g);

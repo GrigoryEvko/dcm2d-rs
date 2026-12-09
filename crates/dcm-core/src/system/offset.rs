@@ -406,6 +406,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The cases 18, 20, and 21 of `DCM2_gm_box` (0x5bf330) for an offset of a parametric curve, a conic, or a spline:
+    /// five points of the curve. O(p²) in the degree of a spline base, and one callback for each point of a parametric
+    /// base.
+    ///
+    /// Slot 66 gives the limits (hi, lo) of the base with its extensions off
+    /// ([`crate::construct::geometry::BondGeometry::spline_limits`]), and the offset curve has no extension. Slot 67
+    /// (`loop_gnode_exterior_parametric_limits`, 0x76f230) acts only for the type 4, and the slots 225 and 226 of an
+    /// offset curve are the base functions (0x2745a0 and 0x2745b0), which give their argument. With d = (hi − lo)/4, the
+    /// box gets Q of slot 61 (Q only, `true`, the side 2) at lo, lo + d, and so on, five times.
+    pub(crate) fn box_offset_curve(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        let (curve, ctx) = (self.bond_geometry(g), self.bond_globals().view);
+        let limits = curve.spline_limits();
+        let step = (limits.hi - limits.lo) * 0.25;
+        let mut t = limits.lo;
+        for _ in 0..5 {
+            b.add(
+                curve
+                    .offset_curve_evaluator(&ctx, t, true, crate::construct::spline_root::PN_DEFAULT, false)
+                    .point,
+            );
+            t += step;
+        }
+    }
+
     /// `DCM2_g_node::has_zero_transform()` (slot 206, 0x5ee5d0): `true` for a geometry whose transform of the present
     /// state is the identity with no offset (`am_i_offset_identity(E, Lg)`). A node that is not a geometry gives
     /// `false`. O(1).

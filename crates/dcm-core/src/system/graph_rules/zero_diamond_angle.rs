@@ -148,6 +148,34 @@ impl<F: Application> System<F> {
         (walk.found, walk.variable)
     }
 
+    /// The walk of `impose_symmetry_zero_diamond` (0xa57cd0, decompiled lines 199 thru 213): `DCM2_find_path(target,
+    /// flag, false, null, false)` with the vtable of `DCM2_find_implied_angle` and no calculator, from `from`
+    /// (`DCM2_g_node_util::all_connected(from, data, null, true, true)`, 0x60cc00). The result is the byte +56: the walk
+    /// found a node parallel or perpendicular to `target`. O(n + b) in the nodes and the bonds of the walk.
+    ///
+    /// The path stack is null, thus `d_hit` and `exit_function` push and pop nothing, and the byte +41 is 0, thus
+    /// `g_hit` goes through a node that is dragged directly. The stack does not change the result, thus the port walks
+    /// with a stack of its own.
+    ///
+    /// # Panics
+    ///
+    /// Refer to [`Self::find_path_next`].
+    pub(super) fn implied_angle_path(&self, from: Id<GNode>, target: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        let mut walk = FindPath {
+            target,
+            at_target: false,
+            not_dragged: false,
+            stack: &mut stack,
+            found: false,
+            variable: false,
+            calculator: None,
+            flagged: HashSet::new(),
+        };
+        self.find_path_next(&mut walk, from, None);
+        walk.found
+    }
+
     /// `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490) of the find path walk: slot 36
     /// (`all_connected`) of `g`, which is `DCM2_g_node_data::all_connected` (0x5df9b0) for a plain node. A pattern
     /// node and a part child take the same walk: slot 36 of `DCM2_linear_pattern_node` (0xdfe518), of

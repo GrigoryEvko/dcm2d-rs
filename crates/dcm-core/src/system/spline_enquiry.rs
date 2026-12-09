@@ -148,6 +148,38 @@ pub fn interior_discontinuities(curve: &BsCurve, threshold: i32) -> Vec<f64> {
     out
 }
 
+/// The discontinuity at the start of a periodic spline: the test of `DCM2_spline::update_dcm_spline_geometry`
+/// (0x5db6f0, decompiled lines 196 thru 278) after `knot_multiplicity(p, 3)`. `true` if the function puts the start
+/// knot p at the head of the discontinuities (+1368). O(n) in the knots.
+///
+/// With s the knot p and the tolerance `fmax(E, |s|·E)` (E is the relative resolution, manager globals +104), the walk
+/// counts the knots from the first, in their sequence, that are more than s − tol. It stops with `false` at the first
+/// knot that is more than s + tol, and with `true` when the count is p. If the knots end first, the result is `true`
+/// if the count is p or more. A degree of 0 gives `true`.
+#[must_use]
+pub fn periodic_start_discontinuity(curve: &BsCurve, relative: f64) -> bool {
+    let p = curve.degree;
+    let knots = &curve.knots;
+    let Some(&start) = knots.get(p) else {
+        return false;
+    };
+    let tol = relative.max(start.abs() * relative);
+    let (hi, lo) = (tol + start, start - tol);
+    let mut count = 0;
+    if p > 0 {
+        for &knot in knots {
+            if knot > hi {
+                return false;
+            }
+            count += usize::from(knot > lo);
+            if count >= p {
+                break;
+            }
+        }
+    }
+    p <= count
+}
+
 impl<F: Application> System<F> {
     /// `DCM_enquire_spline(ds, g, data)` (0x39a700): the C++ method (0x39db60), the manager (0x68dde0), and the
     /// partition function `DCM2_idimension_system::enquire_spline` (0x994880). `mask` is the mask of the data, and
@@ -417,18 +449,13 @@ impl<F: Application> System<F> {
     /// 1120 minus 1) gives `BAD_DATA`. The C function writes the count and the values only for `OK`.
     ///
     /// - `n` = 1: the count `parametric_n_discons` (+1232) and the values (+1368) that
-    ///   `update_dcm_spline_geometry` (0x5db6f0) writes with `knot_multiplicity(p, 3)` of the curve "app-spl". For a
-    ///   spline that is not periodic, the function adds no start knot. Only the change of the data of the spline
-    ///   changes the knots of "app-spl", thus the port computes the values again from the knots.
+    ///   `update_dcm_spline_geometry` (0x5db6f0) writes with `knot_multiplicity(p, 3)` of the curve "app-spl". A
+    ///   periodic spline can get the start knot at the head ([`periodic_start_discontinuity`]). Only the change of the
+    ///   data of the spline changes the knots of "app-spl", thus the port computes the values again from the knots.
     /// - `n` more than 1: `DCM2_spline::spline_discontinuities(n)` (0x5dce80) calls `knot_multiplicity(p + 1 − n, 3)`
-    ///   (the branch of the degree 1 has no path, because n is 1 or less there).
+    ///   (the branch of the degree 1 has no path, because n is 1 or less there), also for a periodic spline.
     ///
     /// Refer to [`interior_discontinuities`].
-    ///
-    /// # Panics
-    ///
-    /// For a periodic spline (`update_dcm_spline_geometry` adds the start knot, task B.3). The port makes no periodic
-    /// spline.
     #[must_use]
     pub fn spline_discontinuities(&self, g: Id<GNode>, n: i32) -> (BsStatus, Option<Vec<f64>>) {
         if self.geometry(g).kind != GeometryKind::SPLINE {
@@ -439,11 +466,10 @@ impl<F: Application> System<F> {
         if n <= 0 || n >= order {
             return (BsStatus::BadData, None);
         }
-        assert!(
-            !spline.periodic,
-            "the discontinuities of a periodic spline (update_dcm_spline_geometry, 0x5db6f0) come with task B.3"
-        );
-        let values = interior_discontinuities(&spline.curve, order - n);
+        let mut values = interior_discontinuities(&spline.curve, order - n);
+        if n == 1 && spline.periodic && periodic_start_discontinuity(&spline.curve, self.globals.resolutions.relative) {
+            values.insert(0, spline.curve.knots[spline.curve.degree]);
+        }
         (BsStatus::Ok, Some(values))
     }
 
@@ -602,6 +628,19 @@ mod tests {
     fn cubic(knots: &[f64]) -> BsCurve {
         let n = knots.len() - 4;
         BsCurve::new(3, knots.to_vec(), vec![[0.0, 0.0, 1.0]; n])
+    }
+
+    #[test]
+    fn a_periodic_spline_has_the_start_discontinuity_only_with_a_multiple_start_knot() {
+        // Uniform knots: the knot after the start is more than s + tol.
+        let uniform = cubic(&[-0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.2, 1.4, 1.6]);
+        assert!(!periodic_start_discontinuity(&uniform, 1.0e-10));
+        // The start knot 0 three times: the count gets to the degree 3.
+        let multiple = cubic(&[-0.4, -0.2, 0.0, 0.0, 0.0, 0.4, 0.6, 0.8, 1.0, 1.0, 1.0, 1.4]);
+        assert!(periodic_start_discontinuity(&multiple, 1.0e-10));
+        // Two equal knots, and the walk gets to a knot after s + tol: no discontinuity.
+        let double = cubic(&[-0.4, -0.2, 0.0, 0.0, 0.2, 0.4, 0.6, 0.8, 1.0, 1.0, 1.2, 1.4]);
+        assert!(!periodic_start_discontinuity(&double, 1.0e-10));
     }
 
     #[test]

@@ -468,7 +468,6 @@ impl<F: Application> System<F> {
     fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         self.stop_at_pattern_node_slot(g, 195);
         let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
-        super::prepare::assert_counted_geometry(kind);
         let copy = self.g_nodes[g].copy_of.is_some();
         let data = &mut self.partitions[p].global_data;
         // `DCM2_copy_g_node::activate` (0x31db10) counts the copy (+24) before the base function.
@@ -692,11 +691,13 @@ impl<F: Application> System<F> {
             let equal = self.g_nodes[g].equal_size.is_some();
             let rho = self.g_nodes[g].rho_variable.is_some();
             let variable = self.is_public_variable(g) || rho;
+            // A curve length solve object has the base slots 88, 200, and 55 of a g node.
+            let solve_object = self.curve_length_solve_d_node(g).is_some();
             assert!(
-                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable,
+                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable || solve_object,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
             );
-            if !star && !equal && !variable {
+            if !star && !equal && !variable && !solve_object {
                 sums.no_geometry = false;
             }
             if geometry.kind.0 >= 2 {
@@ -716,6 +717,8 @@ impl<F: Application> System<F> {
                 (0, 0)
             } else if variable {
                 self.public_variable_fixed_freedoms(g)
+            } else if solve_object {
+                (self.g_fixed_freedoms(g, true).0, 0)
             } else if star {
                 assert!(
                     node.fixed == FixedState::FREE && node.freedoms == 0,

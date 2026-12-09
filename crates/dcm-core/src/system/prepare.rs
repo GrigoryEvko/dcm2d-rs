@@ -155,8 +155,8 @@ impl GlobalData {
     /// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
     /// | Offset | +12 | +16 | +20 | +28 | +32 | +104 | +108 | +112 | +116 | +212 | +188 | +192 | +36 | +120 | +84 | +164 |
     ///
-    /// The other types, for example a point and a line, count nothing. The stop of the port for the types that it
-    /// does not solve is `assert_counted_geometry`, before the count.
+    /// The other types, for example a point and a line, count nothing. The offsets of a parametric curve, of a conic,
+    /// and of a spline (18, 20, and 21) count at +36, as the offset of an ellipse (19).
     pub fn count_geometry(&mut self, kind: GeometryKind) {
         let counter = match kind.0 {
             2 => &mut self.circles,
@@ -209,26 +209,6 @@ impl GlobalData {
             _ => {}
         }
     }
-}
-
-/// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 18,
-/// 20, and 21. The original counts them. A parametric curve (4) counts, and goes on to its own stops (task CB.P).
-/// A conic (6) goes on to its own stops (task C.1et), the sets (7 thru 10) and the size (11, task C.1ez) count, the
-/// offset of an ellipse (19) has a port, and the hub of a PGM loop dimension (24) goes on to the stops of
-/// [`crate::pgm::hub`]. O(1).
-///
-/// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
-/// correct also without this stop.
-///
-/// # Panics
-///
-/// For these types: tasks B.3, B.4, and B.5.
-pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
-    assert!(
-        !matches!(kind.0, 18 | 20 | 21),
-        "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
-        kind.0
-    );
 }
 
 /// `minsd a, b`: `a` if `a < b`, else `b`. A NaN operand gives `b`.
@@ -365,6 +345,10 @@ impl<F: Application> System<F> {
             self.box_offset(g, b);
             return;
         }
+        if crate::construct::spline_root::is_offset_curve(geometry.kind) {
+            self.box_offset_curve(g, b);
+            return;
+        }
         match self.read_value(g) {
             Some(GeometryValue::Point { position }) => b.add(self.transformed_position(g, position)),
             Some(GeometryValue::Line { point, .. }) => {
@@ -492,6 +476,11 @@ impl<F: Application> System<F> {
             self.initialise_relative_transform_node(p, g);
             return;
         }
+        if self.g_nodes[g].t_node.is_some() {
+            // Slot 194 of `DCM2_t_node` and `DCM2_llt_node` is `DCM2_t_node::initialise` (0xb02580).
+            self.initialise_t_node(p, g);
+            return;
+        }
         if let Some(data) = self.g_nodes[g].app_set.as_deref_mut() {
             // `DCM2_set_g_node::initialise` (0x961d80): +528 = 0, then the base function.
             data.unmovable = 0;
@@ -566,7 +555,6 @@ impl<F: Application> System<F> {
             node.flags_492 &= !4;
         }
         let (kind, fixed) = (self.geometries[node.geometry].kind, node.fixed);
-        assert_counted_geometry(kind);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);
         match fixed {
@@ -617,10 +605,14 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
-        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+        if let Some(class) = self.d_nodes[d].t_d.as_mut() {
+            // Slot 51 of a `DCM2_t_curve_length_d_node` (0xaf1f30) writes null into +328 before the base function. A
+            // `DCM2_t_equal_derivative_d_node` has the base slot 51.
+            class.tcl_star = None;
+        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
             // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first: a g node of the
             // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition.
-            super::curve_length::not_ported("DCM2_curve_length_d_node::initialise (the solve object)", 0x2f_4dc0);
+            self.initialise_curve_length_solve_object(d);
         }
         // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte
         // and no root lock, the two roots (+100) get 0, and +108 gets 0.
@@ -720,6 +712,12 @@ impl<F: Application> System<F> {
                 // Slot 239 of an equal size (`DCM2_equal_scalar::initialise_for_resolve`, 0x47f840): slot 24 of its
                 // scalar freedom (0x599450).
                 crate::model::scalar_freedom::initialise_for_resolve(&mut size.transforms);
+                continue;
+            }
+            if let Some(t) = self.g_nodes[g].t_node.as_deref_mut() {
+                // Slot 239 of a t node (`DCM2_t_node::initialise_for_resolve`, 0xafdc80): slot 24 of its scalar
+                // freedom (0x599450).
+                crate::model::scalar_freedom::initialise_for_resolve(&mut t.transforms);
                 continue;
             }
             let geometry = self.geometry_mut(g);
@@ -1044,6 +1042,15 @@ impl<F: Application> System<F> {
     ///
     /// For the erase of an internal application g node (task G.7).
     pub(crate) fn clean_up_listed_g_node(&mut self, g: Id<GNode>) {
+        if let Some(t) = self.g_nodes[g].t_node.as_deref() {
+            // Slot 37 of an llt node (0xafda90) is empty: the node stays. Slot 37 of a `DCM2_t_node` (0xb026b0) clears
+            // its star and runs the base function, whose `system(true)` erases the node (slot 21, 0xb02470).
+            assert!(
+                t.kind == super::t_nodes::TNodeKind::LongLived,
+                "DCM2_t_node::clean_up (0xb026b0) of a t node with a bond comes with task C.1ml"
+            );
+            return;
+        }
         // Slot 55 of a resolved set (0x911320) gives 1, thus slot 37 erases it (0x912d50).
         if self.g_nodes[g].set.is_some() {
             self.erase_resolved_set(g);
@@ -1400,9 +1407,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_list::set_array_index(a)` (0x72b7c0): the array index (+312) of each node of a list becomes `a`.
-    /// No node of the slice has a member list. O(n).
+    /// The function also walks the member list (slot 26) of each node with one, after the node
+    /// ([`Self::g_list_tree`]). O(n) in the nodes and the members.
     fn set_array_index(&mut self, list: Id<crate::model::list::NodeList<GNode>>, a: i32) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+        for g in self.g_list_tree(list) {
             self.g_nodes[g].array_index = a;
         }
     }
@@ -1732,13 +1740,14 @@ mod tests {
         }
     }
 
+    /// `count_geometry` (0x5a6230) counts each offset curve (the types 18 thru 21) at +36.
     #[test]
-    #[should_panic(expected = "the geometry type 21 in a solve comes with tasks B.3, B.4, and B.5")]
-    fn an_offset_of_a_spline_stops_before_the_count() {
-        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 19, 24, 25, 26] {
-            assert_counted_geometry(GeometryKind(kind));
+    fn each_offset_curve_counts_at_the_offset_counter() {
+        let mut d = GlobalData::default();
+        for kind in 18..=21 {
+            d.count_geometry(GeometryKind(kind));
         }
-        assert_counted_geometry(GeometryKind::OFFSET_SPLINE);
+        assert_eq!(d.offsets, 4);
     }
 
     #[test]

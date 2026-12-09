@@ -130,8 +130,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For no data, for a part of the fields, for data that `is_spline` rejects, for a periodic spline, for
-    /// `CP_FREEDOMS` and the interpolation conditions, and for a null control g node (task B.3).
+    /// For no data, for a part of the fields, for data that `is_spline` rejects, for `CP_FREEDOMS` and the
+    /// interpolation conditions, and for a null control g node (task B.3). Also for a knot array with less than
+    /// cp_n + degree + 1 values.
     pub fn replace_spline(&mut self, g: Id<GNode>, data: Option<&SplineInput<'_>>) -> SplineChange {
         self.change_spline(g, data, DataChange::Replace)
     }
@@ -698,10 +699,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline, for data with no knots, for the old weights of a rational spline with more control
-    /// points, for control vectors with no control g node (`find_initial_control_points`), for control g nodes with
-    /// control vectors, for a null control g node (the interpolation of the missing vectors), and for an internal
-    /// control point (slot 55): these paths come with task B.3.
+    /// For data with no knots, for the old weights of a rational spline with more control points, for control vectors
+    /// with no control g node (`find_initial_control_points`), for control g nodes with control vectors, for a null
+    /// control g node (the interpolation of the missing vectors), and for an internal control point (slot 55): these
+    /// paths come with task B.3. Also for a knot array with less than cp_n + degree + 1 values: the original reads
+    /// after the end of the array of the caller.
     pub(crate) fn write_spline_data(&mut self, g: Id<GNode>, data: &SplineInput<'_>, kind: DataChange) {
         let m = data.mask;
         let old = self.spline(g).clone();
@@ -721,15 +723,12 @@ impl<F: Application> System<F> {
                 _ => spline.scalability,
             };
         }
+        // The old value is slot 70 of the spline (+560, the byte +424 "limited") negated.
         let periodic = if m & PERIODICITY != 0 {
             data.periodicity == 1
         } else {
             old.periodic
         };
-        assert!(
-            !periodic,
-            "update_spline (0x99c9f0) of a periodic spline (also replace_spline, 0x991be0) comes with task B.3"
-        );
         assert!(
             m & CP_FREEDOMS == 0,
             "update_spline (0x99c9f0) with CP_FREEDOMS (also replace_spline, 0x991be0) comes with task B.3"
@@ -776,6 +775,14 @@ impl<F: Application> System<F> {
         assert!(
             m & KNOT_VECTOR != 0,
             "the copy of the data of a spline with no knots (0x99c9f0, 0x991be0) comes with task B.3"
+        );
+        // The original copies cp_n + degree + 1 knots (0x99c9f0 decompiled line 683), also for a periodic spline.
+        assert!(
+            data.knots.len() > n + degree,
+            "the knot vector of the data has {} values, but the spline needs cp_n + degree + 1 = {}: the original \
+             reads the values after the end of the array (update_spline, 0x99c9f0)",
+            data.knots.len(),
+            n + degree + 1
         );
         let knots = data.knots[..n + degree + 1].to_vec();
         if kind != DataChange::Replace || old.mask & CP_G_NODES != 0 {
@@ -833,7 +840,7 @@ impl<F: Application> System<F> {
         } else {
             spline.mask | m
         };
-        spline.update_spline_geometry(degree, knots, &vectors, &weights, kind == DataChange::Add);
+        spline.update_spline_geometry(periodic, degree, knots, &vectors, &weights, kind == DataChange::Add);
         let nodes = spline.control_nodes.clone();
         self.geometry_mut(g).spline = Some(Box::new(spline));
         // Each control g node for which slot 55 (`system(false)`) is true gets its vector: a `DCM2_point` of the

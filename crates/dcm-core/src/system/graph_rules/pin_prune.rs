@@ -1369,13 +1369,13 @@ impl<F: Application> System<F> {
     /// or 72, no p node, and consistent t nodes (no t node in the port) gets `prune_with_t_nodes(4, PRUNED)` and the
     /// bit 0x40000. Each repeat goes into the hit d nodes.
     ///
-    /// `equal_distance_could_imply_equal_radius` (0x8e2ff0) is `false` for a ladder d node that is not an internal
-    /// equal distance.
+    /// A pair with `equal_distance_could_imply_equal_radius` ([`Self::equal_distance_could_imply_equal_radius`]) of
+    /// (`a2`, y), then of (`a1`, x), is skipped: no repeat test and no push.
     ///
     /// # Panics
     ///
-    /// For an internal equal distance with the byte +3289 (the equal radius test), for a repeat with p nodes
-    /// (`find_pnodes`), for a repeat with a helper object (+288), and with t nodes: task B.4.
+    /// For a repeat with p nodes (`find_pnodes`), and with t nodes: task B.4. As [`Self::prune_d_node`] for a repeat
+    /// with a helper object (+288).
     fn rc_prune_pinned_bonds(
         &mut self,
         rc: &mut Repeating,
@@ -1393,8 +1393,11 @@ impl<F: Application> System<F> {
             if (cx > 0 && cx == cy) || rc.visited.contains(&class_pair(cx, cy)) {
                 continue;
             }
-            self.guard_equal_radius(rc, a2, y);
-            self.guard_equal_radius(rc, a1, x);
+            if self.equal_distance_could_imply_equal_radius(rc, a2, y)
+                || self.equal_distance_could_imply_equal_radius(rc, a1, x)
+            {
+                continue;
+            }
             if let Some(h) = self.constrained_by_type(x, rc.kind, y, rc.class) {
                 let repeat = self.bonds[h].d_node;
                 if !rc.hits.contains(&repeat) {
@@ -1408,25 +1411,25 @@ impl<F: Application> System<F> {
         next
     }
 
-    /// The guard of `DCM2_repeating_constraint::equal_distance_could_imply_equal_radius(a, b)` (0x8e2ff0). O(1).
+    /// `DCM2_repeating_constraint::equal_distance_could_imply_equal_radius(a, b)` (0x8e2ff0). O(b) in the bonds of
+    /// `a`.
     ///
     /// The result is `false` without the byte +3289 (the equal radius test), for a ladder d node that is not an
     /// internal equal distance, and unless `a` and `b` are circles (the types 2 and 12) with classes that are not one
-    /// positive class.
-    ///
-    /// # Panics
-    ///
-    /// For two such circles (`constrained_directly_to(a, EQUAL_RADIUS, b)`): task B.4.
-    fn guard_equal_radius(&self, rc: &Repeating, a: Id<GNode>, b: Id<GNode>) {
+    /// positive class. For two such circles, the result is `true` if no active EQUAL_RADIUS joins them
+    /// (`constrained_directly_to(a, EQUAL_RADIUS, b, true)` gives null).
+    fn equal_distance_could_imply_equal_radius(&self, rc: &Repeating, a: Id<GNode>, b: Id<GNode>) -> bool {
         if !rc.equal_radius_test || !self.an_internal_equal_distance(rc.d) {
-            return;
+            return false;
         }
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         let (ca, cb) = (self.g_nodes[a].identity_class, self.g_nodes[b].identity_class);
-        assert!(
-            !(circle(a) && circle(b) && (ca <= 0 || ca != cb)),
-            "equal_distance_could_imply_equal_radius (0x8e2ff0) of two circles comes with task B.4"
-        );
+        circle(a)
+            && circle(b)
+            && (ca <= 0 || ca != cb)
+            && self
+                .constrained_directly_to(a, ConstraintKind::EQUAL_RADIUS, b, true)
+                .is_none()
     }
 
     /// The prune of a repeat that is not a hit d node in `prune_pinned_bonds` (0x84dd80 thru 0x84e23b). O(1).
@@ -1441,18 +1444,15 @@ impl<F: Application> System<F> {
             self.find_pnodes(repeat).iter().all(Option::is_none),
             "the p nodes of a repeat in DCM2_repeating_constraint::prune_pinned_bonds (0x84db00) come with task B.4"
         );
-        // `t_nodes_consistent` (0x846f70) reads the t nodes (+80) of the two bonds of the repeat and of the bond. With no
-        // t node in the global data (the counts +148 and +152), the four t nodes are null and the result is 1 with no
-        // change, also with `use_t_nodes`.
+        // `t_nodes_consistent` (0x846f70) reads the t nodes (+80) of the two bonds of the d node of the ladder (+32). With
+        // the two null, the result is 1 with no change, also with `use_t_nodes`.
+        let t_node_of_d = self.d_nodes[rc.d].bonds.iter().any(|&h| self.bonds[h].t_node.is_some());
         assert!(
-            self.partitions[rc.p].global_data.t_nodes == 0,
+            !t_node_of_d,
             "t_nodes_consistent (0x846f70) of DCM2_repeating_constraint::prune_pinned_bonds with a t node comes with \
              task B.4"
         );
-        assert!(
-            self.d_nodes[repeat].equal.is_none(),
-            "DCM2_d_node::prune (0x4145f0) of a repeat with a helper object (+288) comes with task B.4"
-        );
+        // `prune_with_t_nodes` (0x407d90) calls slot 58: an internal distance prunes through its handler (+288).
         rc.pruned.push(repeat);
         self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
         self.d_nodes[repeat].flags |= D_PIN_PRUNED;

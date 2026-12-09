@@ -371,8 +371,9 @@ impl<F: Application> System<F> {
     /// bond if its variable is an inequality variable (LABEL_11, `inequality_variable`, 0xb7e380). Measured with `gdb`
     /// in the ineq session 690 (size 12): the point 11 of a distance whose variable has a RIGID_LINEAR_INEQUALITY is a
     /// g record of the first `compute` of the last chance after `DCM_add_dv`. Without the inequality test, the port
-    /// put the point onto the stack of the sub-dependants, and the subdiagram had two unknowns less. The function reads the slots 82 and 106 of the d node, which are the base functions for each class except the
-    /// renormalised d node (read from the vtables of the file), and no slot 119, 122, or 279.
+    /// put the point onto the stack of the sub-dependants, and the subdiagram had two unknowns less. The function reads
+    /// the slots 82 and 106 of the d node, which are the base functions for each class except the renormalised d node
+    /// (read from the vtables of the file), and no slot 119, 122, or 279.
     fn lq_d_hit(&self, w: &mut QueryWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");

@@ -207,7 +207,7 @@ use last_evaluation_type_p_row as ub5;
 
 /// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
 /// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair, and each seed of the API rows
-/// has its own measurement (task C.1oa: 220 seeds of `DCM_help_parameters`, 101 seeds of
+/// has its own measurement (task C.1oa: 228 seeds of `DCM_help_parameters`, 103 seeds of
 /// `DCM_last_evaluation_type_p`).
 #[rustfmt::skip]
 pub const ORIGINAL_UB: &[OriginalUb] = &[
@@ -243,6 +243,8 @@ pub const ORIGINAL_UB: &[OriginalUb] = &[
     ub2(4451), ub2(4503), ub2(4512), ub2(4528), ub2(4541), ub2(4559), ub2(4565), ub2(4588), ub2(4639), ub2(4643),
     ub2(4652), ub2(4658), ub2(4691), ub2(4733), ub2(4766), ub2(4775), ub2(4798), ub2(4804), ub2(4823), ub2(4834),
     ub2(4839), ub2(4841), ub2(4872), ub2(4957), ub2(4959), ub2(4960), ub2(4979), ub2(4985), ub2(4986), ub2(4992),
+    // The seeds that reach the path after the merge of main a5fab5be.
+    ub2(73), ub2(1391), ub2(2148), ub2(2449), ub2(2673), ub2(3604), ub2(4304), ub2(4869),
     ub5(53), ub5(74), ub5(162), ub5(222), ub5(240), ub5(323), ub5(327), ub5(432), ub5(434), ub5(697),
     ub5(715), ub5(839), ub5(845), ub5(954), ub5(1009), ub5(1101), ub5(1142), ub5(1183), ub5(1200), ub5(1312),
     ub5(1330), ub5(1392), ub5(1486), ub5(1551), ub5(1567), ub5(1620), ub5(1666), ub5(1718), ub5(1793), ub5(1867),
@@ -254,6 +256,8 @@ pub const ORIGINAL_UB: &[OriginalUb] = &[
     ub5(4190), ub5(4210), ub5(4256), ub5(4281), ub5(4353), ub5(4399), ub5(4415), ub5(4428), ub5(4433), ub5(4462),
     ub5(4521), ub5(4587), ub5(4662), ub5(4704), ub5(4750), ub5(4757), ub5(4763), ub5(4817), ub5(4876), ub5(4913),
     ub5(4958),
+    // The seeds that reach the path after the merge of main a5fab5be.
+    ub5(2666), ub5(4629),
 ];
 
 /// The row of [`ORIGINAL_UB`] of a model, or `None`. O(n) in the length of the list.
@@ -294,7 +298,7 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 1 + 220 + 101);
+        assert_eq!(count, 1 + 228 + 103);
     }
 
     #[test]

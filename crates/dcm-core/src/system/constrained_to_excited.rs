@@ -115,6 +115,27 @@
 //! `stack_two_aways` 44, `stack_one_aways_from_number` 42, `solve_from_fully_defining` 25, `set_class_defined` 19,
 //! `solve` and `define_from` 17).
 //!
+//! The calls of one model, measured with `gdb` (a breakpoint on each function of `DCM2_constrained_to_excited` and
+//! `DCM2_cte_*`) in the `feat` model of the seed 1699 (size 12, 89 steps): 47 entries (47 objects, 94
+//! `determine_defined_classes`, 94 inner `process_defined_classes`). The other counts: `add_two_aways` 94,
+//! `class_defined` 113, `solve_from` 91, `solve_from_sub_set` 52, `sort_constraints` 52, `occ_overcount` 52,
+//! `collect_from_sub_classes` 52, `make_equivalence_concentric` 52, `stack_rigidities_to_defined` 234,
+//! `stack_constraints_to_fixed` 102, `stack_constraints_to_excited` 78, `stack_from_sets` 234 and 24 (the two
+//! overloads), `stack_one_aways` 24, `propagate_fully_defining` 48 (with `propagate_from_point_classes`,
+//! `propagate_to_internal_freedoms`, and `propagate_to_sub_classes` 48 each), `fully_defining` 144, `defined_value`
+//! 170, `exciting_value` 291, `usable_bond` 209 and 72 (the clone), `freedoms` 65, `could_well_define` 39,
+//! `intf_excited` 26, `support_bonds_imply_parallel` 26, `equal_dist_class_defined_by_distances` 11, and 13 each for
+//! `solve_class`, `compute`, `init_compute`, `prepare_for_compute`, `make_geometry_solver`, `load_bonds`, `load_bond`,
+//! `load_compute_bond`, `transform_node`, `transform_supports`, `clean_up_compute`, `allowed_case`,
+//! `could_partially_define`, `add_support_relationships`, and `class_now_defined`. Each entry also runs
+//! `solve_stack`, `set_partially_excited_by_line_intersections`, `initialise_internal_freedoms`, and
+//! `detect_contradictions` (47 each). The constraint objects: `DCM2_cte_tch_constraint` (`dnode` 858,
+//! `support_class` 221, `compute_class` 78, `support2_class` 78, `excited_value` 65, `erase` 52, `hnode` 52,
+//! `tch_node` 26, `compute_gnode` 13, `support_gnode` 13), `DCM2_cte_constraint` (`type` 325, `to_excited` 78,
+//! `constraint_counts` 52, `implies_parallel` 52, `inside_set` 13), `DCM2_cte_prepare_root` 13, and
+//! `DCM2_cte_prepare_value::set_value` 13. Thus 13 solves of the geometry solver run in this model, and the port of
+//! the solve leaves (`solve_class` thru `clean_up_compute`) is a part of the core.
+//!
 //! The port can keep the flagged node sets of the object as sets of class ids with a stack each (push keeps a class
 //! one time, pop gives the last one), the stacks as vectors, and the integer +48 of the d nodes in
 //! [`super::nodes::DNode::number`], as the module `constrained_to_fixed` does.

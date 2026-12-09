@@ -1303,7 +1303,46 @@ impl<F: Application> System<F> {
                 self.set_lock_output_status(r, s);
                 continue;
             }
+            if node.conic_circular.is_some() {
+                self.set_conic_circular_output_status(r);
+                continue;
+            }
             node.status = worse_d_node_status(node.status, s);
+        }
+    }
+
+    /// `DCM2_conic_circular_r_node::set_output_status(s, flagged)` (slot 43, 0x93e6a0) of the r node `r`. The argument
+    /// `s` has no reader. O(1).
+    ///
+    /// 1. v is the internal status of `r` (`DCM2_s_node::status`) and N is `r`. The e node (+256) and then the
+    ///    MIDPOINT d node (+264), if each is not null, replace v and N when their internal status is less than v
+    ///    (signed).
+    /// 2. `DCM2_v_node::set_output_status(dcm_status(N))` (0xb854d0): +216 of `r` becomes the worse of +216 and the
+    ///    public status of v.
+    /// 3. If v is 3 or less, slot 29 of the conic g (the node of the list of the radius bond, +120) gets v
+    ///    (`set_status(v, false)`).
+    pub(crate) fn set_conic_circular_output_status(&mut self, r: Id<RNode>) {
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        let internal = self.r_nodes[r]
+            .conic_circular
+            .expect("slot 43 (0x93e6a0) of a conic circular r node");
+        let mut v = self.r_nodes[r].s_status[k];
+        if let Some(e) = internal.equation
+            && self.e_nodes[e].s_status[k] < v
+        {
+            v = self.e_nodes[e].s_status[k];
+        }
+        if let Some(d) = internal.midpoint
+            && self.d_nodes[d].s_status[k] < v
+        {
+            v = self.d_nodes[d].s_status[k];
+        }
+        let s = crate::model::status::d_node_status_of(v);
+        let node = &mut self.r_nodes[r];
+        node.status = worse_d_node_status(node.status, s);
+        if v <= 3 {
+            let g = self.radius_bond_owner(r);
+            self.set_g_status(g, v);
         }
     }
 

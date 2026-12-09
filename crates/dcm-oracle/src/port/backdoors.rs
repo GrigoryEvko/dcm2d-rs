@@ -88,6 +88,12 @@ impl PortPlay {
         let Some(&(_, name, form)) = find(function) else {
             return Err(format!("{function} is not a row of the step backdoor"));
         };
+        let t_argument = args
+            .iter()
+            .any(|arg| matches!(arg, Arg::Node(id) if matches!(self.nodes.get(id), Some(PortNode::T(_)))));
+        if t_argument {
+            return Err(super::t_parameter_node_stop(name));
+        }
         let number = |index: usize| match args.get(index) {
             Some(Arg::Int(value)) => *value,
             _ => 0,

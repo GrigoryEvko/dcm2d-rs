@@ -210,8 +210,7 @@ impl<F: Application> System<F> {
     /// which gives `true` for two bonds and two other bonds with no t node (+80). The port makes no t node (refer to
     /// the module `t_nodes`), thus the test is `true`.
     ///
-    /// For an outer EQUAL_RELATIVE_TRANSFORM_END (64), for a rigid DISTANCE pair,
-    /// for the stops of [`Self::identity_tangent_test`], for a root of the types 4 to 6
+    /// For an outer EQUAL_RELATIVE_TRANSFORM_END (64), for the stops of [`Self::identity_tangent_test`], for a root of the types 4 to 6
     /// (`n_external_bonds`), and for the panics of the called functions. These paths are not measured (task B.5).
     fn gn_prune_identical(&mut self, p: Id<Partition>, a1: Id<GNode>, offsets: bool, flags: &mut IdentityFlags) {
         if flags.g.contains(&a1) || self.geometry(a1).type_bit & SKIPPED_TYPES != 0 {
@@ -309,7 +308,7 @@ impl<F: Application> System<F> {
                     ConstraintKind::SYMMETRY => true,
                     ConstraintKind::COINCIDENT => self.identity_coincident_test(h, k),
                     ConstraintKind::TANGENT => self.identity_tangent_test(h, k),
-                    _ => panic!("the rigid DISTANCE pair of gn_prune_identical (0xa3f4e0) comes with task B.5"),
+                    _ => self.identity_rigid_distance_test(d, e),
                 };
                 if !prune {
                     continue;
@@ -406,6 +405,30 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// The test of a pair of rigid DISTANCE d nodes, the outer `d` and the inner `e`, in `gn_prune_identical`
+    /// (0xa3f4e0, decompiled lines 755 thru 770). The result is `true` if `e` is also rigid (+232 bit 0), if the two
+    /// values (slot 95, [`Self::solved_value`]) differ by the linear resolution L or less (manager globals +88, a NaN
+    /// passes), and if the two ends of `d` have no internal freedoms (`DCM2_g_node::internal_freedoms`,
+    /// 0x591250) or the two d nodes have the same circle root of the chirality 1 (+244). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::solved_value`].
+    fn identity_rigid_distance_test(&self, d: Id<DNode>, e: Id<DNode>) -> bool {
+        if !self.d_nodes[e].rigid {
+            return false;
+        }
+        // `comisd` with `ja` at 0xa401b4: a NaN goes on to the tests of the ends.
+        if (self.solved_value(d) - self.solved_value(e)).abs() > self.globals.resolutions.linear {
+            return false;
+        }
+        let ends = self.d_nodes[d].bonds.map(|b| self.bonds[b].g_node);
+        let fixed = ends
+            .iter()
+            .all(|&g| crate::system::resolve::internal_freedoms(self.geometry(g).kind) <= 0);
+        fixed || self.d_nodes[d].circle_roots[1] == self.d_nodes[e].circle_roots[1]
     }
 
     /// The COINCIDENT path of `gn_prune_identical` (0xa3f4e0, from 0xa3ffb3) with no t node for the outer bond `h` and
@@ -839,7 +862,7 @@ impl<F: Application> System<F> {
     ///
     /// For a constraint loop of the kind 3 ("prune_identical"): task B.5. Also for the panics of
     /// [`Self::identity_rank`], [`Self::make_equal_parameter_of_bonds`], and [`Self::conflicting_fixed_pnodes`].
-    fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+    pub(crate) fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         /// The decompiled labels of `do_prune` after the tests of the ranks
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum Step {
