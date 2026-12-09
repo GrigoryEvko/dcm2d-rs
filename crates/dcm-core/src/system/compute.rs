@@ -397,7 +397,8 @@ impl<F: Application> System<F> {
             if self.is_public_variable(g) {
                 self.public_variable_activate_transient_bonds(g);
             } else if self.g_nodes[g].rho_variable.is_some() {
-                // The rho variable of a conic has no cf node (+344 is empty): slot 214 changes nothing.
+                // The cf list (+344) of the rho variable of a conic holds only the cf nodes of its rho e nodes, and
+                // slot 214 activates only the bonds of a d node: it changes nothing.
             } else {
                 self.chain_variable_activate_transient_bonds(g);
             }
@@ -795,8 +796,9 @@ impl<F: Application> System<F> {
         }
         if let Some(star) = self.star_of_d(d) {
             let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
+            // Slot 60 of `DCM2_midstar_d_node` (0x6f0650) and of `DCM2_t_star_d_node` (0xb2d4e0) does nothing.
             assert!(
-                kind == Some(super::star::StarKind::Midpoint),
+                matches!(kind, Some(super::star::StarKind::Midpoint | super::star::StarKind::T)),
                 "set_root_number (slot 60) of a star d node of the star kind {kind:?} has no port: task B.4"
             );
             return;

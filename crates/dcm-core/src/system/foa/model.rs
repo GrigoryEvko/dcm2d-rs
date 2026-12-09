@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use d3u::geom::Vec2;
 
+use super::super::e_node::ENode;
 use super::super::nodes::{Bond, DNode, GNode, RNode, VNode};
 use super::super::p_node::PNode;
 use crate::model::arena::{Arena, Id};
@@ -38,6 +39,39 @@ pub const FIXED: i32 = 0;
 pub const DEPENDENT: i32 = 1;
 /// The freedom is independent (status 2): the constructor writes it.
 pub const INDEPENDENT: i32 = 2;
+
+/// The v node (`DCM2_v_node`) of a constraint data or of a constraint freedom: a d node, an r node, or an e node. The
+/// system type [`VNode`] has no e node, thus the analysis has its own type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CNode {
+    /// A d node
+    D(Id<DNode>),
+    /// An r node
+    R(Id<RNode>),
+    /// An e node
+    E(Id<ENode>),
+}
+
+impl CNode {
+    /// The system v node of a d node or an r node, or `None` for an e node. O(1).
+    #[must_use]
+    pub fn v_node(self) -> Option<VNode> {
+        match self {
+            Self::D(d) => Some(VNode::D(d)),
+            Self::R(r) => Some(VNode::R(r)),
+            Self::E(_) => None,
+        }
+    }
+}
+
+impl From<VNode> for CNode {
+    fn from(v: VNode) -> Self {
+        match v {
+            VNode::D(d) => Self::D(d),
+            VNode::R(r) => Self::R(r),
+        }
+    }
+}
 
 /// The class of a freedom node, with the fields of its subclass.
 #[derive(Clone, Debug, PartialEq)]
@@ -54,7 +88,7 @@ pub enum FreedomKind {
     /// `DCM2_foa_constraint_freedom_node(v, list, index)` (0x538a60): the value of a system variable
     Constraint {
         /// The v node (+160)
-        v: VNode,
+        v: CNode,
         /// The index of the constraint of the v node (+168)
         index: i32,
         /// The internal preference (+172)
@@ -163,6 +197,28 @@ pub enum DataKind {
     /// `DCM2_foa_p_node_data` (vtable 0xD91BC0): the one freedom of a p node (+224 of the p node). Its generation is
     /// its `initialise` (0x523af0). The g node is the parametric of the p node.
     PNode,
+    /// `DCM2_foa_in_set_g_node_data` (vtable 0xD91600): a member of a set whose freedoms depend on the freedoms of
+    /// the set (`collect_supports` 0x51c400, `populate_derivative_matrices` 0x52d340, `fixed` 0x51c3c0)
+    InSet,
+    /// `DCM2_foa_subsequent_fix_data` (vtable 0xD90F60, a `DCM2_foa_indirect`): the fixed member of a set fixes the
+    /// freedoms that its own freedoms depend on. The processor deletes it at the end of `generate`.
+    SubsequentFix,
+    /// `DCM2_foa_subsequent_compute_data` (vtable 0xD90E60, a `DCM2_foa_indirect`): the d node of the single bond of a
+    /// set that the compute of the set solves (`single_bond_compute_case`), on the freedoms that the freedoms of its
+    /// ends depend on. The processor deletes it at the end of `generate`.
+    SubsequentCompute,
+    /// `DCM2_foa_variable_g_node_data` (vtable 0xD91060): the value of a variable g node, with the constraint of the
+    /// one active cf node of the variable
+    Variable,
+    /// `DCM2_foa_resolved_set_data` (vtable 0xD90C30, a `DCM2_foa_indirect`): the supports of a resolved set on the
+    /// freedoms that the freedoms of their ends depend on
+    ResolvedSet,
+    /// `DCM2_foa_regenerating_g_node_data` (vtable 0xD90A60): the freedoms of the dependees of a regenerating node, with
+    /// no row (`collect_supports` 0x519f20 gives 0)
+    Regenerating,
+    /// A plain `DCM2_foa_data` (vtable 0xD90358): the source data (+176) of a `DCM2_foa_indirect`, with the freedoms
+    /// whose dependence the indirect data writes. Its g node is the g node of its indirect data.
+    Source,
 }
 
 /// The FOA data of a g node: `DCM2_foa_g_data` (0xB0 bytes) and its subclasses.
@@ -190,9 +246,38 @@ pub struct FoaData {
     pub generalised: bool,
     /// The generalised freedoms (+152, the count +148)
     pub generalised_freedoms: Vec<Id<FreedomNode>>,
+    /// The system variables of a `DCM2_foa_indirect` (+120, the count +112): the freedoms that go to the local
+    /// supports in `collect_supports`
+    pub indirect_supports: Vec<Id<FreedomNode>>,
+    /// The source data of a `DCM2_foa_indirect` (+176)
+    pub source: Option<Id<FoaData>>,
+    /// The v nodes of a `DCM2_foa_subsequent_compute_data` (+184, the count +192)
+    pub v_nodes: Vec<VNode>,
 }
 
 impl FoaData {
+    /// The data of the class `kind` for the g node `g` as the constructors write it (`DCM2_foa_g_data`, 0x520600 and
+    /// the others): no constraint list, the generation index −1, no centre, and no freedom. O(1).
+    #[must_use]
+    pub fn new(kind: DataKind, g: Id<GNode>) -> Self {
+        Self {
+            kind,
+            g,
+            constraints: None,
+            generation_index: -1.0,
+            step: 0,
+            centre: None,
+            freedoms: Vec::new(),
+            n_auxiliary: 0,
+            auxiliary: Vec::new(),
+            generalised: false,
+            generalised_freedoms: Vec::new(),
+            indirect_supports: Vec::new(),
+            source: None,
+            v_nodes: Vec::new(),
+        }
+    }
+
     /// The freedoms of the present form: the generalised freedoms with the byte +144, else the freedoms.
     #[must_use]
     pub fn current(&self) -> &[Id<FreedomNode>] {
@@ -234,6 +319,8 @@ pub enum CDataKind {
     DNode,
     /// `DCM2_foa_r_node_data` (vtable 0xDD19A0): the fields after +96 have no meaning
     RNode,
+    /// `DCM2_foa_e_node_data` (vtable 0xDD1D10, 0x68 bytes): one row, the fields after +96 have no meaning
+    ENode,
 }
 
 /// The constraint data of a v node in the constraint list of a g data: `DCM2_foa_c_data` and its subclasses.
@@ -244,7 +331,7 @@ pub struct CData {
     /// The class
     pub kind: CDataKind,
     /// The v node (+72)
-    pub v: VNode,
+    pub v: CNode,
     /// The byte +80: the data has the variable freedoms of a system variable
     pub variable: bool,
     /// The variable freedoms (+88): one for each constraint of the v node
@@ -322,6 +409,8 @@ pub struct FoaProcessor {
     pub d_data: HashMap<Id<DNode>, Id<CData>>,
     /// The constraint data of each r node (r node +192)
     pub r_data: HashMap<Id<RNode>, Id<CData>>,
+    /// The constraint data of each e node (e node +192)
+    pub e_data: HashMap<Id<ENode>, Id<CData>>,
     /// The FOA data of each p node (p node +224)
     pub p_data: HashMap<Id<PNode>, Id<FoaData>>,
     /// The error stack (+2560, an `int` stack with the count at +3088): 0 over-defined, 1 no generation, 2 too
@@ -371,6 +460,7 @@ impl FoaProcessor {
             c_lists: Arena::new(),
             d_data: HashMap::new(),
             r_data: HashMap::new(),
+            e_data: HashMap::new(),
             p_data: HashMap::new(),
             errors: Vec::new(),
             step: 0,
@@ -380,6 +470,15 @@ impl FoaProcessor {
             unsatisfied_not_covered: false,
             generating: Vec::new(),
         }
+    }
+
+    /// `DCM2_foa_data::all_freedoms_fixed()` (0x5201b0): each freedom of the present form of `data` is fixed. O(n).
+    #[must_use]
+    pub fn all_freedoms_fixed(&self, data: Id<FoaData>) -> bool {
+        self.data[data]
+            .current()
+            .iter()
+            .all(|&f| self.freedoms[f].status == FIXED)
     }
 
     /// Push an error code onto the error stack (+2560). O(1).
@@ -740,7 +839,7 @@ impl FoaProcessor {
     /// `DCM2_foa_freedom_node::a_system_variable()` (slot 30): `false` for each class but a constraint freedom
     /// (`DCM2_foa_constraint_freedom_node::a_system_variable`, 0x535420), whose test the system gives in
     /// `constraint_test`. O(1).
-    pub fn a_system_variable(&self, f: Id<FreedomNode>, constraint_test: impl Fn(VNode, bool) -> bool) -> bool {
+    pub fn a_system_variable(&self, f: Id<FreedomNode>, constraint_test: impl Fn(CNode, bool) -> bool) -> bool {
         match self.freedoms[f].kind {
             FreedomKind::Constraint {
                 v, internal_preference, ..
@@ -824,6 +923,21 @@ mod tests {
         assert_eq!(pr.coefficient(y, g), None);
         assert_eq!(pr.freedoms[y].status, FIXED);
         assert_eq!(pr.list_of(y), Some(pr.named.fixed));
+    }
+
+    #[test]
+    fn all_freedoms_fixed_reads_the_present_form_of_the_data() {
+        // `all_freedoms_fixed` (0x5201b0): `true` only if each freedom has the status 0.
+        let (mut pr, f) = processor(2);
+        let g = Arena::<GNode>::new().next_id();
+        let mut data = FoaData::new(DataKind::GNode, g);
+        data.freedoms = f.clone();
+        let data = pr.data.insert(data);
+        assert!(!pr.all_freedoms_fixed(data));
+        pr.freedoms[f[0]].status = FIXED;
+        assert!(!pr.all_freedoms_fixed(data));
+        pr.freedoms[f[1]].status = FIXED;
+        assert!(pr.all_freedoms_fixed(data));
     }
 
     #[test]

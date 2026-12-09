@@ -4,7 +4,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::{TDKind, TDNodeClass, TNodeData, TNodeKind};
+use super::{AppEqualT, TDKind, TDNodeClass, TNodeData, TNodeKind};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -289,6 +289,74 @@ impl<F: Application> System<F> {
         (Some(t), true)
     }
 
+    /// `DCM2_t_node::on_same_parametric(other)` (0xb00700) of the t nodes `a` and `b`. O(k) in the depth of the two
+    /// offset trees.
+    ///
+    /// The curve of each node (slot 377, [`Self::t_parametric`]) gives its root curve (slot 127, the base
+    /// `DCM2_g_node::root_curve` with `DCM2_g_node_data::root_curve`, 0x5df4d0: the root of the offset tree,
+    /// [`Self::offset_root`]). If the root of `a` has a type class (`DCM2_g_node::type_class`, 0xb39120), the result is
+    /// `true` for the same class at the root of `b`. Else the result is `true` for the same root.
+    pub(crate) fn t_on_same_parametric(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let root = |t: Id<GNode>| self.offset_root(self.t_parametric(t).expect("a t node has its curve"));
+        let (x, y) = (root(a), root(b));
+        match self.own_type_class(x) {
+            Some(class) => self.own_type_class(y) == Some(class),
+            None => x == y,
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::add_d(ad, t1, t2)` (0xaf80f0), which `dimension_system::add_d` (0x39fc50) of
+    /// `DCM_add_dp` calls with the manager globals byte +16: the EQUAL_T (72) between the two t parameter nodes `t1`
+    /// and `t2`. O(n) in the nodes of the two partitions (the merge and the reset).
+    ///
+    /// A null node gives null, with no other step. The manager does not ask slot 7 (`allowed_to_add_v`), as the form
+    /// with p nodes does. The partitions of `t1` and `t2` merge (in this sequence), then
+    /// `DCM2_idimension_system::add_d` (0xaf7760, `add_application_equal_t`), `reset_checkers`, and the
+    /// manager hook `new_v_node` (slot 31), the base function in the port, which does nothing.
+    pub fn add_dt(&mut self, ad: AppPtr, t1: Option<Id<GNode>>, t2: Option<Id<GNode>>) -> Option<Id<DNode>> {
+        let (Some(t1), Some(t2)) = (t1, t2) else {
+            return None;
+        };
+        let (a, b) = (self.partition_of(t1), self.partition_of(t2));
+        let partition = self.merge(a, b);
+        let d = self.add_application_equal_t(partition, ad, t1, t2);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        d
+    }
+
+    /// `DCM2_idimension_system::add_d(ad, t1, t2)` (0xaf7760) in the partition `p`. O(n) in the nodes of `p` (the
+    /// reset).
+    ///
+    /// 1. Two t nodes on different curves ([`Self::t_on_same_parametric`]) give null.
+    /// 2. `reset(0, 0, 1, 0)`.
+    /// 3. The d node constructor (0x405980) of the type 72 between `t1` and `t2` at the head of the dimension list
+    ///    (+104), with a `DCM2_dimension(EQUAL_T, 0.0, DCM_DIMENSION_NON_RIGID)`. `make_dimension_data` (0x405700)
+    ///    takes the geometry of a t node as null (the mask 0xA703800), two t nodes share no offset tree, and
+    ///    `new_dd_from_hps` (0x405580) of the type 72 makes a dimension data with no help point and no callback.
+    /// 4. The vtable 0xe26e48 of `DCM2_application_equal_t_node`, and the word +312 = 0 ([`AppEqualT`]).
+    /// 5. `DCM2_d_node::just_constructed` (0x412f50). The original calls no `activate` here.
+    pub(crate) fn add_application_equal_t(
+        &mut self,
+        p: Id<Partition>,
+        ad: AppPtr,
+        t1: Id<GNode>,
+        t2: Id<GNode>,
+    ) -> Option<Id<DNode>> {
+        if !self.t_on_same_parametric(t1, t2) {
+            return None;
+        }
+        self.reset(p, true);
+        let kind = ConstraintKind::EQUAL_T;
+        debug_assert!(!self.shares_offset_tree(t1, t2), "a t node is not an offset node");
+        let data = DimensionData::new(kind, true, 0.0, 0, None, None);
+        let list = self.partitions[p].dimensions;
+        let d = self.insert_d_node(list, ad, t1, t2, kind, data);
+        self.d_nodes[d].app_equal_t = Some(AppEqualT::default());
+        self.just_constructed(d);
+        Some(d)
+    }
+
     /// `DCM2_t_d_node::just_constructed()` (slot 39, 0xaf2ac0) of the t d node `d`: the base
     /// `DCM2_d_node::just_constructed` (0x412f50, [`Self::just_constructed`]), then
     /// `DCM2_t_node::initialise_value_from_td` (0xaff200, [`Self::initialise_value_from_td`]) of the t node of each
@@ -315,26 +383,33 @@ impl<F: Application> System<F> {
 
     /// `DCM2_t_node::parameter_value()` (slot 368, 0xafe9e0) of the t node `t` in the apply state `state`. O(1).
     ///
-    /// With no bond of a t d node (+600), the value of the geometry (`DCM2_scalar_freedom::value(true)`, 0x59a650).
+    /// A t node whose value comes from its own bond (slot 375) reads the dim end of that bond
+    /// (`DCM2_h_node::dim_end`, 0x61dc70: +32 of the dimension data for the first bond of the d node, else +40). Else,
+    /// with no bond of a t d node (+600), the value of the geometry (`DCM2_scalar_freedom::value(true)`, 0x59a650).
     /// Else the dim end of that bond in the dimension data of its d node (slot 237 of the d node gives the t d node, and
-    /// the end is +32 for the first bond, else +40): `parameter(true)` (slot 4) of its help object, or the value of the
-    /// geometry for an end with no help object.
+    /// the end is +32 for the first bond, else +40). The result is `parameter(true)` (slot 4) of the help object of the
+    /// dim end, or the value of the geometry for an end with no help object.
     ///
     /// # Panics
     ///
-    /// For a t node whose value comes from its own bond (slot 375): `DCM2_h_node::dim_end` has no port.
+    /// For a dim end with a help vector and no help parameter: slot 4 of a help vector has no port (task C.1ml).
     pub(crate) fn t_parameter_value(&self, t: Id<GNode>, state: ApplyState) -> f64 {
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
         let own = crate::model::scalar_freedom::value(data.start, &data.transforms, state);
-        if data.value_from_h() {
-            super::t_node_stop("DCM2_h_node::dim_end of DCM2_t_node::parameter_value", 0xaf_e9e0);
-        }
-        let Some(h) = data.t_d_bond else {
+        let bond = if data.value_from_h() { data.bond } else { data.t_d_bond };
+        let Some(h) = bond else {
             return own;
         };
         let d = self.bonds[h].d_node;
         let end = usize::from(self.d_nodes[d].bonds[0] != h);
-        self.d_nodes[d].data.parameters[end].map_or(own, |end| end.help.parameter(state, true))
+        let dimension = &self.d_nodes[d].data;
+        assert!(
+            dimension.parameters[end].is_some() || dimension.vectors[end].is_none(),
+            "slot 4 of the help vector of the dim end of a t node in DCM2_t_node::parameter_value (0xafe9e0) comes \
+             with task {}",
+            super::TASK
+        );
+        dimension.parameters[end].map_or(own, |end| end.help.parameter(state, true))
     }
 }
 
@@ -357,6 +432,71 @@ mod tests {
         let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
         s.globals.backdoor.create_t_nodes = true;
         (s, g)
+    }
+
+    /// The system of [`ellipse_with_t_nodes`] with the points 2 and 3, the coincidents 11 and 12 of the points on the
+    /// ellipse (the help parameters 0.2 and 1.1), and the t parameter nodes 21 and 22 of the two coincidents.
+    fn two_t_parameter_nodes() -> (
+        System<TestApp>,
+        crate::model::arena::Id<crate::system::nodes::GNode>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 2],
+    ) {
+        let (mut s, g) = ellipse_with_t_nodes();
+        s.app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        s.app.shapes.insert(3, Shape::Point([1.4, 1.8]));
+        for (d, value) in [(11, 0.2), (12, 1.1)] {
+            s.app.dimensions.insert(d, (DType::Coincident, 0.0));
+            s.app.help_parameters.borrow_mut().insert((d, 1), value);
+        }
+        let points = [2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a point"));
+        let t = [(11, points[0], 21), (12, points[1], 22)].map(|(ad, point, pn)| {
+            let d = s.add_d(AppPtr::from_addr(ad), point, g).expect("a coincident");
+            s.t_parameter_node(AppPtr::from_addr(pn), g, d).expect("a t node")
+        });
+        (s, g, t)
+    }
+
+    #[test]
+    fn the_add_dp_of_two_t_nodes_is_an_application_equal_t_node() {
+        let (mut s, _, [t1, t2]) = two_t_parameter_nodes();
+        assert_eq!(s.add_dt(AppPtr::from_addr(30), None, Some(t2)), None);
+        let d = s.add_dt(AppPtr::from_addr(30), Some(t1), Some(t2)).expect("an EQUAL_T");
+        let node = &s.d_nodes[d];
+        assert_eq!(node.kind, ConstraintKind::EQUAL_T);
+        assert_eq!(node.app_equal_t, Some(super::AppEqualT::default()));
+        assert_eq!(node.bonds.map(|h| s.bonds[h].g_node), [t1, t2]);
+        assert_eq!(node.data.parameters, [None, None], "no help point on a t node");
+        assert!(s.t_on_same_parametric(t1, t2));
+    }
+
+    #[test]
+    fn the_t_star_of_a_t_node_with_a_bond_joins_the_curve_the_point_and_the_t_node() {
+        let (mut s, g, [t1, _]) = two_t_parameter_nodes();
+        let h = s.g_nodes[t1].t_node.as_deref().and_then(|t| t.bond).expect("a bond");
+        let value = s.t_parameter_value(t1, crate::model::view::ApplyState(0));
+        let help = s.d_nodes[s.bonds[h].d_node].data.parameters[1]
+            .expect("a help parameter")
+            .help;
+        assert_eq!(
+            value.to_bits(),
+            help.parameter(crate::model::view::ApplyState(0), true).to_bits(),
+            "the value of a t node with a bond is the help parameter of its dim end"
+        );
+        s.construct_t_star(t1, h);
+        let star = s.g_nodes[t1].t_node.as_deref().and_then(|t| t.star).expect("a t star");
+        let data = s.g_nodes[star].star.as_ref().expect("the star data");
+        assert_eq!(data.kind, crate::system::star::StarKind::T);
+        assert_eq!(data.origin, s.bonds[h].d_node);
+        let point = s.bonds[s.bonds[h].pair.expect("a pair")].g_node;
+        let ends = data
+            .d_nodes
+            .map(|x| x.expect("three star d nodes"))
+            .map(|x| (s.d_nodes[x].kind, s.bonds[s.d_nodes[x].bonds[0]].g_node));
+        assert_eq!(
+            ends,
+            [g, point, t1].map(|e| (ConstraintKind::T_VALUE, e)),
+            "the star d nodes are on the curve, the other g node of the bond, and the t node"
+        );
     }
 
     #[test]

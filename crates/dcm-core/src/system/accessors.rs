@@ -276,18 +276,19 @@ impl<F: Application> System<F> {
     /// +488. A p node has 0x108 bytes, thus these reads are outside the p node, and the result depends on the heap of
     /// the original. In the API models of the seeds 1551, 2367, and 3793 (size 30), the original gives 4 for a p node
     /// with the public status 10 (in 1551 the call at 0x3b7258 does not reach 0x6971d0, measured with `gdb`), and the
-    /// p node method gives 2 or 0.
+    /// p node method gives 2 or 0. Measured with `gdb` in the API model of the seed 74: `malloc_usable_size` of the p
+    /// node is 264, and the next heap object is a `DCM2_numerical_g_node`.
+    ///
+    /// This read is an undefined behaviour of the original. The port gives the defined result of the p node method
+    /// ([`Self::last_evaluation_type_p`]), which reads the statuses and the flags of the p node itself. The comparison
+    /// classes these sessions as `original_ub` (`dcm_oracle::known::ORIGINAL_UB`).
     ///
     /// # Panics
     ///
-    /// Always: the port has no model of the memory after a p node (task B.2, part p).
+    /// If `p` is stale.
     #[must_use]
     pub fn last_evaluation_type_p_api(&self, p: Id<PNode>) -> i32 {
-        let _ = &self.p_nodes.nodes[p];
-        panic!(
-            "DCM_last_evaluation_type_p (0x3b7160) reads a p node through the t node method (0xaf85a0), outside the \
-             p node: the result depends on the heap of the original (task B.2, part p)"
-        )
+        self.last_evaluation_type_p(p)
     }
 }
 

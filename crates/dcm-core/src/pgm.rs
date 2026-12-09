@@ -31,6 +31,8 @@
 //!   own arena ([`Pgm::nodes`]). They are not d nodes of a partition with a type number: the kind is an enum, and the
 //!   list of the original is [`Pgm::order`].
 
+pub mod edit;
+mod erase;
 pub mod evaluate;
 pub mod hub;
 pub mod hub_aniso;

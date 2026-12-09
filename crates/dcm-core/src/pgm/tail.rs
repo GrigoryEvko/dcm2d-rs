@@ -1,10 +1,11 @@
 //! The manager functions of the slots of the evaluate script after `set_statuses` (slot 81): 82
 //! (`correct_for_failing_bonds`), 118 (`convert_overdefined_to_not_consistent`), and 120
-//! (`propagate_not_changed_for_everything`).
+//! (`propagate_not_changed_for_everything`), and of slot 80 (`set_output_statuses`).
 
 use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
+use dcm_types::enums::MAndEOutcome;
 
 use super::not_ported;
 use crate::model::arena::Id;
@@ -25,6 +26,64 @@ const NOT_SATISFIED: i32 = 8;
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 
 impl<F: Application> System<F> {
+    /// `DCM2_idim_sys_manager::set_output_statuses(&changed, &outcome)` (0x819550) of slot 80 (0x810b50): the flag
+    /// `changed` and the `DCM_m_and_e_outcome` of the outputs. The manager function gives `true`, thus the status of
+    /// the slot is 0. O(n) in the nodes, plus the measures.
+    ///
+    /// `changed` is 0 at the start. Each partition of the stack, from the top (the walk order of
+    /// [`Self::stack_partitions`]: the original reads the stack from index 0, the last push), gets
+    /// `tidy_up_set_output_statuses` (0x648ad0), and a result that is not 1 writes 1 into `changed`. The loop of the
+    /// original calls the function one time for each partition. The outcome is that of the last partition.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of `tidy_up_set_output_statuses`.
+    pub fn pgm_set_output_statuses(&mut self) -> (bool, MAndEOutcome) {
+        let mut changed = false;
+        let mut outcome = MAndEOutcome::Solved;
+        for p in self.stack_partitions() {
+            self.use_g2(p);
+            let (ok, last) = self.tidy_up_set_output_statuses(p);
+            outcome = last;
+            changed |= !ok;
+        }
+        (changed, outcome)
+    }
+
+    /// `DCM2_idimension_system::tidy_up_set_output_statuses(&outcome)` (0x648ad0) of the partition `p`: the result
+    /// and the outcome. O(n) in the nodes, plus the measures.
+    ///
+    /// `process_statuses(0, 1, 1, 0)`, then at most two more passes: if `post_solve_satisfied(&outcome)` (0x63b640)
+    /// gives `true` and the last `process_statuses` gave `false`, the loop ends. Else the result becomes `false`, and
+    /// `process_statuses(k, 0, 1, 0)` with k = 1, then 2. Then `verify_support_statuses` (0x72e5d0) of the dimension
+    /// list. Each `post_solve_satisfied` writes `DCM_M_AND_E_SOLVED` at its start and `DCM_M_AND_E_FAILED` for a node
+    /// that is not solved or not satisfied.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of `process_statuses`, `post_solve_satisfied`, and `verify_support_statuses`.
+    pub(crate) fn tidy_up_set_output_statuses(&mut self, p: Id<Partition>) -> (bool, MAndEOutcome) {
+        let saved = self.post_solve_outcome.replace(MAndEOutcome::Failed);
+        let mut result = true;
+        let mut again = self.process_statuses_with(p, 0, true, true, false);
+        let mut pass = 0;
+        loop {
+            if self.post_solve_satisfied(p) && !again {
+                break;
+            }
+            pass += 1;
+            result = false;
+            again = self.process_statuses_with(p, pass, false, true, false);
+            if pass == 2 {
+                break;
+            }
+        }
+        let outcome = self.post_solve_outcome.take().unwrap_or(MAndEOutcome::Failed);
+        self.post_solve_outcome = saved;
+        self.verify_support_statuses(p);
+        (result, outcome)
+    }
+
     /// `DCM2_idim_sys_manager::correct_for_failing_bonds()` (0x81d240) of slot 82 (0x810c00). The result is `true`.
     /// O(n) in the nodes, plus the measures and the walks of `not_changed`.
     ///
