@@ -229,7 +229,8 @@ impl<'a> BondGeometry<'a> {
     /// The evaluator of a spline: slot 61, `DCM2_spline::parametric_evaluator(t, P, P′, P″, null, transformed, side,
     /// false)` (0x5dc540) of a spline with no extension. O(p²) in the degree.
     ///
-    /// The limits clamp t: t > hi gives hi (`comisd` with `ja`), else `maxsd(lo, t)`. The side `DCM_PN_DEFAULT` (2)
+    /// The limits clamp t, or a periodic spline maps t into its period: refer to
+    /// [`crate::system::spline::clamp_or_map_to_period`]. The side `DCM_PN_DEFAULT` (2)
     /// calls the smooth evaluator (slot 62, 0x5dc1f0), thus the span comes from `span_index` with [`Side::Lower`]. The
     /// derivatives after the degree are zero.
     ///
@@ -239,27 +240,16 @@ impl<'a> BondGeometry<'a> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline (`map_to_period`), for a side other than 2 (`DCM2_parametric::discon_evaluator`), and for
+    /// For a side other than 2 (`DCM2_parametric::discon_evaluator`), and for
     /// the stops of [`BsCurve::evaluate`].
     #[must_use]
     pub fn spline_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool, side: i32) -> CurveDerivatives {
         let spline = self.spline_curve();
-        let limits = spline.limits;
-        assert!(
-            limits.limited,
-            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
-        );
         assert!(
             side == PN_DEFAULT,
             "DCM2_parametric::discon_evaluator of a spline with the side {side} comes with task B.3"
         );
-        let t = if t > limits.hi {
-            limits.hi
-        } else if limits.lo > t {
-            limits.lo
-        } else {
-            t
-        };
+        let t = crate::system::spline::clamp_or_map_to_period(spline.limits, t, ctx.epsilon);
         let curve = spline.curve;
         let s = curve.span_index(t, Side::Lower);
         let mut pairs = curve.evaluate(s, t, curve.degree.min(2));
@@ -297,22 +287,11 @@ impl<'a> BondGeometry<'a> {
     #[must_use]
     pub fn spline_third_derivative(&self, ctx: &ViewContext, t: f64, transformed: bool, side: i32) -> Vec2 {
         let spline = self.spline_curve();
-        let limits = spline.limits;
-        assert!(
-            limits.limited,
-            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
-        );
         assert!(
             side == PN_DEFAULT,
             "DCM2_parametric::discon_evaluator of a spline with the side {side} comes with task B.3"
         );
-        let t = if t > limits.hi {
-            limits.hi
-        } else if limits.lo > t {
-            limits.lo
-        } else {
-            t
-        };
+        let t = crate::system::spline::clamp_or_map_to_period(spline.limits, t, ctx.epsilon);
         let curve = spline.curve;
         let s = curve.span_index(t, Side::Lower);
         let mut pairs = curve.evaluate(s, t, curve.degree.min(3));
@@ -421,11 +400,13 @@ impl<'a> BondGeometry<'a> {
 /// curve), the result is end − start and `open` is true. Else the result is P1 − start, with P1 the second control
 /// point (the array +384 of the application points), and `open` is false.
 ///
+/// A periodic spline (the byte +216) gives P1 − P0 of the application points, and `open` is false.
+///
 /// # Panics
 ///
-/// For the scalabilities 2 and 3 of the "app-spl" (+704, the scale direction +688), for a periodic spline (P1 − P0),
-/// for a rational curve (the points +384 are the points of the application, not w x and w y), and for the panics of
-/// [`BsCurve::evaluate`]. All are task B.3.
+/// For the scalabilities 2 and 3 of the "app-spl" (+704, the scale direction +688), for a rational curve (the points
+/// +384 are the points of the application, not w x and w y), and for the panics of [`BsCurve::evaluate`]. All are
+/// task B.3.
 #[must_use]
 pub fn spline_2d_direction(spline: SplineRef<'_>) -> (Vec2, bool) {
     assert!(
@@ -434,11 +415,20 @@ pub fn spline_2d_direction(spline: SplineRef<'_>) -> (Vec2, bool) {
          task B.3",
         spline.scalability
     );
-    assert!(
-        !spline.periodic,
-        "DCM2_spl_2d::parametric_direction (0x9863c0) of a periodic spline comes with task B.3"
-    );
     let curve = spline.curve;
+    if spline.periodic {
+        // The byte +216: P1 − P0 of the application points (+384), and `open` stays false.
+        let plain = |i: usize| {
+            let [x, y, w] = curve.points[i];
+            assert!(
+                w == 1.0,
+                "the control point +384 of a rational spline in DCM2_spl_2d::parametric_direction (0x9863c0) comes \
+                 with task B.3"
+            );
+            Vec2::new(x, y)
+        };
+        return (plain(1) - plain(0), false);
+    }
     let p = curve.degree;
     let at = |t: f64| {
         let s = curve.span_index(t, Side::Lower);
