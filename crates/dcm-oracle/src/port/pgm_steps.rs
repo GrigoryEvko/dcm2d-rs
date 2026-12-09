@@ -729,6 +729,33 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), status(ok));
                 Ok(())
             }
+            93 => {
+                // `DCM2_profile_itf_impl::check_move_transforms(n, gs, mats, values1, values2, flag, &outcome)`
+                // (0x811040): the outcome of the output, and the status 0. A null node of the list does not count.
+                let nodes = self.pgm_g_nodes(args.first())?;
+                let matrices = match args.get(1) {
+                    Some(Arg::Matrices(list)) if !list.is_empty() => {
+                        if list.len() < nodes.len() {
+                            return Err(format!(
+                                "the slot 93 has {} matrices for {} nodes",
+                                list.len(),
+                                nodes.len()
+                            ));
+                        }
+                        Some(list.clone())
+                    }
+                    _ => None,
+                };
+                let present = |i: usize| matches!(args.get(i), Some(Arg::Doubles(list)) if !list.is_empty());
+                let (values1, values2) = (present(2), present(3));
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let outcome =
+                    self.guarded(|s| s.pgm_check_move_transforms(&nodes, matrices.as_deref(), values1, values2))?;
+                let outcome = dcm_types::ffi::DCM_m_and_e_outcome::from(outcome).0;
+                self.pgm_return(slot, vec![Value::Int(outcome.into())], byte(0));
+                Ok(())
+            }
             123 => {
                 // `DCM2_profile_itf_impl::set_fixed(p, fixed)` (0x811920) reads +248 of the p node with no null test. If
                 // the fixed state is not 0 and `fixed` is set, or if it is 0 and `fixed` is clear,

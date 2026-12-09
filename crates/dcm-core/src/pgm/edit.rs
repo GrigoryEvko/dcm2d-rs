@@ -207,6 +207,84 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// Slot 93 `check_move_transforms(n, gs, mats, values1, values2, flag, &outcome)` (0x811040):
+    /// `DCM2_idim_sys_manager::check_move_transforms` (0x827fc0). The result is the outcome; the manager function gives
+    /// `true`, thus the status of the slot is 0. O(n) in the nodes.
+    ///
+    /// Each node, in sequence, that is not null, not a regenerated parametric (`a_regenerated_parametric(false)`), and
+    /// not an external equal distance (slot 149): the transform T of `mats[i]` with E (the identity for a null array),
+    /// the geometry transform of the node, its inverse with E, a `DCM2_copy_geometry` of the geometry with the inverse
+    /// and then T, and `DCM2_geometry::identical(geometry, copy, L, A, false)`. A line or an ellipse (the alias 3 of its
+    /// offset base) also needs the same sense of the direction: `A > d · e` ends the walk. The first node that fails
+    /// gives `DCM_M_AND_E_SOLVED`; with no failure the outcome is `DCM_M_AND_E_SOLVED_EXACTLY`. The same test as
+    /// [`Self::solved_exactly`], with the transforms of the call.
+    ///
+    /// # Panics
+    ///
+    /// For the radius values of a circle or an ellipse (the scales of T), and for a geometry that is not a point, a
+    /// line, a circle, or an ellipse (`DCM2_geometry::identical` of the other types).
+    pub fn pgm_check_move_transforms(
+        &mut self,
+        nodes: &[Option<crate::model::arena::Id<crate::system::nodes::GNode>>],
+        matrices: Option<&[[[f64; 3]; 3]]>,
+        values1: bool,
+        values2: bool,
+    ) -> dcm_types::enums::MAndEOutcome {
+        use crate::model::kinds::GeometryKind;
+        use dcm_types::enums::MAndEOutcome;
+        for (i, &g) in nodes.iter().enumerate() {
+            let Some(g) = g else { continue };
+            if self.a_regenerated_parametric(g, false) || self.is_external_equal_dist(g) {
+                continue;
+            }
+            let kind = self.geometry(g).kind;
+            if (values1 && matches!(kind.0, 2 | 3 | 12)) || (values2 && kind.0 == 3) {
+                not_ported(
+                    "check_move_transforms with the radius values of a circle or an ellipse (the scales of the \
+                     transform)",
+                    0x82_7fc0,
+                );
+            }
+            if !matches!(kind.0, 0..=3 | 12) {
+                not_ported(
+                    "DCM2_geometry::identical of check_move_transforms for a geometry that is not a point, a line, a \
+                     circle, or an ellipse",
+                    0x82_7fc0,
+                );
+            }
+            let p = self.partition_of(g);
+            self.use_g2(p);
+            let r = self.globals.resolutions;
+            let mut t = crate::model::transform::Transform2d::IDENTITY;
+            t.set_transform(
+                matrices.map(|list| &list[i]),
+                f64::INFINITY,
+                r.relative,
+                None,
+                None,
+                None,
+            );
+            let view = self.bond_globals().view;
+            let geometry = self.bond_geometry(g);
+            let inverse = geometry.transform(&view).inverse(r.relative);
+            let mut copy = geometry;
+            copy.copy = true;
+            copy.apply_transform(&inverse, &view);
+            copy.apply_transform(&t, &view);
+            if !crate::construct::identical::identical(&geometry, &copy, r.linear, r.angular, false, &view) {
+                return MAndEOutcome::Solved;
+            }
+            if matches!(kind, GeometryKind::LINE | GeometryKind::ELLIPSE) {
+                let d = geometry.direction(&view);
+                let e = copy.direction(&view);
+                if !crate::branch::jbe(r.angular, d.dot(e)) {
+                    return MAndEOutcome::Solved;
+                }
+            }
+        }
+        MAndEOutcome::SolvedExactly
+    }
+
     /// Slot 198 `reset()` (0x8134a0): slot 13 of the manager, `reset(false, false)` (0x689710,
     /// [`Self::reset_manager`]), then `DCM2_idim_sys_manager::partition()` ([`Self::partition`]). O(n) in the
     /// partitions and the nodes.
