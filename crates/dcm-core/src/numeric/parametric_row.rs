@@ -221,6 +221,20 @@ pub fn spline_discontinuity_count(curve: &BsCurve) -> usize {
 }
 
 impl<F: Application> System<F> {
+    /// `true` if slot 73 (`parametric_n_discons`, the count +1232) of the spline `g` is not 0: an inner discontinuity
+    /// ([`spline_discontinuity_count`]), or the start knot of a periodic spline
+    /// ([`crate::system::spline_enquiry::periodic_start_discontinuity`]). O(k) in the knots.
+    #[must_use]
+    pub fn spline_has_discontinuity(&self, g: Id<GNode>) -> bool {
+        let spline = self.spline(g);
+        spline_discontinuity_count(&spline.curve) != 0
+            || (spline.periodic
+                && crate::system::spline_enquiry::periodic_start_discontinuity(
+                    &spline.curve,
+                    self.globals.resolutions.relative,
+                ))
+    }
+
     /// `DCM2_subdiagram::special_parametric_row(first, d, list, &row)` (0x458080): the special rows of a d node with a
     /// parametric end. The result is `true` if one of them made a row. O(1) for the types of the port.
     ///
@@ -630,7 +644,7 @@ impl<F: Application> System<F> {
             GeometryKind::SPLINE => {
                 let spline = self.spline(g);
                 assert!(
-                    spline_discontinuity_count(&spline.curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );
@@ -660,7 +674,7 @@ impl<F: Application> System<F> {
             GeometryKind::ELLIPSE => None,
             GeometryKind::SPLINE => {
                 assert!(
-                    spline_discontinuity_count(&self.spline(g).curve) == 0,
+                    !self.spline_has_discontinuity(g),
                     "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
                      N.3"
                 );

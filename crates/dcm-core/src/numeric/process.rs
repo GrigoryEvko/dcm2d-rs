@@ -2569,7 +2569,11 @@ impl<F: Application> System<F> {
                 state.parameter = Some((d, kind));
                 Some(1)
             }
-            25 | 42 | 49..=59 | 65 | 71..=77 | 80 => {
+            25 => panic!(
+                "the DCM2_curve_length_row (0x6dff80) of d_node_row (0xab1720) of a curve length d node comes with \
+                 task C.1nd"
+            ),
+            42 | 49..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),
@@ -2886,8 +2890,10 @@ impl<F: Application> System<F> {
     fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
+        // One record at the two ends asks slot 82 of the d node: the base function of a curve length d node (0x3fe240)
+        // gives 0, thus its path continues.
         assert!(
-            g1 != g2,
+            g1 != g2 || node.kind == ConstraintKind::CURVE_LENGTH,
             "a d node with one record at its two ends (d_node_overdef_row, 0xac5090) is not in the slice"
         );
         let kind = node.kind;

@@ -107,6 +107,14 @@ impl<F: Application> System<F> {
                 // `DCM2_d_node::all_connected` (0x3fe1c0): the g nodes of the bond +120 and of its pair, each with the
                 // caller node of the d node (null).
                 WalkNode::D(d) => {
+                    // `DCM2_curve_length_d_node::all_connected` (slot 38, 0x2f4f30) gives its solve object first, then
+                    // calls the base function with a null caller node.
+                    let caller = if self.d_nodes[d].kind.0 == CURVE_LENGTH {
+                        next.push((WalkNode::G(self.curve_length_solve_object(d)), None));
+                        None
+                    } else {
+                        caller
+                    };
                     for h in self.d_nodes[d].bonds {
                         next.push((WalkNode::G(self.bonds[h].g_node), caller));
                     }
@@ -150,7 +158,14 @@ impl<F: Application> System<F> {
         flags: &mut WalkFlags,
         next: &mut NextNodes,
     ) {
+        let solve_object = self.curve_length_solve_d_node(g);
         if !search.aborted() && flags.g.insert(g) {
+            if let Some(d) = solve_object {
+                // `DCM2_curve_length_solve_object::all_connected` (0x2694e0): the flag, then the curve with the caller
+                // node, with no hit and no `exit_function`.
+                next.push((WalkNode::G(self.bonds[self.d_nodes[d].bonds[0]].g_node), caller));
+                return;
+            }
             let geometry = self.geometry(g);
             assert!(
                 geometry.kind == GeometryKind::STAR_NODE
@@ -215,11 +230,9 @@ impl<F: Application> System<F> {
             let partner = self.bonds[pair].g_node;
             if partner != g {
                 next.push((WalkNode::G(partner), Some(Caller::Bond(pair))));
-            } else {
-                assert!(
-                    self.d_nodes[d].kind.0 != CURVE_LENGTH,
-                    "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
-                );
+            } else if self.d_nodes[d].kind.0 == CURVE_LENGTH && !self.use_t_nodes(self.partition_of(g)) {
+                // Slot 305 (`solve_object`) of the curve length d node, with a null caller node.
+                next.push((WalkNode::G(self.curve_length_solve_object(d)), None));
             }
             if let Some(v) = variable {
                 next.push((WalkNode::G(v), None));

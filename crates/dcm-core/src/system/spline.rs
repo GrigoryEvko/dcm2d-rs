@@ -12,7 +12,8 @@
 //! gives the data as [`SplineInput`], a view of borrowed slices that lives only during the call.
 //!
 //! The port has the control point forms of the data (the mask bit `CP_N`), with control vectors or control g nodes.
-//! The interpolation form, a periodic spline, `cp_freedoms`, and a scalable spline stop with a named panic.
+//! The interpolation form, `cp_freedoms`, and a scalable spline stop with a named panic. A periodic spline has the
+//! curve of its knots and control points, and its evaluators map a parameter into the period.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -315,21 +316,23 @@ impl SplineGeometry {
     }
 
     /// `DCM2_spline::update_spline_geometry(periodic, rational, order, n, points, weights, knots, scale, reload)`
-    /// (0x5dbd20) of a spline that is not periodic: `DCM2_spl_2d::define_from` (0x984de0) makes the curve with the
+    /// (0x5dbd20): `DCM2_spl_2d::define_from` (0x984de0) writes the periodic flag (+216) and makes the curve with the
     /// control points (w x, w y, w), and `update_dcm_spline_geometry(reload)` (0x5db6f0) writes the limits
-    /// ([`Self::update_limits`]). `reload` copies the curve into "previous", "inter", and the three "computed" copies
-    /// (`DCM2_spl_2d::reload` of +2816, +2104, +3528, +4240, and +4952). The original also reloads +1392, which the port
-    /// does not keep. `gdb` measured each reload of the add in the state 0 or 1, with the identity transform of a new
+    /// ([`Self::update_limits`]). The curve of a periodic spline is the curve of the same knots and control points:
+    /// only the evaluators map a parameter into the period. `reload` copies the curve into "previous", "inter", and
+    /// the three "computed" copies (`DCM2_spl_2d::reload` of +2816, +2104, +3528, +4240, and +4952). The original also
+    /// reloads +1392, which the port does not keep. `gdb` measured each reload of the add in the state 0 or 1, with the identity transform of a new
     /// spline, thus the copy is the curve. O(n) in the control points.
     pub(crate) fn update_spline_geometry(
         &mut self,
+        periodic: bool,
         degree: usize,
         knots: Vec<f64>,
         vectors: &[[f64; 2]],
         weights: &[f64],
         reload: bool,
     ) {
-        self.periodic = false;
+        self.periodic = periodic;
         let points = vectors
             .iter()
             .zip(weights)
@@ -357,6 +360,26 @@ impl SplineGeometry {
     }
 }
 
+/// The parameter of the spline evaluators (`DCM2_spline::parametric_evaluator`, 0x5dc540, and
+/// `external_parametric_evaluator`, 0x5dc7b0) for a spline with no extension. O(1).
+///
+/// Slot 66 (`parametric_limits`) of a spline with limits gives `true`: t > hi gives hi (`comisd` with `ja`), else
+/// `maxsd(lo, t)`. A periodic spline gives `false`: `DCM2_g_misc::map_to_period(t, E, hi, lo)` with the relative
+/// resolution E (manager globals +104) and the knots p (lo) and n − p − 1 (hi) of the curve.
+#[must_use]
+pub fn clamp_or_map_to_period(limits: ParametricLimits, t: f64, relative: f64) -> f64 {
+    if !limits.limited {
+        return crate::model::help_parameter::map_to_period(t, relative, limits.hi, limits.lo);
+    }
+    if t > limits.hi {
+        limits.hi
+    } else if limits.lo > t {
+        limits.lo
+    } else {
+        t
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_spline_g(ap, data, status)` (0x68c7b0): add a spline. O(n) in the control points.
     ///
@@ -371,7 +394,7 @@ impl<F: Application> System<F> {
     ///
     /// These parts come with task B.3: the stops of the interpolation form (`write_interp_spline_data` of
     /// [`super::spline_interp`], for example a solve that is not `SOLVED`), control g nodes with no `CP_N`, a v node of a
-    /// condition that is not null, a periodic spline, `CP_FREEDOMS`, a null control g node, control g nodes with control
+    /// condition that is not null, `CP_FREEDOMS`, a null control g node, control g nodes with control
     /// vectors, an internal control point, and a scalable spline (the scaling centre). The interpolation g nodes merge
     /// their partitions (`merge_interp_partitions`).
     pub fn add_spline_g(&mut self, ap: AppPtr, data: &SplineInput<'_>) -> SplineAdd {
@@ -676,8 +699,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline, for `CP_FREEDOMS`, for a null control g node, for control g nodes with control vectors,
-    /// and for a control g node of a system (slot 55): these paths come with task B.3.
+    /// For `CP_FREEDOMS`, for a null control g node, for control g nodes with control vectors, and for a control g
+    /// node of a system (slot 55): these paths come with task B.3. Also for a knot array that is too short.
     fn copy_spline_data(&mut self, g: Id<GNode>, data: &SplineInput<'_>) {
         if data.mask & CP_N == 0 {
             // `is_spline` gives true for a mask with no `CP_N` only with `INTERP_N`.
@@ -784,13 +807,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline, and for the stops of [`Self::spline_point`].
+    /// For the stops of [`Self::spline_point`].
     pub(crate) fn box_spline(&self, g: Id<GNode>, b: &mut super::prepare::Box2) {
+        // Slot 66 writes the limits also for a periodic spline, and the box ignores its result.
         let limits = self.spline(g).limits;
-        assert!(
-            limits.limited,
-            "DCM2_gm_box (0x5bf330) of a periodic spline (map_to_period) comes with task B.3"
-        );
         let d = (limits.hi - limits.lo) * 0.25;
         let mut t = limits.lo;
         for _ in 0..5 {
@@ -802,30 +822,19 @@ impl<F: Application> System<F> {
     /// The point of the spline `g` at `t` in the apply state: `DCM2_spline::parametric_evaluator(t, P, null, null,
     /// null, true, DCM_PN_DEFAULT, false)` (0x5dc540) and `smooth_evaluator` (slot 62, 0x5dc1f0). O(p²) in the degree.
     ///
-    /// The extensions (+472, +480) are null for an application spline. The limits clamp t: t > hi gives hi
-    /// (`comisd` with `ja`), else `maxsd(lo, t)`. `DCM_PN_DEFAULT` calls the smooth evaluator with the span −1, thus
-    /// the span comes from `span_index` with [`Side::Lower`]. The curve is the curve of the "app-spl" (+520): the
+    /// The extensions (+472, +480) are null for an application spline. The limits clamp t, or a periodic spline maps
+    /// t into its period ([`clamp_or_map_to_period`]). `DCM_PN_DEFAULT` calls the smooth evaluator with the span −1,
+    /// thus the span comes from `span_index` with [`Side::Lower`]. The curve is the curve of the "app-spl" (+520): the
     /// pointer +1384 to a different `DCM2_spl_2d` is null in the measured boxes of `b3_comsol_spline`, and the port does
     /// not keep it. In an apply state that is not 0, the transform of the geometry applies if
     /// `DCM2_transform_2d::am_i_identity(E, Lg)` is false: `apply(&P, E)` (0xb18cd0).
     ///
     /// # Panics
     ///
-    /// For a periodic spline, and for the stops of [`BsCurve::evaluate`].
+    /// For the stops of [`BsCurve::evaluate`].
     pub(crate) fn spline_point(&self, g: Id<GNode>, t: f64) -> d3u::geom::Vec2 {
         let spline = self.spline(g);
-        let limits = spline.limits;
-        assert!(
-            limits.limited,
-            "DCM2_spline::parametric_evaluator (0x5dc540) of a periodic spline (map_to_period) comes with task B.3"
-        );
-        let t = if t > limits.hi {
-            limits.hi
-        } else if limits.lo > t {
-            limits.lo
-        } else {
-            t
-        };
+        let t = clamp_or_map_to_period(spline.limits, t, self.globals.resolutions.relative);
         let curve = &spline.curve;
         let s = curve.span_index(t, Side::Lower);
         let [x, y] = curve.evaluate(s, t, 0)[0];
@@ -1205,13 +1214,13 @@ impl<F: Application> System<F> {
     ///
     /// A g node that is not a spline gives `NOT_A_SPLINE`. Else `DCM2_spline::external_parametric_evaluator(t, n,
     /// out, side)` (0x5dc7b0) on the spline of slot 51 of the node data. A negative `n` gives `BAD_DATA` with no
-    /// value. Else the result has n + 1 pairs, and the pairs after the degree are zero. The limits clamp `t`: `t >
-    /// hi` gives `hi`, else `maxsd(lo, t)`. The span comes from `span_index` with the side of `side`. The C function
-    /// gives `BAD_DATA` for a null g node or a null output.
+    /// value. Else the result has n + 1 pairs, and the pairs after the degree are zero. The limits clamp `t`, or a
+    /// periodic spline maps `t` into its period ([`clamp_or_map_to_period`]). The span comes from `span_index` with
+    /// the side of `side`. The C function gives `BAD_DATA` for a null g node or a null output.
     ///
     /// # Panics
     ///
-    /// For a periodic spline (`DCM2_g_misc::map_to_period`, task B.3), and for the stops of [`BsCurve::evaluate`].
+    /// For the stops of [`BsCurve::evaluate`].
     #[must_use]
     pub fn spline_evaluator(&self, g: Id<GNode>, t: f64, n: i32, side: i32) -> (BsStatus, Vec<[f64; 2]>) {
         if self.geometry(g).kind != GeometryKind::SPLINE {
@@ -1222,19 +1231,8 @@ impl<F: Application> System<F> {
         };
         let spline = self.spline(g);
         let curve = &spline.curve;
-        let limits = spline.limits;
-        assert!(
-            limits.limited,
-            "external_parametric_evaluator (0x5dc7b0) of a periodic spline (map_to_period) comes with task B.3"
-        );
         // The extensions (+472, +480) are null for an application spline.
-        let value = if t > limits.hi {
-            limits.hi
-        } else if limits.lo > t {
-            limits.lo
-        } else {
-            t
-        };
+        let value = clamp_or_map_to_period(spline.limits, t, self.globals.resolutions.relative);
         let s = curve.span_index(value, Side::of_discontinuity_side(side));
         let mut pairs = curve.evaluate(s, value, n.min(curve.degree));
         pairs.resize(n + 1, [0.0, 0.0]);
@@ -1483,6 +1481,119 @@ mod tests {
         assert!(curve.rational);
         assert_eq!(curve.points[1], [2.0, 4.0, 2.0]);
         assert!(!BsCurve::new(1, vec![0.0; 4], vec![[0.0, 0.0, 1.0]; 2]).rational);
+    }
+
+    /// The knots and the control vectors of the periodic cubic spline of the hand session of the `feat` seed 4: five
+    /// points, the first three again at the end, and the knots −0.6 thru 1.6 in steps of 0.2.
+    fn periodic_data() -> (Vec<f64>, Vec<[f64; 2]>) {
+        let bits = |b: u64| f64::from_bits(b);
+        let knots = [
+            0xbfe3_3333_3333_3333,
+            0xbfd9_9999_9999_999a,
+            0xbfc9_9999_9999_999a,
+            0x0,
+            0x3fc9_9999_9999_999a,
+            0x3fd9_9999_9999_999a,
+            0x3fe3_3333_3333_3333,
+            0x3fe9_9999_9999_999a,
+            0x3ff0_0000_0000_0000,
+            0x3ff3_3333_3333_3333,
+            0x3ff6_6666_6666_6666,
+            0x3ff9_9999_9999_999a,
+        ]
+        .map(bits)
+        .to_vec();
+        let five = [
+            [0x4068_6e6e_978d_4fdf, 0xc02f_0f5c_28f5_c290],
+            [0x4068_4f4b_c6a7_ef9e, 0xc02c_374b_c6a7_ef9e],
+            [0x4068_1a2d_0e56_0419, 0xc02d_51eb_851e_b852],
+            [0x4068_1c28_f5c2_8f5c, 0xc030_4c49_ba5e_3540],
+            [0x4068_4e7e_f9db_22d1, 0xc030_d645_a1ca_c083],
+        ]
+        .map(|p| p.map(bits));
+        let vectors = five.iter().chain(&five[..3]).copied().collect();
+        (knots, vectors)
+    }
+
+    #[test]
+    fn a_periodic_spline_maps_the_parameter_into_its_period() {
+        let mut s = system();
+        let (knots, vectors) = periodic_data();
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | CP_VECTORS,
+            rigidity: 3,
+            periodicity: 1,
+            degree: 3,
+            cp_n: 8,
+            knots: &knots,
+            cp_vectors: &vectors,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(9), &data).node.expect("a spline");
+        let spline = s.spline(g);
+        assert!(spline.periodic);
+        assert_eq!(
+            spline.limits,
+            ParametricLimits {
+                limited: false,
+                hi: 1.0,
+                lo: 0.0
+            }
+        );
+        // `gdb` in the original: `DCM2_spline::parametric_evaluator` of the hand session at 0.25 and at a parameter
+        // before the start of the period.
+        let bits = |t: f64| {
+            let p = s.spline_point(g, t);
+            [p.x.to_bits(), p.y.to_bits()]
+        };
+        assert_eq!(bits(0.25), [0x4068_1eac_237f_a89f, 0xc02e_4936_f465_08e0]);
+        assert_eq!(
+            bits(f64::from_bits(0xbfd2_241a_0091_4fb2)),
+            [0x4068_5ecd_9f1e_7495, 0xc030_0c99_e56d_70e6]
+        );
+        // The evaluator of the application gives the same point, and the end of the period gives the start.
+        let (_, pairs) = s.spline_evaluator(g, f64::from_bits(0xbfd2_241a_0091_4fb2), 0, 0);
+        assert_eq!(pairs[0][0].to_bits(), 0x4068_5ecd_9f1e_7495);
+        assert_eq!(s.spline_point(g, 1.0), s.spline_point(g, 0.0));
+    }
+
+    #[test]
+    fn the_period_map_and_the_clamp_of_the_parameter() {
+        let limited = ParametricLimits {
+            limited: true,
+            hi: 1.0,
+            lo: 0.0,
+        };
+        assert_eq!(clamp_or_map_to_period(limited, 1.5, 1.0e-10), 1.0);
+        assert_eq!(clamp_or_map_to_period(limited, -0.5, 1.0e-10), 0.0);
+        let periodic = ParametricLimits {
+            limited: false,
+            ..limited
+        };
+        assert_eq!(clamp_or_map_to_period(periodic, 1.25, 1.0e-10), 0.25);
+        assert_eq!(clamp_or_map_to_period(periodic, -0.25, 1.0e-10), 0.75);
+        assert_eq!(clamp_or_map_to_period(periodic, 1.0, 1.0e-10), 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the knot vector of the data has 6 values, but the spline needs cp_n + degree + 1 = 9")]
+    fn a_periodic_spline_with_the_knots_of_one_period_stops() {
+        let mut s = system();
+        let (_, vectors) = periodic_data();
+        let knots = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | CP_VECTORS,
+            rigidity: 3,
+            periodicity: 1,
+            degree: 3,
+            cp_n: 5,
+            knots: &knots,
+            cp_vectors: &vectors[..5],
+            ..SplineInput::default()
+        };
+        let _ = s.add_spline_g(AppPtr::from_addr(9), &data);
     }
 
     #[test]
@@ -1773,15 +1884,5 @@ mod tests {
         (c.parameter, c.duration) = (0.5, -1);
         c.restore_data_to_previous();
         assert_eq!(c.parameter, 0.5);
-    }
-
-    #[test]
-    #[should_panic(expected = "update_spline (0x99c9f0) of a periodic spline")]
-    fn a_periodic_spline_stops() {
-        let data = SplineInput {
-            periodicity: 1,
-            ..vectors()
-        };
-        let _ = system().add_spline_g(AppPtr::from_addr(9), &data);
     }
 }

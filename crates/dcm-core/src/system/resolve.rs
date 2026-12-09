@@ -1078,6 +1078,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
         }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // `DCM2_curve_length_solve_object::resolvable` (0x2f5470) writes the node into the alt.
+            return (self.curve_length_solve_resolvable(g), Vec::new(), g);
+        }
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
         }

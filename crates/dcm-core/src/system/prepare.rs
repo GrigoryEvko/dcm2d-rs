@@ -618,9 +618,8 @@ impl<F: Application> System<F> {
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
         if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
-            // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first: a g node of the
-            // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition.
-            super::curve_length::not_ported("DCM2_curve_length_d_node::initialise (the solve object)", 0x2f_4dc0);
+            // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first.
+            self.initialise_curve_length_solve_object(d);
         }
         // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte
         // and no root lock, the two roots (+100) get 0, and +108 gets 0.
