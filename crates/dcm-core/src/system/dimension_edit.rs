@@ -164,8 +164,13 @@ impl<F: Application> System<F> {
             "the replay path of add_d comes with task K.4"
         );
         let equal_derivative = super::equal_derivative::is_equal_derivative_type(kind.0);
-        if equal_derivative {
-            self.stop_with_t_nodes(p, "DCM2_make_t_equal_derivative_d_node of add_d", 0xaf_5140);
+        if equal_derivative && self.use_t_nodes(p) {
+            // The t form (0x6506a0, decompiled line 179): no reset and no activate (slot 52).
+            let d = self.make_t_equal_derivative_d_node(p, ad, g1, g2, kind);
+            self.partitions[p].balance_valid = false;
+            self.add_application_d_node(g1, d);
+            self.add_application_d_node(g2, d);
+            return Some(d);
         }
         match self.partitions[p].e_status {
             4 => {
@@ -232,24 +237,29 @@ impl<F: Application> System<F> {
         if !crate::measure::allowed::allowed_one(kind, &facts) {
             return None;
         }
-        self.stop_with_t_nodes(
-            p,
-            "DCM2_idimension_system::add_d with one geometry (DCM2_make_t_curve_length_d_node, 0xaf2340, or \
-             DCM2_make_t_equal_derivative_d_node, 0xaf4fc0)",
-            0x63_1200,
-        );
         let equal_derivative = match kind.0 {
             25 => false,
             19..=22 | 36 => true,
             t => panic!("add_d with one geometry (0x631200) of the type {t} is BUG() in the original"),
         };
-        let d = self.new_single_geometry_d_node(p, ad, g, kind);
-        if equal_derivative {
-            // The constructor 0x45ed50 after the base constructor: +320 is null, and the bytes +312 thru +314 are 1.
-            self.d_nodes[d].equal_derivative = Some(Default::default());
-        }
-        self.just_constructed(d);
-        self.activate(d);
+        let d = if self.use_t_nodes(p) {
+            // The t forms make and construct the d node, and they do not activate it (slot 52).
+            if equal_derivative {
+                self.make_t_equal_derivative_d_node_on_one(p, ad, g, kind)
+            } else {
+                self.make_t_curve_length_d_node(p, g, ad)
+            }
+        } else {
+            let d = self.new_single_geometry_d_node(p, ad, g, kind);
+            if equal_derivative {
+                // The constructor 0x45ed50 after the base constructor: +320 is null, and the bytes +312 thru +314 are
+                // 1.
+                self.d_nodes[d].equal_derivative = Some(Default::default());
+            }
+            self.just_constructed(d);
+            self.activate(d);
+            d
+        };
         self.update_d_cache(d, true);
         self.partitions[p].balance_valid = false;
         let list = &mut self.g_nodes[g].app_d_nodes;
@@ -289,16 +299,30 @@ impl<F: Application> System<F> {
         // `make_dimension_data` (0x405700): two nodes of one offset tree (`shares_offset_tree`, 0x76a180) get a
         // dimension data with no help point and the flag 0x01000000 (+120), with no callback.
         let shared = !matches!(kind.0, 16 | 26 | 78) && self.shares_offset_tree(g1, g2);
-        let code = if shared {
-            0
+        let data = if shared {
+            let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
+            let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
+            data.flags |= 0x0100_0000;
+            data
         } else {
-            self.encode_help_points(ad, kind, g1, g2)
+            self.help_point_data(ad, kind, g1, g2)
         };
+        self.insert_d_node(list, ad, g1, g2, kind, data)
+    }
+
+    /// `DCM2_d_node::new_dd_from_hps(ad, null, kind, G1, G2, 0)` (0x405580) on the geometries of `g1` and `g2`: the
+    /// help point bits of [`Self::encode_help_points`], with its callbacks, and a help object for each end with its
+    /// bit. O(1) plus the callbacks.
+    pub(super) fn help_point_data(
+        &mut self,
+        ad: AppPtr,
+        kind: ConstraintKind,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+    ) -> DimensionData {
+        let code = self.encode_help_points(ad, kind, g1, g2);
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, Some(kinds));
-        if shared {
-            data.flags |= 0x0100_0000;
-        }
         data.help_points = [code & 1 != 0, code & 2 != 0];
         for (i, g) in [g1, g2].into_iter().enumerate() {
             if data.help_points[i] {
@@ -306,7 +330,7 @@ impl<F: Application> System<F> {
                 data.vectors[i] = self.new_vector_end(g);
             }
         }
-        self.insert_d_node(list, ad, g1, g2, kind, data)
+        data
     }
 
     /// The d node constructor (0x405980) of a d node with its two ends on `g` (`DCM2_curve_length_d_node`, 0x2f4b70,
@@ -335,6 +359,19 @@ impl<F: Application> System<F> {
             "the single geometry dimension data (0x383ff0) of a geometry with no class pointer (the mask 0xA703800, \
              make_dimension_data 0x405700) comes with task B.3"
         );
+        let data = self.single_geometry_data(kind, g);
+        let list = self.partitions[p].dimensions;
+        self.insert_d_node(list, ad, g, g, kind, data)
+    }
+
+    /// `DCM2_single_geometry_dimension_data(globals, ad, null, kind, G)` (0x383ff0) on the geometry of `g`, with no
+    /// callback: the flags [`flags::NOT_NEGATIVE`], and two ends on the geometry, each with `DCM2_new_help_point(g, t ==
+    /// 25)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with no help object (the two ends of the port need one): task B.3.
+    pub(super) fn single_geometry_data(&mut self, kind: ConstraintKind, g: Id<GNode>) -> DimensionData {
         let mut data = DimensionData::new(kind, true, 0.0, 0, None, None);
         data.single_geometry = true;
         for i in 0..2 {
@@ -348,13 +385,12 @@ impl<F: Application> System<F> {
              B.3",
             self.geometry(g).kind.0
         );
-        let list = self.partitions[p].dimensions;
-        self.insert_d_node(list, ad, g, g, kind, data)
+        data
     }
 
     /// The part of the d node constructor (0x405980) after `make_dimension_data`: the creation number, the two bonds
     /// (0x61dae0), and the d node at the head of the list `list`. O(1).
-    fn insert_d_node(
+    pub(super) fn insert_d_node(
         &mut self,
         list: Id<NodeList<DNode>>,
         ad: AppPtr,
@@ -401,6 +437,7 @@ impl<F: Application> System<F> {
             directed_class: None,
             normal: None,
             equal_derivative: None,
+            t_d: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));
@@ -420,6 +457,7 @@ impl<F: Application> System<F> {
             pair: None,
             passive: false,
             number: 0,
+            t_node: None,
         });
         move_to_list(&mut self.bonds, &mut self.bond_lists, bond, Some(list), None);
         let counts = &mut self.g_nodes[g].bond_counts.0;
@@ -611,7 +649,10 @@ impl<F: Application> System<F> {
     /// derivative handler (+288, its slot 6) takes the rows of
     /// [`Self::equal_derivative_handler_set_n_constraints`].
     pub(crate) fn set_n_constraints(&mut self, d: Id<DNode>) {
-        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH {
+        // A `DCM2_t_curve_length_d_node` and a `DCM2_tcl_star_d_node` keep the base slot 158 (0x4028c0, the relocations
+        // of 0xe22dc0 and 0xe21618).
+        let plain_curve_length = self.d_nodes[d].t_d.is_none() && self.star_of_d(d).is_none();
+        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH && plain_curve_length {
             self.curve_length_set_n_constraints(d);
             return;
         }
@@ -687,6 +728,11 @@ impl<F: Application> System<F> {
     /// goes to the head of its list again. Then `count_dimension` (0x5a62e0) on the global data of the partition of
     /// the node (d node +56).
     pub(crate) fn activate(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].t_d.is_some() {
+            // Slot 52 of the two classes of t d nodes (0xaf1fd0, 0xaf70b0).
+            self.activate_t_d_node(d);
+            return;
+        }
         if let Some(&v) = self.dimension_variables.get(&d) {
             self.set_dimension_cf_passive(v, false);
         }
@@ -1092,6 +1138,14 @@ impl<F: Application> System<F> {
     /// The full refresh of a d node calls it. `DCM2_d_node::initialise(bool, bool, bool)` (0x414740) also calls it
     /// (slot 258 at 0x41480b), after `activate(true)`, and counts again after the `zero()` of the global data.
     pub(crate) fn set_alignment(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d]
+            .t_d
+            .is_some_and(|c| c.kind == super::t_nodes::TDKind::EqualDerivative)
+        {
+            // Slot 258 of `DCM2_t_equal_derivative_d_node` (0xaf59a0).
+            self.t_equal_derivative_set_alignment(d);
+            return;
+        }
         if self.equal_derivative_class(d).is_some() {
             // Slot 258 of `DCM2_equal_derivative_d_node` (0x45f240).
             self.equal_derivative_set_alignment(d);

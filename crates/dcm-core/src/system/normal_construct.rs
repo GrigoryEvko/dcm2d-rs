@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a normal d node.
-    fn normal_class_mut(&mut self, d: Id<DNode>) -> &mut super::normal::NormalClass {
+    pub(super) fn normal_class_mut(&mut self, d: Id<DNode>) -> &mut super::normal::NormalClass {
         match &mut self.d_nodes[d].normal {
             Some(NormalPart::Normal(class)) => class,
             _ => panic!("the d node {d:?} is not a normal d node"),

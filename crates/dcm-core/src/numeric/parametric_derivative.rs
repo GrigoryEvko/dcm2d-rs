@@ -214,8 +214,16 @@ impl<F: Application> System<F> {
     ///
     /// For a parametric geometry other than an ellipse (slot 227 and slot 61, task N.3).
     pub fn pt_on_curve(&self, p: &SubdiagramParameter) -> CurveData {
-        let g = p.g;
-        let t = p.numeric.value;
+        self.curve_data_at(p.g, p.numeric.value, p.numeric.side)
+    }
+
+    /// [`Self::pt_on_curve`] of a numeric parameter of the g node `g` with the value `t` and the discontinuity side
+    /// `side`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::pt_on_curve`].
+    pub fn curve_data_at(&self, g: Id<GNode>, t: f64, side: i32) -> CurveData {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 3..=6 | 18..=21) {
             return CurveData::of_value(t);
@@ -232,7 +240,7 @@ impl<F: Application> System<F> {
             // The map of a spline has no discontinuity (refer to `help_parameter_limits`), thus slot 227 gives t. The
             // evaluator clamps t to the limits, and the curve data keeps t.
             GeometryKind::SPLINE => {
-                let e = geometry.spline_evaluator(&view, t, true, p.numeric.side);
+                let e = geometry.spline_evaluator(&view, t, true, side);
                 (e.point, e.first, e.second)
             }
             other => panic!(
@@ -267,7 +275,7 @@ impl<F: Application> System<F> {
 
     /// The discontinuity side of the end `end` of the d node `d`: slot 10 of its dimension data
     /// (`pn_discon_side(g)`, 0x382930), which is 2 for an end with no help parameter. O(1).
-    pub(super) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
+    pub(crate) fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
         self.d_nodes[d].data.parameters[end].map_or(NO_DISCON_SIDE, |e| end_discon_side(e.mask))
     }
 

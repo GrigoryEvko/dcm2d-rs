@@ -969,17 +969,29 @@ impl<F: Application> System<F> {
         self.equivalent(s0, s1)
     }
 
-    /// `DCM2_resolving_util::circle_resolvable_type()` (0x901340, notes section 115.6) for the slice: no partner is
-    /// an alias parametric. O(n).
+    /// `DCM2_resolving_util::circle_resolvable_type()` (0x901340, notes section 115.6): the code of a circle `g` with
+    /// the bonds k of the util. O(n) in the bonds.
+    ///
+    /// 1. Er (+1112) plus `n_radial_constraints` of the circle not 0, or no bond, gives 4.
+    /// 2. The count of each bond with a d node that is not of the type 46: the type 71 counts w. Else a partner that
+    ///    is an alias parametric (`an_alias_parametric`) counts a, and also c for a TANGENT (7) or a DISTANCE (0). A
+    ///    point partner (the type 0) with a COINCIDENT (6) or a DISTANCE counts q.
+    /// 3. With q = 2 and k = 3: 4 if c is 1, else 23 if a is more than 0, else 4.
+    /// 4. Else with a more than 1 and k = 2: 23.
+    /// 5. Else 23 if a is more than 0 and k is 3, or if w = 2 and k = 2. Else 4.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 3284: the circle 14 with a TANGENT to the spline 12 and two DISTANCE
+    /// bonds (k = 3, a = 1) gives 23, and its resolve is `locally_numerical_resolve`.
     fn circle_resolvable_type(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        if u.er + self.n_internal_constraints(g) != 0 {
+        if u.er + self.n_radial_constraints(g) != 0 {
             return 4;
         }
         let k = u.bonds.len();
         if k == 0 {
             return 4;
         }
-        let (mut q, mut w) = (0, 0);
+        let three = k == 3;
+        let (mut alias, mut alias_tangent, mut points, mut w) = (0, 0, 0, 0);
         for &h in &u.bonds {
             let d = self.bonds[h].d_node;
             match self.d_nodes[d].kind.0 {
@@ -987,16 +999,29 @@ impl<F: Application> System<F> {
                 71 => w += 1,
                 t => {
                     let partner = self.other_node(h);
+                    if self.an_alias_parametric(partner) {
+                        alias += 1;
+                        if t == 7 || t == 0 {
+                            alias_tangent += 1;
+                        }
+                    }
                     if self.geometry(partner).kind == GeometryKind::POINT && (t == 6 || t == 0) {
-                        q += 1;
+                        points += 1;
                     }
                 }
             }
         }
-        if q == 2 && k == 3 {
-            return 4;
+        if points == 2 && three {
+            return if alias_tangent == 1 || alias <= 0 { 4 } else { 23 };
         }
-        if w == 2 && k == 2 { 23 } else { 4 }
+        if alias > 1 && k == 2 {
+            return 23;
+        }
+        if (alias > 0 && three) || (w == 2 && k == 2) {
+            23
+        } else {
+            4
+        }
     }
 
     /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9). The tests before
@@ -1077,6 +1102,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].chain.is_some() {
             return (self.chain_resolvable(g), Vec::new(), g);
+        }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // `DCM2_curve_length_solve_object::resolvable` (0x2f5470) writes the node into the alt.
+            return (self.curve_length_solve_resolvable(g), Vec::new(), g);
         }
         if self.g_nodes[g].star.is_some() {
             return (self.star_resolvable(g), Vec::new(), g);
@@ -2447,6 +2476,14 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
+        }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // Slot 174 of a curve length solve object is its own function: it resolves the node with the status 11
+            // and prunes the d node (slot 58, which makes the d node passive).
+            super::curve_length::not_ported(
+                "DCM2_curve_length_solve_object::resolve (0x2f38f0) with DCM2_curve_length_d_node::prune (0x2f4570)",
+                0x2f_38f0,
+            );
         }
         if self.g_nodes[g].variable.is_some() {
             return self.variable_resolve(p, g, unknown);

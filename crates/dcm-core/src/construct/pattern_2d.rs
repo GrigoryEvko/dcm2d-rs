@@ -122,6 +122,7 @@ mod tests {
             GeometryValue::Pattern2d {
                 values: [2.0, 1.0],
                 directions: [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+                reads: [None; 4],
             },
         );
         let mut b = BondData::new(
@@ -136,6 +137,25 @@ mod tests {
         b.kind = ConstraintKind::PATT2D_INT;
         b.pattern_2d_multipliers = multipliers;
         b
+    }
+
+    /// Each call of slot 91 puts the kept reads of a reference with no cache into the read log again.
+    #[test]
+    fn each_call_of_the_directions_logs_the_reads_of_a_reference_with_no_cache() {
+        use crate::construct::geometry::{FrustumRead, take_frustum_reads};
+        let read = FrustumRead::LineDirection(dcm_types::AppPtr::from_addr(7), Vec2::new(0.0, 1.0));
+        let pattern = BondGeometry::new(
+            GeometryKind::PATTERN_2D,
+            GeometryValue::Pattern2d {
+                values: [2.0, 1.0],
+                directions: [Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)],
+                reads: [Some(read), None, None, None],
+            },
+        );
+        let _ = take_frustum_reads();
+        assert_eq!(pattern.patt2d_directions()[1], Vec2::new(0.0, 1.0));
+        let _ = pattern.patt2d_directions();
+        assert_eq!(take_frustum_reads(), [read, read]);
     }
 
     /// The step (2, 2) of the multipliers 1 and 2 gives the translation (−0.25, 0.25), as the `transform` callback of

@@ -1649,7 +1649,8 @@ impl<F: Application> System<F> {
     /// The two geometries are lines, and the angular resolution A (manager globals +96) is more than `|d1 × d2|`
     /// (slot 172, `a2` first; `comisd` with `jbe` at 0x5c028a). Then b = slot 51 of `a1` minus slot 51 of `a2`, and m
     /// = 0.5 · (d1 + d2) with slot 52 (`line_direction(true, true)`). If `A > |m|` (`jbe` at 0x5c038b), m becomes
-    /// 0.5 · (d1 − d2). The result is `|b × m|`. Each pair of reads has `a2` first.
+    /// 0.5 · (d1 − d2). The result is `|b × m|`. Each pair of reads has `a2` first. Refer to
+    /// [`crate::construct::scalably_rigid::distance_between_lines`].
     pub(crate) fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
         if !line(a1) || !line(a2) {
@@ -1658,22 +1659,7 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
         let (g1, g2) = (self.bond_geometry(a1), self.bond_geometry(a2));
-        let u2 = g2.direction(&view);
-        let u1 = g1.direction(&view);
-        if crate::branch::jbe(angular, u1.cross(u2).abs()) {
-            return None;
-        }
-        let q = g2.line_base_point(&view);
-        let b = g1.line_base_point(&view) - q;
-        let d2 = g2.line_direction(&view, true, true);
-        let d1 = g1.line_direction(&view, true, true);
-        let mut m = (d1 + d2) * 0.5;
-        if !crate::branch::jbe(angular, m.length()) {
-            let d2 = g2.line_direction(&view, true, true);
-            let d1 = g1.line_direction(&view, true, true);
-            m = (d1 - d2) * 0.5;
-        }
-        Some(b.cross(m).abs())
+        crate::construct::scalably_rigid::distance_between_lines(&g1, &g2, angular, &view)
     }
 
     /// `check_symmetry(stack, a2, a3)` (0x366b70, static): `true` if a SYMMETRY bond of the stack (from the top) has

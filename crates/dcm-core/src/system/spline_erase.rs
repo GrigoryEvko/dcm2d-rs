@@ -76,24 +76,38 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The origins step of `DCM2_g_node::erase` (0x5fb5b0) for a g node `g` that a spline links: stop by name. O(k) in
+    /// The test of `DCM2_spline_g_node_data::on_erase(g)` (0x98cd00) of the node `a`, after the base part (0x5de450,
+    /// which removes `g` from the application g list of `a`): `true` if `a` is a spline and `g` is one of its control
+    /// points or condition points. Then the original calls `clear_arrays(g)` ([`Self::clear_spline_arrays`]) and slot
+    /// 21 of the spline (`erase`). O(n + c) in the control points and the conditions.
+    ///
+    /// The control points count only with control point infos (+328) and the mask bit `CP_G_NODES` (the bit 1 of the
+    /// node data byte +33): `control_point(i)` (0x987ec0, [`Self::control_point`]) of each info. Then the g node of
+    /// each condition of the list +344 (`DCM2_ic_node::gnode`), from the head.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::control_point`].
+    pub(crate) fn spline_links_point(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+        if self.geometry(a).spline.is_none() {
+            return false;
+        }
+        let spline = self.spline(a);
+        let n = spline.control_nodes.len();
+        let control = n > 0
+            && spline.mask & super::spline::bits::CP_G_NODES != 0
+            && (0..n).any(|i| self.control_point(a, i) == Some(g));
+        control || self.spline(a).conditions.iter().any(|c| c.g_node == Some(g))
+    }
+
+    /// The origins step of `DCM2_g_node::erase` (0x5fb5b0) for a g node `g` that a conic links: stop by name. O(k) in
     /// the application g list of `g`.
     ///
     /// # Panics
     ///
-    /// If a spline is in the application g list of `g`: `DCM2_spline_g_node_data::on_erase` (0x98cd00) of the spline
-    /// erases the spline in the erase of its control point or condition point (task B.3).
-    pub(crate) fn stop_at_spline_on_erase(&self, g: Id<GNode>) {
-        // A copy links its original, which is not a control point or a condition point of the copy.
-        let spline = self.g_nodes[g]
-            .app_g_nodes
-            .iter()
-            .any(|&a| self.geometry(a).spline.is_some() && self.g_nodes[g].copy_of != Some(a));
-        assert!(
-            !spline,
-            "DCM2_spline_g_node_data::on_erase (0x98cd00) of the spline of an erased control point or condition point \
-             (clear_arrays, then slot 21 of the spline) comes with task B.3"
-        );
+    /// If a conic in the application g list of `g` has `g` as a control point: `DCM2_conic_g_node_data::on_erase`
+    /// (0x30ebb0) of the conic erases the conic (task C.1et).
+    pub(crate) fn stop_at_conic_on_erase(&self, g: Id<GNode>) {
         let conic = self.g_nodes[g]
             .app_g_nodes
             .iter()
@@ -193,12 +207,16 @@ mod tests {
         assert!(!s.isolated(p[0]));
     }
 
+    /// A point that a spline links, but that is not one of its control points or condition points: `on_erase`
+    /// (0x98cd00) only removes the link, and the spline stays.
     #[test]
-    #[should_panic(expected = "DCM2_spline_g_node_data::on_erase (0x98cd00)")]
-    fn the_erase_of_a_condition_point_of_a_live_spline_stops() {
+    fn the_erase_of_a_linked_point_that_is_not_a_control_point_keeps_the_spline() {
         let (mut s, g, p) = spline_and_points();
         s.add_application_g_node(p[0], g);
         s.add_application_g_node(g, p[0]);
+        assert!(!s.spline_links_point(g, p[0]));
         s.erase_g(p[0]);
+        assert!(s.g_nodes.contains(g));
+        assert!(s.g_nodes[g].app_g_nodes.is_empty());
     }
 }

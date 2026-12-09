@@ -34,6 +34,12 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
+/// Return `true` for an ellipse or an offset of an ellipse (the types 3 and 19): the curves of
+/// [`measured_curve_circle_root`] that take the help points and the turning point of an ellipse. O(1).
+fn is_ellipse_class(kind: GeometryKind) -> bool {
+    matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
+}
+
 /// Return `true` if the geometry has a radius: a type bit of 0x404.
 fn has_radius(g: &BondGeometry) -> bool {
     g.type_bit() & RADIUS_TYPE_BITS != 0
@@ -42,11 +48,6 @@ fn has_radius(g: &BondGeometry) -> bool {
 /// Return `true` for a circle or a fixed-radius circle.
 fn is_circle(g: &BondGeometry) -> bool {
     matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
-}
-
-/// Return `true` for an ellipse or an offset ellipse: the curves whose help parameter is an angle in `[0, 2π)`.
-fn is_ellipse(g: &BondGeometry) -> bool {
-    matches!(g.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE)
 }
 
 /// `DCM2_dim_end::dm_help_point(hp)` (0x38c0c0) for an end with a help vector on the geometry `g`. The result is the
@@ -444,8 +445,9 @@ pub fn measured_circle_root_with_help(
 }
 
 /// The measured root of a curve (an ellipse with no extension, an offset ellipse, which takes the path of an ellipse
-/// with the turning point of its base, a spline, a parametric curve of the application, or a
-/// conic, which is a `DCM2_parametric` with the alias 3 and takes the path of a spline) and
+/// with the turning point of its base, a spline, a parametric curve of the application, a conic, which is a
+/// `DCM2_parametric` with the alias 3 and takes the path of a spline, or an offset of one of the last three, which
+/// also has the alias 3 and takes the path of a spline with the evaluator of the offset) and
 /// a circle (the type 2 or 12), in the two orders: `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070). `data` is the dimension data,
 /// and `second` selects the end +40 for g1 (E1) and the end +32 for g2 (E2). O(k) in the iterations of the
 /// projections and of the near point.
@@ -484,16 +486,7 @@ pub fn measured_curve_circle_root(
     second: bool,
     globals: &BondGlobals,
 ) -> CircleRoot {
-    let is_curve = |g: &BondGeometry| {
-        matches!(
-            g.kind,
-            GeometryKind::ELLIPSE
-                | GeometryKind::OFFSET_ELLIPSE
-                | GeometryKind::SPLINE
-                | GeometryKind::PARAMETRIC
-                | GeometryKind::CONIC
-        )
-    };
+    let is_curve = |g: &BondGeometry| is_ellipse_class(g.kind) || crate::construct::spline_root::in_relax_mask(g.kind);
     let ellipse_first = is_curve(g1);
     let (ellipse, circle) = if ellipse_first { (g1, g2) } else { (g2, g1) };
     assert!(
@@ -502,7 +495,7 @@ pub fn measured_curve_circle_root(
         g1.kind.0,
         g2.kind.0
     );
-    let spline = !is_ellipse(ellipse);
+    let spline = !is_ellipse_class(ellipse.kind);
     let view = &globals.view;
     let state = view.state;
     let mut p1 = g1.value(view);
@@ -586,8 +579,14 @@ pub fn measured_curve_circle_root(
     let hit = nr.is_some_and(|nr| {
         let limits = ellipse.spline_limits();
         // The parametric accuracy (slot 187) of a parametric curve of the application is the accuracy of the curve.
-        let accuracy = if ellipse.kind == GeometryKind::PARAMETRIC {
-            ellipse.parametric_curve().curve.accuracy
+        // Slot 187 of an offset curve (`DCM2_offset_curve::parametric_accuracy`, 0x5d6c90) is slot 187 of its base.
+        let own = if crate::construct::spline_root::is_offset_curve(ellipse.kind) {
+            ellipse.offset_base()
+        } else {
+            *ellipse
+        };
+        let accuracy = if own.kind == GeometryKind::PARAMETRIC {
+            own.parametric_curve().curve.accuracy
         } else {
             limits.accuracy(globals.epsilon)
         };
@@ -597,11 +596,11 @@ pub fn measured_curve_circle_root(
     non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, reference)
 }
 
-/// `vector(true)` of the help parameter of a curve: [`help_parameter_point`] of an ellipse, or
-/// [`crate::construct::spline_root::help_parameter_point`] of a spline or a parametric curve. O(p²) in the degree of a
-/// spline.
+/// `vector(true)` of the help parameter of a curve: [`help_parameter_point`] of an ellipse or of an offset of an
+/// ellipse, or [`crate::construct::spline_root::help_parameter_point`] of a spline or a parametric curve. O(p²) in the
+/// degree of a spline.
 fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewContext) -> Vec2 {
-    if !is_ellipse(curve) {
+    if !is_ellipse_class(curve.kind) {
         crate::construct::spline_root::help_parameter_point(curve, help, view)
     } else {
         help_parameter_point(curve, help, view)
@@ -614,6 +613,9 @@ fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewConte
 /// 0). O(k) in the iterations of the projection.
 ///
 /// - An ellipse: [`ellipse_circle_turning_point`]. It reads the input help parameter before it writes it.
+/// - An offset of an ellipse with no extension: `DCM2_offset_ellipse_turning_point` (0x5dab60) gives
+///   `DCM2_ellipse_turning_point` of its base ellipse (slot 114) with the same help points, thus the same function on
+///   the base.
 /// - A spline or a parametric curve: `DCM2_parametric_turning_point` (0x781de0) with
 ///   [`crate::construct::spline_root::parametric_circle_turning_point`] from `parameter(true)` of the help parameter.
 ///   A success writes `new_parameter(t)` and the point of the circle. The `nr_info` of the projection goes into the

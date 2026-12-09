@@ -1010,6 +1010,25 @@ fn dm_distance_points(
     tol: PointTolerances,
     localising: bool,
 ) -> (bool, f64, bool) {
+    let (ok, m, side, _) = dm_distance_points_vectors(g1, g2, data, root, correct, target, view, tol, localising);
+    (ok, m, side)
+}
+
+/// [`dm_distance_points`] with the vectors `h1.vector(true)` and `h2.vector(true)` of the two help points that
+/// `DCM2_dm_distance` (0x395570) copies into its arguments a8 and a9 at its end (`LABEL_14`), or `None` for the readout
+/// branch with no dimension points (the help points stay new). O(1).
+#[allow(clippy::too_many_arguments)]
+fn dm_distance_points_vectors(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    view: &ViewContext,
+    tol: PointTolerances,
+    localising: bool,
+) -> (bool, f64, bool, Option<[Vec2; 2]>) {
     let lines = g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE;
     let no_help_points = !data.help_points[0] && !data.help_points[1];
     assert!(
@@ -1017,12 +1036,13 @@ fn dm_distance_points(
         "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines comes with task N.3"
     );
     if data.flags & DATA_HELP_POINTS != 0 {
-        let (ok, m) = dm_distance_readout(g1, g2, data, root, view, tol);
-        return (ok, m, true);
+        let (ok, m, vectors) = dm_distance_readout(g1, g2, data, root, view, tol);
+        return (ok, m, true, vectors);
     }
     let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
     if correct && correct_dimension_points(g1, g2, data, root, target, &mut w1, &mut w2, view, tol) != 0 {
-        return (true, target, true);
+        let vectors = [w1.vector(view.state, true), w2.vector(view.state, true)];
+        return (true, target, true, Some(vectors));
     }
     let plain = matches!(data.kind, ConstraintKind::COINCIDENT | ConstraintKind::TANGENT);
     let points = if plain {
@@ -1031,7 +1051,7 @@ fn dm_distance_points(
         get_improved_dimension_points(g1, g2, data, root, &mut w1, &mut w2, view, tol)
     };
     let (v1, v2) = (w1.vector(view.state, true), w2.vector(view.state, true));
-    match points {
+    let (ok, m, side) = match points {
         2 => (true, -(v2 - v1).length(), false),
         3 => (true, (v2 - v1).length(), true),
         1 if localising => (true, -(v2 - v1).length(), false),
@@ -1042,7 +1062,41 @@ fn dm_distance_points(
         ),
         1 => (true, -(v1 - v2).length(), false),
         _ => (false, 0.0, true),
+    };
+    (ok, m, side, Some([v1, v2]))
+}
+
+/// [`dm_distance_with_globals`] for a caller that reads the help points of the measure: the flag, m, and the vectors
+/// `h1.vector(true)` and `h2.vector(true)` of the two help points that `DCM2_dm_distance` (0x395570) copies into its
+/// arguments a8 and a9 (refer to `dm_distance_points_vectors`). O(1), plus the projection.
+///
+/// The vectors are `None` for the paths whose help points the port does not keep: `DCM2_m_1d` (its help points come
+/// from `DCM2_dm_best_dimension_points`, 0x390540), an ellipse end, and a curve end.
+///
+/// # Panics
+///
+/// As [`dm_distance_with_globals`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_distance_with_vectors(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> (bool, f64, Option<[Vec2; 2]>) {
+    let m_1d = crate::measure::m_1d::takes_m_1d(g1, g2, data, root);
+    let curves = [g1.kind, g2.kind].iter().any(|&k| is_ellipse_end(k) || is_curve_end(k));
+    if m_1d || curves {
+        let (ok, m) = dm_distance_with_globals(g1, g2, data, root, correct, target, globals, tol);
+        return (ok, m, None);
     }
+    let (ok, m, _, vectors) =
+        dm_distance_points_vectors(g1, g2, data, root, correct, target, &globals.view, tol, false);
+    (ok, m, vectors)
 }
 
 /// The test of LABEL_37 and LABEL_43 of `DCM2_dm_distance` (0x395570) for the result 1 of the dimension points: `true`
@@ -1182,16 +1236,15 @@ fn dm_circle_side(root: i32, k1: GeometryKind, k2: GeometryKind) -> i32 {
 
 /// The readout branch of `DCM2_dm_distance` (0x395700 thru 0x395824): the dimension data has the bit 0x400000 (byte
 /// +122, bit 0x40), which `DCM2_d_node::make_readout` (0x413620) sets for the d node of a public variable. The result
-/// is the flag of the original and m. O(1).
+/// is the flag of the original, m, and the vectors of h1 and h2. O(1).
 ///
 /// 1. n and the vectors of h1 and h2 come from [`readout_dimension_points`], for each constraint type. The result 0
-///    gives the flag `false` and m = 0.0.
+///    gives the flag `false`, m = 0.0, and no vectors (the help points stay new).
 /// 2. m = (2·(n ≠ 2) − 1) · |h2.vector(true) − h1.vector(true)|, with `cvtsi2sd` and `mulsd`. Thus only the result 2
 ///    gives a negative m, and the results 1 and 3 give a positive m.
 ///
 /// A caller with help points (a8 and a9 are not null, for example `measure_undirected_distance` at 0x40a3b3) gets h1
-/// and h2 at the label 14. This function does not give them, as the other paths of [`dm_distance`]. The only such
-/// caller of the port is `DCM2_d_node::satisfied` (0x40f150), and only its `specified_half_spaces_satisfied` reads them.
+/// and h2 at the label 14: refer to [`dm_distance_with_vectors`].
 ///
 /// Measured with `gdb` in `x2_comsol_params` (step 130): the DISTANCE 47 of the point 9 and the circle 12, with the root
 /// 77, gives n = 3 and m = 0x3ffafbcfc0ffb4de at the abort count 404 (the call from slot 92 at 0x40a199, with null
@@ -1203,12 +1256,12 @@ fn dm_distance_readout(
     root: i32,
     view: &ViewContext,
     tol: PointTolerances,
-) -> (bool, f64) {
+) -> (bool, f64, Option<[Vec2; 2]>) {
     let Some((n, [p1, p2])) = readout_dimension_points(g1, g2, data, root, view, tol) else {
-        return (false, 0.0);
+        return (false, 0.0, None);
     };
     let sign = 2 * i32::from(n != 2) - 1;
-    (true, f64::from(sign) * (p2 - p1).length())
+    (true, f64::from(sign) * (p2 - p1).length(), Some([p1, p2]))
 }
 
 /// The dimension points of a d node with the readout bit 0x400000 of the data (byte +122, bit 0x40): the common part

@@ -607,7 +607,7 @@ impl<F: Application> System<F> {
             return false;
         }
         // Slot 288 of an equal derivative row and of a loop row (0x704cb0) writes no entry and sets the failure.
-        if row.equal_derivative.is_some() || row.loop_row.is_some() {
+        if row.equal_derivative.is_some() || row.loop_row.is_some() || row.curve_length.is_some() {
             return true;
         }
         // Slot 288 of a parameter row and of a scale row (0x703930) is empty: no entry and no failure.
@@ -636,7 +636,12 @@ impl<F: Application> System<F> {
     /// its free help parameters.
     fn non_zero_2nd_derivative_entries(&self, s: &Subdiagram, row: &MatrixRow, n: usize) -> Vec<usize> {
         // Slot 296 of an equal derivative row, of a parameter row, and of a scale row is the base function (0x703940).
-        if row.equal_derivative.is_some() || row.parameter.is_some() || row.scale.is_some() || row.loop_row.is_some() {
+        if row.equal_derivative.is_some()
+            || row.parameter.is_some()
+            || row.scale.is_some()
+            || row.loop_row.is_some()
+            || row.curve_length.is_some()
+        {
             return Vec::new();
         }
         let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l, self.second_row_geometries(row)) {

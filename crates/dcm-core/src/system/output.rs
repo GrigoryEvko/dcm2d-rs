@@ -369,6 +369,13 @@ impl<F: Application> System<F> {
         for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let g = &self.g_nodes[node];
             if !self.geometries[g.geometry].internal && g.part_parent.is_none() {
+                if g.t_node.is_some() {
+                    // Slot 208 of an external t node (a parameter node of the application) sends `p_status`.
+                    super::t_nodes::t_node_stop(
+                        "the p_status of an external t node (slot 208 of DCM2_t_node)",
+                        0x72_9c50,
+                    );
+                }
                 self.output_g_status(node, sel);
             }
             if let Some(members) = self.g_nodes[node].app_set.as_deref().map(|d| d.members) {

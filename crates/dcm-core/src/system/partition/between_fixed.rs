@@ -971,6 +971,15 @@ impl<F: Application> System<F> {
         if curves.is_empty() {
             return;
         }
+        // With a curve of the types 4 thru 6 in X (decompiled lines 72 thru 104), each pair takes the parametric branch,
+        // and with t nodes that branch calls `make_para_point_coi` (0x25f690, line 182) first.
+        let parametric = curves.iter().any(|&c| matches!(self.geometry(c).kind.0, 4..=6));
+        if parametric && !points.is_empty() && self.use_t_nodes(b.system) {
+            crate::system::t_nodes::t_node_stop(
+                "make_para_point_coi of DCM2_between_fixed::add_point_curve_coincidents with a parametric curve",
+                0x25_f690,
+            );
+        }
         let linear = self.globals.resolutions.linear;
         let mut flagged_points = HashSet::new();
         for &p in points {
@@ -1863,6 +1872,7 @@ impl<F: Application> System<F> {
             directed_class: None,
             normal: None,
             equal_derivative: None,
+            t_d: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(crate::system::delete::d_handle(d));

@@ -48,13 +48,10 @@ fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
 }
 
-/// Return `true` for a spline, a conic, or a parametric curve of the application: the curves with the limits of slot
-/// 66 ([`BondGeometry::spline_limits`]).
+/// Return `true` for a spline, a conic, a parametric curve of the application, or an offset of one of them: the curves
+/// with the limits of slot 66 ([`BondGeometry::spline_limits`]) that take `DCM2_parametric_turning_point`.
 fn is_limited_curve(kind: GeometryKind) -> bool {
-    matches!(
-        kind,
-        GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
-    )
+    super::spline_root::in_relax_mask(kind)
 }
 
 /// The limits of slot 66 of the help parameter of a curve: the period of an ellipse or of an offset of an ellipse, else

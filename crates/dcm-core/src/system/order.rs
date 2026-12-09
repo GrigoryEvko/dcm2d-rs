@@ -16,7 +16,8 @@ use super::System;
 use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, Geometry};
 use super::variables::variable_g_value_of;
-use crate::construct::geometry::{FrustumRead, record_frustum_read};
+use crate::construct::geometry::{BondGeometry, FrustumRead, ViewContext, record_frustum_read};
+use crate::construct::parametric::{ParametricCallbacks, ParametricRef};
 use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
@@ -32,8 +33,65 @@ type SetCounts = HashMap<Id<GNode>, i32>;
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
 /// The facts of the g nodes for the order criterion, in the apply-transforms state 0: the g nodes, their
-/// geometries, and the member counts of the sets.
-struct Facts<'a>(&'a Arena<GNode>, &'a Arena<Geometry>, &'a SetCounts);
+/// geometries, the member counts of the sets, and the reader of the parametric curves of the application (`None`
+/// only in the tests with no such curve).
+struct Facts<'a>(
+    &'a Arena<GNode>,
+    &'a Arena<Geometry>,
+    &'a SetCounts,
+    Option<&'a CurveReader<'a>>,
+);
+
+/// The application and the globals that slot 169 of a parametric curve of the application reads in a criterion.
+struct CurveReader<'a> {
+    /// The application, which gives the point of the curve
+    app: &'a dyn ParametricCallbacks,
+    /// Lg, the linear accuracy of the g2 globals (+88)
+    accuracy: f64,
+    /// The view of the apply-transforms state 0
+    view: ViewContext,
+}
+
+impl CurveReader<'_> {
+    /// `DCM2_parametric::value(true)` (slot 169, 0x76d280) of a parametric curve of the application: the point of
+    /// slot 61 at the limit of slot 66 (refer to [`BondGeometry::value`]). The state 0 applies no transform. One
+    /// callback `parametric_evaluator` at most, if the cache of the curve does not give the point.
+    ///
+    /// # Panics
+    ///
+    /// For a copy of a parametric curve (`DCM2_copy_parametric::value`, 0x5d2600): task CB.P.
+    fn position(&self, geometry: &Geometry) -> Vec2 {
+        // A `DCM2_copy_parametric` (`DCM_add_copy_g`) has its own `DCM2_parametric` part, but its slot 169 reads the
+        // curve of its original (measured in the `api` seed 2445: the copy 73 reads the curve 86).
+        assert!(
+            geometry.original.is_none() && geometry.copy_parametric.is_none(),
+            "the position (slot 169) of a copy of a parametric curve in the order of a set comes with task CB.P"
+        );
+        let curve = geometry
+            .parametric
+            .as_deref()
+            .expect("a geometry with a parametric value has its curve");
+        let bond = BondGeometry {
+            kind: geometry.kind,
+            value: GeometryValue::Parametric,
+            slots: geometry.slots,
+            copy: false,
+            frustum: None,
+            spline: None,
+            offset: None,
+            conic: None,
+            parametric: Some(ParametricRef {
+                curve,
+                app: geometry.app,
+                callbacks: self.app,
+                accuracy: self.accuracy,
+            }),
+            copy_parametric: None,
+            identity: None,
+        };
+        bond.value(&self.view)
+    }
+}
 
 impl Facts<'_> {
     /// Return the geometry of a node. O(1).
@@ -54,7 +112,12 @@ impl Facts<'_> {
         } else {
             super::cached_value_of(self.1, g.geometry)
         };
-        value.unwrap_or_else(|| panic!("a read of a geometry with no value in order_dcm (0x635cc0)"))
+        value.unwrap_or_else(|| {
+            panic!(
+                "a read of a geometry of the type {} with no value in order_dcm (0x635cc0)",
+                self.1[g.geometry].kind.0
+            )
+        })
     }
 
     /// Record one read of a part child with no cache in the read log (`DCM_line_point` or `DCM_line_direction`).
@@ -137,6 +200,16 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         unreachable!("no pattern reaches the order of the slice: task B.4")
     }
     fn position(&self, n: &Id<GNode>) -> Vec2 {
+        // A pattern geometry has no cache. Slot 169 of a circular pattern is `pattern_centre(true)` (0x5b77e0): the
+        // centre (+408), with no transform in the state 0. A linear pattern takes the default case, (0.0, 0.0).
+        let geometry = self.geometry(*n);
+        if let Some(pattern) = geometry.pattern {
+            return if geometry.kind == GeometryKind::CIRCULAR_PATTERN {
+                pattern.axis
+            } else {
+                Vec2::ZERO
+            };
+        }
         match self.cached(*n) {
             GeometryValue::Point { position } => position,
             GeometryValue::Line { point, .. } => point,
@@ -166,9 +239,10 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
                     .expect("a conic geometry has its curve");
                 conic.active().curve.evaluate(0.5).1
             }
-            GeometryValue::Parametric => {
-                panic!("the position (slot 169) of a parametric curve in the order of a set comes with task CB.P")
-            }
+            GeometryValue::Parametric => self
+                .3
+                .expect("the order of a parametric curve has the reader of the application")
+                .position(self.geometry(*n)),
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
             }
@@ -231,6 +305,12 @@ impl<F: Application> System<F> {
         self.sort_g_list_in_order_dcm(unknown, r, cn_only);
         let counts = self.set_member_counts();
         let dimensions = self.partitions[p].dimensions;
+        let view = self.bond_globals().view;
+        let reader = CurveReader {
+            app: &self.app,
+            accuracy: self.globals.linear_accuracy,
+            view,
+        };
         let (g_nodes, geometries, bonds) = (&self.g_nodes, &self.geometries, &self.bonds);
         let ends = |d: &DNode| (bonds[d.bonds[0]].g_node, bonds[d.bonds[1]].g_node);
         sort_in_order_dcm(
@@ -243,7 +323,13 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes, geometries, &counts), x, y, r.linear, r.angular)
+                        g_node_criterion(
+                            &Facts(g_nodes, geometries, &counts, Some(&reader)),
+                            x,
+                            y,
+                            r.linear,
+                            r.angular,
+                        )
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
@@ -258,7 +344,7 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |nodes, a, b| {
                     let (ra, rb) = (&nodes[a], &nodes[b]);
-                    let facts = Facts(g_nodes, geometries, &counts);
+                    let facts = Facts(g_nodes, geometries, &counts, Some(&reader));
                     let crit = || g_node_criterion(&facts, &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
@@ -289,6 +375,12 @@ impl<F: Application> System<F> {
             self.sort_lists_in_order_dcm(g, r, cn_only);
         }
         let counts = self.set_member_counts();
+        let view = self.bond_globals().view;
+        let reader = CurveReader {
+            app: &self.app,
+            accuracy: self.globals.linear_accuracy,
+            view,
+        };
         let geometries = &self.geometries;
         sort_in_order_dcm(
             &mut self.g_nodes,
@@ -296,7 +388,7 @@ impl<F: Application> System<F> {
             list,
             |_, _| {},
             |nodes, a, b| {
-                let facts = Facts(nodes, geometries, &counts);
+                let facts = Facts(nodes, geometries, &counts, Some(&reader));
                 let crit = || g_node_criterion(&facts, &a, &b, r.linear, r.angular);
                 order_fn(
                     cn_only,
@@ -332,6 +424,12 @@ impl<F: Application> System<F> {
         self.activate_all(g);
         let list = self.g_nodes[g].bonds;
         let counts = self.set_member_counts();
+        let view = self.bond_globals().view;
+        let reader = CurveReader {
+            app: &self.app,
+            accuracy: self.globals.linear_accuracy,
+            view,
+        };
         let (g_nodes, geometries, d_nodes) = (&self.g_nodes, &self.geometries, &self.d_nodes);
         sort_in_order_dcm(
             &mut self.bonds,
@@ -344,7 +442,13 @@ impl<F: Application> System<F> {
                 let crit = || {
                     let ((a1, a2), (b1, b2)) = (ends(da), ends(db));
                     d_node_criterion((da.kind.0, db.kind.0), (&a1, &b1), (&a2, &b2), |x, y| {
-                        g_node_criterion(&Facts(g_nodes, geometries, &counts), x, y, r.linear, r.angular)
+                        g_node_criterion(
+                            &Facts(g_nodes, geometries, &counts, Some(&reader)),
+                            x,
+                            y,
+                            r.linear,
+                            r.angular,
+                        )
                     })
                 };
                 order_fn(cn_only, crit, da.creation_number, db.creation_number)
@@ -357,6 +461,11 @@ impl<F: Application> System<F> {
             {
                 self.activate_radius_bond(h);
             }
+            let reader = CurveReader {
+                app: &self.app,
+                accuracy: self.globals.linear_accuracy,
+                view,
+            };
             let (g_nodes, geometries, r_nodes) = (&self.g_nodes, &self.geometries, &self.r_nodes);
             sort_in_order_dcm(
                 &mut self.radius_bonds,
@@ -365,7 +474,7 @@ impl<F: Application> System<F> {
                 |_, _| {},
                 |bonds, a, b| {
                     let (ra, rb) = (&r_nodes[bonds[a].r_node], &r_nodes[bonds[b].r_node]);
-                    let facts = Facts(g_nodes, geometries, &counts);
+                    let facts = Facts(g_nodes, geometries, &counts, Some(&reader));
                     let crit = || g_node_criterion(&facts, &ra.g_node, &rb.g_node, r.linear, r.angular);
                     order_fn(cn_only, crit, ra.creation_number, rb.creation_number)
                 },
@@ -395,6 +504,55 @@ mod tests {
     use super::*;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+
+    /// A parametric curve of the application that logs each evaluation and gives the point (2t, t + 1).
+    #[derive(Default)]
+    struct LoggedCurve(std::cell::RefCell<Vec<(usize, f64)>>);
+
+    impl ParametricCallbacks for LoggedCurve {
+        fn parametric_evaluator(
+            &self,
+            g: AppPtr,
+            t: f64,
+            requested: crate::construct::parametric::Wanted,
+        ) -> dcm_frustum::app::CurveValues {
+            assert_eq!(requested, crate::construct::parametric::POINT_ONLY);
+            self.0.borrow_mut().push((g.addr(), t));
+            [[2.0 * t, t + 1.0], [0.0; 2], [0.0; 2]]
+        }
+
+        fn parametric_discon_data(
+            &self,
+            _: AppPtr,
+            _: i32,
+            _: bool,
+            _: crate::construct::parametric::Wanted,
+        ) -> dcm_frustum::app::CurveValues {
+            unreachable!("the curve has no discontinuity")
+        }
+    }
+
+    /// Slot 169 of a parametric curve in a criterion (`DCM2_parametric::value(true)`, 0x76d280): one evaluation of
+    /// the application at the limit lo of slot 66, with no transform in the state 0. The cache of the curve is off,
+    /// thus each read asks the application again.
+    #[test]
+    fn the_position_of_a_parametric_curve_asks_the_application_at_its_limit() {
+        let mut geometry = Geometry::new(GeometryKind::PARAMETRIC, AppPtr::from_addr(7), true);
+        let mut curve = crate::system::parametric::ParametricGeometry::new(1.0e-10);
+        curve.stored.hi = 3.0;
+        curve.stored.lo = 0.5;
+        geometry.parametric = Some(Box::new(curve));
+        let app = LoggedCurve::default();
+        let view = System::new(TestApp::default(), 1.0e-8, 1000.0).bond_globals().view;
+        let reader = CurveReader {
+            app: &app,
+            accuracy: 1.0e-10,
+            view,
+        };
+        assert_eq!(reader.position(&geometry), Vec2::new(1.0, 1.5));
+        assert_eq!(reader.position(&geometry), Vec2::new(1.0, 1.5));
+        assert_eq!(*app.0.borrow(), [(7, 0.5), (7, 0.5)]);
+    }
 
     /// The two passive radius bonds of an ellipse become active before the sort, from the tail to the head. The sort
     /// then puts the newest r node at the head, as `DCM_erase_g` of the ellipse reads it in `cad_22871_30`.
@@ -468,7 +626,7 @@ mod tests {
         s.g_nodes[copy].part_parent = Some(line);
         s.app.take_log();
         let counts = SetCounts::new();
-        let facts = Facts(&s.g_nodes, &s.geometries, &counts);
+        let facts = Facts(&s.g_nodes, &s.geometries, &counts, None);
         // The two unit directions are (1, 0). Then q × d is −1 for the copy and −3 for the line 2: the line 2 first.
         assert_eq!(g_node_criterion(&facts, &copy, &other, 1.0e-8, 1.0e-10), -1);
         assert_eq!(g_node_criterion(&facts, &line, &other, 1.0e-8, 1.0e-10), -1);
@@ -533,7 +691,7 @@ mod tests {
         }
         assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown), [v5, v4, p]);
         let counts = SetCounts::new();
-        let facts = Facts(&s.g_nodes, &s.geometries, &counts);
+        let facts = Facts(&s.g_nodes, &s.geometries, &counts, None);
         assert_eq!(facts.variable_value(&v5), Some(2.0));
         assert_eq!(facts.variable_value(&p), None);
         // The creation numbers alone give the larger number (the variable 5) first.
