@@ -438,6 +438,23 @@ impl DimensionData {
         }
     }
 
+    /// Copy the pp alignment logicals of the flag word `other` (+120) of a second dimension data:
+    /// `DCM2_dimension_data::copy_pp_alignment_from(other)` (0x384c30).
+    ///
+    /// With no specified bit in `other`, the specified bit clears. Else the specified bit is set and the lock is the
+    /// lock of `other`. With the lock, the side is also the side of `other`. Other bits do not change.
+    pub fn copy_pp_alignment_from(&mut self, other: u32) {
+        use flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED, MEASURED_SIDE};
+        if other & ALIGNMENT_SPECIFIED == 0 {
+            self.flags &= !ALIGNMENT_SPECIFIED;
+        } else if other & ALIGNMENT_LOCKED == 0 {
+            self.flags = (self.flags & !ALIGNMENT_LOCKED) | ALIGNMENT_SPECIFIED;
+        } else {
+            let side = other & MEASURED_SIDE;
+            self.flags = (self.flags & !MEASURED_SIDE) | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED | side;
+        }
+    }
+
     /// Write the alignment logicals of a `DCM_tan_alignment`: the tangent part of `DCM2_d_node::set_alignment(null)`
     /// (0x3ff7db to 0x3ff847). The result is `true` if the tangent counter (global data +176) must increase.
     ///

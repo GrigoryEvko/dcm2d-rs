@@ -17,10 +17,11 @@ impl<F: Application> System<F> {
     /// `prune_overconstrained`). The result is `true` if the rule changed the graph. O(n·b) for n nodes and b bonds.
     ///
     /// With an offset count (+36) that is not 0, each offset node (slot 12 of the node data) of the unknown list with
-    /// an internal status other than 2 gets the walk of `store_all_active(4, 5)` and `store_all_active(1)`: its active
-    /// PARALLEL, PERPENDICULAR, and ANGLE bonds, on one stack. The loop reads the stack from the top (the ANGLE bonds
-    /// first). For each bond whose d node D has the bit 1 of +296 clear, the roots of the two offset trees (slot 13 of
-    /// the node data) give the identity classes (+144). The flag `result` holds over the whole rule:
+    /// an internal status other than 2 gets the walk of `store_all_active(4, 5)` (0x5eaf30) and `store_all_active(1)`
+    /// (0x5ea880): its active PARALLEL, PERPENDICULAR, and ANGLE bonds, on one stack. The loop reads the stack from the
+    /// top (the ANGLE bonds first). For each bond whose d node D has the bit 1 of +296 clear, the roots of the two
+    /// offset trees (slot 13 of the node data) give the identity classes (+144). The flag `result` holds over the
+    /// whole rule:
     ///
     /// - The same class (more than 0): a PARALLEL D gets `prune(14)` (slot 58), whose result becomes `result`, only
     ///   while `result` is `false`. An ANGLE or a PERPENDICULAR D gives the internal status 2 to the partner (slot 29).
@@ -31,7 +32,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a D of the different classes that is not an ANGLE: the new constraint of the roots comes with task C.1ew.
+    /// As [`Self::prune_d_node`] and [`Self::make_parallel_class_constraint`].
     pub(crate) fn process_offset_angle_constraints(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.offsets == 0 {
             return false;
@@ -43,14 +44,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             let mut stack = Vec::new();
-            let kinds = [
-                ConstraintKind::PARALLEL,
-                ConstraintKind::PERPENDICULAR,
-                ConstraintKind::PARALLEL,
-            ];
-            self.store_all_active_of_kinds(g, kinds, None, &mut stack);
-            let angles = [ConstraintKind::ANGLE; 3];
-            self.store_all_active_of_kinds(g, angles, None, &mut stack);
+            let kinds = (ConstraintKind::PARALLEL, ConstraintKind::PERPENDICULAR);
+            self.store_active_bonds_of_kinds(g, kinds, None, &mut stack);
+            self.store_active_bonds_of_kind(g, ConstraintKind::ANGLE, None, &mut stack);
             for &h in stack.iter().rev() {
                 let d = self.bonds[h].d_node;
                 if self.d_nodes[d].flags & 2 != 0 {
@@ -68,17 +64,11 @@ impl<F: Application> System<F> {
                     } else {
                         self.set_g_status(partner, 2);
                     }
-                } else if kind != ConstraintKind::ANGLE {
-                    // Measured with `gdb` in the matrix model of the seed 4046: the prune succeeds, and the original
-                    // makes a PARALLEL between the conic root 14 and the line 20 (0x5f12d0). A port of that step
-                    // (`make_constraint`, `update_type_classes`, `update_parallel_class`, and
-                    // `copy_pp_alignment_from`) gave a different sequence of line reads later in the prune (entry
-                    // 578), whose cause is open.
-                    panic!(
-                        "DCM2_process_offset_angle_constraints (0xa36b40) of a d node of the type {} between two offset \
-                         trees: the new constraint of the roots (make_constraint, 0x5f12d0) comes with task C.1ew",
-                        kind.0
-                    );
+                } else if kind != ConstraintKind::ANGLE && self.prune_d_node(d, NodeStatus::Pruned) {
+                    let list = self.partitions[p].system_dimensions;
+                    let new = self.make_parallel_class_constraint(p, root, partner_root, kind, list);
+                    self.copy_pp_alignment_from(new, d);
+                    result = true;
                 }
             }
         }
@@ -321,63 +311,37 @@ impl<F: Application> System<F> {
     /// 2099, with a4 = a5 = null, `prune` set). The result is `true` if a rule acted. O(n·b) for n nodes and b bonds.
     ///
     /// With an offset count (+36) that is not 0, each node of the unknown list of the types 3 thru 6 with an offset (a
-    /// base curve) gets the cases of the function. Each case needs one of these:
+    /// base curve) gets the cases of the function ([`Self::constraints_implied_by_offsets_of_base`]):
     ///
-    /// - `imply_from_offsets_case_1` (0xa1bdd0): a TANGENT bond of the base to a line.
-    /// - `imply_from_offsets_case_2` (0xa01750) and `imply_prune_from_offsets_case_3` (0xa1e360): a circle with a
-    ///   TANGENT bond to the base and to an offset (`tangent_to_common_circle`, 0x9fbd90).
+    /// - `imply_from_offsets_case_1` (0xa1bdd0), `imply_from_offsets_case_2` (0xa01750, imply form), and
+    ///   `imply_prune_from_offsets_case_3` (0xa1e360): refer to the module `offset_implied`.
     /// - `DCM2_imply_prune_from_offsets_case4::process` (0xa0cda0): a spline base (`valid_seed`, 0xa0b730).
     /// - `prune_offsets_case_1` (0x9ffdb0, prune form): more than two nodes in the tree of the base and of its offsets
     ///   with an internal status other than 11 (`gather_offset_tree(.., false, false)`).
     /// - `prune_offsets_case_3` and `_4` (0x9fea00, 0xa12530, prune form): a COINCIDENT bond of the base.
-    /// - `prune_offsets_case_2` (0x9fbf10, prune form): an internal equal distance of the d node list that is not
-    ///   passive at its two bonds, with more than one offset geometry (+36).
     ///
-    /// The port has the tests of these needs. A model with one of them stops by name: the actions (a PERPENDICULAR, an
-    /// EQUAL_PARAMETER, a RADIUS r node, an EQUAL_RADIUS, and the prunes) have no port.
+    /// Then, in the prune form, each d node of the d node list that is not passive at its two bonds and is an internal
+    /// equal distance gets `prune_offsets_case_2` (0x9fbf10), which needs more than one offset geometry (+36).
+    ///
+    /// The port has the tests of the needs of case 4 and of the prune cases. A model with one of them stops by name:
+    /// their actions have no port.
     ///
     /// # Panics
     ///
-    /// If one of the cases can act (task C.1ew).
+    /// If case 4 or a prune case can act (task C.1ew), and for the panics of the cases 1 thru 3.
     pub(crate) fn constraints_implied_by_offsets(&mut self, p: Id<Partition>, prune: bool) -> bool {
         let offsets = self.partitions[p].global_data.offsets;
         if offsets == 0 {
             return false;
         }
+        let list = (!prune).then_some(self.partitions[p].system_dimensions);
+        let mut result = false;
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
             if !(3..=6).contains(&self.geometry(g).kind.0) || self.g_nodes[g].offsets.is_empty() {
                 continue;
             }
-            let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-            let has = |s: &Self, kind: ConstraintKind| bonds.iter().any(|&h| s.d_nodes[s.bonds[h].d_node].kind == kind);
-            assert!(
-                !has(self, ConstraintKind::TANGENT),
-                "DCM2_constraints_implied_by_offsets (0xa1eb30) of a base curve with a TANGENT bond (the cases 1 thru 3) \
-                 has no port (task C.1ew)"
-            );
-            assert!(
-                !self.case4_valid_seed(g),
-                "DCM2_imply_prune_from_offsets_case4::gather_offset_constrained_circles (0xa0bb90) of a valid spline \
-                 seed has no port (task C.1ew)"
-            );
-            if !prune {
-                continue;
-            }
-            let tree = 1 + self
-                .offset_tree(g)
-                .into_iter()
-                .filter(|&o| self.s_status(o) != 11)
-                .count();
-            assert!(
-                tree <= 2,
-                "prune_offsets_case_1 (0x9ffdb0) of an offset tree with {tree} nodes has no port (task C.1ew)"
-            );
-            assert!(
-                !has(self, ConstraintKind::COINCIDENT),
-                "prune_offsets_case_3 and _4 (0x9fea00, 0xa12530) of a base curve with a COINCIDENT bond have no port \
-                 (task C.1ew)"
-            );
+            result = self.constraints_implied_by_offsets_of_base(p, g, list, result);
         }
         if prune && offsets > 1 {
             let system = self.partitions[p].system_dimensions;
@@ -391,6 +355,73 @@ impl<F: Application> System<F> {
                 );
             }
         }
+        result
+    }
+
+    /// `DCM2_imply_prune_from_offsets_case4::process(g, list)` (0xa0cda0) of the base curve `g`: `false` if `g` is not
+    /// a valid seed ([`Self::case4_valid_seed`]). O(n) in the control points.
+    ///
+    /// # Panics
+    ///
+    /// For a valid seed: `gather_offset_constrained_circles` (0xa0bb90) and the rest of the case have no port (task
+    /// C.1ew).
+    pub(crate) fn case4_process(&mut self, g: Id<GNode>) -> bool {
+        assert!(
+            !self.case4_valid_seed(g),
+            "DCM2_imply_prune_from_offsets_case4::gather_offset_constrained_circles (0xa0bb90) of a valid spline seed \
+             has no port (task C.1ew)"
+        );
         false
+    }
+
+    /// `prune_offsets_case_1(g)` (0x9ffdb0, static) of the base curve `g`: `false` if the tree of `g` and of its
+    /// offsets with an internal status other than 11 has two nodes or less. O(n) in the tree.
+    ///
+    /// # Panics
+    ///
+    /// For a tree of more than two nodes: the case has no port (task C.1ew).
+    pub(crate) fn prune_offsets_case_1(&mut self, g: Id<GNode>) -> bool {
+        let tree = 1 + self
+            .offset_tree(g)
+            .into_iter()
+            .filter(|&o| self.s_status(o) != 11)
+            .count();
+        assert!(
+            tree <= 2,
+            "prune_offsets_case_1 (0x9ffdb0) of an offset tree with {tree} nodes has no port (task C.1ew)"
+        );
+        false
+    }
+
+    /// `true` if a bond of the bond list of `g` (also a passive bond) has a COINCIDENT d node. O(b).
+    fn has_coincident_bond(&self, g: Id<GNode>) -> bool {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT)
+    }
+
+    /// `prune_offsets_case_3(g)` (0x9fea00, static) of the base curve `g`: `false` for a base with no COINCIDENT bond.
+    /// O(b).
+    ///
+    /// # Panics
+    ///
+    /// For a base with a COINCIDENT bond: the case has no port (task C.1ew).
+    pub(crate) fn prune_offsets_case_3(&mut self, g: Id<GNode>) -> bool {
+        assert!(
+            !self.has_coincident_bond(g),
+            "prune_offsets_case_3 and _4 (0x9fea00, 0xa12530) of a base curve with a COINCIDENT bond have no port \
+             (task C.1ew)"
+        );
+        false
+    }
+
+    /// `prune_offsets_case_4(g)` (0xa12530, static) of the base curve `g`: `false` for a base with no COINCIDENT bond.
+    /// O(b).
+    ///
+    /// # Panics
+    ///
+    /// For a base with a COINCIDENT bond: the case has no port (task C.1ew).
+    pub(crate) fn prune_offsets_case_4(&mut self, g: Id<GNode>) -> bool {
+        self.prune_offsets_case_3(g)
     }
 }
