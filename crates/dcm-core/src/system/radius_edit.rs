@@ -46,9 +46,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the replace path (the last command 8, task K.4) and for the conic circular r node (the type 37, task B.3).
+    /// For the replace path (the last command 8, task K.4).
     ///
-    /// A lock r node (the types 32 to 34) gets only the callback `dimension_type` (measured in `x2_comsol_model3`).
+    /// A lock r node (the types 32 to 34) and a conic circular r node (the type 37) get only the callback
+    /// `dimension_type` (the lock measured in `x2_comsol_model3`, the conic circular r node in the `feat` session of the
+    /// seed 8).
     pub fn add_r(&mut self, ar: AppPtr, g: Id<GNode>) -> Option<Id<RNode>> {
         // Slot 7 (`allowed_to_add_v`) is the base function, and a null g is not possible in the port.
         let p = self.partition_of(g);
@@ -75,9 +77,14 @@ impl<F: Application> System<F> {
         );
         // `reset(true)` (0x640e30): the same reset as in `add_d`, with no test of `e_status`.
         self.reset_partition(p, true);
-        assert!(kind.0 != 37, "the conic circular r node comes with task B.3");
         let r = self.new_r_node(p, ar, g, kind);
-        if is_lock(kind) {
+        if kind == ConstraintKind::CONIC_CIRCULAR {
+            // The constructor `DCM2_conic_circular_r_node(null, g, radius_list, ar)` (0x9428e0) makes the same
+            // dimension data (the type 37, the geometry of a curve with the type bits 0xF047F) and the same radius bond
+            // as the r node constructor, then writes null into +256 and +264. `add_r` calls only `make_readout`
+            // (0xb853f0, empty), and no slot 50: no callback occurs.
+            self.r_nodes[r].conic_circular = Some(super::nodes::ConicCircular::default());
+        } else if is_lock(kind) {
             // The lock r node constructor (0x941e70) is the r node constructor with the lock fields 0. Its
             // `set_dimension_properties` (0x93f150) runs with the vtable of the r node, thus the rigidity rule is the
             // same. `add_r` calls only `make_readout` (0xb853f0, empty), and no slot 50: no callback occurs.
@@ -152,6 +159,7 @@ impl<F: Application> System<F> {
             variable: None,
             depends_on_inequality: false,
             int_patt_val: None,
+            conic_circular: None,
         });
         debug_assert_eq!(inserted, r, "the arena gave the announced id");
         self.take_handle(super::delete::r_handle(r));

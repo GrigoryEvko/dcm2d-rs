@@ -52,6 +52,8 @@ const FAIL_DEGENERATE_CONICS: i32 = 10390;
 const UNRESOLVED: i32 = 1;
 /// The kind (+556) of a rho variable: the constructor 0xb7da80 writes 3.
 const RHO_KIND: i32 = 3;
+/// The internal status 2 (`NOT_RESOLVABLE`) of `pre_process_circular`.
+const NOT_RESOLVABLE: i32 = 2;
 
 /// The data of a `DCM2_rho_variable_g_node` (0x240 bytes, constructor 0x92cd90): the conic (+568) and the scalar
 /// freedom of its `DCM2_variable` (the geometry +208, constructor `DCM2_variable(null, g2, mg, 1)`).
@@ -446,8 +448,18 @@ impl<F: Application> System<F> {
         } else if fixed_rho {
             self.set_fixed_state(v, FixedState::FIXED, 5);
         }
+        // `stack_active_r_nodes` of the radius bonds (+176): the two functions act only on an r node of the type 35. A
+        // conic circular r node (the type 37) changes nothing in them.
+        let rho_r_node = self.g_nodes[g].radius_bonds.is_some_and(|list| {
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .any(|h| {
+                    !self.radius_bonds[h].passive
+                        && self.r_nodes[self.radius_bonds[h].r_node].kind == ConstraintKind::CONIC_RHO
+                })
+        });
         assert!(
-            self.g_nodes[g].app_r_nodes.is_empty(),
+            !rho_r_node,
             "prune_occ_r_nodes (0x30c510) and make_r_node_equations (0x30ccd0) of a conic with an r node come with task \
              C.1et"
         );
@@ -478,6 +490,86 @@ impl<F: Application> System<F> {
             !concentric,
             "has_concentric in process_conic (0x3103f0) of a conic with a CONCENTRIC comes with task C.1et"
         );
+    }
+
+    /// `DCM2_idimension_system::process_conic_circular()` (0x30a0e0), step 17 of `pre_process_constraints`, on the
+    /// partition `p`. O(r) in the r nodes, plus the callees.
+    ///
+    /// Each r node of the radius list (+160), from the head, whose radius bond (+120) is active (+52 is not 1) and
+    /// whose slot 154 (`conic_circular_r_node`) is not null (only a `DCM2_conic_circular_r_node` gives itself, 0x9447a0)
+    /// gets [`Self::pre_process_circular`]. The original reads the head of the list again after each call; the call
+    /// does not change the list, thus the walk of the snapshot gives the same r nodes. A call sets the flag of the
+    /// `debug_plot` "processed conic circular", which has no effect.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::pre_process_circular`].
+    pub(crate) fn process_conic_circular(&mut self, p: Id<Partition>) {
+        let Some(radii) = self.partitions[p].radii else {
+            return;
+        };
+        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+            let node = &self.r_nodes[r];
+            if self.radius_bonds[node.bond].passive || node.conic_circular.is_none() {
+                continue;
+            }
+            self.pre_process_circular(r);
+        }
+    }
+
+    /// `DCM2_conic_circular_r_node::pre_process_circular()` (0x944070) of the r node `r` on the conic g (the node of
+    /// the list of its radius bond). O(b) in the radius bonds of g.
+    ///
+    /// 1. A conic of a type that is not 0 (`can_be_circular`, 0x30cdf0: `conic_type` of "app-con", +616) cannot be a
+    ///    circle: slot 29 of `r` and slot 29 of g get the status 2 (`NOT_RESOLVABLE`), and the function ends.
+    /// 2. A conic that is already circular (`circular`, 0x30d760: the byte +25 of the curve of "app-con") takes the
+    ///    internal nodes (+256 and +264) of the first r node of the radius bonds of g (+176, from the head) that has an
+    ///    e node (+256). Then step 4.
+    /// 3. Else `set_circular(true)` (0x30d730) on the curve of "app-con". A rigid conic (+36 is 0), a scalable conic
+    ///    (+36 is 1), a fixed conic (+140 is 0), and a conic in a set (`my_set(false)`) go to step 4. Each other conic
+    ///    gets the internal MIDPOINT d node of the control points 0 and 2 with the control point 1 (+264), and the e
+    ///    node of the `DCM2_conic_circular_rho_equation` in the system e node list (+200), with the rho variable and
+    ///    the three control points as its terms (+256).
+    /// 4. `DCM2_hr_node::passify` of the radius bond of `r`, and slot 29 of `r` with the status 14 (`PRUNED`).
+    ///
+    /// # Panics
+    ///
+    /// For the internal nodes of step 3: the MIDPOINT d node and the rho equation in the solve (the e node
+    /// `DCM2_conic_circular_rho_equation` and its row `DCM2_conic_circular_rho_equation_row`) come with task C.1et.
+    fn pre_process_circular(&mut self, r: Id<super::nodes::RNode>) {
+        let g = self.radius_bond_owner(r);
+        if self.conic(g).kind() != 0 {
+            self.set_r_status(r, NOT_RESOLVABLE);
+            self.set_g_status(g, NOT_RESOLVABLE);
+            return;
+        }
+        if self.conic(g).app.curve.circular {
+            let bonds = self.g_nodes[g]
+                .radius_bonds
+                .map(|list| nodes_of(&self.radius_bonds, &self.radius_bond_lists, list))
+                .unwrap_or_default();
+            for h in bonds {
+                // Slot 154 of a plain r node gives null, and the original then reads +256 of null.
+                let other = self.r_nodes[self.radius_bonds[h].r_node]
+                    .conic_circular
+                    .expect("pre_process_circular (0x944070) reads +256 of the slot 154 of a plain r node (null)");
+                if other.equation.is_some() {
+                    self.r_nodes[r].conic_circular = Some(other);
+                    break;
+                }
+            }
+        } else {
+            self.conic_mut(g).app.curve.set_circular(true);
+            let rigidity = self.conic(g).rigidity;
+            let movable = self.g_nodes[g].fixed != FixedState::FIXED && self.my_set(g).is_none();
+            assert!(
+                rigidity == RIGID || rigidity == SCALABLE || !movable,
+                "the internal MIDPOINT and the DCM2_conic_circular_rho_equation of pre_process_circular (0x944070) come \
+                 with task C.1et"
+            );
+        }
+        self.passify_radius_bond(self.r_nodes[r].bond);
+        self.set_r_status(r, PRUNED);
     }
 
     /// `DCM2_conic_g_node_data::null_system_pointers()` (0x308ea0) of the conic `g`, from `clean_up_nodes`: each
