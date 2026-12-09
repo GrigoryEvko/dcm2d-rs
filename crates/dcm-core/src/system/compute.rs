@@ -397,7 +397,8 @@ impl<F: Application> System<F> {
             if self.is_public_variable(g) {
                 self.public_variable_activate_transient_bonds(g);
             } else if self.g_nodes[g].rho_variable.is_some() {
-                // The rho variable of a conic has no cf node (+344 is empty): slot 214 changes nothing.
+                // The cf list (+344) of the rho variable of a conic holds only the cf nodes of its rho e nodes, and
+                // slot 214 activates only the bonds of a d node: it changes nothing.
             } else {
                 self.chain_variable_activate_transient_bonds(g);
             }

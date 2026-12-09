@@ -68,6 +68,7 @@ handle!(RNode, "DCM_R_NODE");
 handle!(ENode, "DCM_E_NODE");
 handle!(VNode, "DCM_V_NODE");
 handle!(PNode, "DCM_P_NODE");
+handle!(LoopDNode, "DCM_D_NODE");
 
 impl VNode {
     /// Return the same node as a g node handle.
@@ -96,6 +97,9 @@ impl VNode {
 /// - 3 for an e node (0x61d810)
 /// - 4 for a v node (0x61d610)
 /// - 5 for a p node (0x61d860).
+///
+/// A high-level PGM d node (a loop dimension of the profile manager, [`LoopDNode`]) is a
+/// `DCM2_d_node` of the original, thus its kind is 1. It has its own arena in the port.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AnyNode {
     /// A geometry node
@@ -111,6 +115,9 @@ pub enum AnyNode {
     V(VNode),
     /// A parameter node
     P(PNode),
+    /// A high-level PGM d node: `DCM2_pgm_loop_d_node::erase` (0x828a60) sends its `erased_node`
+    /// with the kind 1
+    L(LoopDNode),
 }
 
 impl AnyNode {
@@ -119,7 +126,7 @@ impl AnyNode {
     pub const fn node_type(self) -> DCM_node_type {
         match self {
             Self::G(_) => DCM_node_type::DCM_G_NODE,
-            Self::D(_) => DCM_node_type::DCM_D_NODE,
+            Self::D(_) | Self::L(_) => DCM_node_type::DCM_D_NODE,
             Self::R(_) => DCM_node_type::DCM_R_NODE,
             Self::E(_) => DCM_node_type::DCM_E_NODE,
             Self::V(_) => DCM_node_type::DCM_V_NODE,
@@ -158,8 +165,9 @@ mod tests {
             AnyNode::E(ENode::new(1).expect("index 1")),
             AnyNode::V(VNode::new(1).expect("index 1")),
             AnyNode::P(PNode::new(1).expect("index 1")),
+            AnyNode::L(LoopDNode::new(1).expect("index 1")),
         ]
         .map(|node| node.node_type().0);
-        assert_eq!(codes, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 1]);
     }
 }
