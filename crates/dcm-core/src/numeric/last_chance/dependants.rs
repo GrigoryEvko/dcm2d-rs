@@ -315,8 +315,12 @@ impl<F: Application> System<F> {
     /// visitor. After a walk with no failure, the byte +145 sets +21768 and +21769, the byte +146 sets +21768, and
     /// the byte +149 sets the byte `af` of the collect argument.
     ///
-    /// A walk that sets the byte +144 makes the original give `false`, and then `execute` gives the code 3. No
-    /// scenario was measured on that path, thus the port stops there by name. Thus the port result is always `true`.
+    /// A walk that sets the byte +144 makes the original give `false` at once (the walk data are deleted with no flag),
+    /// and then `collect` gives `false` and `execute` gives the code 3. The port stops there by name. A port that gave
+    /// `false` (task C.1nw) moved 3 `ineq` models to "agree" and 2 `ineq` and 4 `api` models to a difference (the `api`
+    /// seeds 606, 1374, 4145, and 4243, and the `ineq` seeds 226 and 3543): after the code 3, the callbacks of the
+    /// original continue with a different solve, and in the `ineq` seed 226 the journal line numbers show 20 more lines
+    /// of the original before the first journal file (calls of the maths frustum, for example `solve_general_linear`).
     ///
     /// # Panics
     ///
