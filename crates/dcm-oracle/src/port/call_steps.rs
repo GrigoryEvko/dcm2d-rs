@@ -724,7 +724,10 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
         }
         "DCM_help_parameters" => {
             // `dimension_system::help_parameters` (0x3a5500): `( %d %out )`, then `( %d [ p1 p2 ] ) : BOOL`. The call
-            // changes nothing, thus the values come from the system before the call.
+            // changes nothing, thus the values come from the system before the call. For an end with no help object
+            // the original writes an unset stack value (an undefined behaviour), and the port writes the value of a
+            // defined implementation (`DEFINED_HELP_PARAMETER`): the comparison classes such a model by its row of
+            // `ORIGINAL_UB`.
             let (d, help) = match typed.dimension(0)? {
                 Dimension::D(d) => (
                     node_pointer(s, Walked::D(d)),
@@ -736,6 +739,7 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                 ),
             };
             let (result, values) = s.help_parameters(help);
+            let [first, second] = values.map(|v| v.unwrap_or(dcm_core::system::curves::DEFINED_HELP_PARAMETER));
             let local = [0.0_f64; 2];
             let out = (&raw const local).addr();
             Lines {
@@ -743,12 +747,6 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     l.pointer(d).pointer(out);
                 }),
                 second: Box::new(move |l, _| {
-                    let [Some(first), Some(second)] = values else {
-                        panic!(
-                            "the journal lines of DCM_help_parameters (0x3a5500) of an end with no help object: the \
-                             original writes an unset stack value (task B.7, part a)"
-                        );
-                    };
                     l.pointer(d)
                         .token("[")
                         .double(first)
@@ -756,6 +754,29 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                         .token("]")
                         .returning()
                         .boolean(result);
+                }),
+            }
+        }
+        "DCM_query_copy_transform" => {
+            // `dimension_system::query_copy_transform` (0x3a35f0): `( %g %matrix )`, then `( %g [ [ ... ] ] ) : int`
+            // with the matrix after the call (`transform2`, 0xb6df50).
+            let g = node_pointer(s, Walked::G(typed.node(0)?));
+            Lines {
+                first: Box::new(move |l| {
+                    l.pointer(g).pointer(output_address());
+                }),
+                second: Box::new(move |l, output| {
+                    let m = output_doubles(output, 0);
+                    let [a, b, c, d, e, f, gg, h, i] = m[..] else {
+                        panic!(
+                            "the journal lines of DCM_query_copy_transform (0x3a35f0) with a matrix that the call does \
+                             not write have no port (task B.7, part a)"
+                        );
+                    };
+                    l.pointer(g)
+                        .transform(&[[a, b, c], [d, e, f], [gg, h, i]])
+                        .returning()
+                        .int(result_int(output));
                 }),
             }
         }

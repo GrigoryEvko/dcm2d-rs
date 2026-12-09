@@ -262,9 +262,7 @@ impl<F: Application> System<F> {
         let mut pre = self.pre_solve(s, params.0[4]);
         let executed = self.execute_pre_solve(&mut pre, s, &trial_cache);
         self.relax_dimensions(s);
-        self.prepare_nl_derivatives(s);
         let rank = self.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(executed));
-        s.nl_derivatives = None;
         if executed {
             self.restore_pre_solve(&mut pre, s);
         }
@@ -406,10 +404,7 @@ impl<F: Application> System<F> {
             let value = if solved == 3 {
                 0.0
             } else if s.n <= self.large_system_n_dof_threshold() || executed {
-                self.prepare_nl_derivatives(s);
-                let again = self.subdiagram_matrix_rank(s, false, 0);
-                s.nl_derivatives = None;
-                again.estimate
+                self.subdiagram_matrix_rank(s, false, 0).estimate
             } else {
                 rank.estimate
             };
@@ -439,9 +434,7 @@ impl<F: Application> System<F> {
             self.check_derivatives(s);
             return self.resolvable_end(s);
         }
-        self.prepare_nl_derivatives(s);
         let independent = self.subdiagram_n_independent(s);
-        s.nl_derivatives = None;
         if s.m > independent && independent > 0 && s.params_375 && s.params_374 && self.store_part_od_set(s) {
             s.state = 2;
             if params.0[3] {

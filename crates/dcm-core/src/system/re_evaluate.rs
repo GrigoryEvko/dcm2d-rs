@@ -468,14 +468,20 @@ impl<F: Application> System<F> {
     ///
     /// The r lists (+160, +168) set the bit 0 of r node +248 (0x72ecb0, [`super::nodes::RNode::fully_incremental`]),
     /// and the e lists (+184, +192) the bit 0 of e node +272 (0x72f2c0, [`super::e_node::ENode::fully_incremental`]).
-    /// The port keeps the radius list (+160) and the e node list (+184). The d list +112 is empty. No node of the
-    /// slice has a member list or p nodes.
+    /// The port keeps the radius list (+160) and the e node list (+184). The d list +112 is empty.
+    ///
+    /// The g list function walks the member list (slot 26) of a node with one, after the node
+    /// ([`Self::g_list_tree`]). Then the p node list of the node (slot 27, g node +184) gets the bit 1 of the flag word
+    /// +184 on each p node (`DCM2_p_node_list::set_fully_incremental`, 0x854810, [`super::p_node::INCREMENTAL`]).
     pub fn set_fully_incremental(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let radii = q.radii;
         for l in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, l) {
+            for g in self.g_list_tree(l) {
                 self.g_nodes[g].flags |= G_FULLY_INCREMENTAL;
+                for n in self.p_nodes_of_g(g) {
+                    self.p_nodes.nodes[n].flags |= super::p_node::INCREMENTAL;
+                }
             }
         }
         for d in nodes_of(&self.d_nodes, &self.d_lists, q.dimensions) {

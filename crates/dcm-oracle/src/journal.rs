@@ -93,6 +93,7 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_parametric_evaluator", &[0, 1, 2]),
     ("DCM_winding_angle_start_value", &[0]),
     ("DCM_copy_transform", &[2]),
+    ("DCM_query_copy_transform", &[1]),
     ("DCM_relative_transform_transform", &[0]),
     ("DCM_pattern_2d_start_value", &[0, 1]),
     ("DCM_measured_value", &[1]),
