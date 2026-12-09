@@ -108,8 +108,11 @@ impl<F: Application> System<F> {
     /// pre-resolve and the second d node, or `None`. O(s·b) for s star bonds and b bonds of a node.
     ///
     /// T is the d node of the top of the stack (the last kept bond of the list), and S the d node of the second bond.
-    /// P and Q are the other ends of the two bonds. A line with a PARALLEL to a pattern star or to an identity has more
-    /// tests. Each other candidate needs two COINCIDENTs, with P and Q two points for a line, or two lines for a point.
+    /// P and Q are the other ends of the two bonds. A line with a pattern star or an identity T and a PARALLEL S gives
+    /// (T, S) if [`Self::prg_between_same`] of T and S is true, else `None`. A line with a pattern star S, or with an
+    /// identity S and a PARALLEL T, gives (S, T) if T is a PARALLEL and `prg_between_same(T, S)` is true
+    /// (`LABEL_484`), else `None`. Each other candidate needs two COINCIDENTs, with P and Q two points for a line, or
+    /// two lines for a point.
     /// At the level 3, P and Q must have stars with a common third node
     /// ([`Self::common_pre_res_support_g_node`], decompiled line 1559). Then the result is (T, S), as for a circle
     /// (`LABEL_345` and `LABEL_159`). At the other levels, P and Q must have the same pattern node, which is not null
@@ -118,25 +121,22 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the CAD seed 2002: the line 18 has the COINCIDENTs to the points 16 (T) and 20 (S),
     /// which are on the symmetries of one axis. Slot 185 of T (0x8617c0) gives the next node 16, and slot 185 of S
     /// gives the second next node 20.
-    ///
-    /// # Panics
-    ///
-    /// For a line with a PARALLEL or a pattern star (decompiled lines 1510 thru 1540): task B.4.
     #[must_use]
     pub fn prg_two_kept(&self, g: Id<GNode>, kept: [Id<Bond>; 2], level: i32) -> Option<KeptPair> {
         let [second, top] = kept;
         let (s, t) = (self.bonds[second].d_node, self.bonds[top].d_node);
         let line = self.geometry(g).kind.0 == 1;
         if line {
+            // Decompiled lines 1510 thru 1540: a pattern star or an identity with a PARALLEL between the same nodes.
             let (ks, kt) = (self.d_nodes[s].kind, self.d_nodes[t].kind);
             let identity = |d: Id<DNode>| self.d_nodes[d].flags & D_IDENTITY != 0;
-            assert!(
-                !((kt == PATTERN_STAR || identity(t)) && ks == ConstraintKind::PARALLEL)
-                    && ks != PATTERN_STAR
-                    && !(identity(s) && kt == ConstraintKind::PARALLEL),
-                "the line candidate with a PARALLEL or a pattern star in DCM2_pre_resolve_general (decompiled lines \
-                 1510 thru 1540) comes with task B.4"
-            );
+            if (kt == PATTERN_STAR || identity(t)) && ks == ConstraintKind::PARALLEL {
+                return self.prg_between_same(t, s, level).then_some((t, Some(s)));
+            }
+            if ks == PATTERN_STAR || (identity(s) && kt == ConstraintKind::PARALLEL) {
+                // `LABEL_484`: S becomes the d node of the pre-resolve, and T the second d node.
+                return (kt == ConstraintKind::PARALLEL && self.prg_between_same(t, s, level)).then_some((s, Some(t)));
+            }
         }
         let (p, q) = (self.other_node(top), self.other_node(second));
         let partner_kind = if line { 0 } else { 1 };

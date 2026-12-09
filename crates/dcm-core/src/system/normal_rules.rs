@@ -22,9 +22,42 @@ const WITH_MEMBERS: u32 = 0x0400_0380;
 /// The normal alignment `DCM_NORM_ALIGN_FREE` (3).
 const NORM_ALIGN_FREE: i32 = 3;
 
+/// The bit 0x20 of the d node flags (+296): a fixed parameter, whose help points are locked.
+const D_FIXED_PARAMETER: u32 = 0x20;
+
 /// Return `true` for a circle (2) or a fixed-radius circle (12).
 fn is_circle(kind: i32) -> bool {
     matches!(kind, 2 | 12)
+}
+
+/// The switch of the geometry types in the static `prune_identical_normals` (0x73da50, decompiled lines 162 thru
+/// 255): `true` if the NORMAL d nodes of the node of the type `t1` and of the node of the type `t2` are the same
+/// normal. O(1).
+///
+/// - A line (1): a circle (2 or 12) gives `true`.
+/// - A circle (2 or 12): a line or a circle (1, 2, or 12) gives `true`, a point (0) `false`.
+/// - A curve (3 thru 6 or 18 thru 21): `DCM2_st_same_normal` (0xa89f70) for the types 1 thru 6, 12, and 18 thru 21
+///   (the mask 0x3C107E).
+/// - Each other case gives `false`.
+///
+/// # Panics
+///
+/// For the cases of `DCM2_st_same_normal` (a curve and a line, a circle, or a curve): task B.4.
+fn same_normal_kind(t1: i32, t2: i32) -> bool {
+    let curve = |t: i32| matches!(t, 3..=6 | 18..=21);
+    let st_same_normal = match t1 {
+        1 if is_circle(t2) => return true,
+        2 | 12 if matches!(t2, 1 | 2 | 12) => return true,
+        1 | 2 | 12 => curve(t2),
+        _ if curve(t1) => matches!(t2, 1..=6 | 12 | 18..=21),
+        _ => false,
+    };
+    assert!(
+        !st_same_normal,
+        "DCM2_st_same_normal (0xa89f70) of the NORMAL d nodes of the geometry types {t1} and {t2} in \
+         DCM2_prune_identical_normals comes with task B.4"
+    );
+    false
 }
 
 impl<F: Application> System<F> {
@@ -58,29 +91,28 @@ impl<F: Application> System<F> {
     /// h1. Two normals are candidates only if the offset bases of A and of the far end of h2 have the same identity
     /// class (+144, more than 0). Then the two normals are tested with `DCM2_collect_bond_data` and
     /// `DCM2_st_same_normal`, and `DCM2_id_pruner::do_prune` can prune one of them. After the static function, A and
-    /// its identicals get the flag.
-    ///
-    /// The port tests each node with no flag test: the flags only skip a pair that the walk tested before, and a
-    /// candidate stops.
+    /// its identicals get the flag (`set_flag_on_identicals`, [`Self::flag_identicals`]).
     ///
     /// # Panics
     ///
-    /// For a candidate pair: the measure of the two normals and the `DCM2_id_pruner` come with task B.4. For a
-    /// relative transform node with members (task B.5). A set (the type bits 0x4000380) gets the static function,
-    /// then each of its members.
-    pub(crate) fn prune_identical_normals(&self, p: Id<Partition>) {
+    /// For a relative transform node with members (task B.5), and as [`Self::identical_normals_of`]. A set (the type
+    /// bits 0x4000380) gets the static function, then each of its members.
+    pub(crate) fn prune_identical_normals(&mut self, p: Id<Partition>) {
         if self.partitions[p].global_data.normals == 0 {
             return;
         }
+        let mut flags = HashSet::new();
         for a in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(a).type_bit & NOT_GEOMETRY != 0 {
+            if flags.contains(&a) || self.geometry(a).type_bit & NOT_GEOMETRY != 0 {
                 continue;
             }
-            self.identical_normals_of(a);
+            self.identical_normals_of(p, a, &flags);
+            self.flag_identicals(a, &mut flags);
             if self.is_app_set(a) {
                 // The members of the set (slot 26), from the head, get the static function too.
                 for m in self.set_members(a) {
-                    self.identical_normals_of(m);
+                    self.identical_normals_of(p, m, &flags);
+                    self.flag_identicals(m, &mut flags);
                 }
             } else {
                 self.assert_no_members(a, "DCM2_prune_identical_normals (0x73f080)");
@@ -89,29 +121,85 @@ impl<F: Application> System<F> {
     }
 
     /// The static `prune_identical_normals(g, flag)` (0x73da50) of the node `a` for [`Self::prune_identical_normals`].
-    /// O(b²) in the NORMAL bonds.
+    /// O(b²) in the NORMAL bonds, plus the prunes.
+    ///
+    /// A node with the flag or a type bit of 0xA703800 is skipped. Else, with the offset base O of `a` (slot 13 of the
+    /// node data): for each active NORMAL bond h1 of `a` (from the top of the stack) to a node B with no flag, and for
+    /// each active NORMAL bond h2 of B (from the top, not the pair of h1) to a far node F whose offset base F' has the
+    /// identity class of O (more than 0):
+    ///
+    /// 1. The two d nodes D1 of h1 and D2 of h2 get the locks of their help points (`lock_help_points`, as in
+    ///    `gn_prune_identical`), and then the unlocks, D1 first.
+    /// 2. The test of the geometry types t1 of the node of h1 and t2 of the node of h2: [`same_normal_kind`].
+    /// 3. With `true`: the bonds (h1, h2), or (h2, h1) if O is not in the class of `a` and F' is in the class of F,
+    ///    go to `DCM2_id_pruner` (0xa2e560): the second bond becomes its pair if the two nodes are not in one
+    ///    identity class. Then `do_prune`. The kept d node goes to the field +320 of the pruned d node
+    ///    ([`super::normal::NormalClass::real`]).
     ///
     /// # Panics
     ///
-    /// For a candidate pair (task B.4).
-    fn identical_normals_of(&self, a: Id<GNode>) {
-        let class = self.g_nodes[self.offset_base(a)].identity_class;
-        if class <= 0 {
+    /// For the curves of `DCM2_st_same_normal` (0xa89f70, task B.4), and as `do_prune`.
+    fn identical_normals_of(&mut self, p: Id<Partition>, a: Id<GNode>, flags: &HashSet<Id<GNode>>) {
+        if flags.contains(&a) || self.geometry(a).type_bit & NOT_GEOMETRY != 0 {
             return;
         }
+        let base = self.offset_base(a);
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
         for h1 in self.normal_bonds_from_top(a) {
+            if self.bonds[h1].passive {
+                continue;
+            }
             let b = self.other_node(h1);
+            if flags.contains(&b) {
+                continue;
+            }
             let pair = self.bonds[h1].pair;
             for h2 in self.normal_bonds_from_top(b) {
-                if Some(h2) == pair {
+                if Some(h2) == pair || self.bonds[h2].passive {
                     continue;
                 }
-                let far = self.offset_base(self.other_node(h2));
-                assert!(
-                    self.g_nodes[far].identity_class != class,
-                    "two NORMAL d nodes between the same identity classes in DCM2_prune_identical_normals \
-                     (0x73da50, DCM2_st_same_normal and DCM2_id_pruner) come with task B.4"
-                );
+                let far = self.other_node(h2);
+                let far_base = self.offset_base(far);
+                let c = class(self, base);
+                if c <= 0 || c != class(self, far_base) {
+                    continue;
+                }
+                let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
+                let locks = [d1, d2]
+                    .map(|d| self.d_nodes[d].flags & D_FIXED_PARAMETER == 0 && self.in_parallel_with_dependence(d));
+                for (d, lock) in [d1, d2].into_iter().zip(locks) {
+                    if lock {
+                        self.set_help_points_lock(d, true);
+                    }
+                }
+                let kinds = [h1, h2].map(|h| self.geometry(self.bonds[h].g_node).kind.0);
+                let same = same_normal_kind(kinds[0], kinds[1]);
+                for (d, lock) in [d1, d2].into_iter().zip(locks) {
+                    if lock {
+                        self.set_help_points_lock(d, false);
+                    }
+                }
+                if !same {
+                    continue;
+                }
+                let swap = (c <= 0 || c != class(self, a))
+                    && class(self, far_base) > 0
+                    && class(self, far_base) == class(self, far);
+                let (first, second) = if swap { (h2, h1) } else { (h1, h2) };
+                // `DCM2_id_pruner(first, second)` (0xa2e560).
+                let (g1, g2) = (self.bonds[first].g_node, self.bonds[second].g_node);
+                let c2 = class(self, g2);
+                let pruner_second = if c2 > 0 && class(self, g1) == c2 {
+                    second
+                } else {
+                    self.bonds[second].pair.expect("a bond of a d node has a pair")
+                };
+                let (kept, pruned) = match self.do_prune_identical(p, first, pruner_second) {
+                    1 => (self.bonds[second].d_node, self.bonds[first].d_node),
+                    2 => (self.bonds[first].d_node, self.bonds[second].d_node),
+                    _ => continue,
+                };
+                self.normal_class_mut(pruned).real = Some(kept);
             }
         }
     }
@@ -317,5 +405,27 @@ impl<F: Application> System<F> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_normal_kind;
+
+    /// A line and a circle, a circle and a line, and two circles are the same normal. A point, two lines, and the
+    /// other types are not.
+    #[test]
+    fn the_same_normal_of_lines_and_circles() {
+        assert!(same_normal_kind(1, 2) && same_normal_kind(1, 12));
+        assert!(same_normal_kind(2, 1) && same_normal_kind(12, 2) && same_normal_kind(2, 12));
+        assert!(!same_normal_kind(1, 1) && !same_normal_kind(2, 0) && !same_normal_kind(0, 2));
+        assert!(!same_normal_kind(7, 3) && !same_normal_kind(3, 0) && !same_normal_kind(1, 7));
+    }
+
+    /// A line and an ellipse need `DCM2_st_same_normal`.
+    #[test]
+    #[should_panic(expected = "DCM2_st_same_normal (0xa89f70) of the NORMAL d nodes of the geometry types 1 and 3")]
+    fn a_line_and_an_ellipse_need_st_same_normal() {
+        let _ = same_normal_kind(1, 3);
     }
 }

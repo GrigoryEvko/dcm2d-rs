@@ -52,7 +52,7 @@ const SPLIT_REFUSED_SECOND: u64 = 0x07BF_EFF8;
 /// `D3U_vec2::normalise()` (0xb5f710) in place: `v / |v|` (`divpd`) with the scaled length ([`Vec2::length`]), or
 /// (1, 0) for a length that is not more than 1e-20 (the decompiler prints this double as 9.999999999999999e-21). A NaN
 /// length gives the division. O(1).
-fn normalise_in_place(v: Vec2) -> Vec2 {
+pub(super) fn normalise_in_place(v: Vec2) -> Vec2 {
     let len = v.length();
     if len <= 1.0e-20 {
         Vec2::new(1.0, 0.0)

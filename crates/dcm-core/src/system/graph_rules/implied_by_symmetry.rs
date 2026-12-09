@@ -355,6 +355,31 @@ impl<F: Application> System<F> {
         made
     }
 
+    /// The test of `impose_symmetry_zero_diamond` (0xa57cd0, decompiled lines 216 thru 231) after a walk with no path
+    /// from the axis Xi to the axis Xj: `true` for the IDENTICAL of the two axes. O(1).
+    ///
+    /// I is `DCM2_geometry::identical(Xi, Xj, L, A, false)` ([`crate::construct::identical::identical`]) with the
+    /// linear and the angular resolutions (the manager globals +88 and +96). With the positions p(G) and p(P) (slot
+    /// 169, P read first), the result is `(L > |p(G) − p(P)|) == I || I`: thus `true` for I, and for two positions
+    /// that are not within L (also for a NaN).
+    fn zero_diamond_axes_identical(&self, g: Id<GNode>, partner: Id<GNode>, xi: Id<GNode>, xj: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let identical = crate::construct::identical::identical(
+            &self.bond_geometry(xi),
+            &self.bond_geometry(xj),
+            r.linear,
+            r.angular,
+            false,
+            &view,
+        );
+        let pp = self.bond_geometry(partner).value(&view);
+        let pg = self.bond_geometry(g).value(&view);
+        // `(L > d) == I || I` is `I || !(L > d)`: `comisd` with `seta`, thus a NaN distance gives `true`.
+        let far = jbe(r.linear, (pg - pp).length());
+        identical || far
+    }
+
     /// The static `impose_symmetry_zero_diamond(G, P, Xi, Xj, hi, hj, list)` (0xa57cd0). The result is `true` if the
     /// function makes a d node. O(n) in the g nodes of the partition for the makes.
     ///
@@ -367,8 +392,10 @@ impl<F: Application> System<F> {
     ///   PERPENDICULAR), else the PERPENDICULAR of Xi and Xj. Else no make.
     /// - Each other G: no make if G or P is symmetric to itself about Xi or Xj (slot 261 with `false`). If Xi and Xj
     ///   are parallel, the IDENTICAL of Xi and Xj, with the path in the loop. If they are not perpendicular and one of
-    ///   them has no fixed set, the original walks `DCM2_find_path` and `all_connected` (refer to the panics). Then, if
-    ///   G and P are not in one identity class, the IDENTICAL of G and P, with the path only if Xi and Xj are
+    ///   them has no fixed set, the walk of `DCM2_find_path` and `all_connected` from Xi to a node parallel or
+    ///   perpendicular to Xj ([`Self::implied_angle_path`]). With no path, the test of
+    ///   [`Self::zero_diamond_axes_identical`] can give the IDENTICAL of Xi and Xj, with no path in the loop. Else, if G
+    ///   and P are not in one identity class, the IDENTICAL of G and P, with the path only if Xi and Xj are
     ///   perpendicular.
     ///
     /// With `collect_constraint_loops(0)`, the loop "symmetry_zero_diamonds" (`symmetry_zero_diamond_cl`, 0xa48780):
@@ -377,8 +404,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the walk of `DCM2_find_path` and `DCM2_g_node_util::all_connected` (0x60cc00) of two axes that are not
-    /// parallel and not perpendicular, one of them with no fixed set: task B.4. And as the makes.
+    /// As the makes and [`Self::implied_angle_path`].
     fn impose_symmetry_zero_diamond(
         &mut self,
         nodes: [Id<GNode>; 4],
@@ -415,15 +441,16 @@ impl<F: Application> System<F> {
             } else {
                 let perpendicular = self.perpendicular(xi, xj);
                 let fixed = |s: &Self, x: Id<GNode>| s.fixed_set_node(x, None).is_some();
-                assert!(
-                    perpendicular || (fixed(self, xi) && fixed(self, xj)),
-                    "DCM2_find_path and all_connected (0x60cc00) of impose_symmetry_zero_diamond (0xa57cd0) come with \
-                     task B.4"
-                );
-                if self.ibs_one_class(g, partner) {
-                    return false;
+                let walk = !(perpendicular || (fixed(self, xi) && fixed(self, xj)));
+                let path = walk && self.implied_angle_path(xi, xj);
+                if walk && !path && self.zero_diamond_axes_identical(g, partner, xi, xj) {
+                    (self.make_identical(p, xi, xj, list), false)
+                } else {
+                    if self.ibs_one_class(g, partner) {
+                        return false;
+                    }
+                    (self.make_identical(p, g, partner, list), perpendicular)
                 }
-                (self.make_identical(p, g, partner, list), perpendicular)
             }
         };
         if self.collect_constraint_loops(p, 0) {
@@ -457,7 +484,7 @@ impl<F: Application> System<F> {
     ///    is not in the identity class of the X of the last fill. The results go into the result of the loop.
     /// 2. If X, A, and O are lines: `check_and_make_case_1` (0xa48ca0) after the tests of the TANGENT circles of A.
     /// 3. Two splines (the type 5): `imply_symmetries_on_dependencies_from_splines` (0xa5aff0). Two conics (the type 6):
-    ///    the rule of the control points.
+    ///    the rule of the control points ([`Self::imply_symmetries_on_dependencies_from_conics`]).
     /// 4. `DCM2_sym_sym_ladder(X, A, O, null, flag, &stop, list, d)` (0xa99c50, [`Self::sym_sym_ladder`]) for each
     ///    star with no flag: the star gets the flag of the loop. The ladder can make SYMMETRIC constraints, and the
     ///    result is the OR of the results of the ladders. The stop byte stays 0 in the port.
@@ -498,15 +525,113 @@ impl<F: Application> System<F> {
                 !(ka == GeometryKind::SPLINE && ko == GeometryKind::SPLINE),
                 "imply_symmetries_on_dependencies_from_splines (0xa5aff0) comes with task B.4"
             );
-            assert!(
-                !(ka == GeometryKind::CONIC && ko == GeometryKind::CONIC),
-                "the conic rule of DCM2_constraints_implied_by_symmetry (0xa7ca30, line 879) comes with task B.4"
-            );
+            if ka == GeometryKind::CONIC && ko == GeometryKind::CONIC {
+                result |= self.imply_symmetries_on_dependencies_from_conics(p, (d, star), list);
+            }
             if flagged.insert(star) {
                 result |= self.sym_sym_ladder(axis, a, o, &mut flagged, Some(list), d);
             }
         }
         result
+    }
+
+    /// The conic rule of `DCM2_constraints_implied_by_symmetry` (0xa7ca30, decompiled lines 879 thru 991,
+    /// "imply_symmetries_on_dependencies_from_conics") for the symmetry star `star` of the two conics A (gact) and O
+    /// (goth). The result is `true` if the rule makes a d node. O(c·b) for c control points with b bonds each.
+    ///
+    /// 1. If A and O are not regenerated parametrics (`a_regenerated_parametric(false)`), the rule does nothing.
+    /// 2. If the third star d node is not a valid conic symmetry (`DCM2_d_node::valid_conic_symmetry`, 0x40c1f0,
+    ///    [`Self::similar_conic`]), A and O get the status 2 (slot 29), and the rule ends.
+    /// 3. Else, with the axis X (the third node of the star): for each index i of the control points of A
+    ///    (`n_control_points`, the geometry slot 158), with the control points Ai of A and Oi of O (slot 33), both
+    ///    not null:
+    ///    - Ai and Oi of one identity class (+144, more than 0): if Ai is not coincident to X (`coincident_to`) and
+    ///      `allowed_implication(Ai, X)`, the COINCIDENT of Ai and X (`make_constraint(Ai, X, COINCIDENT, list,
+    ///      null, true, null, true, NOT_SPECIFIED, 3, false)`).
+    ///    - Else, if Ai is not symmetric with Oi about X (`symmetric_with`, 0xade860) and `allowed_implication(Ai,
+    ///      Oi, X, SYMMETRIC)`, the SYMMETRIC of Ai and Oi about X ([`Self::make_symmetric_constraint`]).
+    ///
+    /// With `collect_constraint_loops(2)`, a `DCM2_constraint_loop` gets the star (the star d node `d`) and the new d
+    /// node.
+    ///
+    /// # Panics
+    ///
+    /// As the makes.
+    fn imply_symmetries_on_dependencies_from_conics(
+        &mut self,
+        p: Id<Partition>,
+        (d, star): (Id<DNode>, Id<GNode>),
+        list: Id<NodeList<DNode>>,
+    ) -> bool {
+        let (a, o) = (self.gact_node(star), self.goth_node(star));
+        if !self.a_regenerated_parametric(a, false) && !self.a_regenerated_parametric(o, false) {
+            return false;
+        }
+        let third = self.star_d_nodes(star)[2];
+        if !self.similar_conic(self.star_orig_gact(third), self.star_orig_goth(third)) {
+            self.set_node_status(a, 2);
+            self.set_node_status(o, 2);
+            return false;
+        }
+        let axis = self.star_third_node(star);
+        let mut made = false;
+        for i in 0..self.conic(a).n_points() {
+            let (Some(ai), Some(oi)) = (self.conic_control_point(a, i), self.conic_control_point(o, i)) else {
+                continue;
+            };
+            let class = self.g_nodes[ai].identity_class;
+            let new = if class > 0 && class == self.g_nodes[oi].identity_class {
+                if self.coincident_to(ai, axis) || !self.allowed_implication(ai, axis) {
+                    continue;
+                }
+                let new = self.make_constraint(ai, axis, ConstraintKind::COINCIDENT, list);
+                self.update_type_classes_of_new_d(p, new);
+                new
+            } else {
+                if self.symmetric_with(ai, oi, axis)
+                    || !self.allowed_implication_about(ai, oi, axis, ConstraintKind::SYMMETRIC)
+                {
+                    continue;
+                }
+                self.make_symmetric_constraint(ai, oi, axis, list)
+            };
+            if self.collect_constraint_loops(p, 2) {
+                // The loop gets `add` of the star (refer to `symmetry_star_loops`: the star d node `d` gives the
+                // star), then `add_implied` of the new d node.
+                self.partitions[p].plan.symmetry_star_loops.push(vec![d, new]);
+            }
+            made = true;
+        }
+        made
+    }
+
+    /// `DCM2_conic_g_node_data::similar_conic(b)` (0x30a400) of the conics `a` and `b`, with the conic types t (slot
+    /// 151), the shapes (slot 153), the rho values (slot 156), the rho limits (slot 157), and the angular resolution
+    /// A (the manager globals +96). O(1).
+    ///
+    /// - t(a) = 1: t(b) = 1 gives shape(b) = shape(a). t(b) = 0 gives shape(a) = 1. t(b) = 2 gives the limit test
+    ///   with the limits of `a` and the rho of `b`. Each other t(b) gives `false`.
+    /// - t(a) = 0: t(b) = 1 gives shape(b) = 1, and t(b) = 0 or 2 gives `true`. Each other t(b) gives `false`.
+    /// - t(a) = 2: t(b) = 1 gives the limit test with the limits of `b` and the rho of `a`. t(b) = 2 gives
+    ///   A > |rho(a) − rho(b)| (`seta`). t(b) = 0 gives `true`, and each other t(b) gives `false`.
+    /// - Each other t(a) gives `false`.
+    ///
+    /// The limit test of a rho r with the limits (lo, hi) is `false` for r ≤ lo − A (`comisd` with `jbe`, thus also
+    /// for a NaN), else A + hi > r (`seta`).
+    fn similar_conic(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let angular = self.globals.resolutions.angular;
+        let (ca, cb) = (self.conic(a), self.conic(b));
+        let limits = |(lo, hi): (f64, f64), rho: f64| !jbe(rho, lo - angular) && angular + hi > rho;
+        match (ca.kind(), cb.kind()) {
+            (1, 1) => cb.shape() == ca.shape(),
+            (1, 0) => ca.shape() == 1,
+            (1, 2) => limits(ca.rho_limits, cb.rho()),
+            (0, 1) => cb.shape() == 1,
+            (0, 0 | 2) | (2, 0) => true,
+            (2, 1) => limits(cb.rho_limits, ca.rho()),
+            (2, 2) => angular > (ca.rho() - cb.rho()).abs(),
+            _ => false,
+        }
     }
 
     /// `imply_sym_from_self_sym(star, a2, stack, list)` (0xa520d0, static) of the symmetry star `star` with the axis X
@@ -526,8 +651,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an E of the types 3, 5, and 6 (slot 261), for the loop "imply_sym_from_self_sym" with
-    /// `collect_constraint_loops(2)` (`self_symmetry_bonds` and `DCM2_flagged_d_nodes`): task B.4. And as the callees.
+    /// For the loop "imply_sym_from_self_sym" with `collect_constraint_loops(2)` (`self_symmetry_bonds` and
+    /// `DCM2_flagged_d_nodes`): task B.4. And as the callees.
     fn imply_sym_from_self_sym(
         &mut self,
         star: Id<GNode>,
@@ -541,11 +666,6 @@ impl<F: Application> System<F> {
         let mut made = false;
         for &h in axis_bonds {
             let y = self.star_axis(self.bonds[h].d_node);
-            assert!(
-                !matches!(self.geometry(e).kind.0, 3 | 5 | 6),
-                "self_symmetric of an ellipse, a spline, or a conic in imply_sym_from_self_sym (0xa520d0) comes with \
-                 task B.4"
-            );
             if !self.self_symmetric_with(e, y, false) {
                 continue;
             }
@@ -1047,7 +1167,7 @@ impl<F: Application> System<F> {
             made |= self.midpoint_occs(list, system);
         }
         made |= self.symmetric_rectangles(p);
-        self.guard_equal_distance_symmetries(system);
+        made |= self.imply_equal_distance_symmetries(p, system);
         self.guard_sym_equal_radii(p);
         for list in [dimensions, system] {
             self.guard_equal_distance_coincident_points(list);

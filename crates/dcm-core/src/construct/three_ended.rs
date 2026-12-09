@@ -592,8 +592,9 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 /// The case 42 (a bond of a pattern star) of `root_from_one_three_ended` (0x58bf00). O(1).
 ///
 /// - The geometry that moves (+140) is a linear pattern (16): the type of the partner selects `DCM2_r_t_pp`
-///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (0x7b60f0, the type 1), or `DCM2_r_t_ee` (3). `DCM2_r_t_pp`
-///   and `DCM2_r_t_ll` write the root 1 (`set_root(1)`) and give 0. Other partners give −1. `x2_comsol_pattern` gets
+///   (0x7b5eb0, the types 0, 2, and 12), `DCM2_r_t_ll` (0x7b60f0, the type 1), or `DCM2_r_t_ee` (0x7b6110, the type
+///   3). `DCM2_r_t_pp` and `DCM2_r_t_ll` write the root 1 (`set_root(1)`) and give 0. `DCM2_r_t_ee` writes the root
+///   1 and gives −1. Other partners give −1. `x2_comsol_pattern` gets
 ///   `DCM2_r_t_ll` in step 1219.
 /// - A circular pattern (17): bit 0 of +132 is set (the constructor writes 3), thus the type of the partner selects
 ///   a function of the `DCM2_r_o_*` family. `DCM2_r_o_pp` (0x7b6c40, the types 0, 2, and 12) gives 0 and writes no
@@ -607,14 +608,18 @@ pub fn r_p_midpoint(b: &mut BondData) -> i32 {
 ///
 /// # Panics
 ///
-/// For `DCM2_r_t_ee` (task B.4), and as [`r_o_dd`].
+/// As [`r_o_dd`].
 pub fn root_of_pattern_star(b: &mut BondData) -> i32 {
     match (b.moving_kind.0, b.gm_type_f().0) {
         (16, 0..=2 | 12) => {
             b.set_root(1);
             0
         }
-        (16, 3) => not_ported("DCM2_r_t_ee", 0x7b_6110, "B.4"),
+        // `DCM2_r_t_ee` (0x7b6110): the root 1, and the result −1.
+        (16, 3) => {
+            b.set_root(1);
+            -1
+        }
         (16, _) => -1,
         (17, kind) if !b.open_pattern => match kind {
             0 | 2 | 12 => 0,
