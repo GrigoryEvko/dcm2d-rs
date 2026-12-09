@@ -327,6 +327,9 @@ impl<F: Application> System<F> {
                     if let Some(e) = &row.equal_derivative {
                         self.parameter_reset_variables(s, &e.parameter);
                     }
+                    if let Some(c) = &row.curve_length {
+                        self.curve_length_reset_variables(c);
+                    }
                 }
             }
             _ => {}
@@ -1122,6 +1125,10 @@ impl<F: Application> System<F> {
         }
         if let Some(e) = &row.equal_derivative {
             self.equal_derivative_variables_at_compute_success(e);
+            return;
+        }
+        if let Some(c) = &row.curve_length {
+            self.curve_length_variables_at_compute_success(c);
             return;
         }
         if let Some(p) = &row.parametric {

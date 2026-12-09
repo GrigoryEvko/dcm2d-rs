@@ -130,7 +130,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a record of a scalable set (the scale derivatives of the equal derivative vector rows, task N.3).
-    fn has_scaling_freedom(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+    pub(crate) fn has_scaling_freedom(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
         if Self::numeric_record(s, g).is_none() {
             return false;
         }

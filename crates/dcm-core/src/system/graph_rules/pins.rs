@@ -907,14 +907,14 @@ impl<F: Application> System<F> {
                 })
             };
             if let Some(e) = implied {
-                // With `use_t_nodes` and a constraint of a2 and a3 (decompiled lines 345 thru 392), the original reads
-                // the t nodes of the bonds (+80) and makes equal t values only for two t nodes that are not null.
-                // With no t node in the global data (the counts +148 and +152), each bond has a null t node, thus the
-                // branch does nothing.
+                // With `use_t_nodes` and a constraint bond h of a2 and a3 (decompiled lines 345 thru 392), the original
+                // makes an equal t value only for a t node (+80) of h or of its pair (+64) that is not null. With the two
+                // t nodes null, the branch does nothing.
+                let t_node_of_constraint = self.constrained_by_type(a2, kind, a3, ladder.class).is_some_and(|h| {
+                    self.bonds[h].t_node.is_some() || self.bonds[h].pair.is_some_and(|q| self.bonds[q].t_node.is_some())
+                });
                 assert!(
-                    self.constrained_by_type(a2, kind, a3, ladder.class).is_none()
-                        || !self.use_t_nodes(ladder.p)
-                        || self.partitions[ladder.p].global_data.t_nodes == 0,
+                    !t_node_of_constraint || !self.use_t_nodes(ladder.p),
                     "the equal t values of the t nodes of DCM2_pin_ladder::run (0x84bd80) come with task B.4"
                 );
                 flagged.insert(e);

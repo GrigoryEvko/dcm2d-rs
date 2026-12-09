@@ -67,6 +67,10 @@ pub enum GeometryValue {
         /// The directions of the two references in the present view: slot 172 (`direction(true, true)`) of the
         /// geometries +416 and +424. The original reads them at each call of `patt2d_directions` (slot 91, 0x5b07e0).
         directions: [Vec2; 2],
+        /// The reads of the references with no cache that the two directions made, in their sequence. Each call of
+        /// `patt2d_directions` puts them into the read log again, because the original asks the application at each
+        /// call (refer to `crate::construct::geometry::record_frustum_read`)
+        reads: [Option<crate::construct::geometry::FrustumRead>; 4],
     },
     /// A spline (`DCM2_spline`, type 5). The value is only a mark: the curve and the copy of the application data are
     /// in `Geometry::spline` of the system, because they do not have a fixed size. Slot 175 of a spline

@@ -1,0 +1,591 @@
+//! `DCM2_curve_length_row` (vtable 0xdf1c80, constructor 0x6dff80): the row of a curve length d node
+//! (`DCM2_curve_length_d_node`, CURVE_LENGTH, 25) in a numerical subdiagram, and the length of a curve between two
+//! parameters (`DCM2_geometry::total_curve_length`, 0x32d5b0) that its residual reads.
+//!
+//! The row is a `DCM2_dimension_row` with the d node at +72 and two `DCM2_numeric_parameter` objects: +80 for the end
+//! of the first bond of the d node (+120), +88 for the end of its pair. `get_numeric_parameter(h, subdiagram)`
+//! (0x6d4c40) makes each one. The port keeps each numeric parameter in a [`SubdiagramParameter`] with the bond, the
+//! g node, and the record of its end, thus the readers of the numeric parameters of a row find them. The relocations
+//! of the vtable give these slots:
+//!
+//! | Slot | Function |
+//! |---|---|
+//! | 208, 224, `numeric_parameter` | 0x6cf990, 0x6cfab0: +80 and +88 |
+//! | 216, `n_numeric_parameters` | 0x6cfa10: 2 |
+//! | 272, `allocate_variables` | 0x6d99b0: [`System::curve_length_allocate_variables`] |
+//! | 280, `write_derivative` | 0x714c90: [`System::curve_length_write_derivative`] |
+//! | 288, 296, the second derivatives | 0x704cb0, 0x703940: no entry |
+//! | 304, `write_residual` | 0x71e550: [`System::curve_length_write_residual`] |
+//! | 352, `update_variables` | 0x6d0b40: [`System::curve_length_update_variables`] |
+//! | 376, `correct_jiggle_sign` | 0x6d1060: [`System::curve_length_correct_jiggle_sign`] |
+//! | 384, `solved` | 0x6cf4d0: tol1 more than the absolute residual of the row number |
+//! | 392, `variables_at_compute_success` | 0x6d3500: [`System::curve_length_variables_at_compute_success`] |
+//! | 400, `reset_variables` | 0x6d1d60: [`System::curve_length_reset_variables`] |
+//! | 416, `type` | 0x6cf0c0: 49 |
+//! | 632, `solve_constraints_row` | 0x6d39d0 |
+//! | 648, `set_allow_move_off_dcon` | 0x6d0040: the byte +72 of the two numeric parameters |
+//!
+//! # The length of a curve
+//!
+//! `total_curve_length(t1, t2, &l, true, true, true)` (slot 83) with the Gauss-Legendre integration
+//! (`DCM2_gl_integral`, 0x65bdc0 and 0x65be00) of the order 6 on the data of the manager globals, and the halves of
+//! `recursive_length` (0x32b780) to the linear accuracy Lg. Refer to [`total_curve_length`].
+
+use d3u::geom::Vec2;
+use dcm_frustum::app::Application;
+use dcm_matrix::Matrix;
+
+use super::parametric_row::{NumericParameter, PARAMETER_FIXED, PARAMETER_FIXED_DURING_SOLVE, SubdiagramParameter};
+use super::process::MatrixRow;
+use super::subdiagram::Subdiagram;
+use crate::construct::bond::BondGlobals;
+use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::measure::derivative::{COMPONENTS, GeometryDerivatives};
+use crate::measure::parametric::parameter_range;
+use crate::model::arena::Id;
+use crate::model::help_parameter::{ParametricLimits, map_to_period};
+use crate::model::kinds::GeometryKind;
+use crate::pgm::integrals::gl_table;
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, FixedState};
+
+/// The type of a curve length row: slot 416 (`type`, 0x6cf0c0) gives 49.
+pub const CURVE_LENGTH_ROW_TYPE: i32 = 49;
+
+/// The order of the Gauss-Legendre rule of `DCM2_geometry::curve_length` (0x32c050): the constant 6 of its
+/// `DCM2_gl_integral`.
+const GL_ORDER: usize = 6;
+
+/// The side `DCM_PN_DEFAULT` (2) of the evaluations of the length and of the numeric parameters.
+const PN_DEFAULT: i32 = 2;
+
+/// The fields of a `DCM2_curve_length_row` after the base `DCM2_matrix_row`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurveLengthRow {
+    /// The curve length d node (+72)
+    pub d: Id<DNode>,
+    /// The numeric parameters of the two ends (+80, +88), with the bond, the g node, and the record of each end
+    pub parameters: [SubdiagramParameter; 2],
+}
+
+/// `DCM2_gl_integral::calculate(a, b, &value)` (0x65be00) with the order `order` and the accuracy `accuracy` (+16):
+/// the Gauss-Legendre rule on [a, b], or `None`. O(n) in the order.
+///
+/// If a > b − accuracy (`comisd` with `jbe` on the negation), the result is 0.0 for a ≤ b + accuracy, else `None`.
+/// Else, with s = 2 / (b − a) and m = −(b + a) / (b − a), the sum starts at 0.0 and adds f((x − m) / s)·w for each
+/// abscissa x and weight w of the rule, and the result is sum / s.
+fn gl_calculate(order: usize, accuracy: f64, a: f64, b: f64, f: &mut impl FnMut(f64) -> f64) -> Option<f64> {
+    if a > b - accuracy {
+        return (a <= accuracy + b).then_some(0.0);
+    }
+    let n = order.clamp(1, crate::pgm::integrals::MAX_ORDER);
+    let scale = 2.0 / (b - a);
+    let shift = -(b + a) / (b - a);
+    let (x, w) = gl_table().rule(n);
+    let mut sum = 0.0;
+    for (&x, &w) in x.iter().zip(w) {
+        sum += f((x - shift) / scale) * w;
+    }
+    Some(sum / scale)
+}
+
+/// `recursive_length(whole, a, b, integral, tol, &ok)` (0x32b780): the halves of [a, b] until their sum agrees with
+/// `whole` to `tol`. O(2^d) in the depth d.
+///
+/// With `ok` false, the result is `whole`. The two halves at (a + b)·0.5 get [`gl_calculate`]. A failure of a half
+/// clears `ok` and gives `whole`. If tol > |left + right − whole| (`comisd` with `jbe` on `tol <= |…|`, thus a NaN
+/// ends), the result is right + left. Else each half gets the same function with its own value, and the result is
+/// the sum of the two.
+fn recursive_length(
+    whole: f64,
+    a: f64,
+    b: f64,
+    accuracy: f64,
+    tol: f64,
+    f: &mut impl FnMut(f64) -> f64,
+    ok: &mut bool,
+) -> f64 {
+    if !*ok {
+        return whole;
+    }
+    let middle = (a + b) * 0.5;
+    let Some(left) = gl_calculate(GL_ORDER, accuracy, a, middle, f) else {
+        *ok = false;
+        return whole;
+    };
+    let Some(right) = gl_calculate(GL_ORDER, accuracy, middle, b, f) else {
+        *ok = false;
+        return whole;
+    };
+    let sum = right + left;
+    if tol <= (right + left - whole).abs() {
+        let first = recursive_length(left, a, middle, accuracy, tol, f, ok);
+        let second = recursive_length(right, middle, b, accuracy, tol, f, ok);
+        return first + second;
+    }
+    sum
+}
+
+/// The first derivative P′(t) of slot 61 (`parametric_evaluator(t, null, &P′, null, null, transformed, 2, false)`)
+/// of the curve `b`. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// For a copy, an offset curve, and the other types (task C.1nd), and for the panics of the evaluators.
+fn first_derivative(b: &BondGeometry<'_>, view: &ViewContext, t: f64, transformed: bool) -> Vec2 {
+    assert!(
+        !b.copy,
+        "the curve length of a copy geometry (DCM2_copy_geometry::curve_length, 0x32ba10) comes with task C.1nd"
+    );
+    match b.kind {
+        GeometryKind::ELLIPSE => b.ellipse_evaluator(view, t, transformed).first,
+        GeometryKind::SPLINE => b.spline_evaluator(view, t, transformed, PN_DEFAULT).first,
+        GeometryKind::CONIC => b.conic_evaluator(view, t, transformed).first,
+        GeometryKind::PARAMETRIC => {
+            b.parametric_app_evaluator(view, t, transformed, PN_DEFAULT, [false, true, false])
+                .first
+        }
+        kind => panic!(
+            "slot 61 of the geometry type {} in the curve length (0x32b730) comes with task C.1nd",
+            kind.0
+        ),
+    }
+}
+
+/// Slot 66 (`parametric_limits`) of a curve of the curve length: the period [0, 2π) of an ellipse (`false`), else the
+/// limits of [`BondGeometry::spline_limits`]. O(1).
+fn curve_limits(b: &BondGeometry<'_>) -> ParametricLimits {
+    if b.kind == GeometryKind::ELLIPSE {
+        ParametricLimits::ELLIPSE
+    } else {
+        b.spline_limits()
+    }
+}
+
+/// `DCM2_parametric::parametric_accuracy` (slot 187, 0x76d350): the accuracy +440 of the curve. A parametric curve
+/// of the application keeps it, and each other curve has `calc_par_acc` of its limits. O(1).
+fn parametric_accuracy(b: &BondGeometry<'_>, globals: &BondGlobals) -> f64 {
+    if b.kind == GeometryKind::PARAMETRIC && b.copy_parametric.is_none() {
+        return b.parametric_curve().curve.accuracy;
+    }
+    curve_limits(b).accuracy(globals.epsilon)
+}
+
+/// `DCM2_parametric::curve_length(a, b, &l, true, transformed)` (slot 82, 0x32c4b0) with no discontinuity, which is
+/// `DCM2_geometry::curve_length` (0x32c050) with the Gauss-Legendre integration. O(2^d) in the depth of the halves.
+///
+/// If the parametric accuracy a is more than b − a, the length is 0.0. Else the integrand is |P′(t)| (slot 61 with
+/// the side 2, `DCM2_curve_length_integral::integrand`, 0x32b730), with `transformed` only for the types other than 4
+/// thru 6. The rule of the order 6 on [a, b] with the accuracy a gives the whole, and [`recursive_length`] with Lg
+/// (g2 globals +88) gives the length. `None` is a failure.
+///
+/// # Panics
+///
+/// For a parametric curve of the application with discontinuities (slot 73), and for a spline
+/// (`DCM2_spline::curve_length`, 0x32df80): task C.1nd. Also for the panics of [`first_derivative`].
+fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, transformed: bool) -> Option<f64> {
+    assert!(
+        b.kind != GeometryKind::SPLINE,
+        "DCM2_spline::curve_length (0x32df80) and its length cache (0x32d920) come with task C.1nd"
+    );
+    if b.kind == GeometryKind::PARAMETRIC {
+        assert!(
+            b.parametric_curve().curve.n_discons() == 0,
+            "the discontinuities (slot 73) of DCM2_parametric::curve_length (0x32c4b0) come with task C.1nd"
+        );
+    }
+    let accuracy = parametric_accuracy(b, globals);
+    if accuracy > bb - a {
+        return Some(0.0);
+    }
+    let transformed = transformed && !matches!(b.kind.0, 4..=6);
+    let view = globals.view;
+    let mut f = |t: f64| first_derivative(b, &view, t, transformed).length();
+    let whole = gl_calculate(GL_ORDER, accuracy, a, bb, &mut f)?;
+    let mut ok = true;
+    let length = recursive_length(whole, a, bb, accuracy, globals.accuracy, &mut f, &mut ok);
+    ok.then_some(length)
+}
+
+/// `DCM2_geometry::periodic_curve_length(t1, t2, &l, true, transformed)` (0x32d2d0) of a curve with no limits. O(2^d)
+/// in the depth of the halves.
+///
+/// With x ≤ y the two parameters and the period [lo, hi): the whole periods k = floor((y − x) / (hi − lo)) add k·L of
+/// the length L of [lo, hi] (and +0.0). Then the two parameters go into the period (`map_to_period` with E), mx and
+/// my. If my < a + mx (a the parametric accuracy): only for mx − a ≥ my, the lengths of [mx, hi] and [lo, my] add
+/// ((first + whole) + second). Else the length of [mx, my] adds. The sign is negative for t2 < t1.
+fn periodic_curve_length(
+    b: &BondGeometry<'_>,
+    globals: &BondGlobals,
+    t1: f64,
+    t2: f64,
+    transformed: bool,
+) -> Option<f64> {
+    let (y, x) = if t1 <= t2 { (t2, t1) } else { (t1, t2) };
+    let limits = curve_limits(b);
+    let (hi, lo) = (limits.hi, limits.lo);
+    let periods = ((y - x) / (hi - lo)).floor();
+    let mut sum = 0.0;
+    if periods > 0.0 {
+        let whole = curve_length(b, globals, lo, hi, transformed)?;
+        sum = periods * whole + 0.0;
+    }
+    let my = map_to_period(y, globals.epsilon, hi, lo);
+    let mx = map_to_period(x, globals.epsilon, hi, lo);
+    let accuracy = parametric_accuracy(b, globals);
+    if my < accuracy + mx {
+        if mx - accuracy >= my {
+            let first = curve_length(b, globals, mx, hi, transformed)?;
+            let second = curve_length(b, globals, lo, my, transformed)?;
+            sum = first + sum + second;
+        }
+    } else {
+        sum += curve_length(b, globals, mx, my, transformed)?;
+    }
+    Some(if 0.0 > t2 - t1 { -sum } else { sum })
+}
+
+/// `DCM2_geometry::total_curve_length(t1, t2, &l, true, true, true)` (slot 83, 0x32d5b0) of the curve `b`: the
+/// signed length from t1 to t2, or `None`. O(2^d) in the depth of the halves.
+///
+/// 1. If the parametric accuracy a is more than |t2 − t1|, the length is 0.0.
+/// 2. A curve with no limits (slot 66 gives `false`) goes to `periodic_curve_length` (0x32d2d0).
+/// 3. With x ≤ y the two parameters: lo − a > x or y > a + hi fails. The curves of the port have no extension.
+/// 4. `curve_length` (slot 82) of x thru y with the extensions disabled, plus 0.0, and negative for t2 < t1.
+///
+/// # Panics
+///
+/// For a parametric curve with an extension, and for the panics of `curve_length` (a spline, a parametric curve
+/// with discontinuities, a copy, and an offset curve).
+#[must_use]
+pub fn total_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, t1: f64, t2: f64) -> Option<f64> {
+    let accuracy = parametric_accuracy(b, globals);
+    if accuracy > (t2 - t1).abs() {
+        return Some(0.0);
+    }
+    let limits = curve_limits(b);
+    if !limits.limited {
+        return periodic_curve_length(b, globals, t1, t2, true);
+    }
+    let (x, y) = if t1 > t2 { (t2, t1) } else { (t1, t2) };
+    if limits.lo - accuracy > x || y > accuracy + limits.hi {
+        return None;
+    }
+    if b.kind == GeometryKind::PARAMETRIC {
+        let curve = b.parametric_curve().curve;
+        assert!(
+            curve.lower.is_none() && curve.upper.is_none(),
+            "the extension length (DCM2_gm_extension::extension_length) of total_curve_length (0x32d5b0) comes with \
+             task C.1nd"
+        );
+    }
+    let length = 0.0 + curve_length(b, globals, x, y, true)?;
+    Some(if 0.0 > t2 - t1 { -length } else { length })
+}
+
+impl<F: Application> System<F> {
+    /// `get_numeric_parameter(h, subdiagram)` (0x6d4c40): the numeric parameter of the end of the bond `h`, as a
+    /// [`SubdiagramParameter`] with the end `end` (0 for the first bond of the d node). O(b) in the bonds.
+    ///
+    /// The parameter is not fixed, its side is `DCM_PN_DEFAULT`, and its `unmapped` is `DCM2_dimension_data::unmapped`
+    /// of the end. It allows a fix unless: an equal parameter value of the bond (`DCM2_find_equal_d_node`) has an equal
+    /// size that is defining or (for an equal parameter) has `any_between_fixed`, the d node has a parameter in an
+    /// equation or the bit 0x80 of +296, or the p node of the end is fixed (+248 is 0). The value is the parameter of
+    /// the help point of the end (`DCM2_dim_end::parameter_value`, 0x389830).
+    fn curve_length_numeric_parameter(&self, s: &Subdiagram, h: Id<Bond>, end: usize) -> SubdiagramParameter {
+        let g = self.bonds[h].g_node;
+        let d = self.bonds[h].d_node;
+        let equal = self.find_equal_d_node(h, Some(s)).and_then(|e| self.equal_size_of_d(e));
+        let blocked = equal.is_some_and(|size| {
+            self.equal_size_defining(size).is_some()
+                || (self.equal_size(size).kind == crate::system::equal_distance::EqualSizeKind::Para
+                    && self.any_between_fixed(size))
+        });
+        let allow_fixed = if blocked || self.parameter_in_equation(d) || self.d_nodes[d].flags & 0x80 != 0 {
+            false
+        } else {
+            self.parameter_node_of_bond(g, h)
+                .is_none_or(|p| self.p_nodes.nodes[p].fixed != FixedState::FIXED)
+        };
+        let help = self.d_nodes[d].data.parameters[end];
+        let unmapped = help.is_some_and(|e| e.help.unmapped);
+        let mut numeric = NumericParameter::new(false, allow_fixed, unmapped, PN_DEFAULT);
+        numeric.value = help.map_or(0.0, |e| e.help.parameter(self.globals.apply_state, true));
+        SubdiagramParameter {
+            bond: h,
+            g,
+            record: self.numeric_geom_record(s, g),
+            end,
+            alias: self.an_alias_parametric(g),
+            temporary_t: false,
+            numeric,
+        }
+    }
+
+    /// `DCM2_curve_length_row(first, d, list)` (0x6dff80) after the base `DCM2_matrix_row`: the two numeric
+    /// parameters of the ends. The caller does `regenerate_if_necessary` of the two ends first. O(b) in the bonds.
+    #[must_use]
+    pub fn make_curve_length_row(&self, s: &Subdiagram, d: Id<DNode>) -> CurveLengthRow {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        CurveLengthRow {
+            d,
+            parameters: [
+                self.curve_length_numeric_parameter(s, h1, 0),
+                self.curve_length_numeric_parameter(s, h2, 1),
+            ],
+        }
+    }
+
+    /// `DCM2_curve_length_row::allocate_variables(first, null, null)` (slot 272, 0x6d99b0) without the first-order
+    /// analysis and without t nodes: each numeric parameter that is not fixed (+52 is not 1) gets the next column.
+    /// The result is the number of new unknowns. O(1).
+    pub fn curve_length_allocate_variables(row: &mut CurveLengthRow, first: i32) -> i32 {
+        let mut next = first;
+        for p in &mut row.parameters {
+            if p.numeric.fixed != PARAMETER_FIXED {
+                p.numeric.column = next;
+                next += 1;
+            }
+        }
+        next - first
+    }
+
+    /// The curve and its globals for the length of the row of `d`: the geometry of the first bond. O(1).
+    fn curve_length_curve(&self, d: Id<DNode>) -> (BondGeometry<'_>, BondGlobals) {
+        let g = self.d_ends(d)[0];
+        (self.bond_geometry(g), self.bond_globals())
+    }
+
+    /// `DCM2_curve_length_row::write_residual(r)` (slot 304, 0x71e550): the residual of the row number is l − v, with
+    /// v the effective value of the d node (slot 156) and l the total curve length (slot 83 with `true`, `true`,
+    /// `true`) from the value of the first numeric parameter to the value of the second. A failure of the length
+    /// keeps l at 0.0. O(2^d) in the depth of the halves of the integration.
+    ///
+    /// # Panics
+    ///
+    /// If the row has no active row number, and for the panics of [`total_curve_length`].
+    pub fn curve_length_write_residual(&self, row: &MatrixRow, r: &mut [f64]) {
+        let c = row.curve_length.as_deref().expect("a curve length row");
+        let (b, globals) = self.curve_length_curve(c.d);
+        let data = &self.d_nodes[c.d].data;
+        let value = b.value;
+        let target = crate::measure::residual::d_node_effective_value(
+            data,
+            crate::measure::roots::CircleRoot(self.d_nodes[c.d].circle_roots[1]),
+            &value,
+            &value,
+            self.globals.resolutions.linear,
+        );
+        let [p1, p2] = c.parameters.map(|p| p.numeric.value);
+        let length = total_curve_length(&b, &globals, p1, p2).unwrap_or(0.0);
+        let number = usize::try_from(row.numbers[0]).expect("the curve length row has an active row number");
+        r[number] = length - target.value;
+    }
+
+    /// `DCM2_curve_length_row::solved(r, tol1, tol2)` (slot 384, 0x6cf4d0): tol1 > |r| of the first row number
+    /// (`comisd` with `seta`, thus a NaN is not solved). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the row has no active row number.
+    #[must_use]
+    pub fn curve_length_row_solved(row: &MatrixRow, r: &[f64], tol1: f64) -> bool {
+        let number = usize::try_from(row.numbers[0]).expect("the curve length row has an active row number");
+        tol1 > r[number].abs()
+    }
+
+    /// `DCM2_curve_length_row::write_derivative(J, limits)` (slot 280, 0x714c90). O(n) in the records, plus the
+    /// lengths.
+    ///
+    /// 1. The record of the curve gets `zero_derivatives(L, A)`: the derivatives of the curve components stay 0.0.
+    ///    An ellipse (the type 3) and a curve with a scaling freedom have more steps (task C.1nd).
+    /// 2. `write_derivative_terms` of the curve for the row number.
+    /// 3. A numeric parameter that is not fixed (+52 is not 1) and not locked (+24): with P′ (slot 61 with
+    ///    `transformed` and the side 2) at its value, the column gets −|P′|/S (the first end) or +|P′|/S (the second
+    ///    end), with S the parameter scale (+48) of the record. The step limit of the column becomes 0.5·range·S if it
+    ///    is more (range is the parameter range, 0x74f5d0). A locked numeric parameter adds 1.0 to its column.
+    /// 4. `write_variable_derivative` of the variable of the d node.
+    ///
+    /// # Panics
+    ///
+    /// If the row has no active row number or the curve has no record, for an ellipse, a scaling freedom, and a
+    /// record in a numerical set (task C.1nd), and for the panics of the evaluators.
+    pub fn curve_length_write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        let c = row.curve_length.as_deref().expect("a curve length row");
+        let number = usize::try_from(row.numbers[0]).expect("the curve length row has an active row number");
+        let g = self.d_ends(c.d)[0];
+        let record = Self::numeric_record(s, g).expect("the curve of a curve length row has a record (numeric_geom)");
+        let (b, globals) = self.curve_length_curve(c.d);
+        assert!(
+            b.kind != GeometryKind::ELLIPSE,
+            "the radius derivatives (then_offset_1 and then_offset_2) of DCM2_curve_length_row::write_derivative \
+             (0x714c90) of an ellipse come with task C.1nd"
+        );
+        assert!(
+            !self.has_scaling_freedom(s, g),
+            "the scaling freedom of DCM2_curve_length_row::write_derivative (0x714c90) comes with task C.1nd"
+        );
+        assert!(
+            !(7..=10).contains(&self.geometry(record.node).kind.0),
+            "convert_to_set_derivatives of DCM2_curve_length_row::write_derivative (0x714c90) comes with task C.1nd"
+        );
+        let res = self.globals.resolutions;
+        let limit = res.linear / res.angular;
+        let mut step_limits = [limit; COMPONENTS];
+        if matches!(b.kind.0, 3 | 5) {
+            step_limits[2] = core::f64::consts::FRAC_PI_8 * record.angle_scale;
+        }
+        let derivatives = GeometryDerivatives {
+            values: [0.0; COMPONENTS],
+            step_limits,
+        };
+        self.write_derivative_terms(s, record, number, &derivatives, j, limits);
+        let scale = record.parameter_scale;
+        for (i, p) in c.parameters.iter().enumerate() {
+            let column = || usize::try_from(p.numeric.column).expect("a free numeric parameter has a column");
+            if p.numeric.fixed != PARAMETER_FIXED && !p.numeric.locked {
+                let first = first_derivative(&b, &globals.view, p.numeric.value, true);
+                let length = first.length();
+                let derivative = if i == 0 { -length } else { length };
+                let range = parameter_range(b.kind.0, || curve_limits(&b));
+                let step = range * 0.5 * scale;
+                let c = column();
+                let entry = j.get_mut(number, c).expect("the row and the column are in J");
+                // The original adds J to the quotient: the addition commutes, thus the bits are the same.
+                *entry += derivative / scale;
+                if limits[c] > step {
+                    limits[c] = step;
+                }
+            }
+            if p.numeric.locked {
+                *j.get_mut(number, column()).expect("the row and the column are in J") += 1.0;
+            }
+        }
+        self.write_variable_derivative(s, self.v_variable_g(crate::system::nodes::VNode::D(c.d)), number, j);
+    }
+
+    /// `DCM2_curve_length_row::update_variables(v)` (slot 352, 0x6d0b40) of the row `index` of `s`. O(1).
+    ///
+    /// Slot 69 of the curve gives the limits. A numeric parameter that is not fixed (+52 is 0) and not locked adds
+    /// `v[c] / S` of its column c. With limits: a parameter fixed during the solve (2) takes the lower limit for +92 = 1
+    /// and the upper limit for 2, and a value outside the limits takes the limit. The first end of the dimension data
+    /// gets the value of the first parameter, then the second parameter changes in the same way (with no limits,
+    /// only the step), and the second end gets its value.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the limits of the curve.
+    pub fn curve_length_update_variables(&mut self, s: &mut Subdiagram, index: usize, v: &[f64]) {
+        let Some(mut c) = s.rows[index].curve_length.as_deref().copied() else {
+            return;
+        };
+        let g = self.d_ends(c.d)[0];
+        let scale = Self::numeric_record(s, g).map_or(1.0, |r| r.parameter_scale);
+        let limits = curve_limits(&self.bond_geometry(g));
+        for (i, p) in c.parameters.iter_mut().enumerate() {
+            let n = &mut p.numeric;
+            if !n.fixed_or_fixed_during_solve()
+                && !n.locked
+                && let Ok(column) = usize::try_from(n.column)
+            {
+                n.value += v[column] / scale;
+            }
+            if limits.limited {
+                if n.fixed == PARAMETER_FIXED_DURING_SOLVE {
+                    match n.limit {
+                        1 => n.value = limits.lo,
+                        2 => n.value = limits.hi,
+                        _ => {}
+                    }
+                }
+                if n.value > limits.hi {
+                    n.value = limits.hi;
+                } else if limits.lo > n.value {
+                    n.value = limits.lo;
+                }
+            }
+            let value = n.value;
+            self.dim_end_set_help_parameter(c.d, i, value);
+        }
+        if let Some(row) = s.rows[index].curve_length.as_deref_mut() {
+            *row = c;
+        }
+    }
+
+    /// `DCM2_curve_length_row::correct_jiggle_sign(v)` (slot 376, 0x6d1060): `pcr_correct_step_value` of the two
+    /// numeric parameters with the record of the curve. A parameter that is fixed or fixed during the solve does not
+    /// change. Each other parameter takes the step of its column back if the step leaves the limits, or if it goes to
+    /// a point of zero curvature (refer to [`Self::parameter_correct_jiggle_sign`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parameter_correct_jiggle_sign`].
+    pub fn curve_length_correct_jiggle_sign(&self, s: &Subdiagram, row: &CurveLengthRow, v: &mut [f64]) {
+        for p in &row.parameters {
+            if p.numeric.fixed_or_fixed_during_solve() {
+                continue;
+            }
+            self.parameter_correct_jiggle_sign(s, p, v);
+        }
+    }
+
+    /// `DCM2_curve_length_row::variables_at_compute_success()` (slot 392, 0x6d3500): each numeric parameter with a
+    /// column gives its value to its end of the dimension data (`set_help_parameter`). O(1).
+    pub fn curve_length_variables_at_compute_success(&mut self, row: &CurveLengthRow) {
+        for (i, p) in row.parameters.iter().enumerate() {
+            if p.numeric.column != -1 {
+                self.dim_end_set_help_parameter(row.d, i, p.numeric.value);
+            }
+        }
+    }
+
+    /// `DCM2_curve_length_row::reset_variables()` (slot 400, 0x6d1d60): the end of each numeric parameter with a
+    /// column gets `DCM2_dimension_data::reset_transform(end, true)` (0x387160): a help object that is not locked
+    /// (+28 and +32 are not 1) gets `reset_transform(true)`. O(1).
+    pub fn curve_length_reset_variables(&mut self, row: &CurveLengthRow) {
+        let state = self.globals.apply_state;
+        let undone = self.globals.prepare_undone;
+        for (i, p) in row.parameters.iter().enumerate() {
+            if p.numeric.column == -1 {
+                continue;
+            }
+            if let Some(end) = self.d_nodes[row.d].data.parameters[i].as_mut()
+                && end.help.dword_28 != 1
+                && end.help.dword_32 != 1
+            {
+                end.help.reset_transform(state, true, undone);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_rule_integrates_a_polynomial_and_refuses_a_reversed_range() {
+        // The rule of the order 6 is exact for a polynomial of the degree 11 or less.
+        let mut f = |t: f64| 3.0 * t * t;
+        let value = gl_calculate(GL_ORDER, 1.0e-12, 0.0, 2.0, &mut f).expect("a range");
+        assert!((value - 8.0).abs() < 1.0e-13);
+        assert_eq!(gl_calculate(GL_ORDER, 1.0e-12, 1.0, 1.0, &mut f), Some(0.0));
+        assert_eq!(gl_calculate(GL_ORDER, 1.0e-12, 2.0, 1.0, &mut f), None);
+    }
+
+    #[test]
+    fn the_halves_end_when_they_agree_with_the_whole() {
+        let mut f = |_: f64| 2.0;
+        let whole = gl_calculate(GL_ORDER, 1.0e-12, 0.0, 1.0, &mut f).expect("a range");
+        let mut ok = true;
+        let length = recursive_length(whole, 0.0, 1.0, 1.0e-12, 1.0e-9, &mut f, &mut ok);
+        assert!(ok);
+        assert!((length - 2.0).abs() < 1.0e-14);
+        // A failure before the start gives the whole.
+        let mut failed = false;
+        assert_eq!(
+            recursive_length(5.0, 0.0, 1.0, 1.0e-12, 1.0e-9, &mut f, &mut failed),
+            5.0
+        );
+    }
+}

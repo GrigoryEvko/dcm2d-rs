@@ -6,7 +6,7 @@
 //!
 //! 1. Each internal equal distance of `system_dimension_list` (from the head) whose first bond is not passive gets
 //!    `imply_ed_case_19` (0x8c16f0, [`System::imply_ed_case_19`]) on its first bond and then on the pair of it.
-//! 2. `imply_ed_constraints_case_21` (0x8c8940): the port has a guard ([`System::guard_imply_ed_constraints_case_21`]).
+//! 2. `imply_ed_constraints_case_21` (0x8c8940, [`System::imply_ed_constraints_case_21`]), always.
 //! 3. With a count +60 of more than 1: each such d node gets `imply_ed_case_26` (0x8bffd0,
 //!    [`System::imply_ed_case_26`]) on its first bond.
 //!
@@ -23,7 +23,7 @@ use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
 use crate::measure::dimension_points::gm_projected_point;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::NodeList;
 use crate::model::view::{ViewModelMode, view_state};
 use crate::system::type_classes::GComp;
@@ -49,7 +49,7 @@ impl<F: Application> System<F> {
             let b = self.imply_ed_case_19(p, second, list);
             result |= a || b;
         }
-        self.guard_imply_ed_constraints_case_21(p);
+        result |= self.imply_ed_constraints_case_21(p, list);
         if count > 1 {
             let mut late = false;
             for d in self.internal_distances_with_active_first_bond(list) {
@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
     /// 2. For each active hes node E of the equal size of D that is not D: with the first end F and the second end S
     ///    of E, Q is S if F is a line in the identity class of L and S is a point that is not in the class of P. Else Q
     ///    is F if F is a point that is not in the class of P and S is a line in the class of L. Else E is ignored.
-    /// 3. If P or Q is not fixed (+140 is not 0): for each bond of `store_all_active_equal_dist(P)`, from the bottom,
+    /// 3. If P or Q is not fixed (+140 is not 0): for each bond of `store_all_active_equal_dist(P)`, from the top,
     ///    whose d node G is not D, with M the second end of G (the g node of the pair of its first bond): M must be a
     ///    line perpendicular to L (`DCM2_g_node::perpendicular`), and the first equal distance of Q to the class of M
     ///    (`any_equal_distances(Q, M)`) must have the class number of G.
@@ -244,7 +244,7 @@ impl<F: Application> System<F> {
             }
             let mut stack = Vec::new();
             self.store_all_active_equal_dist(point, None, &mut stack);
-            for b in stack {
+            for b in stack.into_iter().rev() {
                 let g = self.bonds[b].d_node;
                 if g == d {
                     continue;
@@ -286,36 +286,130 @@ impl<F: Application> System<F> {
         angular <= u1.dot(u2) && angular <= v1.dot(v2)
     }
 
-    /// The guard of `imply_ed_constraints_case_21(unknown_list, list, global_data)` (0x8c8940). O(n·b).
+    /// The static `imply_ed_constraints_case_21(unknown_list, list, global_data)` (0x8c8940): the IDENTICAL
+    /// constraints of two lines L1 and L2 at the same equal distance from a line L, with two points P1 on L1 and P2 on
+    /// L2 that are midpoint stars of the same two points on L. The result is `true` after a make. O(n·e²·b²·s²) in the
+    /// lines, their equal distances, the COINCIDENT bonds, and the midpoint stars.
     ///
     /// The rule returns `false` at once if the EQUAL_DISTANCE count (+60) or the MIDSTAR_CEN count (+92) of the
-    /// global data is 1 or less. Else it walks each line of the unknown list with two internal equal distances or
-    /// more (`store_all_active_equal_dist`) to lines, and can make IDENTICAL constraints of points and lines with the
-    /// midpoint stars of their COINCIDENT points.
+    /// global data is 1 or less. Else each line L of the unknown list, from the head, with no flag of
+    /// `set_flag_on_identicals` gets the flag with its identicals. With E the stack of
+    /// `store_all_active_equal_dist(L)` (read from the top, the last push first) and more than one bond in E:
+    ///
+    /// 1. For each bond h1 of E of an internal equal distance D1 whose other end L1 is a line, each later bond h2 of E
+    ///    of an internal equal distance D2 with the class number of D1, whose other end L2 is a line not in the
+    ///    identity class (+144) of L1.
+    /// 2. For each point P1 of `store_all_active(L1, COINCIDENT)` (from the top), each star S1 of
+    ///    `store_all_active(P1, MIDSTAR_CEN)`, with A = `gact_node(S1)` and O = `goth_node(S1)`: A must be a point,
+    ///    A and O must not be in one identity class, and both must be `coincident_to` L. The original tests the type
+    ///    of A two times and not the type of O (the disassembly at 0x8c8d8f and 0x8c8dbe), thus the port does too.
+    /// 3. For each point P2 of `store_all_active(L2, COINCIDENT)` not in the identity class of P1, each star S2 of
+    ///    `store_all_active(P2, MIDSTAR_CEN)` whose two ends are in the identity classes of A and O (in one of the two
+    ///    sequences): `make_constraint(P1, IDENTICAL, P2, list, null, null, NOT_SPECIFIED, false, true)` if P1 and P2
+    ///    are not in one identity class, then the same for L1 and L2.
     ///
     /// # Panics
     ///
-    /// For such a line: the rule comes with task B.4.
-    pub(crate) fn guard_imply_ed_constraints_case_21(&self, p: Id<Partition>) {
+    /// As [`Self::make_identical`].
+    pub(crate) fn imply_ed_constraints_case_21(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.equal_distances <= 1 || data.midstar_centres <= 1 {
-            return;
+            return false;
         }
-        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(g).kind != GeometryKind::LINE {
+        let mut flagged = std::collections::HashSet::new();
+        let mut result = false;
+        for l in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(l).kind != GeometryKind::LINE || flagged.contains(&l) {
                 continue;
             }
+            self.flag_active_identicals(l, &mut flagged);
             let mut stack = Vec::new();
-            self.store_all_active_equal_dist(g, None, &mut stack);
-            let lines = stack
-                .iter()
-                .filter(|&&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE)
-                .count();
-            assert!(
-                lines < 2,
-                "imply_ed_constraints_case_21 (0x8c8940) of a line with two internal equal distances to lines and \
-                 midpoint stars comes with task B.4"
-            );
+            self.store_all_active_equal_dist(l, None, &mut stack);
+            if stack.len() <= 1 {
+                continue;
+            }
+            // The original reads the stacks of the rule from the index 0, thus from the top (the last push).
+            stack.reverse();
+            for (i, &h1) in stack.iter().enumerate() {
+                let d1 = self.bonds[h1].d_node;
+                let l1 = self.other_node(h1);
+                if !self.an_internal_equal_distance(d1) || self.geometry(l1).kind != GeometryKind::LINE {
+                    continue;
+                }
+                for &h2 in &stack[i + 1..] {
+                    let d2 = self.bonds[h2].d_node;
+                    if !self.an_internal_equal_distance(d2) || self.class_number(d1) != self.class_number(d2) {
+                        continue;
+                    }
+                    let l2 = self.other_node(h2);
+                    if self.geometry(l2).kind != GeometryKind::LINE || self.same_identity(l1, l2) {
+                        continue;
+                    }
+                    result |= self.case_21_points(p, list, l, l1, l2);
+                }
+            }
         }
+        result
+    }
+
+    /// The steps 2 and 3 of [`Self::imply_ed_constraints_case_21`] for the line `l` and the two lines `l1` and `l2`.
+    /// The result is `true` after a make. O(b²·s²) in the COINCIDENT bonds and the midpoint stars.
+    fn case_21_points(
+        &mut self,
+        p: Id<Partition>,
+        list: Id<NodeList<DNode>>,
+        l: Id<GNode>,
+        l1: Id<GNode>,
+        l2: Id<GNode>,
+    ) -> bool {
+        let point = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::POINT;
+        let stack_of = |s: &Self, g: Id<GNode>, kind: ConstraintKind| {
+            let mut stack = Vec::new();
+            s.store_active_bonds_of_kind(g, kind, None, &mut stack);
+            stack.reverse();
+            stack
+        };
+        let mut result = false;
+        for a in stack_of(self, l1, ConstraintKind::COINCIDENT) {
+            let p1 = self.other_node(a);
+            if !point(self, p1) {
+                continue;
+            }
+            for m in stack_of(self, p1, ConstraintKind::MIDSTAR_CEN) {
+                let s1 = self.other_node(m);
+                let (act, oth) = (self.gact_node(s1), self.goth_node(s1));
+                if !point(self, act)
+                    || self.same_identity(act, oth)
+                    || !self.coincident_to(act, l)
+                    || !self.coincident_to(oth, l)
+                {
+                    continue;
+                }
+                for b in stack_of(self, l2, ConstraintKind::COINCIDENT) {
+                    let p2 = self.other_node(b);
+                    if !point(self, p2) || self.same_identity(p2, p1) {
+                        continue;
+                    }
+                    for n in stack_of(self, p2, ConstraintKind::MIDSTAR_CEN) {
+                        let s2 = self.other_node(n);
+                        let (act2, oth2) = (self.gact_node(s2), self.goth_node(s2));
+                        let same = (self.same_identity(act2, act) && self.same_identity(oth2, oth))
+                            || (self.same_identity(act2, oth) && self.same_identity(oth2, act));
+                        if !same {
+                            continue;
+                        }
+                        if !self.same_identity(p1, p2) {
+                            let _ = self.make_identical(p, p1, p2, list);
+                            result = true;
+                        }
+                        if !self.same_identity(l1, l2) {
+                            let _ = self.make_identical(p, l1, l2, list);
+                            result = true;
+                        }
+                    }
+                }
+            }
+        }
+        result
     }
 }

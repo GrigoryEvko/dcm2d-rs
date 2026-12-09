@@ -119,6 +119,53 @@ pub fn cpattern_value_from_p(m: Vec2, f: Vec2, c: Vec2, args: &CircularValueArgs
     Some(map_into_range(r, 0.0, TWO_PI))
 }
 
+/// `cpattern_angle_from_p(p1, p2, c, &a, mg)` (0x7b53d0): the angle from p1 to p2 around the centre c. `None` is the
+/// result 0. O(1).
+///
+/// 1. With x = p1 − c and v = p2 − c: `None` if L > |x| or L > |v|.
+/// 2. a1 = `atan2(x.y, x.x)`, or 0 if E > |x.y| and E > |x.x|. 2π is added to a negative angle. a2 is the same for v
+///    (the test is E ≤ |v.y| or E ≤ |v.x|).
+/// 3. The angle is `map_into_range(a2 − a1, 0, 2π)`.
+#[must_use]
+pub fn cpattern_angle_from_p(p1: Vec2, p2: Vec2, c: Vec2, linear: f64, relative: f64) -> Option<f64> {
+    let x = p1 - c;
+    let v = p2 - c;
+    if linear > x.length() || linear > v.length() {
+        return None;
+    }
+    let a1 = if relative > x.y.abs() && relative > x.x.abs() {
+        0.0
+    } else {
+        let a = d3u::maths::atan2(x.y, x.x);
+        if a < 0.0 { a + TWO_PI } else { a }
+    };
+    let a2 = if relative <= v.y.abs() || relative <= v.x.abs() {
+        let a = d3u::maths::atan2(v.y, v.x);
+        if a < 0.0 { a + TWO_PI } else { a }
+    } else {
+        0.0
+    };
+    Some(map_into_range(a2 - a1, 0.0, TWO_PI))
+}
+
+/// `cpattern_angle_from_dir(g1, g2, root, &a)` (0x7b5040, static) with the directions d1 and d2 (slot 172 of the two
+/// geometries) and E of the second geometry (manager globals +104). The result of the original is always 1. O(1).
+///
+/// u is d1 if `root & !2` is 1, else −d1. With the cross product x = u × d2 and the dot product y = u·d2, the angle is
+/// `atan2(x, y)` if E ≤ |x| or E ≤ |y|, with 2π added to a negative angle, else 0.
+#[must_use]
+pub fn cpattern_angle_from_dir(d1: Vec2, d2: Vec2, root: i32, relative: f64) -> f64 {
+    let u = if root & !2 == 1 { d1 } else { -d1 };
+    let dot = u.dot(d2);
+    let cross = u.cross(d2);
+    if relative <= cross.abs() || relative <= dot.abs() {
+        let a = d3u::maths::atan2(cross, dot);
+        if a < 0.0 { a + TWO_PI } else { a }
+    } else {
+        0.0
+    }
+}
+
 /// `cpattern_value_from_dir(M, F, root, winding, −m, pattern, &value, flip)` (0x7b5190): the step of a circular
 /// pattern from the directions of the geometry M that moves (+0) and of the partner F (+8). The result of the
 /// original is always 1. O(1).
@@ -350,6 +397,111 @@ impl<F: Application> System<F> {
             if let Some(data) = self.patterned.get_mut(&origin) {
                 data.winding_root = 0;
             }
+        }
+    }
+
+    /// `DCM2_circular_pattern_node::calculate_and_set_winding_root(star)` (0x7a26d0) of the circular pattern node `g`
+    /// and the pattern star `star`: the number of whole turns between the angle of the pattern and the measured angle
+    /// of the two ends of the star. The result is the success of the measure. O(1).
+    ///
+    /// 1. The active components of the star (`active_angle`, `active_centre`), the alias type (slot 3) of the first
+    ///    end (`gact_node`), and the root w = `root(1)` of the dimension data of the PATTERNED d node of the star
+    ///    (+560).
+    /// 2. c is the value (slot 169 with `true`) of the node of the first bond of the third star d node (+544): the
+    ///    centre of the pattern.
+    /// 3. `DCM2_cpattern_measure_angle(first end, second end, c, w, &a, alias, centre, angle)` (0x7b6af0,
+    ///    [`Self::cpattern_measure_angle`]).
+    /// 4. With a measured angle a: s = −1 for a negative sense of the pattern node of step 2 (slot 96), else 1, and m
+    ///    the multiplier of the first star d node (+528, slot 293 `pattern_multiplier(gact, goth)`, 0x7be5b0). q =
+    ///    (v·(s·m) − a)/2π, with v the value of `g` (slot 86, `pattern_value(true)`). If L ≤ |q| (manager globals +88),
+    ///    k = ⌊q⌋ (`roundsd` with the mode 9, then `cvttsd2si`), and the root is k + 1 if A > |(q − k) − 1| (manager
+    ///    globals +96), else k. Each other case gives the root 0.
+    /// 5. The PATTERNED dimension data gets the root (slot 4 of the data, the integer +152).
+    ///
+    /// The reads of the geometries go through the bond geometries, thus a geometry with no cache logs its reads.
+    pub(crate) fn calculate_and_set_winding_root(&mut self, g: Id<GNode>, star: Id<GNode>) -> bool {
+        let rigid = self.g_nodes[star]
+            .rigid_star
+            .expect("a pattern star is a rigid star node (+552)");
+        let (angle, centre) = (rigid.active_angle(), rigid.active_centre());
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let alias = self.geometry(gact).kind.class_alias();
+        let origin = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("a star g node has its data")
+            .origin;
+        let root = self.d_nodes[origin].data.root(1);
+        let [d1, _, d3] = self.star_d_nodes(star);
+        let pattern = self.bonds[self.d_nodes[d3].bonds[0]].g_node;
+        let view = self.bond_globals().view;
+        let c = self.bond_geometry(pattern).value(&view);
+        let measured = self.cpattern_measure_angle(gact, goth, c, root, alias, centre, angle);
+        let mut winding = 0;
+        if let Some(a) = measured {
+            let sign = if self.circular_sense(pattern) < 0 { -1 } else { 1 };
+            let d1_origin = self.pattern_star_origin(d1).unwrap_or(origin);
+            let m = self.signed_pattern_multiplier(d1_origin, gact, goth);
+            let scaled = f64::from(sign) * f64::from(m);
+            let q = (self.pattern_value(g, true) * scaled - a) / TWO_PI;
+            let r = self.globals.resolutions;
+            if r.linear <= q.abs() {
+                #[allow(clippy::cast_possible_truncation)]
+                let k = q.floor() as i32;
+                winding = k + i32::from(r.angular > ((q - f64::from(k)) - 1.0).abs());
+            }
+        }
+        if let Some(data) = self.patterned.get_mut(&origin) {
+            data.winding_root = winding;
+        }
+        measured.is_some()
+    }
+
+    /// `DCM2_cpattern_measure_angle(g1, g2, c, root, &a, alias, centre, angle)` (0x7b6af0) of the two ends `g1` and `g2`
+    /// of a pattern star. The result is the angle a, or `None` for the result 0. O(1).
+    ///
+    /// - The alias 1 (a line): [`cpattern_angle_from_dir`] of the directions (slot 172) of `g1`, then of `g2`.
+    /// - The alias 3 (an ellipse class): with `centre`, [`cpattern_angle_from_p`] of the values (slot 169 with `true`)
+    ///   of `g1` and `g2` around c, with the value of `g2` read first. A failure with `angle` gives the angle of the
+    ///   directions.
+    /// - The alias 0 (a point class): `cpattern_angle_from_p` of the values, the value of `g2` read first.
+    /// - Each other alias gives `None`.
+    #[allow(clippy::too_many_arguments)]
+    fn cpattern_measure_angle(
+        &self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        c: Vec2,
+        root: i32,
+        alias: GeometryKind,
+        centre: bool,
+        angle: bool,
+    ) -> Option<f64> {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let from_dir = || {
+            let u = b1.direction(&view);
+            let v = b2.direction(&view);
+            Some(cpattern_angle_from_dir(u, v, root, r.relative))
+        };
+        let from_p = || {
+            let q = b2.value(&view);
+            let p = b1.value(&view);
+            cpattern_angle_from_p(p, q, c, r.linear, r.relative)
+        };
+        match alias {
+            GeometryKind::LINE => from_dir(),
+            GeometryKind::ELLIPSE => {
+                let measured = if centre { from_p() } else { None };
+                if measured.is_none() && angle {
+                    from_dir()
+                } else {
+                    measured
+                }
+            }
+            GeometryKind::POINT => from_p(),
+            _ => None,
         }
     }
 
@@ -1187,12 +1339,49 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
-    use super::{CircularValueArgs, TWO_PI, cpattern_value_from_p, map_into_range};
+    use super::{
+        CircularValueArgs, TWO_PI, cpattern_angle_from_dir, cpattern_angle_from_p, cpattern_value_from_p,
+        map_into_range,
+    };
     use crate::model::arena::Id;
     use crate::model::view::ApplyState;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
+
+    /// `cpattern_angle_from_dir` (0x7b5040) of `calculate_and_set_winding_root` (0x7a26d0), measured with `gdb` in the
+    /// `matrix` session of the seed 1962: the root 0 negates the direction of the line with no cache (the callback
+    /// (0.866775111074011, −0.4986992147804486), normalised), and the second line has the cached direction
+    /// (0xbfebb67ae8584caf, 0xbfdffffffffffff0). The angle is 0x3ff0bb2bebf9611a in the two calls.
+    #[test]
+    fn the_angle_of_two_directions_agrees_with_the_original() {
+        let d1 = Vec2::new(0.866775111074011, -0.4986992147804486).normalised();
+        let d2 = Vec2::new(
+            f64::from_bits(0xbfeb_b67a_e858_4caf),
+            f64::from_bits(0xbfdf_ffff_ffff_fff0),
+        )
+        .normalised();
+        let a = cpattern_angle_from_dir(d1, d2, 0, 1.0e-10);
+        assert_eq!(a.to_bits(), 0x3ff0_bb2b_ebf9_611a);
+        // The root 1 (and 3) keeps the first direction: the angle differs by π.
+        let b = cpattern_angle_from_dir(d1, d2, 3, 1.0e-10);
+        assert!((map_into_range(b - a, 0.0, TWO_PI) - std::f64::consts::PI).abs() < 1.0e-12);
+        // Two equal directions give 0.
+        assert_eq!(cpattern_angle_from_dir(d2, d2, 1, 1.0e-10), 0.0);
+    }
+
+    /// `cpattern_angle_from_p` (0x7b53d0): the quarter turn from (1, 0) to (0, 1) around the origin, the turn of a
+    /// negative difference into [0, 2π), and a point at the centre.
+    #[test]
+    fn the_angle_of_two_points_around_a_centre() {
+        let c = Vec2::ZERO;
+        let quarter = cpattern_angle_from_p(Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), c, 1.0e-8, 1.0e-10);
+        assert_eq!(quarter, Some(std::f64::consts::FRAC_PI_2));
+        let back =
+            cpattern_angle_from_p(Vec2::new(0.0, 1.0), Vec2::new(1.0, 0.0), c, 1.0e-8, 1.0e-10).expect("an angle");
+        assert!((back - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1.0e-15);
+        assert_eq!(cpattern_angle_from_p(c, Vec2::new(1.0, 0.0), c, 1.0e-8, 1.0e-10), None);
+    }
 
     /// The model of `p4_circular_pattern` with the point 3 at `p3` and the multiplier `m`: the fixed centre 1 at the
     /// origin, the point 2 at (2, 0), the circular pattern 10 of the point 1, and the PATTERNED dimension 20, prepared

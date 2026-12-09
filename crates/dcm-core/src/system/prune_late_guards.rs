@@ -1,5 +1,5 @@
-//! The guards of five rules of `prune_overconstrained` (0x644410) after the decompiled line 1283 that the port does
-//! not have (tasks C.1gk and C.1gp). Each guard reads the tests of its rule up to the act that the measure of task
+//! The guards of six rules of `prune_overconstrained` (0x644410) after the decompiled line 1283 that the port does
+//! not have (tasks C.1gk, C.1gp, and C.1np). Each guard reads the tests of its rule up to the act that the measure of task
 //! C.1gk saw, and stops there with a named panic. A guard can stop also where the original does not act, because it
 //! does not do the last tests of the act (refer to each guard).
 //!
@@ -573,6 +573,76 @@ impl<F: Application> System<F> {
                 self.prune_occ_to_fixed_4(self.d_nodes[second].bonds[0]);
             }
         }
+    }
+
+    /// The guard of the third loop of `DCM2_prune_rigid_dimensions(unknown_list, dimension_list, a3, globals, data)`
+    /// (0x4fad80, decompiled lines 470 thru 636, called at the line 2058 of `prune_overconstrained` without the byte
+    /// +19). O(n·b) in the nodes and the bonds of the unknown list.
+    ///
+    /// The rule returns at once if the manager globals byte +235 (`preprocess_rigid_dimensions`) is clear, or if a3
+    /// (the global data +128, the count of the rigid d nodes of `pre_process`) is 0. The port does not keep that
+    /// count, thus the guard reads the rigid bonds themselves. The third loop walks the unknown list. A node with the
+    /// byte +235, with a rigid d node (+232 bit 0) on one of its first (active count) bonds, or with a rigid r node on
+    /// one of its first radius bonds, goes on:
+    ///
+    /// - A line or a circle (the types 1, 2, and 12) gets `DCM2_constrained_to_fixed(stacks, g, null)` and
+    ///   `prune_redundant_constraints(null)`. The analysis can prune, or not. The port has no port of the constructor
+    ///   with the stacks (0x4ef9e0), thus this branch does nothing.
+    /// - A point (the type 0): for each active COINCIDENT (`store_all_active(6)`, from the bottom of the stack) to a
+    ///   line L, the rule moves L through the point, calls `prune(14)` of the COINCIDENT (slot 58), the analysis of
+    ///   the point and L, `unprune` (slot 203), and `reset_geometries`. The prune and the unprune move the two bonds
+    ///   of the COINCIDENT to the heads of their lists, thus this branch always changes the graph.
+    ///
+    /// The first loop (`recurse_angle_loops` of the rigid ANGLE d nodes of lines, and `prune(14)` of the d node of
+    /// `find_path_between`) and the second loop (a3 more than 2: `prune(14)` of a rigid DISTANCE of a line triangle)
+    /// have no guard. The measure of task C.1gk saw no change in the rule.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 1763: the point 2 with a rigid ARC_LENGTH gives `prune_without_t_nodes`
+    /// and `unprune` to its COINCIDENT to the line 9. Then the COINCIDENT is the first bond of the line 9.
+    ///
+    /// # Panics
+    ///
+    /// For the point branch, before its prune: task K.3.
+    pub(crate) fn guard_prune_rigid_dimensions(&self, p: Id<Partition>) {
+        if !self.globals.backdoor.preprocess_rigid_dimensions {
+            return;
+        }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(g).kind != GeometryKind::POINT || !self.rigid_bond_or_radius(g) {
+                continue;
+            }
+            let mut stack = Vec::new();
+            self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+            assert!(
+                stack
+                    .iter()
+                    .all(|&h| self.geometry(self.other_node(h)).kind != GeometryKind::LINE),
+                "the prune and the unprune of the COINCIDENT of a point with a rigid d node to a line in \
+                 DCM2_prune_rigid_dimensions (0x4fad80) come with task K.3"
+            );
+        }
+    }
+
+    /// The test of the third loop of `DCM2_prune_rigid_dimensions` (0x4fad80): `true` if the d node of one of the
+    /// first (active count) bonds of `g` is rigid (+232 bit 0), or if the r node of one of the first (active count)
+    /// radius bonds is rigid. O(b) in the bonds.
+    fn rigid_bond_or_radius(&self, g: Id<GNode>) -> bool {
+        if self
+            .active_bonds(g)
+            .into_iter()
+            .any(|h| self.d_nodes[self.bonds[h].d_node].rigid)
+        {
+            return true;
+        }
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return false;
+        };
+        let n = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(n)
+            .any(|h| self.r_nodes[self.radius_bonds[h].r_node].rigid)
     }
 
     /// `prune_occ_to_fixed_4(h)` (0xa96a20, static) for the first bond `h` of a star d node of a symmetry star. The
