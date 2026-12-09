@@ -61,6 +61,9 @@ impl<F: Application> System<F> {
     ///
     /// For the paths with equations that have no port (refer to `stop_at_erase_of_a_term`).
     pub fn erase_g(&mut self, g: Id<GNode>) {
+        if !self.g_nodes[g].llt_nodes.is_empty() {
+            super::t_nodes::t_node_stop("the erase of a curve with llt nodes (DCM2_llt_node::erase)", 0xb0_2530);
+        }
         self.stop_at_erase_of_a_term(g);
         while let Some(&c) = self.g_nodes[g].part_children.first() {
             let p = self.partition_of(c);
@@ -323,6 +326,9 @@ impl<F: Application> System<F> {
     /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry. An
     /// EQUAL_PARAMETER d node first leaves its p nodes and g3 and g4 ([`Self::erase_equal_parameter_links`]).
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].t_d.is_some() {
+            super::t_nodes::t_node_stop("DCM2_t_d_node::erase (the erase of its llt nodes)", 0xaf_2b70);
+        }
         let kind = self.d_nodes[d].kind;
         let equal_distance = kind == ConstraintKind::EQUAL_DISTANCE;
         let third_kind = matches!(kind, ConstraintKind::MIDPOINT | ConstraintKind::SYMMETRIC);

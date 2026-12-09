@@ -476,6 +476,11 @@ impl<F: Application> System<F> {
             self.initialise_relative_transform_node(p, g);
             return;
         }
+        if self.g_nodes[g].t_node.is_some() {
+            // Slot 194 of `DCM2_t_node` and `DCM2_llt_node` is `DCM2_t_node::initialise` (0xb02580).
+            self.initialise_t_node(p, g);
+            return;
+        }
         if let Some(data) = self.g_nodes[g].app_set.as_deref_mut() {
             // `DCM2_set_g_node::initialise` (0x961d80): +528 = 0, then the base function.
             data.unmovable = 0;
@@ -600,8 +605,13 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
-        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
-            // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first.
+        if let Some(class) = self.d_nodes[d].t_d.as_mut() {
+            // Slot 51 of a `DCM2_t_curve_length_d_node` (0xaf1f30) writes null into +328 before the base function. A
+            // `DCM2_t_equal_derivative_d_node` has the base slot 51.
+            class.tcl_star = None;
+        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+            // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first: a g node of the
+            // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition.
             self.initialise_curve_length_solve_object(d);
         }
         // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte
@@ -702,6 +712,12 @@ impl<F: Application> System<F> {
                 // Slot 239 of an equal size (`DCM2_equal_scalar::initialise_for_resolve`, 0x47f840): slot 24 of its
                 // scalar freedom (0x599450).
                 crate::model::scalar_freedom::initialise_for_resolve(&mut size.transforms);
+                continue;
+            }
+            if let Some(t) = self.g_nodes[g].t_node.as_deref_mut() {
+                // Slot 239 of a t node (`DCM2_t_node::initialise_for_resolve`, 0xafdc80): slot 24 of its scalar
+                // freedom (0x599450).
+                crate::model::scalar_freedom::initialise_for_resolve(&mut t.transforms);
                 continue;
             }
             let geometry = self.geometry_mut(g);
@@ -1026,6 +1042,15 @@ impl<F: Application> System<F> {
     ///
     /// For the erase of an internal application g node (task G.7).
     pub(crate) fn clean_up_listed_g_node(&mut self, g: Id<GNode>) {
+        if let Some(t) = self.g_nodes[g].t_node.as_deref() {
+            // Slot 37 of an llt node (0xafda90) is empty: the node stays. Slot 37 of a `DCM2_t_node` (0xb026b0) clears
+            // its star and runs the base function, whose `system(true)` erases the node (slot 21, 0xb02470).
+            assert!(
+                t.kind == super::t_nodes::TNodeKind::LongLived,
+                "DCM2_t_node::clean_up (0xb026b0) of a t node with a bond comes with task C.1ml"
+            );
+            return;
+        }
         // Slot 55 of a resolved set (0x911320) gives 1, thus slot 37 erases it (0x912d50).
         if self.g_nodes[g].set.is_some() {
             self.erase_resolved_set(g);

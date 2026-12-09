@@ -182,6 +182,11 @@ impl<F: Application> System<F> {
                 self.pattern_2d_initialise_after_constraints(g);
                 continue;
             }
+            if self.g_nodes[g].t_node.is_some() {
+                // Slot 197 of a t node (`DCM2_t_node::initialise_after_constraints`, 0xafe380).
+                self.t_initialise_after_constraints(g);
+                continue;
+            }
             if self.g_nodes[g].pattern.is_none() {
                 continue;
             }
