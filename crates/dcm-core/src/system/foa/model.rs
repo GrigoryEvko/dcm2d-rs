@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 
 use d3u::geom::Vec2;
 
-use super::super::nodes::{Bond, DNode, GNode, VNode};
+use super::super::nodes::{Bond, DNode, GNode, RNode, VNode};
 use crate::model::arena::{Arena, Id};
 use crate::model::list::{Linked, Links, NodeList, move_to_list, move_to_tail, nodes_of};
 
@@ -155,6 +155,10 @@ pub enum DataKind {
     GNode,
     /// `DCM2_foa_no_constraints_data` (vtable 0xDD3DC0): `process_constraints` (0x535210) does nothing
     NoConstraints,
+    /// `DCM2_foa_g_node_if_data` (vtable 0xD905C0): the internal freedoms of the data of its g node, and the radius
+    /// constraints of the node (the byte +168 is 0, thus `process_constraints` skips the bonds). The g node keeps its
+    /// other data at +408, and the processor deletes this data at the end of `generate`.
+    GNodeIf,
 }
 
 /// The FOA data of a g node: `DCM2_foa_g_data` (0xB0 bytes) and its subclasses.
@@ -224,6 +228,8 @@ impl FoaData {
 pub enum CDataKind {
     /// `DCM2_foa_d_node_data` (vtable 0xDCFC50)
     DNode,
+    /// `DCM2_foa_r_node_data` (vtable 0xDD19A0): the fields after +96 have no meaning
+    RNode,
 }
 
 /// The constraint data of a v node in the constraint list of a g data: `DCM2_foa_c_data` and its subclasses.
@@ -310,6 +316,8 @@ pub struct FoaProcessor {
     pub c_lists: Arena<NodeList<CData>>,
     /// The constraint data of each d node (d node +192)
     pub d_data: HashMap<Id<DNode>, Id<CData>>,
+    /// The constraint data of each r node (r node +192)
+    pub r_data: HashMap<Id<RNode>, Id<CData>>,
     /// The error stack (+2560, an `int` stack with the count at +3088): 0 over-defined, 1 no generation, 2 too
     /// under-defined or no data, 4 an object type with no analysis
     pub errors: Vec<i32>,
@@ -356,6 +364,7 @@ impl FoaProcessor {
             c_data: Arena::new(),
             c_lists: Arena::new(),
             d_data: HashMap::new(),
+            r_data: HashMap::new(),
             errors: Vec::new(),
             step: 0,
             generation_cost: 0.0,
