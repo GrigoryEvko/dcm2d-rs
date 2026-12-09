@@ -159,9 +159,8 @@ impl<F: Application> System<F> {
     /// the matrix [1, 0, 0; 0, 1, 0; 0, 0, 0]).
     ///
     /// Before a solve, the original also reads the inversion bits (+376) of a size of the application, whose
-    /// "geometry" (g node +208) is a `DCM2_scalar_freedom`. That object is smaller than 376 bytes, thus the read gives
-    /// the heap data after it (measured with `gdb` in the `wide` seed 7804: the byte `d` of a string, thus the result
-    /// 288). The port cannot know that data, and gives the bits of a geometry with no inversion.
+    /// "geometry" (g node +208) is a `DCM2_scalar_freedom` of 136 bytes: undefined behaviour of the original. The port
+    /// gives no inversion bits for it, a deliberate difference of mechanism (refer to `geometry_enquiry`).
     ///
     /// # Panics
     ///
@@ -296,11 +295,25 @@ impl<F: Application> System<F> {
 
     /// The output of the transform `t` of the geometry `g` and its inversion bits, with the relative tolerance and the
     /// linear accuracy of the g2 globals.
+    ///
+    /// The inversion bits are `DCM2_geometry::inverted` (0x6637f0) and `just_inverted` (0x663920): bits of the dword
+    /// +376 of the geometry. A deliberate difference of mechanism: the geometry of a size (the type 11) or of a number
+    /// (the type 13) is a `DCM2_scalar_freedom`, and a scalar freedom is not an inverted geometry. Thus the port gives
+    /// such a geometry no inversion bits. The original reads +376 of the object, but a `DCM2_scalar_freedom` has only
+    /// 136 bytes, thus the original reads heap memory after its end. Measured with `gdb` in the `wide` seed 7804 at
+    /// the call 0x631f5f of `transform_from_initial` (0x631de0): the vtable of `DCM2_scalar_freedom`, the type 11,
+    /// `malloc_usable_size` 136, and the byte 0x64 at +376 (the `d` of a string), thus the original gives 288. The
+    /// oracle lists that model as undefined behaviour of the original (`dcm_oracle::known::ORIGINAL_UB`).
     fn geometry_enquiry(&self, g: Id<GNode>, t: &Transform2d, asked: [bool; 4]) -> TransformEnquiry {
         let tol_r = self.globals.resolutions.relative;
         let (mut flags, values) = t.output_values(tol_r, self.globals.linear_accuracy, asked);
         let (matrix, ..) = t.output(tol_r, self.globals.linear_accuracy);
-        let bits = self.geometry(g).inversion_376;
+        let geometry = self.geometry(g);
+        let scalar_freedom = matches!(geometry.kind, GeometryKind::DISTANCE_SIZE | GeometryKind::NUMBER);
+        if scalar_freedom {
+            return TransformEnquiry { flags, matrix, values };
+        }
+        let bits = geometry.inversion_376;
         if bits & 4 != 0 {
             flags |= INVERTED;
         }

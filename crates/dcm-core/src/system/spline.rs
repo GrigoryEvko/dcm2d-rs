@@ -248,6 +248,10 @@ pub struct SplineGeometry {
     pub scaling_centre: i32,
     /// The geometry of the scaling centre (node data +56): the answer of the application for the code 2, else null
     pub scaling_centre_geometry: AppPtr,
+    /// The g node that `DCM2_non_rigid_set::deduce_scaling_centre` (0x734a70) of the internal scalable set of the
+    /// spline writes into the node data +56. `update_scaling_centre_cache` (0x989660) writes +56 again, thus it
+    /// clears this field. The port keeps the two kinds of value of +56 in two fields
+    pub deduced_centre: Option<Id<GNode>>,
     /// The control g nodes: the g node of each control point info (node data +320, 24 bytes each, +0), `None` for a
     /// control vector. `update_spline` also links each node and the spline with slot 154 (+1232) of the two g nodes:
     /// the solve of a spline with control g nodes reads this list (task B.3).
@@ -298,6 +302,7 @@ impl SplineGeometry {
             scalability: 0,
             scaling_centre: 0,
             scaling_centre_geometry: AppPtr::NULL,
+            deduced_centre: None,
             control_nodes: Vec::new(),
             previous: BsCurve::new(0, Vec::new(), Vec::new()),
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
@@ -453,6 +458,7 @@ impl<F: Application> System<F> {
         let spline = self.spline_mut(g);
         spline.scaling_centre = code;
         spline.scaling_centre_geometry = if code == 2 { centre } else { AppPtr::NULL };
+        spline.deduced_centre = None;
     }
 
     /// Return the spline data of the g node `g`.
@@ -690,18 +696,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a parametric curve that is not a spline, a parametric curve of the application, or a conic (the types 18,
-    /// 20, and 21, task B.3).
+    /// For the panics of [`Self::curve_limits`].
     pub(crate) fn curve_dimension_parameter(&mut self, ad: AppPtr, g: Id<GNode>) -> (f64, ParametricLimits) {
-        let (kind, app) = (self.geometry(g).kind, self.geometry(g).app);
-        assert!(
-            matches!(
-                kind,
-                GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
-            ),
-            "dimension_parameter of the parametric type {} comes with task B.3",
-            kind.0
-        );
+        let app = self.geometry(g).app;
         let limits = self.curve_limits(g);
         self.send_frustum_reads();
         (self.app.dimension_parameter(ad, app), limits)
