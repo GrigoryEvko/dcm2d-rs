@@ -262,9 +262,7 @@ impl<F: Application> System<F> {
         let mut pre = self.pre_solve(s, params.0[4]);
         let executed = self.execute_pre_solve(&mut pre, s, &trial_cache);
         self.relax_dimensions(s);
-        self.prepare_nl_derivatives(s);
         let rank = self.subdiagram_matrix_rank(s, s.numerically_singular, i32::from(executed));
-        s.nl_derivatives = None;
         if executed {
             self.restore_pre_solve(&mut pre, s);
         }
@@ -406,10 +404,7 @@ impl<F: Application> System<F> {
             let value = if solved == 3 {
                 0.0
             } else if s.n <= self.large_system_n_dof_threshold() || executed {
-                self.prepare_nl_derivatives(s);
-                let again = self.subdiagram_matrix_rank(s, false, 0);
-                s.nl_derivatives = None;
-                again.estimate
+                self.subdiagram_matrix_rank(s, false, 0).estimate
             } else {
                 rank.estimate
             };
@@ -439,9 +434,7 @@ impl<F: Application> System<F> {
             self.check_derivatives(s);
             return self.resolvable_end(s);
         }
-        self.prepare_nl_derivatives(s);
         let independent = self.subdiagram_n_independent(s);
-        s.nl_derivatives = None;
         if s.m > independent && independent > 0 && s.params_375 && s.params_374 && self.store_part_od_set(s) {
             s.state = 2;
             if params.0[3] {
@@ -1064,14 +1057,19 @@ impl<F: Application> System<F> {
                 return true;
             }
             // An alias parametric member (an ellipse, the types 4 to 6, and 18 to 21) with slot 12 of its node data
-            // false (the base `offset_node`) gathers its offset tree (0x76aa90): the offsets of the list +192 first
+            // false (the base `offset_node`, thus not an offset node) gathers its offset tree
+            // (`gather_offset_tree(stack, true, false)`, 0x76aa90, with no copies): the offsets of the list +192 first
             // (with recursion), then the member at the top. The first node off the stack is the member, and a later
-            // node with the fixed state (+140) 1 or less makes the result `true`. The port has no offset curve, thus
-            // the tree is the member only, for each type.
-            assert!(
-                !self.an_alias_parametric(r.node) || (3..=6).contains(&self.geometry(r.node).kind.0),
-                "an alias parametric member (not_resolvable, 0xab9bb0) that is an offset curve is not in the slice"
-            );
+            // node with the fixed state (+140) 1 or less makes the result `true`.
+            if self.an_alias_parametric(r.node)
+                && self.g_nodes[r.node].offset_parent.is_none()
+                && self
+                    .offset_tree(r.node)
+                    .into_iter()
+                    .any(|o| self.g_nodes[o].fixed.0 <= crate::system::nodes::FixedState::FROZEN.0)
+            {
+                return true;
+            }
         }
         s.g.iter()
             .any(|r| self.regenerated_parametric_not_resolvable(s, r.node))

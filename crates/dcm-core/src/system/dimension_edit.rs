@@ -438,6 +438,7 @@ impl<F: Application> System<F> {
             normal: None,
             equal_derivative: None,
             t_d: None,
+            app_equal_t: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));
@@ -717,7 +718,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_d_node::activate(true)` (slot 52, 0x414b30): the rows, the two bonds, the status `UNRESOLVED`, the root
-    /// steps of [`Self::activate_roots`], and the help point class. No callback.
+    /// steps of [`Self::activate_roots`], and the help point class. The only callback is the read of a locked help
+    /// parameter (slot 20 of the dimension data, [`Self::reset_all_locked_help`]).
     ///
     /// `add_d` calls it for a new d node, and `DCM2_d_node::initialise` (0x414740) calls it in each full solve.
     /// `DCM2_v_node::activate(true)` (0xb85610) clears the unusable bit (0x40 of +228) and activates the cf node of the
@@ -769,6 +771,9 @@ impl<F: Application> System<F> {
         let kind = node.kind.0;
         let p = self.partition_of_d(d);
         self.partitions[p].global_data.count_dimension(kind);
+        // Slot 20 of the dimension data (`reset_all_locked_help`, 0x37ffc0): an end whose help object is locked (a
+        // fixed t node of its bond writes +28 = 1) reads its help parameter again.
+        self.reset_all_locked_help(super::nodes::VNode::D(d));
         self.activate_roots(d);
         let node = &mut self.d_nodes[d];
         node.flags &= !2;

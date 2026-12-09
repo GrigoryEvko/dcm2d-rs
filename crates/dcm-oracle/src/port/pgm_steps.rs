@@ -9,6 +9,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use dcm_core::model::arena::Id;
+use dcm_core::pgm::edit::VArg;
 use dcm_core::pgm::evaluate::InternalEvaluate;
 use dcm_core::pgm::interface::DArg;
 use dcm_core::pgm::loops::{EdgeInput, HighLevelD, LoopKind};
@@ -198,6 +199,38 @@ impl ProfileManager for PortManager {
     fn iteration_query(&self) -> i32 {
         self.record(20, Vec::new(), Some(Value::Int(0)));
         0
+    }
+
+    /// Slot 109: a notification of the mock (`notify::<109>`).
+    fn journal_options_changed(&self) {
+        self.record(109, Vec::new(), None);
+    }
+
+    /// Slot 103: the mock (`slot103`) records the null test of the name and the flag.
+    fn journal_opened(&self, named: bool, flag: bool) {
+        self.record(103, vec![Value::Int(named.into()), Value::Int(flag.into())], None);
+    }
+
+    /// Slot 105: a notification of the mock (`notify::<105>`).
+    fn journal_started(&self) {
+        self.record(105, Vec::new(), None);
+    }
+
+    /// Slot 106: a notification of the mock (`notify::<106>`).
+    fn journal_closing(&self) {
+        self.record(106, Vec::new(), None);
+    }
+
+    /// Slot 108: the mock answers `false` (`slot108`).
+    fn writes_journal_by_name(&self) -> bool {
+        self.record(108, Vec::new(), Some(Value::Int(0)));
+        false
+    }
+
+    /// Slot 107: the mock answers `false` (`query_byte::<107>`).
+    fn writes_journal_by_ptr(&self) -> bool {
+        self.record(107, Vec::new(), Some(Value::Int(0)));
+        false
     }
 
     fn is_active(&self) -> bool {
@@ -475,6 +508,449 @@ impl PortPlay {
                 Ok(())
             }
             18 => self.update_loop_d_gnodes(slot, args),
+            19 => {
+                // `DCM2_profile_itf_impl::erase(d)` (0x80f220) calls slot 168 of the node with no null test.
+                let d = self
+                    .pgm_d_arg(index, args)?
+                    .ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_erase_d(d))?;
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            20 => {
+                // `DCM2_profile_itf_impl::update_application_pointer(d)` (0x80f2b0): slot 168 of the node with no null
+                // test. A high-level node gets its frustum pointer from the profile manager, and the status is 0. Each
+                // other d node gives the status 2.
+                let d = self
+                    .pgm_d_arg(index, args)?
+                    .ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let code = match d {
+                    DArg::Loop(h) => {
+                        self.guarded(|s| s.update_app_pointer_from_pgm(h))?;
+                        0
+                    }
+                    DArg::D(_) => 2,
+                };
+                self.pgm_return(slot, Vec::new(), byte(code));
+                Ok(())
+            }
+            138 => {
+                // `DCM2_profile_itf_impl::help_parameter(g, d)` (0x811e00): `help_parameter_for_regenerations`
+                // (0x692b60, 0x6323d0). With no dependee solver of the regenerations (partition +2864, which the port
+                // does not make), `find_parametric_regeneration_substitute` (0x81b600) gives the node itself, thus the
+                // value is slot 197 of the d node (`enquire_help_parameter`) on `g`.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let d = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => d,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.guarded(|s| s.enquire_help_parameter(d, g))?;
+                self.pgm_return(slot, Vec::new(), Some(Value::F64(value.into())));
+                Ok(())
+            }
+            80 => {
+                // `DCM2_profile_itf_impl::set_output_statuses(&changed, &outcome)` (0x810b50): the two outputs, and the
+                // status 0.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let (changed, outcome) = self.guarded(|s| s.pgm_set_output_statuses())?;
+                let outcome = dcm_types::ffi::DCM_m_and_e_outcome::from(outcome).0;
+                let out = vec![Value::Int(changed.into()), Value::Int(outcome.into())];
+                self.pgm_return(slot, out, byte(0));
+                Ok(())
+            }
+            125 => {
+                // `DCM2_profile_itf_impl::set_fixed(g, fixed)` (0x80e830) reads +140 of the node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let fixed = matches!(args.get(1), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_set_fixed(g, fixed))?;
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            12 => {
+                // `DCM2_profile_itf_impl::set_rigidity(d, rigid)` (0x813a60) calls slot 168 of the node with no null
+                // test.
+                let d = self
+                    .pgm_d_arg(index, args)?
+                    .ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                let rigid = matches!(args.get(1), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.system.pgm_set_rigidity(d, rigid);
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            115 | 122 => {
+                // `DCM2_profile_itf_impl::set_constraint(d)` (0x8116a0) gives the status 2 for a null node.
+                // `set_status(d, status)` (0x80e770) calls slot 44 of the node with no null test.
+                let v = self.pgm_v_arg(index, args.first())?;
+                let inputs = self.pgm_inputs(slot, args)?;
+                let status_input = match inputs.get(1) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    _ => 0,
+                };
+                self.pgm_call(slot, inputs);
+                let code = match (index, v) {
+                    (115, None) => 2,
+                    (115, Some(v)) => {
+                        let ok = self.guarded(|s| s.pgm_set_constraint(v))?;
+                        if ok { 0 } else { 2 }
+                    }
+                    (_, Some(v)) => {
+                        self.system.pgm_set_public_status(v, status_input);
+                        0
+                    }
+                    (_, None) => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                self.pgm_return(slot, Vec::new(), byte(code));
+                Ok(())
+            }
+            6 => {
+                // `DCM2_profile_itf_impl::journal_by_name(name, options, n)` (0x80eeb0): `dimension_system::
+                // journal_by_name` with the file of the run. The status is 0 if it gives `true` (or for a null name),
+                // else 2 for the option `DCM_JOU_OPT_ON` (`(2 * options) & 2`).
+                let inputs = self.pgm_inputs(slot, args)?;
+                let int = |i: usize| match inputs.get(i) {
+                    Some(Value::Int(value)) => i32::try_from(*value).map_err(|error| error.to_string()),
+                    other => Err(format!("the slot 6 has no integer input {i}: {other:?}")),
+                };
+                let (options, n) = (int(1)?, int(2)?);
+                let path = self.journals.next_with("jou").map_err(|error| error.to_string())?;
+                let name = std::ffi::CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| format!("the journal path {} has a zero byte", path.display()))?;
+                self.pgm_call(slot, inputs);
+                let options = u32::from_ne_bytes(options.to_ne_bytes());
+                let on = self.guarded(|s| dcm_core::journal::journal_by_name(s, Some(&name), options, n))?;
+                let code = if on { 0 } else { u8::from(options & 1 != 0) * 2 };
+                self.pgm_return(slot, Vec::new(), byte(code));
+                Ok(())
+            }
+            26 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_restore_all_application_bonds())?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
+            97 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                let mode = match inputs.first() {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot {index} has no mode: {other:?}")),
+                };
+                let mode = dcm_types::enums::UndoMode::try_from(dcm_types::ffi::DCM_undo_mode(mode))
+                    .map_err(|_| format!("the slot {index} has the mode {mode}, which is not a DCM_undo_mode"))?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_undo_positions(mode))?;
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            198 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_reset())?;
+                self.pgm_return(slot, Vec::new(), None);
+                Ok(())
+            }
+            91 => {
+                // `DCM2_profile_itf_impl::update_moved_internal_parametrics(n, gs, mats)` (0x810f50): the manager
+                // function reads the geometry of each node with no null test. An empty list of matrices is a null
+                // array.
+                let Some(nodes) = self.pgm_g_nodes(args.first())?.into_iter().collect::<Option<Vec<_>>>() else {
+                    return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the list");
+                };
+                let matrices: Vec<Option<[[f64; 3]; 3]>> = match args.get(1) {
+                    Some(Arg::Matrices(list)) if !list.is_empty() => {
+                        if list.len() < nodes.len() {
+                            return Err(format!(
+                                "the slot 91 has {} matrices for {} nodes",
+                                list.len(),
+                                nodes.len()
+                            ));
+                        }
+                        list.iter().map(|m| Some(*m)).collect()
+                    }
+                    _ => vec![None; nodes.len()],
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.update_moved_internal_parametrics(&nodes, &matrices))?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
+            92 => {
+                // `DCM2_profile_itf_impl::apply_move_transforms(n, gs, mats, values1, values2)` (0x810fc0): the manager
+                // function reads each node with no null test. An empty list is a null array.
+                let Some(nodes) = self.pgm_g_nodes(args.first())?.into_iter().collect::<Option<Vec<_>>>() else {
+                    return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the list");
+                };
+                let matrices = match args.get(1) {
+                    Some(Arg::Matrices(list)) if !list.is_empty() => {
+                        if list.len() < nodes.len() {
+                            return Err(format!(
+                                "the slot 92 has {} matrices for {} nodes",
+                                list.len(),
+                                nodes.len()
+                            ));
+                        }
+                        Some(list.clone())
+                    }
+                    _ => None,
+                };
+                let present = |i: usize| matches!(args.get(i), Some(Arg::Doubles(list)) if !list.is_empty());
+                let (values1, values2) = (present(2), present(3));
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok =
+                    self.guarded(|s| s.pgm_apply_move_transforms(&nodes, matrices.as_deref(), values1, values2))?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
+            93 => {
+                // `DCM2_profile_itf_impl::check_move_transforms(n, gs, mats, values1, values2, flag, &outcome)`
+                // (0x811040): the outcome of the output, and the status 0. A null node of the list does not count.
+                let nodes = self.pgm_g_nodes(args.first())?;
+                let matrices = match args.get(1) {
+                    Some(Arg::Matrices(list)) if !list.is_empty() => {
+                        if list.len() < nodes.len() {
+                            return Err(format!(
+                                "the slot 93 has {} matrices for {} nodes",
+                                list.len(),
+                                nodes.len()
+                            ));
+                        }
+                        Some(list.clone())
+                    }
+                    _ => None,
+                };
+                let present = |i: usize| matches!(args.get(i), Some(Arg::Doubles(list)) if !list.is_empty());
+                let (values1, values2) = (present(2), present(3));
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let outcome =
+                    self.guarded(|s| s.pgm_check_move_transforms(&nodes, matrices.as_deref(), values1, values2))?;
+                let outcome = dcm_types::ffi::DCM_m_and_e_outcome::from(outcome).0;
+                self.pgm_return(slot, vec![Value::Int(outcome.into())], byte(0));
+                Ok(())
+            }
+            123 => {
+                // `DCM2_profile_itf_impl::set_fixed(p, fixed)` (0x811920) reads +248 of the p node with no null test. If
+                // the fixed state is not 0 and `fixed` is set, or if it is 0 and `fixed` is clear,
+                // `DCM2_idim_sys_manager::fix(p)` (0x692f80). The status is 0.
+                let p = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'p')? {
+                        PortPointer::P(p) => p,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a p node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let fixed = matches!(args.get(1), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| {
+                    if s.pgm_p_is_fixed(p) != fixed {
+                        s.fix_p(p);
+                    }
+                })?;
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            163 => {
+                // `DCM2_profile_itf_impl::get_p_node(d, g, application, make)` (0x8125b0): null for a null node.
+                let d = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => Some(d),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => None,
+                };
+                let g = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let flag = |index: usize| matches!(args.get(index), Some(Arg::Int(value)) if *value != 0);
+                let (application, make) = (flag(2), flag(3));
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let p = match (d, g) {
+                    (Some(d), Some(g)) => self.guarded(|s| s.pgm_get_p_node(d, g, application, make))?,
+                    _ => None,
+                };
+                let value = p.map_or(Value::Null, |p| self.system.app.number(PortPointer::P(p)));
+                self.pgm_return(slot, Vec::new(), Some(value));
+                Ok(())
+            }
+            161 => {
+                // `DCM2_profile_itf_impl::is_onto(d, g, identicals)` (0x814180): `false` for a null node.
+                let d = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => Some(d),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => None,
+                };
+                let g = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let identicals = matches!(args.get(2), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let onto = match (d, g) {
+                    (Some(d), Some(g)) => self.guarded(|s| s.pgm_is_onto(d, g, identicals))?,
+                    _ => false,
+                };
+                self.pgm_return(slot, Vec::new(), byte(onto.into()));
+                Ok(())
+            }
+            167 => {
+                // `DCM2_profile_itf_impl::has_interpolation_help_point(g, d, point)` (0x8126b0) reads +208 of the g
+                // node and calls slot 40 of the d node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let d = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => d,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let point = self.guarded(|s| s.pgm_interpolation_help_point(g, d))?;
+                let sentinel = crate::calls::DOUBLE_SENTINEL;
+                let written = point.flatten().unwrap_or([sentinel, sentinel]);
+                self.pgm_return(slot, vec![Value::doubles(&written)], byte(point.is_some().into()));
+                Ok(())
+            }
+            164 => {
+                // `DCM2_profile_itf_impl::get_t_node(d, g, free, make)` (0x813fc0): null for a null node.
+                let d = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => Some(d),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => None,
+                };
+                let g = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let make = matches!(args.get(3), Some(Arg::Int(value)) if *value != 0);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let t = match (d, g) {
+                    (Some(d), Some(g)) => self.guarded(|s| s.pgm_get_t_node(d, g, make))?,
+                    _ => None,
+                };
+                let value = t.map_or(Value::Null, |t| self.system.app.number(PortPointer::G(t)));
+                self.pgm_return(slot, Vec::new(), Some(value));
+                Ok(())
+            }
+            166 => {
+                // `DCM2_profile_itf_impl::has_interpolation_help_parameters(g, d, values)` (0x814e50) reads +208 of
+                // the g node and calls slot 40 of the d node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let d = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => d,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let values = self.guarded(|s| s.pgm_interpolation_help_parameters(g, d))?;
+                let sentinel = crate::calls::DOUBLE_SENTINEL;
+                let out = Value::doubles(&values.unwrap_or([sentinel, sentinel]));
+                self.pgm_return(slot, vec![out], byte(values.is_some().into()));
+                Ok(())
+            }
+            165 => {
+                // `DCM2_profile_itf_impl::has_interpolation_help_parameter(g, d, &value)` (0x813bf0) reads +208 of the
+                // g node and calls slot 40 of the d node with no null test.
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) => g,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let d = match args.get(1) {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                        PortPointer::D(d) => d,
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = self.guarded(|s| s.pgm_interpolation_help_parameter(g, d))?;
+                let out = match value {
+                    Some(value) => Value::doubles(&[value]),
+                    None => Value::doubles(&[crate::calls::DOUBLE_SENTINEL]),
+                };
+                self.pgm_return(slot, vec![out], byte(value.is_some().into()));
+                Ok(())
+            }
+            153 => {
+                // `DCM2_profile_itf_impl::is_fixed(p)` (0x80e4e0): a p node whose fixed state (+248) is 0.
+                let p = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'p')? {
+                        PortPointer::P(p) => Some(p),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a p node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let fixed = p.is_some_and(|p| self.system.pgm_p_is_fixed(p));
+                self.pgm_return(slot, Vec::new(), byte(fixed.into()));
+                Ok(())
+            }
             70 => self.pgm_internal_evaluate_step(slot, index, args),
             103 => {
                 // `DCM2_profile_itf_impl::last_evaluation_type` (0x811430): the dword +1124 of the manager
@@ -1127,6 +1603,20 @@ impl PortPlay {
                 PortPointer::L(h) => Ok(Some(DArg::Loop(h))),
                 PortPointer::D(d) => Ok(Some(DArg::D(d))),
                 _ => Err(dcm_core::pgm::slot_stop_text(index) + " for an r node"),
+            },
+            _ => Ok(None),
+        }
+    }
+
+    /// Return the v node argument of a slot that takes a d node or an r node (the slots of `DCM2_v_node`), or `None`
+    /// for a null node.
+    fn pgm_v_arg(&self, index: usize, arg: Option<&Arg>) -> Result<Option<VArg>, String> {
+        match arg {
+            Some(Arg::Node(id)) => match self.pgm_object(*id, 'd')? {
+                PortPointer::L(h) => Ok(Some(VArg::D(DArg::Loop(h)))),
+                PortPointer::D(d) => Ok(Some(VArg::D(DArg::D(d)))),
+                PortPointer::R(r) => Ok(Some(VArg::R(r))),
+                _ => Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a d node"),
             },
             _ => Ok(None),
         }

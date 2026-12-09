@@ -892,10 +892,14 @@ impl<F: Application> System<F> {
     /// `add_coincidents` (0x262540), and `add_tangents` (0x261000) skips it: `DCM2_tangent_geometry_type` and
     /// `DCM2_can_be_tangent` give `false` for it, and the flag FA is only for the types 1 thru 3 and 12.
     ///
+    /// A fixed t node (the type 27, refer to [`crate::system::t_nodes`]) is the same: no group of `add_coincidents`
+    /// takes the type 27, the tangent types (0x3C107E) do not include it, `add_coincident_line_to_centres` (0x25bfe0)
+    /// acts only on the types 0, 1, 2, 3, 12, and 17, and `add_equal_radii` (0x25cb70) only on circles.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a conic, a parametric curve, or a
-    /// variable (task K.3).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a conic, a parametric curve, a
+    /// variable, or a t node (task K.3).
     fn assert_between_fixed_kinds(&self, list: &[Id<GNode>]) {
         for &g in list {
             let kind = self.geometry(g).kind;
@@ -910,6 +914,7 @@ impl<F: Application> System<F> {
                         | GeometryKind::CONIC
                         | GeometryKind::PARAMETRIC
                         | GeometryKind::NUMBER
+                        | GeometryKind::T_NODE
                 ),
                 "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
                 kind.0
@@ -1874,6 +1879,7 @@ impl<F: Application> System<F> {
             normal: None,
             equal_derivative: None,
             t_d: None,
+            app_equal_t: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(crate::system::delete::d_handle(d));

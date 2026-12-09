@@ -368,10 +368,12 @@ impl<F: Application> System<F> {
     /// with no find, because the direction test comes before the test of the flag F.
     ///
     /// A d node with a variable (+128) skips the direction test with two active bonds (LABEL_9), and with one passive
-    /// bond if its variable is an inequality variable (LABEL_11, `inequality_variable`, 0xb7e380, which gives `false`
-    /// in the port: `add_e` stops at the inequality types 2 and 4). The function reads the slots 82 and 106 of the d
-    /// node, which are the base functions for each class except the renormalised d node (read from the vtables of the
-    /// file), and no slot 119, 122, or 279.
+    /// bond if its variable is an inequality variable (LABEL_11, `inequality_variable`, 0xb7e380). Measured with `gdb`
+    /// in the ineq session 690 (size 12): the point 11 of a distance whose variable has a RIGID_LINEAR_INEQUALITY is a
+    /// g record of the first `compute` of the last chance after `DCM_add_dv`. Without the inequality test, the port
+    /// put the point onto the stack of the sub-dependants, and the subdiagram had two unknowns less. The function reads
+    /// the slots 82 and 106 of the d node, which are the base functions for each class except the renormalised d node
+    /// (read from the vtables of the file), and no slot 119, 122, or 279.
     fn lq_d_hit(&self, w: &mut QueryWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -387,11 +389,16 @@ impl<F: Application> System<F> {
                 if !self.lc_double_passive_allowed(h, false) {
                     return false;
                 }
-            } else if (p1 || p2 || self.v_variable_g(VNode::D(d)).is_none())
-                && !self.lc_direction_irrelevant(h, w.sympatt, true)
-                && self.d_towards_this(h) != -1
-            {
-                return false;
+            } else {
+                // LABEL_9 and LABEL_11: two active bonds with a variable, or one passive bond with an inequality
+                // variable, skip the direction test.
+                let skip = match self.v_variable_g(VNode::D(d)) {
+                    Some(v) => (!p1 && !p2) || self.inequality_variable(v),
+                    None => false,
+                };
+                if !skip && !self.lc_direction_irrelevant(h, w.sympatt, true) && self.d_towards_this(h) != -1 {
+                    return false;
+                }
             }
         }
         if !w.flag_hit(other) {

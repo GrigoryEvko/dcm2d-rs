@@ -202,6 +202,25 @@ impl<F: Application> System<F> {
         h
     }
 
+    /// `DCM2_high_level_pgm_d_node::update_app_pointer_from_pgm()` (0x80e220) of slot 20 of the interface
+    /// (`update_application_pointer`, 0x80f2b0): the frustum pointer (+320) becomes the answer of slot 98 of the
+    /// profile manager for the application pointer (+312). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With no profile manager: the original reads a null pointer.
+    pub fn update_app_pointer_from_pgm(&mut self, h: Id<HighLevelD>) {
+        let app = self.pgm.nodes[h].app;
+        let frustum = match self.pgm.manager() {
+            Some(manager) => manager.frustum_pointer(app),
+            None => not_ported(
+                "update_app_pointer_from_pgm with no profile manager (the original reads a null pointer)",
+                0x80_e220,
+            ),
+        };
+        self.pgm.nodes[h].frustum = frustum;
+    }
+
     /// `DCM2_idim_sys_manager::update_loop_d_gnodes` (0x68f520, slot 18 of the interface) with
     /// `DCM2_idimension_system::update_loop_d_gnodes` (0x82a350). The result is `true` for success. O(e) in the edges,
     /// plus the reset of the main partition when the edges change.

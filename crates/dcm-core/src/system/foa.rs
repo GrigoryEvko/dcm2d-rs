@@ -76,10 +76,15 @@
 //! parameter equations, and the p node data. The other classes of FOA data and the singular tangent cases stop with
 //! a named stop that gives the function of the original.
 
+pub mod enode;
 pub mod generate;
 pub mod linear;
 pub mod model;
 pub mod parameters;
+pub mod regenerating;
+pub mod resolved;
+pub mod sets;
+pub mod variable;
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::SolvingMode;

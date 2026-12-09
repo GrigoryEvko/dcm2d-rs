@@ -56,4 +56,26 @@ pub trait ProfileManager {
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
     fn iteration_query(&self) -> i32;
+
+    /// Slot 109: `DCM2_idim_sys_manager::set_jou_opts(options, n)` (0x6949e0) tells the profile manager that the
+    /// journal options changed, after it keeps them (manager +2208, +2212).
+    fn journal_options_changed(&self);
+
+    /// Slot 103: the journal file opened (`journal_by_name` 0x3b1fb0 and `journal` 0x3b2670, after `jou_header`).
+    /// `named` tells if the name is not null, and `flag` is the bit 6 of the options inverted (1 for `journal`).
+    fn journal_opened(&self, named: bool, flag: bool);
+
+    /// Slot 105: the state of the new journal is written (after `fake_state`).
+    fn journal_started(&self);
+
+    /// Slot 106: the journal closes (before `close_journal_file`, 0x698910).
+    fn journal_closing(&self);
+
+    /// Slot 108: does the profile manager write the lines of `DCM_journal_by_name` itself. With `true`,
+    /// `journal_by_name` writes no lines.
+    fn writes_journal_by_name(&self) -> bool;
+
+    /// Slot 107: does the profile manager write the lines of `DCM_journal_by_ptr` itself. With `true`,
+    /// `journal_by_ptr` (0x3b22d0) writes no lines and sends no message of the resolutions.
+    fn writes_journal_by_ptr(&self) -> bool;
 }

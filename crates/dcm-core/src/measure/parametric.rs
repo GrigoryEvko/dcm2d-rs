@@ -496,11 +496,11 @@ fn circle_radius_derivative(
 ///
 /// The scale kinds 1 to 3 add their terms to the components 3 and 4. A line with a parametric geometry, in the two
 /// orders, gets the derivatives of the decompiled lines 690 to 1205 (the line first) or 1837 to 2083 (the line second).
+/// Two parametric geometries get the derivatives of `two_parametric` (the decompiled lines 2529 to 3323).
 ///
 /// # Panics
 ///
-/// For a line with a geometry that is not parametric, for two parametric geometries, for the types more than 21, and
-/// for an offset geometry.
+/// For a line with a geometry that is not parametric, for the types more than 21, and for an offset geometry.
 #[must_use]
 pub fn dm_parametric_derivatives(
     first: EndInput<'_>,
@@ -531,7 +531,7 @@ pub fn dm_parametric_derivatives(
         ),
         (Class::Parametric, Class::Line) => parametric_and_line(first, second, data_root, ctx, [&mut d1, &mut d2]),
         (Class::Parametric, Class::Parametric) => {
-            panic!("the case of two parametric geometries of dm_parametric_derivatives (0x3e3cc0) comes with task N.3")
+            two_parametric(first, second, data_root, ctx, [&mut d1, &mut d2]);
         }
         (a, b) => panic!(
             "dm_parametric_derivatives (0x3e3cc0) of the types {} ({a:?}) and {} ({b:?}) is not in the slice",
@@ -656,6 +656,144 @@ fn parametric_and_point(
         d1.end.values[4] = (w.dot(perp(r.tangent_minor)) - r.point_minor.dot(n)) * sigma_prime;
     }
     assert_no_offset(e1, "dm_parametric_derivatives (0x3e3cc0)");
+    divide_by_angle_scale(d1, e1, first.scale);
+}
+
+/// The two terms of a scale component of the first end in [`two_parametric`] for the scale direction `v`: the first
+/// is ((v·n)·((P1 − ref1)·v))·σ′, the second is ((P1 − P2) × (v·(v·u) − (u·(v·u))·(v·u)))·σ′. The result is the
+/// second plus the first (the decompiled lines 2610 thru 2734). O(1).
+#[allow(clippy::too_many_arguments)]
+fn two_parametric_scale_terms(v: Vec2, reference: Vec2, p1: Vec2, p2: Vec2, u: Vec2, n: Vec2, sigma_prime: f64) -> f64 {
+    let first = v.dot(n) * (p1 - reference).dot(v) * sigma_prime;
+    let w = v * v.dot(u) - (u * v.dot(u)) * v.dot(u);
+    let second = (p1 - p2).cross(w) * sigma_prime;
+    second + first
+}
+
+/// The case of two parametric geometries of [`dm_parametric_derivatives`] (the decompiled lines 2529 to 3323, then the
+/// labels 134 and 64). O(1).
+///
+/// With P1, P1′, P1″ and P2, P2′, P2″ the curve data of the two ends, ref1 and ref2 their reference points, (u, κ,
+/// l) = `unit_tangent` of the first end, n = (u.y, −u.x), σ = 1 for the data root 2 (else −1), and σ′ = −σ:
+///
+/// 1. If neither help parameter is locked at a discontinuity with the side 2:
+///    - The first end gets σ′·n and the angle component (σ′·(P2 − ref1))·u. Its scale kinds 2 and 3 give
+///      [`two_parametric_scale_terms`] for the scale vector v (and (v.y, −v.x)), and the kind 1 gives
+///      (σ′·(P1 − ref1)) × u.
+///    - The second end gets the negated components 0 and 1 of the first end, and the angle component
+///      (σ′·(ref2 − P2))·u. Its scale kind 1 gives (σ′·(ref2 − P2)) × u, the kind 2 gives
+///      ((v·n)·((ref2 − P2)·v))·σ′, and the kind 3 gives nothing.
+///    - +24 of the first end is (σ′·(P1 − P2))·(κ.y, −κ.x), and +32 is `parameter_limit` with l. +24 of the second
+///      end is (σ·P2′)·n, and +32 is `parameter_limit` with |P2′|.
+///    - The radii derivatives of the first end give ((dP/da)·n + (P1 − P2)·(t.y, −t.x))·σ′ for each radius, and
+///      those of the second end give (σ·dP/da)·n.
+/// 2. Else, with m = `normalise(P2 − P1)`:
+///    - The first end gets −m and the angle component (P2 − ref1) × m. Its scale kinds 2 and 3 give zero
+///      components, and the kind 1 gives (P1 − ref1)·`normalise(P1 − P2)`. +24 of a first end that is not locked
+///      is (−m)·P1′.
+///    - The second end gets m and the angle component (P1 − ref2) × `normalise(P1 − P2)`. The scale kinds of the
+///      second end write the components of the first end, as the original does (the vector +88 of `a1` at
+///      0x3e3cc0, decompiled lines 3073 thru 3114): the kinds 2 and 3 give zero components, and the kind 1 gives
+///      (ref2 − P2)·`normalise(P1 − P2)` for the component 3. +24 of a second end that is not locked is m·P2′.
+///    - The radii derivatives give (−m)·dP/da for the first end and m·dP/da for the second end.
+/// 3. `divide_by_angle_scale` of the second end, then of the first end.
+///
+/// # Panics
+///
+/// For an offset geometry (`offset_derivatives`, task N.3), and for the panics of [`radii_derivatives`].
+fn two_parametric(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    data_root: i32,
+    ctx: &ParametricContext,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let (e1, e2) = (first.end, second.end);
+    let (c1, c2) = (first.curve, second.curve);
+    let (ref1, ref2) = (e1.reference, e2.reference);
+    let (p1, p2) = (c1.point, c2.point);
+    let (u, kappa, length) = unit_tangent(c1, ctx.zero);
+    let n = perp(u);
+    let (sigma, sigma_prime) = if data_root == 2 { (1.0, -1.0) } else { (-1.0, 1.0) };
+    let locked = |p: ParameterState| p.locked && p.side == 2;
+    let (locked1, locked2) = (locked(first.parameter), locked(second.parameter));
+    if !locked1 && !locked2 {
+        (d1.end.values[0], d1.end.values[1]) = (n.x * sigma_prime, sigma_prime * n.y);
+        d1.end.values[2] = ((p2 - ref1) * sigma_prime).dot(u);
+        let v = first.scale.vector;
+        match first.scale.kind {
+            2 => d1.end.values[3] = two_parametric_scale_terms(v, ref1, p1, p2, u, n, sigma_prime),
+            3 => {
+                d1.end.values[3] = two_parametric_scale_terms(v, ref1, p1, p2, u, n, sigma_prime);
+                d1.end.values[4] = two_parametric_scale_terms(perp(v), ref1, p1, p2, u, n, sigma_prime);
+            }
+            1 => d1.end.values[3] = ((p1 - ref1) * sigma_prime).cross(u),
+            _ => {}
+        }
+        (d2.end.values[0], d2.end.values[1]) = (-d1.end.values[0], -d1.end.values[1]);
+        d2.end.values[2] = ((ref2 - p2) * sigma_prime).dot(u);
+        let v = second.scale.vector;
+        match second.scale.kind {
+            1 => d2.end.values[3] = ((ref2 - p2) * sigma_prime).cross(u),
+            2 => d2.end.values[3] = v.dot(n) * (ref2 - p2).dot(v) * sigma_prime,
+            _ => {}
+        }
+        d1.parameter = ((p1 - p2) * sigma_prime).dot(perp(kappa));
+        d1.parameter_limit = parameter_limit(e1, c1.second, length, ctx.zero);
+        d2.parameter = (c2.first * sigma).dot(n);
+        d2.parameter_limit = parameter_limit(e2, c2.second, c2.first.length(), ctx.zero);
+        if let Some(r) = radii_derivatives(e1, c1.t) {
+            d1.end.values[3] = (r.point_major.dot(n) + (p1 - p2).dot(perp(r.tangent_major))) * sigma_prime;
+            d1.end.values[4] = (r.point_minor.dot(n) + (p1 - p2).dot(perp(r.tangent_minor))) * sigma_prime;
+        }
+        if let Some(r) = radii_derivatives(e2, c2.t) {
+            d2.end.values[3] = (r.point_major * sigma).dot(n);
+            d2.end.values[4] = (r.point_minor * sigma).dot(n);
+        }
+    } else {
+        let m = normalise(p2 - p1);
+        (d1.end.values[0], d1.end.values[1]) = (-m.x, -m.y);
+        d1.end.values[2] = (p2 - ref1).cross(normalise(p2 - p1));
+        match first.scale.kind {
+            2 => d1.end.values[3] = 0.0,
+            3 => {
+                d1.end.values[4] = 0.0;
+                d1.end.values[3] = 0.0;
+            }
+            1 => d1.end.values[3] = (p1 - ref1).dot(normalise(p1 - p2)),
+            _ => {}
+        }
+        if !locked1 {
+            d1.parameter = (-m).dot(c1.first);
+        }
+        (d2.end.values[0], d2.end.values[1]) = (m.x, m.y);
+        d2.end.values[2] = (p1 - ref2).cross(normalise(p1 - p2));
+        match second.scale.kind {
+            2 => d1.end.values[3] = 0.0,
+            3 => {
+                d1.end.values[4] = 0.0;
+                d1.end.values[3] = 0.0;
+            }
+            1 => d1.end.values[3] = (ref2 - p2).dot(normalise(p1 - p2)),
+            _ => {}
+        }
+        if !locked2 {
+            d2.parameter = m.dot(c2.first);
+        }
+        if let Some(r) = radii_derivatives(e1, c1.t) {
+            let k = normalise(p2 - p1);
+            d1.end.values[3] = (-k).dot(r.point_major);
+            d1.end.values[4] = (-k).dot(r.point_minor);
+        }
+        if let Some(r) = radii_derivatives(e2, c2.t) {
+            let k = normalise(p2 - p1);
+            d2.end.values[3] = k.dot(r.point_major);
+            d2.end.values[4] = k.dot(r.point_minor);
+        }
+    }
+    assert_no_offset(e1, "dm_parametric_derivatives (0x3e3cc0)");
+    assert_no_offset(e2, "dm_parametric_derivatives (0x3e3cc0)");
+    divide_by_angle_scale(d2, e2, second.scale);
     divide_by_angle_scale(d1, e1, first.scale);
 }
 
@@ -812,10 +950,12 @@ pub struct FootFlags {
 /// 3. The radii derivatives give the components 3 and 4: (Q − P)·t − p·u for each radius.
 /// 4. The angle component and the scale components divide by the angle scale (+40).
 ///
+/// A line `second` takes `foot_on_line`, and a parametric `second` takes `foot_on_parametric`. The bit 0x40 of the
+/// byte +120 of the data gives the fixed-angle derivatives of `fa_para_derivative` (0x4c19d0).
+///
 /// # Panics
 ///
-/// For the bit 0x40 of the byte +120 of the data (`fa_para_derivative`, 0x4c19d0), for a `second` that is a line or
-/// a parametric geometry (the case entries), for a `first` that is not parametric, and for an offset geometry.
+/// For a `first` that is not parametric, and for an offset geometry.
 #[must_use]
 pub fn parametric_derivative(
     first: EndInput<'_>,
@@ -823,10 +963,9 @@ pub fn parametric_derivative(
     flags: FootFlags,
     ctx: &ParametricContext,
 ) -> [ParametricDerivatives; 2] {
-    assert!(
-        flags.data_flags & FIXED_ANGLE_FLAG == 0,
-        "fa_para_derivative (0x4c19d0) of parametric_derivative (0x777ff0) comes with task N.3"
-    );
+    if flags.data_flags & FIXED_ANGLE_FLAG != 0 {
+        return fa_para_derivative(first, second, flags, ctx);
+    }
     let e1 = first.end;
     assert!(
         class(e1.kind) == Class::Parametric,
@@ -871,12 +1010,466 @@ pub fn parametric_derivative(
             divide_by_angle_scale(&mut d1, e1, first.scale);
         }
         Class::Line => foot_on_line(first, second, ctx, (u, kappa, length), [&mut d1, &mut d2]),
-        Class::Parametric => {
-            panic!("the case of two parametric geometries of parametric_derivative (0x777ff0) comes with task N.3")
-        }
+        Class::Parametric => foot_on_parametric(first, second, flags, ctx, (u, kappa, length), [&mut d1, &mut d2]),
         Class::Other => divide_by_angle_scale(&mut d1, e1, first.scale),
     }
     [d1, d2]
+}
+
+/// The angle π + 0.01 (the double at 0xb92ce0) of the fixed-angle residuals.
+const FA_UPPER: f64 = f64::from_bits(0x4009_3676_358B_DB2C);
+/// The angle −(π − 0.01) (the double at 0xb92ce8) of the fixed-angle residuals.
+const FA_LOWER: f64 = f64::from_bits(0xC009_0D80_72FC_7F04);
+/// The bit of the byte +120 of the dimension data for the measured side, which the fixed-angle residuals read.
+const MEASURED_SIDE_FLAG: u32 = 0x10;
+
+/// The reference angle of a fixed-angle residual: the angle `a` of the other end, plus π (the double at 0xb879c0)
+/// if the measured side (bit 0x10 of the byte +120 of the data) is clear, then minus 2π (0xb88090) if that sum is
+/// more than π + 0.01 (`comisd` with `jbe`). O(1).
+fn fa_reference(a: f64, data_flags: u32) -> f64 {
+    if data_flags & MEASURED_SIDE_FLAG != 0 {
+        return a;
+    }
+    let b = a + core::f64::consts::PI;
+    if crate::branch::jbe(b, FA_UPPER) { b } else { b - TAU }
+}
+
+/// The wrap of a fixed-angle residual `r`: minus 2π if r > π + 0.01 (`comisd` with `ja`), then plus 2π if
+/// −(π − 0.01) > r (`comisd` with `jbe`). O(1).
+fn fa_wrap(r: f64) -> f64 {
+    let r = if crate::branch::jbe(r, FA_UPPER) { r } else { r - TAU };
+    if crate::branch::jbe(FA_LOWER, r) { r } else { r + TAU }
+}
+
+/// `x` if 10ε < x (`cmpltsd`, or `cmpnltsd` with the operands in the other order, and `blendvpd`), else 1.0. Thus a
+/// NaN gives 1.0. O(1).
+fn fa_divisor(x: f64, zero: f64) -> f64 {
+    if zero < x { x } else { 1.0 }
+}
+
+/// The length l = |P′| of the curve data `c` and its square for the fixed-angle derivatives: (l, l²) if l > 10ε
+/// (`comisd` with `jbe`), else (1.0, 1.0). O(1).
+fn fa_length(c: &CurveData, zero: f64) -> (f64, f64) {
+    let l = c.first.length();
+    if l > zero { (l, l * l) } else { (1.0, 1.0) }
+}
+
+/// `DCM2_derivatives::fa_para_residual(g2, c1, c2, a4, a5, a6, data)` (0x4c1740): the fixed-angle residual of the row
+/// of the help parameter of the parametric end `first`, for the bit 0x40 of the byte +120 of the data. O(1).
+///
+/// With the angles (`D3U_vec2::argument`) of [`fa_reference`] and [`fa_wrap`], and S the angle scale S/(2π) of the
+/// derivative scales, by the type of `second`:
+///
+/// - A line with the direction d (slot 52): `fa_wrap`(arg(P1′) − `fa_reference`(arg(d)))·S.
+/// - A circle with the centre C: `fa_wrap`(arg(P1′) − `fa_reference`(arg((C − P1).y, −(C − P1).x)))·S, with
+///   `D3U_vec2::operator!`.
+/// - A parametric end: 0.0·S with a5 (`locked_other`). Without a4 (`both`), or with a6 (`locked`): w = (P2 − P1)·P1′,
+///   divided by |P1′| if |P1′| > 10ε (`comisd` with `jbe`), with no angle scale. Else `fa_wrap`(arg(P2′) −
+///   `fa_reference`(arg(P1′)))·S.
+/// - Each other type (also a point) gives 0.0·S.
+fn fa_para_residual(first: EndInput<'_>, second: EndInput<'_>, flags: FootFlags, ctx: &ParametricContext) -> f64 {
+    let c1 = first.curve;
+    let s = ctx.angle_scale;
+    let reference = |a: f64| fa_reference(a, flags.data_flags);
+    match second.end.kind {
+        1 => {
+            let (_, d) = line_value(second.end);
+            fa_wrap(c1.first.argument() - reference(d.argument())) * s
+        }
+        2 | 12 => {
+            let a = c1.first.argument();
+            let r = reference(perp(point_value(second.end) - c1.point).argument());
+            fa_wrap(a - r) * s
+        }
+        3..=6 | 18..=21 => {
+            if flags.locked_other {
+                0.0 * s
+            } else if !flags.both || flags.locked {
+                let l = c1.first.length();
+                let r = (second.curve.point - c1.point).dot(c1.first);
+                if l > ctx.zero { r / l } else { r }
+            } else {
+                let r = reference(c1.first.argument());
+                fa_wrap(second.curve.first.argument() - r) * s
+            }
+        }
+        _ => 0.0 * s,
+    }
+}
+
+/// `DCM2_derivatives::fa_para_derivative(ng1, ng2, c1, c2, a5, a6, a7, s1, s2)` (0x4c19d0): the fixed-angle
+/// derivatives of the row of the help parameter of the parametric end `first`, for the bit 0x40 of the byte +120 of
+/// the data. O(1).
+///
+/// The two ends start with [`zero_parametric_derivatives`]. Then, by the type of `second`:
+///
+/// - A line: [`fa_para_line_derivative`], and the component 1 of the line divides by its angle scale (+40).
+/// - A circle: [`fa_para_circ_derivative`].
+/// - A parametric end: no derivative with a6 (`locked_other`). Else [`fa_para_para_lock_derivative`] without a5
+///   (`both`) or with a7 (`locked`), and [`fa_para_para_derivative`] with a5 and no a7. The component 2 of `second`
+///   divides by its angle scale, and also its component 3 for the scale kind 1.
+/// - Each other type (also a point): no derivative.
+///
+/// The component 2 of `first` divides by its angle scale, and also its component 3 for the scale kind 1. Then, except
+/// for `fa_para_para_lock_derivative`, +24 and the six components of the two ends multiply by the angle scale S/(2π)
+/// of the derivative scales.
+///
+/// # Panics
+///
+/// For the panics of the four cases.
+fn fa_para_derivative(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    flags: FootFlags,
+    ctx: &ParametricContext,
+) -> [ParametricDerivatives; 2] {
+    let (e1, e2) = (first.end, second.end);
+    let mut d1 = zero_parametric_derivatives(e1, ctx.linear, ctx.angular);
+    let mut d2 = zero_parametric_derivatives(e2, ctx.linear, ctx.angular);
+    let scaled = match e2.kind {
+        1 => {
+            fa_para_line_derivative(first, ctx, [&mut d1, &mut d2]);
+            d2.end.values[1] /= e2.angle_scale;
+            true
+        }
+        2 | 12 => {
+            fa_para_circ_derivative(first, second, ctx, [&mut d1, &mut d2]);
+            true
+        }
+        3..=6 | 18..=21 => {
+            let mut scaled = flags.locked_other;
+            if !flags.locked_other {
+                if !flags.both || flags.locked {
+                    fa_para_para_lock_derivative(first, second, ctx, flags.locked, [&mut d1, &mut d2]);
+                } else {
+                    scaled = true;
+                    fa_para_para_derivative(first, second, ctx, [&mut d1, &mut d2]);
+                }
+            }
+            d2.end.values[2] /= e2.angle_scale;
+            if second.scale.kind == 1 {
+                d2.end.values[3] /= e2.angle_scale;
+            }
+            scaled
+        }
+        _ => true,
+    };
+    d1.end.values[2] /= e1.angle_scale;
+    if first.scale.kind == 1 {
+        d1.end.values[3] /= e1.angle_scale;
+    }
+    if scaled {
+        let s = ctx.angle_scale;
+        d1.parameter *= s;
+        d2.parameter *= s;
+        for value in d1.end.values.iter_mut().chain(d2.end.values.iter_mut()) {
+            // The original multiplies s · value. The product gives the same bits in the two orders.
+            *value *= s;
+        }
+    }
+    [d1, d2]
+}
+
+/// `DCM2_derivatives::fa_para_line_derivative(ng1, ng2, c1)` (0x4c0880): with (l, q) of [`fa_length`] and q
+/// replaced by 1.0 unless q > 10ε (`comisd` with `ja`): the component 2 of `first` and the component 1 of the line
+/// are −1.0, and +24 of `first` is (P′ × P″)/q. The radii derivatives give (P′/l) × dT/da for each radius. O(1).
+fn fa_para_line_derivative(first: EndInput<'_>, ctx: &ParametricContext, [d1, d2]: [&mut ParametricDerivatives; 2]) {
+    let c = first.curve;
+    let (l, q) = fa_length(c, ctx.zero);
+    let q = if q > ctx.zero { q } else { 1.0 };
+    d1.end.values[2] = -1.0;
+    d2.end.values[1] = -1.0;
+    d1.parameter = c.first.cross(c.second) / q;
+    if let Some(r) = radii_derivatives(first.end, c.t) {
+        let u = div(c.first, l);
+        d1.end.values[3] = u.cross(r.tangent_major);
+        d1.end.values[4] = u.cross(r.tangent_minor);
+    }
+}
+
+/// `DCM2_derivatives::fa_para_circ_derivative(ng1, ng2, c1, s1)` (0x4c02c0): the fixed-angle derivatives of a
+/// parametric end `first` and a circle `second` with the centre C (slot 169). O(1).
+///
+/// With w = C − P, (l, q) of [`fa_length`], q′ = `fa_divisor`(q), and m = `fa_divisor`(|w|·|w|): the circle gets
+/// (w.y/m, (−w.x)/m) and `first` the negation. The angle component of `first` is ((ref − C)·w)/m, and the scale kind
+/// 1 gives ((C − ref) × (P − ref))/m. +24 of `first` is (P′ × P″)/q′ − (P′ × w)/m. The radii derivatives give
+/// (w × dP/da)/m + (P′/l) × dT/da for each radius.
+///
+/// # Panics
+///
+/// For an offset geometry (`offset_derivatives`, task N.3), and for the panics of [`radii_derivatives`].
+fn fa_para_circ_derivative(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    ctx: &ParametricContext,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let c = first.curve;
+    let (p, reference) = (c.point, first.end.reference);
+    let centre = point_value(second.end);
+    let w = centre - p;
+    let (l, q) = fa_length(c, ctx.zero);
+    let q = fa_divisor(q, ctx.zero);
+    let m = fa_divisor(w.length() * w.length(), ctx.zero);
+    d2.end.values[0] = w.y / m;
+    d2.end.values[1] = -w.x / m;
+    d1.end.values[0] = -d2.end.values[0];
+    d1.end.values[1] = -d2.end.values[1];
+    d1.end.values[2] = (reference - centre).dot(w) / m;
+    if first.scale.kind == 1 {
+        d1.end.values[3] = (centre - reference).cross(p - reference) / m;
+    }
+    d1.parameter = c.first.cross(c.second) / q - c.first.cross(w) / m;
+    if let Some(r) = radii_derivatives(first.end, c.t) {
+        let u = div(c.first, l);
+        d1.end.values[3] = w.cross(r.point_major) / m + u.cross(r.tangent_major);
+        d1.end.values[4] = w.cross(r.point_minor) / m + u.cross(r.tangent_minor);
+    }
+    assert_no_offset(first.end, "fa_para_circ_derivative (0x4c02c0)");
+}
+
+/// `DCM2_derivatives::fa_para_para_derivative(ng1, ng2, c1, c2)` (0x4c0ae0): the fixed-angle derivatives of two
+/// parametric ends with no lock. O(1).
+///
+/// With (l1, q1) and (l2, q2) of [`fa_length`] for the two ends, and q′ = `fa_divisor`(q): the angle components are
+/// 1.0 for `first` and −1.0 for `second`. +24 of `first` is (−(P1′ × P1″))/q1′, and +24 of `second` is
+/// (P2′ × P2″)/q2′. The radii derivatives give (−P1′/l1) × dT/da for `first` and (P2′/l2) × dT/da for `second`.
+fn fa_para_para_derivative(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    ctx: &ParametricContext,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let (c1, c2) = (first.curve, second.curve);
+    let (l1, q1) = fa_length(c1, ctx.zero);
+    let q1 = fa_divisor(q1, ctx.zero);
+    let (l2, q2) = fa_length(c2, ctx.zero);
+    let q2 = fa_divisor(q2, ctx.zero);
+    d1.end.values[2] = 1.0;
+    d2.end.values[2] = -1.0;
+    d1.parameter = -c1.first.cross(c1.second) / q1;
+    d2.parameter = c2.first.cross(c2.second) / q2;
+    if let Some(r) = radii_derivatives(first.end, c1.t) {
+        let u = -div(c1.first, l1);
+        d1.end.values[3] = u.cross(r.tangent_major);
+        d1.end.values[4] = u.cross(r.tangent_minor);
+    }
+    if let Some(r) = radii_derivatives(second.end, c2.t) {
+        let u = div(c2.first, l2);
+        d2.end.values[3] = u.cross(r.tangent_major);
+        d2.end.values[4] = u.cross(r.tangent_minor);
+    }
+}
+
+/// `DCM2_derivatives::fa_para_para_lock_derivative(ng1, ng2, c1, c2, s1, s2, a7)` (0x4c0f70): the fixed-angle
+/// derivatives of two parametric ends with a lock or with no a5. O(1).
+///
+/// With w = P2 − P1, l = `fa_divisor`(|P1′|), u = P1′/l, n = (u.y, −u.x), and κ = (P1″ − (u·P1″)·u)/l:
+///
+/// 1. `first` gets −u and `second` gets u. The angle components are (P2 − ref1)·n and (ref2 − P2)·n. The scale kind
+///    1 gives (ref1 − P1)·u for `first` and (P2 − ref2)·n for `second`.
+/// 2. +24 of `first` is w·κ − P1′·u. Without `locked` (a7), +24 of `second` is P2′·u.
+/// 3. The radii derivatives give w·dT/da − dP/da·u for `first` and dP/da·u for `second`.
+///
+/// # Panics
+///
+/// For an offset geometry (`offset_derivatives`, task N.3), and for the panics of [`radii_derivatives`].
+fn fa_para_para_lock_derivative(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    ctx: &ParametricContext,
+    locked: bool,
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let (c1, c2) = (first.curve, second.curve);
+    let (ref1, ref2) = (first.end.reference, second.end.reference);
+    let w = c2.point - c1.point;
+    let l = fa_divisor(c1.first.length(), ctx.zero);
+    let u = div(c1.first, l);
+    let n = perp(u);
+    let kappa = div(c1.second - u * u.dot(c1.second), l);
+    d1.end.values[0] = -u.x;
+    d1.end.values[1] = -u.y;
+    d2.end.values[0] = -d1.end.values[0];
+    d2.end.values[1] = -d1.end.values[1];
+    d1.end.values[2] = (c2.point - ref1).dot(n);
+    d2.end.values[2] = (ref2 - c2.point).dot(n);
+    if first.scale.kind == 1 {
+        d1.end.values[3] = (ref1 - c1.point).dot(u);
+    }
+    if second.scale.kind == 1 {
+        d2.end.values[3] = (c2.point - ref2).dot(n);
+    }
+    d1.parameter = w.dot(kappa) - c1.first.dot(u);
+    if !locked {
+        d2.parameter = c2.first.dot(u);
+    }
+    if let Some(r) = radii_derivatives(first.end, c1.t) {
+        d1.end.values[3] = w.dot(r.tangent_major) - r.point_major.dot(u);
+        d1.end.values[4] = w.dot(r.tangent_minor) - r.point_minor.dot(u);
+    }
+    if let Some(r) = radii_derivatives(second.end, c2.t) {
+        d2.end.values[3] = r.point_major.dot(u);
+        d2.end.values[4] = r.point_minor.dot(u);
+    }
+    assert_no_offset(first.end, "fa_para_para_lock_derivative (0x4c0f70)");
+    assert_no_offset(second.end, "fa_para_para_lock_derivative (0x4c0f70)");
+}
+
+/// The step limit +32 of the help parameter of an end in [`foot_on_parametric`]: (S_p·0.5)·range if |P″| ≤ `zero`,
+/// else ((S_p·0.5)·m)/|P″|, with m the length of P′ that the case selects. O(1).
+fn foot_parameter_limit(end: &ParametricEnd, second: Vec2, m: f64, zero: f64) -> f64 {
+    let l = second.length();
+    if l <= zero {
+        end.parameter_scale * 0.5 * end.range
+    } else {
+        end.parameter_scale * 0.5 * m / l
+    }
+}
+
+/// The case of a parametric `second` of [`parametric_derivative`] (the decompiled lines 290 to 657, then the labels
+/// 19, 10, and 14): the derivatives of the row of the help parameter of the parametric end `first` for a second
+/// parametric end. `tangent` is (u, κ, l) of `unit_tangent` of `first`, n = (u.y, −u.x). With P1, P1′, P1″ and P2,
+/// P2′, P2″ the curve data of the two ends, and ref1 and ref2 their reference points. O(1).
+///
+/// 1. With `locked_other` (a6): no derivative, only the divisions of step 4.
+/// 2. With `both` (a5) and no `locked` (a7), with (u2, κ2, l2) = `unit_tangent` of `second`:
+///    - +24 of `first` is κ × u2 with the step limit of l, and +24 of `second` is u × κ2 with the step limit of l2.
+///    - The angle component of `first` is n × u2, and that of `second` is its negation.
+///    - The scale kinds 2 and 3 of `first` give ((v × u2)·(v·u)) − (v·u)·((u × u2)·(v·u)) for the scale vector v (and
+///      (v.y, −v.x)), and those of `second` give ((u × v)·(v·u2)) − (v·u2)·((u × u2)·(v·u2)). The kind 1 gives 0.0.
+///    - The radii derivatives give dT/da × u2 for `first`, and u × dT/da for `second`.
+///    - After the divisions of step 4, +24 and the six components of the two ends multiply by the angle scale
+///      S/(2π) of the derivative scales (`LABEL_14`).
+/// 3. Else:
+///    - +24 of `first` is (P2 − P1)·κ − P1′·u with the step limit of l. Without `locked`, +24 of `second` is P2′·u with
+///      the step limit of |P2′|.
+///    - `first` gets −u and the angle component (P2 − ref1)·n, `second` gets u and the angle component (ref2 − P2)·n.
+///    - The scale kinds of `first` give `foot_scale_terms`, and the kind 1 gives (ref1 − P1)·u. The scale kinds 2 and
+///      3 of `second` give (v·u)·((P2 − ref2)·v), and the kind 1 gives (P2 − ref2)·u.
+///    - The radii derivatives give (P2 − P1)·dT/da − dP/da·u for `first`, and dP/da·u for `second`.
+/// 4. The angle component of `second` and its scale components divide by its angle scale (+40), then those of
+///    `first`.
+///
+/// # Panics
+///
+/// For an offset geometry in step 3 (`offset_derivatives`, task N.3), and for the panics of [`radii_derivatives`].
+fn foot_on_parametric(
+    first: EndInput<'_>,
+    second: EndInput<'_>,
+    flags: FootFlags,
+    ctx: &ParametricContext,
+    (u, kappa, length): (Vec2, Vec2, f64),
+    [d1, d2]: [&mut ParametricDerivatives; 2],
+) {
+    let (e1, e2) = (first.end, second.end);
+    let (c1, c2) = (first.curve, second.curve);
+    let n = perp(u);
+    let scaled = !flags.locked_other && flags.both && !flags.locked;
+    if scaled {
+        let (u2, kappa2, length2) = unit_tangent(c2, ctx.zero);
+        d1.parameter = kappa.cross(u2);
+        d1.parameter_limit = foot_parameter_limit(e1, c1.second, length, ctx.zero);
+        d2.parameter = u.cross(kappa2);
+        let l = c2.second.length();
+        let half = 0.5 * e2.parameter_scale;
+        d2.parameter_limit = if l <= ctx.zero {
+            half * e2.range
+        } else {
+            half * length2 / l
+        };
+        d1.end.values[2] = n.cross(u2);
+        let first_terms = |v: Vec2| (v.cross(u2) * v.dot(u)) - v.dot(u) * (u.cross(u2) * v.dot(u));
+        let v = first.scale.vector;
+        match first.scale.kind {
+            2 => d1.end.values[3] = first_terms(v),
+            3 => {
+                d1.end.values[3] = first_terms(v);
+                d1.end.values[4] = first_terms(perp(v));
+            }
+            1 => d1.end.values[3] = 0.0,
+            _ => {}
+        }
+        d2.end.values[2] = -d1.end.values[2];
+        let second_terms = |v: Vec2| (u.cross(v) * v.dot(u2)) - v.dot(u2) * (u.cross(u2) * v.dot(u2));
+        let v = second.scale.vector;
+        match second.scale.kind {
+            2 => d2.end.values[3] = second_terms(v),
+            3 => {
+                d2.end.values[3] = second_terms(v);
+                d2.end.values[4] = second_terms(perp(v));
+            }
+            1 => d2.end.values[3] = 0.0,
+            _ => {}
+        }
+        if let Some(r) = radii_derivatives(e1, c1.t) {
+            d1.end.values[3] = r.tangent_major.cross(u2);
+            d1.end.values[4] = r.tangent_minor.cross(u2);
+        }
+        if let Some(r) = radii_derivatives(e2, c2.t) {
+            d2.end.values[3] = u.cross(r.tangent_major);
+            d2.end.values[4] = u.cross(r.tangent_minor);
+        }
+    } else if !flags.locked_other {
+        let (ref1, ref2) = (e1.reference, e2.reference);
+        let (p1, p2) = (c1.point, c2.point);
+        d1.parameter = (p2 - p1).dot(kappa) - c1.first.dot(u);
+        d1.parameter_limit = foot_parameter_limit(e1, c1.second, length, ctx.zero);
+        if !flags.locked {
+            d2.parameter = c2.first.dot(u);
+            let l = c2.second.length();
+            let half = 0.5 * e2.parameter_scale;
+            d2.parameter_limit = if l <= ctx.zero {
+                e2.range * half
+            } else {
+                half * c2.first.length() / l
+            };
+        }
+        (d1.end.values[0], d1.end.values[1]) = (-u.x, -u.y);
+        d1.end.values[2] = (p2 - ref1).dot(n);
+        let v = first.scale.vector;
+        match first.scale.kind {
+            2 => d1.end.values[3] = foot_scale_terms(v, ref1, p1, p2, u),
+            3 => {
+                d1.end.values[3] = foot_scale_terms(v, ref1, p1, p2, u);
+                d1.end.values[4] = foot_scale_terms(perp(v), ref1, p1, p2, u);
+            }
+            1 => d1.end.values[3] = (ref1 - p1).dot(u),
+            _ => {}
+        }
+        (d2.end.values[0], d2.end.values[1]) = (-d1.end.values[0], -d1.end.values[1]);
+        d2.end.values[2] = (ref2 - p2).dot(n);
+        let v = second.scale.vector;
+        match second.scale.kind {
+            2 => d2.end.values[3] = v.dot(u) * (p2 - ref2).dot(v),
+            3 => {
+                d2.end.values[3] = v.dot(u) * (p2 - ref2).dot(v);
+                d2.end.values[4] = perp(v).dot(u) * (p2 - ref2).dot(perp(v));
+            }
+            1 => d2.end.values[3] = (p2 - ref2).dot(u),
+            _ => {}
+        }
+        if let Some(r) = radii_derivatives(e1, c1.t) {
+            d1.end.values[3] = (p2 - p1).dot(r.tangent_major) - r.point_major.dot(u);
+            d1.end.values[4] = (p2 - p1).dot(r.tangent_minor) - r.point_minor.dot(u);
+        }
+        if let Some(r) = radii_derivatives(e2, c2.t) {
+            d2.end.values[3] = r.point_major.dot(u);
+            d2.end.values[4] = r.point_minor.dot(u);
+        }
+        assert_no_offset(e1, "parametric_derivative (0x777ff0)");
+        assert_no_offset(e2, "parametric_derivative (0x777ff0)");
+    }
+    divide_by_angle_scale(d2, e2, second.scale);
+    divide_by_angle_scale(d1, e1, first.scale);
+    if scaled {
+        let s = ctx.angle_scale;
+        d1.parameter *= s;
+        d2.parameter *= s;
+        for value in d1.end.values.iter_mut().chain(d2.end.values.iter_mut()) {
+            *value *= s;
+        }
+    }
 }
 
 /// The case of a line `second` of [`parametric_derivative`] (the decompiled lines 806 to 937): the derivatives of the
@@ -1016,9 +1609,7 @@ pub fn dm_parametric_residual(first: EndInput<'_>, second: EndInput<'_>, data_ro
 ///   (P2 − P)·u.
 /// - Each other type gives 0.0.
 ///
-/// # Panics
-///
-/// For the bit 0x40 of the byte +120 of the data (`fa_para_residual`).
+/// The bit 0x40 of the byte +120 of the data gives the fixed-angle residual of `fa_para_residual` (0x4c1740).
 #[must_use]
 pub fn parametric_residual(
     first: EndInput<'_>,
@@ -1026,10 +1617,9 @@ pub fn parametric_residual(
     flags: FootFlags,
     ctx: &ParametricContext,
 ) -> f64 {
-    assert!(
-        flags.data_flags & FIXED_ANGLE_FLAG == 0,
-        "fa_para_residual of parametric_residual (0x77ab90) comes with task N.3"
-    );
+    if flags.data_flags & FIXED_ANGLE_FLAG != 0 {
+        return fa_para_residual(first, second, flags, ctx);
+    }
     let unit = |c: &CurveData| {
         let length = c.first.length();
         if length > ctx.zero {
