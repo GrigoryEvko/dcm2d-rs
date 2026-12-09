@@ -315,15 +315,16 @@ impl<F: Application> System<F> {
     /// visitor. After a walk with no failure, the byte +145 sets +21768 and +21769, the byte +146 sets +21768, and
     /// the byte +149 sets the byte `af` of the collect argument.
     ///
-    /// A walk that sets the byte +144 makes the original give `false` at once (the walk data are deleted with no flag),
-    /// and then `collect` gives `false` and `execute` gives the code 3. The port stops there by name. Measured with
+    /// A walk that sets the byte +144 makes the original give `false` at once (the walk data are deleted with no flag,
+    /// decompiled lines 191 thru 193), and then `collect` gives `false` and `execute` gives the code 3. Measured with
     /// `gdb` in the `ineq` session 226 (a breakpoint after each of the two calls in `collect`, 0x67b9ad and 0x67c501):
     /// the 130 calls of the original give `true`. The walk of the port set the byte +144 at an equally local pair,
-    /// which `g_hit` accepts at once in the original (refer to `lc_g_hit`).
+    /// which `g_hit` accepts at once in the original (refer to `lc_g_hit`). In the `ineq` sessions 2471, 3311, and
+    /// 4062, the original gives `false` 1, 2, and 2 times (measured by C.1nz).
     ///
     /// # Panics
     ///
-    /// For a walk that sets the byte +144 (task N.6, part b), and where the hits of the walk panic.
+    /// Where the hits of the walk panic.
     pub(crate) fn lc_add_dependants(
         &self,
         p: Id<Partition>,
@@ -356,11 +357,7 @@ impl<F: Application> System<F> {
             };
             self.lc_next(&mut walk, g, None);
             if walk.fail {
-                not_ported(
-                    "add_dependants after a walk that sets the byte +144 (the code 3 of execute)",
-                    0x67_01f0,
-                    "N.6 (part b)",
-                );
+                return false;
             }
             if walk.split {
                 lc.flag_21768 = true;
