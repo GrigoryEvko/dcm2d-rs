@@ -28,6 +28,7 @@ use std::collections::{HashMap, HashSet};
 use d3u::geom::Vec2;
 
 use super::super::nodes::{Bond, DNode, GNode, RNode, VNode};
+use super::super::p_node::PNode;
 use crate::model::arena::{Arena, Id};
 use crate::model::list::{Linked, Links, NodeList, move_to_list, move_to_tail, nodes_of};
 
@@ -159,6 +160,9 @@ pub enum DataKind {
     /// constraints of the node (the byte +168 is 0, thus `process_constraints` skips the bonds). The g node keeps its
     /// other data at +408, and the processor deletes this data at the end of `generate`.
     GNodeIf,
+    /// `DCM2_foa_p_node_data` (vtable 0xD91BC0): the one freedom of a p node (+224 of the p node). Its generation is
+    /// its `initialise` (0x523af0). The g node is the parametric of the p node.
+    PNode,
 }
 
 /// The FOA data of a g node: `DCM2_foa_g_data` (0xB0 bytes) and its subclasses.
@@ -318,6 +322,8 @@ pub struct FoaProcessor {
     pub d_data: HashMap<Id<DNode>, Id<CData>>,
     /// The constraint data of each r node (r node +192)
     pub r_data: HashMap<Id<RNode>, Id<CData>>,
+    /// The FOA data of each p node (p node +224)
+    pub p_data: HashMap<Id<PNode>, Id<FoaData>>,
     /// The error stack (+2560, an `int` stack with the count at +3088): 0 over-defined, 1 no generation, 2 too
     /// under-defined or no data, 4 an object type with no analysis
     pub errors: Vec<i32>,
@@ -365,6 +371,7 @@ impl FoaProcessor {
             c_lists: Arena::new(),
             d_data: HashMap::new(),
             r_data: HashMap::new(),
+            p_data: HashMap::new(),
             errors: Vec::new(),
             step: 0,
             generation_cost: 0.0,

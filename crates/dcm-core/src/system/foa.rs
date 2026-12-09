@@ -68,15 +68,18 @@
 //! # What the port has
 //!
 //! The backdoor, the manager and partition layers of the test, `solving_for_foa` and its readers in the evaluate, the
-//! two support tests, and the analysis of the nodes of points, lines, and circles with constraints between them
-//! (module [`generate`]) and its matrix steps (module [`linear`]): the freedoms of each node, the derivative matrices
-//! of its constraints, the generalised freedoms of the singular value decomposition, and the dependence on the
-//! freedoms of the supports. The other classes of FOA data, the parameters of curves, the p nodes, and the singular
-//! tangent cases stop with a named stop that gives the function of the original.
+//! two support tests, and the analysis of the nodes of points, lines, circles, and curves with constraints between
+//! them (module [`generate`]) and its matrix steps (module [`linear`]): the freedoms of each node, the derivative
+//! matrices of its constraints and of its radius constraints (`DCM2_foa_r_node_data`, also in a
+//! `DCM2_foa_g_node_if_data`), the generalised freedoms of the singular value decomposition, and the dependence on the
+//! freedoms of the supports. The module [`parameters`] has the help parameters of the alias parametric ends, their
+//! parameter equations, and the p node data. The other classes of FOA data and the singular tangent cases stop with
+//! a named stop that gives the function of the original.
 
 pub mod generate;
 pub mod linear;
 pub mod model;
+pub mod parameters;
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::SolvingMode;

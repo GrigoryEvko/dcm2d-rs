@@ -16,7 +16,9 @@ use super::super::{Partition, System};
 use super::linear::{add_at, set_at};
 use super::model::{CData, CDataKind, DataKind, FIXED, FoaData, FoaProcessor, FreedomKind, FreedomNode, INDEPENDENT};
 use super::not_ported;
+use super::parameters::FoaEnd;
 use crate::measure::derivative::{DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry};
+use crate::measure::parametric::ParametricDerivatives;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -48,14 +50,6 @@ const COINCIDENT_TYPES: u32 = 0x3C_107F;
 pub fn can_be_coincident(a: i32, b: i32) -> bool {
     let listed = |t: i32| u32::try_from(t).is_ok_and(|t| t <= 21 && (COINCIDENT_TYPES >> t) & 1 != 0);
     listed(a) && listed(b) && (a == b || a == 0 || b == 0)
-}
-
-/// One numeric geometry of the derivatives of a d node: the geometry and its derivatives (+88, +104).
-struct FoaNumeric {
-    /// The geometry
-    geometry: NumericGeometry,
-    /// The derivatives of the last component
-    derivatives: GeometryDerivatives,
 }
 
 impl<F: Application> System<F> {
@@ -118,11 +112,10 @@ impl<F: Application> System<F> {
         }
         if errors == 0 {
             for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-                if self.p_nodes_of_g(g).into_iter().next().is_some() {
-                    not_ported(
-                        "DCM2_p_node::generate_foa_data of a p node of a resolved node",
-                        0x53_4c60,
-                    );
+                for p in self.p_nodes_of_g(g) {
+                    if !pr.p_data.contains_key(&p) {
+                        self.foa_p_node_generate(pr, p);
+                    }
                 }
             }
         }
@@ -415,7 +408,7 @@ impl<F: Application> System<F> {
         }
         match pr.data[data].kind {
             DataKind::GNode | DataKind::GNodeIf => self.foa_g_node_process_constraints(pr, data),
-            DataKind::NoConstraints => {}
+            DataKind::NoConstraints | DataKind::PNode => {}
         }
         let m = self.foa_collect_supports(pr, data);
         if m == 0 {
@@ -926,17 +919,7 @@ impl<F: Application> System<F> {
             return;
         }
         let parameters = self.foa_n_parameters(d);
-        pr.c_data[c].parameters = parameters;
-        pr.c_data[c].unfixed = parameters;
-        pr.c_data[c].rows += parameters[0] + parameters[1];
-        if parameters != [0, 0] {
-            not_ported(
-                "the parameters of a d node with an alias parametric end in the FOA",
-                0x50_39b0,
-            );
-        }
-        // The t nodes of the two bonds (+80) have no FOA data: the port has no t node.
-        pr.c_data[c].n_unfixed = pr.c_data[c].unfixed[0] + pr.c_data[c].unfixed[1];
+        self.foa_d_data_parameters(pr, c, d, parameters);
     }
 
     /// `DCM2_d_node::n_parameters(&a, &b)` (0x409ba0): for the types of the mask 0x10027800C1 with no bit 0 of +296, the
@@ -978,11 +961,20 @@ impl<F: Application> System<F> {
                 incidences += 1;
             }
         }
-        if incidences > 1 {
-            not_ported("DCM2_foa_g_data::rearrange_g_gtang_singular_tangent", 0x53_03d0);
+        // `rearrange_g_gtang_singular_tangent` (0x5303d0) and `rearrange_gtang_g_singular_tangent` (0x530610) take a
+        // pair only if the identity class (+144) of the node is more than 0. Else they give 0 and change nothing.
+        let classed = self.g_nodes[pr.data[data].g].identity_class > 0;
+        if incidences > 1 && classed {
+            not_ported(
+                "DCM2_foa_g_data::rearrange_g_gtang_singular_tangent of a node with an identity class",
+                0x53_03d0,
+            );
         }
-        if tangents > 0 && incidences > 0 {
-            not_ported("DCM2_foa_g_data::rearrange_gtang_g_singular_tangent", 0x53_0610);
+        if tangents > 0 && incidences > 0 && classed {
+            not_ported(
+                "DCM2_foa_g_data::rearrange_gtang_g_singular_tangent of a node with an identity class",
+                0x53_0610,
+            );
         }
         if tangents > 1 {
             not_ported("DCM2_foa_g_data::rearrange_triple_tan_singular_tangent", 0x53_0840);
@@ -1450,9 +1442,7 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].equal.is_some() && self.foa_d_equal_size(d) {
             not_ported("DCM2_d_node::equal_size of a d node in the FOA", 0x40_1e80);
         }
-        if pr.c_data[c].parameters != [0, 0] {
-            not_ported("the p node freedoms of collect_extra_supports", 0x50_5a20);
-        }
+        stack.extend(self.foa_p_node_supports(pr, c, d));
         let list = pr.named.local_supports;
         Self::foa_collect_excluded_unfixed(pr, list, &stack, Some(data));
         if self.foa_system_variable(VNode::D(d)) {
@@ -1569,17 +1559,25 @@ impl<F: Application> System<F> {
     /// (0x74f4d0) and `init_for_foa(scales, centre)` (0x74eeb0). The reference point is the FOA centre of the data of
     /// `g` if it is valid, (0, 0) for the types 7 thru 10, and `value(true)` (slot 169) for the types of the mask
     /// 0xF847F. The angle scale is the first derivative scale. O(1).
-    fn foa_numeric_geometry(&self, pr: &FoaProcessor, g: Id<GNode>) -> FoaNumeric {
+    fn foa_numeric_geometry(&self, pr: &FoaProcessor, g: Id<GNode>) -> FoaEnd {
         let kind = self.geometry(g).kind;
-        if !matches!(kind.0, 0 | 1 | 2 | 3 | 12) {
+        if !matches!(kind.0, 0..=6 | 12) {
             not_ported(
-                "DCM2_foa_d_node_data::write_derivatives with a curve end of a type other than an ellipse",
+                "DCM2_foa_d_node_data::write_derivatives with an end of a type other than a point, a line, a circle, \
+                 or a curve",
                 0x50_aec0,
             );
         }
         // The constructor of the numeric geometry reads no value: the derivatives read the geometry. The port takes the
         // value with no read log, and records the reads of a geometry with no cache where the original reads.
-        let value = self.quiet_view_value(g);
+        // A spline, a conic, and a parametric curve keep no value in the numeric geometry: the parametric functions
+        // read their curve data.
+        let value = match kind.0 {
+            4 => GeometryValue::Parametric,
+            5 => GeometryValue::Spline,
+            6 => GeometryValue::Conic,
+            _ => self.quiet_view_value(g),
+        };
         let data = *pr.g_data.get(&g).expect("the end of a d node has its FOA data");
         let reference = match pr.data[data].centre {
             Some(centre) => centre,
@@ -1592,11 +1590,11 @@ impl<F: Application> System<F> {
                     self.record_line_reads(g, &[crate::system::no_cache::LineRead::Point]);
                     point
                 }
-                GeometryValue::Circle { centre, .. } | GeometryValue::Ellipse { centre, .. } => centre,
-                _ => not_ported(
-                    "value(true) of the reference point of a curve in init_for_foa",
-                    0x74_eeb0,
-                ),
+                GeometryValue::Circle { centre, .. } => centre,
+                // `value(true)` of a curve: the centre of an ellipse (0x43eb00), the start of a spline (0x5dd270),
+                // the point at 0.5 of a conic (0x306080), and the point at the lower limit of a parametric curve
+                // (0x76d280). The curves have a cache, thus no read sends a callback.
+                _ => self.bond_geometry(g).value(&self.bond_globals().view),
             },
             None => Vec2::new(0.0, 0.0),
         };
@@ -1608,8 +1606,28 @@ impl<F: Application> System<F> {
             reversed: false,
         };
         let r = &self.globals.resolutions;
-        let derivatives = crate::measure::derivative::zero_derivatives(&geometry, r.linear, r.angular);
-        FoaNumeric { geometry, derivatives }
+        let end = if matches!(kind.0, 4..=6) {
+            // `zero_derivatives` (0x74f260) of a parametric curve: the step limit π/8·S of the angle component 2. The
+            // analysis reads only the derivatives.
+            let mut step_limits = [r.linear / r.angular; crate::measure::derivative::COMPONENTS];
+            step_limits[2] = core::f64::consts::FRAC_PI_8 * geometry.angle_scale;
+            GeometryDerivatives {
+                values: [0.0; crate::measure::derivative::COMPONENTS],
+                step_limits,
+            }
+        } else {
+            crate::measure::derivative::zero_derivatives(&geometry, r.linear, r.angular)
+        };
+        let derivatives = ParametricDerivatives {
+            end,
+            parameter: 0.0,
+            parameter_limit: r.linear / r.angular,
+        };
+        FoaEnd {
+            g,
+            geometry,
+            derivatives,
+        }
     }
 
     /// `DCM2_foa_d_node_data::write_derivatives(A1, data, A2, list, row)` (0x50aec0): for each constraint k of the d
@@ -1637,58 +1655,50 @@ impl<F: Application> System<F> {
         let mut n2 = self.foa_numeric_geometry(pr, g2);
         let rows = self.d_nodes[d].rows;
         let list = pr.named.local_supports;
+        let parameters = pr.c_data[c].parameters;
         for k in 0..rows {
-            let [d1, d2] = self.foa_d_derivatives(d, [g1, g2], [&n1.geometry, &n2.geometry], k, pr.scales[0]);
-            n1.derivatives = d1;
-            n2.derivatives = d2;
+            if parameters == [0, 0] {
+                let [d1, d2] = self.foa_d_derivatives(d, [g1, g2], [&n1.geometry, &n2.geometry], k, pr.scales[0]);
+                n1.derivatives.end = d1;
+                n2.derivatives.end = d2;
+            } else {
+                let [d1, d2] = self.foa_parametric_derivatives(pr, d, [&n1, &n2]);
+                n1.derivatives = d1;
+                n2.derivatives = d2;
+            }
             let r = row + k;
             for f in pr.data[data].current().to_vec() {
                 if pr.freedoms[f].status == FIXED {
                     continue;
                 }
-                let value = match Self::foa_freedom_derivative(pr, f, d, [g1, g2], [&n1, &n2]) {
-                    Some(value) => value,
-                    None => continue,
-                };
-                add_at(a1, r, pr.freedoms[f].column, value);
+                if let Some(value) = self.foa_end_derivative(pr, f, d, [&n1, &n2]) {
+                    add_at(a1, r, pr.freedoms[f].column, value);
+                }
             }
             for s in pr.list_nodes(list) {
-                if let Some(value) = Self::foa_freedom_derivative(pr, s, d, [g1, g2], [&n1, &n2]) {
+                if let Some(value) = self.foa_end_derivative(pr, s, d, [&n1, &n2]) {
                     set_at(a2, r, pr.freedoms[s].column, -value);
                 }
             }
             self.foa_write_extra_derivatives(pr, c, data, a1, a2, r, k);
         }
-        if pr.c_data[c].parameters != [0, 0] {
-            not_ported("DCM2_foa_d_node_data::write_parameter_eqn_derivatives", 0x50_a830);
+        // The rows of the parameter equations: with t nodes in the global data (+148, +152) the unfixed parameters
+        // (+116, +120) decide, else the parameters (+144, +148).
+        let p = self.partition_of_d(d);
+        let written = if self.partitions[p].global_data.t_nodes > 0 {
+            pr.c_data[c].unfixed
+        } else {
+            parameters
+        };
+        let mut r = row + rows;
+        for (end, &count) in written.iter().enumerate() {
+            if count > 0 {
+                self.foa_write_parameter_eqn_derivatives(pr, (c, d), data, a1, a2, [&mut n1, &mut n2], end == 1, r);
+                r += 1;
+            }
         }
         if self.foa_regenerating(g1) || self.foa_regenerating(g2) {
             not_ported("DCM2_foa_d_node_data::write_regenerating_derivatives", 0x50_ada0);
-        }
-    }
-
-    /// The derivative of the freedom `f` for the d node `d` with the ends `ends`: slot 33 (`derivative`, the value
-    /// +88 of the component +80 of the numeric geometry of its g node) for a freedom of an end, slot 34
-    /// (`parameter_derivative`) for an auxiliary freedom of `d`, else `None`. O(1).
-    fn foa_freedom_derivative(
-        pr: &FoaProcessor,
-        f: Id<FreedomNode>,
-        d: Id<DNode>,
-        ends: [Id<GNode>; 2],
-        numeric: [&FoaNumeric; 2],
-    ) -> Option<f64> {
-        let component = pr.freedoms[f].component;
-        let of = |n: &FoaNumeric| {
-            let index = usize::try_from(component).expect("the component of a freedom of an end is not negative");
-            n.derivatives.values[index]
-        };
-        match pr.freedoms[f].kind {
-            FreedomKind::Plain(g) if g == ends[0] => Some(of(numeric[0])),
-            FreedomKind::Plain(g) if g == ends[1] => Some(of(numeric[1])),
-            FreedomKind::Auxiliary { d: Some(x), .. } if x == d => {
-                not_ported("DCM2_foa_auxiliary_freedom_node::parameter_derivative", 0x53_52a0)
-            }
-            _ => None,
         }
     }
 

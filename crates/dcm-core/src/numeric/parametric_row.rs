@@ -500,13 +500,25 @@ impl<F: Application> System<F> {
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
     /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
     pub fn initialise_parameter_value(&self, d: Id<DNode>, p: &mut SubdiagramParameter) {
-        if alias_kind(self.geometry(p.g).kind) != 3 {
-            return;
+        if let Some(value) = self.help_parameter_value(d, p.g, p.end) {
+            p.numeric.value = value;
+        }
+    }
+
+    /// The value of [`Self::initialise_parameter_value`] for the end `end` (0 or 1) of the d node `d` with the g node
+    /// `g`: `None` if the geometry of `g` does not have the alias 3. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::initialise_parameter_value`].
+    pub(crate) fn help_parameter_value(&self, d: Id<DNode>, g: Id<GNode>, end: usize) -> Option<f64> {
+        if alias_kind(self.geometry(g).kind) != 3 {
+            return None;
         }
         // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
         // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`). A
         // parametric curve of the application snaps the value with its map.
-        let kind = self.geometry(p.g).kind;
+        let kind = self.geometry(g).kind;
         assert!(
             matches!(
                 kind,
@@ -515,32 +527,31 @@ impl<F: Application> System<F> {
             "snapped_parameter (slot 227) of a parametric geometry other than an ellipse, a spline, or a parametric \
              curve in dm_parametric_dimension_point (0x38bd40) comes with task N.3"
         );
-        let Some(e) = self.d_nodes[d].data.parameters[p.end] else {
-            p.numeric.value = self.dimension_point_without_help(d, p);
-            return;
+        let Some(e) = self.d_nodes[d].data.parameters[end] else {
+            return Some(self.dimension_point_without_help(d, g, end));
         };
         let value = e.help.parameter(self.globals.apply_state, true);
-        p.numeric.value = if kind == GeometryKind::PARAMETRIC {
-            self.parametric_curve(p.g).discontinuities.snapped_parameter(value)
+        Some(if kind == GeometryKind::PARAMETRIC {
+            self.parametric_curve(g).discontinuities.snapped_parameter(value)
         } else {
             value
-        };
+        })
     }
 
-    /// `DCM2_dim_end::dm_parametric_dimension_point(&t, g, other)` (0x395140) of the end of the help parameter `p` of
-    /// the d node `d` with no help object (+24): [`dimension_point_without_help`] of the geometry of `p` and the
+    /// `DCM2_dim_end::dm_parametric_dimension_point(&t, g, other)` (0x395140) of the end `end` (with the g node `g`)
+    /// of the d node `d` with no help object (+24): [`dimension_point_without_help`] of the geometry of `g` and the
     /// geometry of the other end. The caller does not read the result of the function. O(k) in the iterations of the
     /// projection.
     ///
     /// # Panics
     ///
     /// For the panics of [`dimension_point_without_help`].
-    fn dimension_point_without_help(&self, d: Id<DNode>, p: &SubdiagramParameter) -> f64 {
+    fn dimension_point_without_help(&self, d: Id<DNode>, g: Id<GNode>, end: usize) -> f64 {
         let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
-        let other = ends[1 - p.end];
+        let other = ends[1 - end];
         let globals = self.bond_globals();
         let state = self.globals.apply_state;
-        dimension_point_without_help(&self.bond_geometry(p.g), &self.bond_geometry(other), &globals, state)
+        dimension_point_without_help(&self.bond_geometry(g), &self.bond_geometry(other), &globals, state)
     }
 
     /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the
