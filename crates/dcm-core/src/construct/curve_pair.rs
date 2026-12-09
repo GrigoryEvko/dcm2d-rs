@@ -597,9 +597,9 @@ fn limit_projection(
 /// t0 of g0 (the curve of end 0) and t1 of g1 (the curve of end 1). The result is the success, t0, and t1. O(k) in the
 /// iterations of the 2-D solve.
 ///
-/// 1. The two ends write the stack help parameters h0 and h1 ([`end_help`]), and t0 and t1 are their parameters
-///    (`parameter(true)`).
-/// 2. With a help object at the two ends: [`curve_turning_point`] writes h0 and h1 with `new_parameter` (slot 8). A
+/// 1. The two ends write the stack help parameters h0 and h1 (`DCM2_dim_end::dm_help_point`, 0x38c340), and t0 and
+///    t1 are their parameters (`parameter(true)`).
+/// 2. With a help object at the two ends: `DCM2_gm_turning_point` (0x5cf0e0) writes h0 and h1 with `new_parameter` (slot 8). A
 ///    success gives the parameters of h0 and h1.
 /// 3. A failure gives t0 and t1. After a 2-D solve of a curve (the solver kind +4 of the `nr_info` is 2), in a state
 ///    that `relax_keeps_help_parameter` does not accept, a curve at the maximum (else at the minimum) of its limits
@@ -614,7 +614,8 @@ fn limit_projection(
 /// # Panics
 ///
 /// For a curve of another type, for an end with no help object, and for the panics of the turning point.
-fn relax_parameters(
+#[must_use]
+pub fn dm_relax_parameters(
     data: &DimensionData,
     g0: &BondGeometry,
     g1: &BondGeometry,
@@ -663,6 +664,125 @@ fn relax_parameters(
     (r.ok, snapped(g0, o0, globals), snapped(g1, o1, globals))
 }
 
+/// Return `true` for a curve of [`curves_dimension_points`]: an ellipse, an offset of an ellipse, a spline, a conic,
+/// or a parametric curve of the application. Each of them has a help parameter at its end. O(1).
+#[must_use]
+pub fn is_help_parameter_curve(kind: GeometryKind) -> bool {
+    matches!(kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) || is_limited_curve(kind)
+}
+
+/// `DCM2_help_parameter::vector(true)` (slot 3) of the help parameter `h` of a curve of [`is_help_parameter_curve`]:
+/// the point of the curve at the parameter of `h`. A parametric curve of the application asks the application for P.
+/// O(p²) in the degree of a spline.
+fn help_parameter_point(g: &BondGeometry, h: &HelpParameter, globals: &BondGlobals) -> Vec2 {
+    if is_limited_curve(g.kind) {
+        super::spline_root::help_parameter_point(g, h, &globals.view)
+    } else {
+        super::ellipse::help_parameter_point(g, h, &globals.view)
+    }
+}
+
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for two curves of [`is_help_parameter_curve`],
+/// each with a help parameter at its end, with stack help points h1 and h2 (`unmapped` 0). The result is the result of
+/// the original and the help parameters h1 and h2. O(k) in the iterations of the turning point.
+///
+/// `help_point_available` is `true` for the two ends (their types are in the mask 0x3C107C). The help point of an end
+/// with bit 0 of its flag word (a solve wrote the parameter, slot 15 of the data) gets `new_parameter` of
+/// `parameter(true)` of the help object of the end, the first end first. Then the label 17:
+///
+/// - Two ends with bit 0: with the byte `use_best_code` (manager globals +19) clear, `DCM2_gm_turning_point` with a
+///   `DCM2_nr_info`. The result is 3 for a turning point, else 0.
+/// - One end with bit 0: `DCM2_dm_help_point` (0x38c5c0) of the other end, then `DCM2_gm_turning_point`. A turning
+///   point goes to `find_help_points` (0x38a0b0) with the case 0, which gives 3 for two ends with no radius. Else
+///   the result is 0.
+/// - No end with bit 0: the label 42. `DCM2_dm_help_point` of the first end, then of the second end. Each end has a
+///   help object, thus each gives 1, and no projection occurs. A turning point goes to `find_help_points`, which
+///   gives 3. Else the result is 0.
+///
+/// `DCM2_gm_turning_point(g1, v1, g2, v2, h1, h2, nr)` (0x5cf0e0) runs from `parameter(true)` of
+/// the two help points, and h1 and h2 get `new_parameter` of its two results. The `nr_info` only receives a copy of
+/// the info of the solve. The help points of a failure are not read by the callers of the port.
+///
+/// # Panics
+///
+/// For an end with no help object (the projection paths of the original, task G.7), for two ends with bit 0 and the
+/// byte `use_best_code` (the parallel tangent directions of the help points, task B.3), and for the panics of the
+/// help points and of the turning point.
+#[must_use]
+pub fn curves_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter, HelpParameter) {
+    let geometries = [g1, g2];
+    let available = |end: usize| super::ellipse::help_point_available_at(data, end == 0, geometries[end].kind);
+    if !(available(0) && available(1)) {
+        not_ported(
+            "DCM2_get_dimension_points of two curves with an end with no help object (the projection of the help \
+             point of the other end)",
+            0x38_dea0,
+            "G.7",
+        );
+    }
+    let state = globals.view.state;
+    let solved = |end: usize| data.parameters[end].filter(|e| e.mask & 1 != 0);
+    if solved(0).is_some() && solved(1).is_some() && globals.best_code {
+        not_ported(
+            "DCM2_get_dimension_points of two curves with two solved ends and use_best_code (the parallel tangent \
+             directions of the help points)",
+            0x38_dea0,
+            "B.3",
+        );
+    }
+    let mut help = [HelpParameter::new(false); 2];
+    for (end, h) in help.iter_mut().enumerate() {
+        if let Some(e) = solved(end) {
+            h.new_parameter(
+                e.help.parameter(state, true),
+                help_limits(geometries[end]),
+                globals.epsilon,
+            );
+        }
+    }
+    for (end, h) in help.iter_mut().enumerate() {
+        if solved(end).is_none() {
+            end_help(data, end == 0, geometries[end], h, globals);
+        }
+    }
+    let [t1, t2] = help.map(|h| h.parameter(state, true));
+    let r = curve_turning_point(g1, g2, t1, t2, globals);
+    let (mut h1, mut h2) = (HelpParameter::new(false), HelpParameter::new(false));
+    h1.new_parameter(r.out[0], help_limits(g1), globals.epsilon);
+    h2.new_parameter(r.out[1], help_limits(g2), globals.epsilon);
+    (if r.ok { 3 } else { 0 }, h1, h2)
+}
+
+/// The measure of `DCM2_dm_distance(&m, g1, g2, data, root, false, …)` (0x395570) for two curves of
+/// [`is_help_parameter_curve`]: [`curves_dimension_points`] (`DCM2_get_dimension_points` for a COINCIDENT and a
+/// TANGENT, `DCM2_get_improved_dimension_points` with the same result for the other types, because the two ends have
+/// no radius). The result 3 gives `true` and m = |w2 − w1|, with w1 and w2 the points of h1 and h2 (`vector(true)`,
+/// h1 first). The result 0 gives `false` and 0.0. O(k) in the iterations of the turning point.
+///
+/// # Panics
+///
+/// For the panics of [`curves_dimension_points`] and of the evaluators.
+#[must_use]
+pub fn curves_measured_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (bool, f64) {
+    let (result, h1, h2) = curves_dimension_points(g1, g2, data, globals);
+    if result == 0 {
+        return (false, 0.0);
+    }
+    let w1 = help_parameter_point(g1, &h1, globals);
+    let w2 = help_parameter_point(g2, &h2, globals);
+    (true, (w2 - w1).length())
+}
+
 /// The root of a distance between two parametric curves: `DCM2_r_pa_pa(b)` (0x7914b0). The result is 0. O(k) in
 /// the iterations of the solve of the two parameters.
 ///
@@ -709,7 +829,7 @@ fn r_pa_pa_ordered(b: &mut BondData) {
     let s1 = pn_discon_side_f(b);
     let (mut t0, mut t1) = (0.0, 0.0);
     if s0 == PN_DEFAULT || s1 == PN_DEFAULT {
-        let (_, r0, r1) = relax_parameters(&data, &c0, &c1, &globals);
+        let (_, r0, r1) = dm_relax_parameters(&data, &c0, &c1, &globals);
         (t0, t1) = (r0, r1);
     }
     if s0 != PN_DEFAULT {
