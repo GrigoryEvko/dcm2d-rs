@@ -483,9 +483,6 @@ pub struct Subdiagram {
     /// that come before it in the order of the construction, or [`NO_EQUATION_ROW`] for an e record with no row in
     /// the list (an inequality)
     pub equation_row_after: Vec<usize>,
-    /// The derivative entries of the rows of [`Self::nl_rows`] for the next `matrix_rank`: (row, column, factor, d).
-    /// The finite difference changes the geometry, thus the port does it before the `matrix_rank` that reads it.
-    pub nl_derivatives: Option<Vec<(usize, usize, f64, f64)>>,
     /// `true` for a `DCM2_local_subdiagram`: its slot 104 is `local_subdiagram()` (0x683300), which gives 1 (measured
     /// with `gdb`), and not `contains_pp_symmetry` (0xaa34b0). Thus `fix_translational_freedom` (0xac6b40) returns at
     /// once.
@@ -686,7 +683,6 @@ impl Subdiagram {
             equation_slots: Vec::new(),
             nl_rows: Vec::new(),
             equation_row_after: Vec::new(),
-            nl_derivatives: None,
             local: false,
             partition: None,
             min_rows: Vec::new(),

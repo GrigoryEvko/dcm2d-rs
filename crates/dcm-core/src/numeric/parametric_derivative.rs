@@ -212,7 +212,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a parametric geometry other than an ellipse (slot 227 and slot 61, task N.3).
+    /// For a parametric geometry other than an ellipse, a spline, or a conic (slot 227 and slot 61, task N.3).
     pub fn pt_on_curve(&self, p: &SubdiagramParameter) -> CurveData {
         self.curve_data_at(p.g, p.numeric.value, p.numeric.side)
     }
@@ -241,6 +241,12 @@ impl<F: Application> System<F> {
             // evaluator clamps t to the limits, and the curve data keeps t.
             GeometryKind::SPLINE => {
                 let e = geometry.spline_evaluator(&view, t, true, side);
+                (e.point, e.first, e.second)
+            }
+            // A conic has no discontinuity (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), thus slot 227
+            // gives t. Slot 61 is `DCM2_conic::parametric_evaluator` (0x306290), which reads no side.
+            GeometryKind::CONIC => {
+                let e = geometry.conic_evaluator(&view, t, true);
                 (e.point, e.first, e.second)
             }
             other => panic!(

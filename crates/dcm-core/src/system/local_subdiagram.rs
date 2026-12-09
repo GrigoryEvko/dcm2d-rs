@@ -762,37 +762,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The derivatives of the rows of the e records (`DCM2_nl_equation_row::write_derivative`, 0x70a700), before the
-    /// `matrix_rank` that reads them. O(t) finite differences. Refer to [`Subdiagram::nl_derivatives`].
-    ///
-    /// For each cf node of the stack (+240) of the e node, from the head: a g node with a record and the component c
-    /// free (fixed type 0, and c less than the count +48) gets the column of c. The factor is 1.0 (a circle and a
-    /// point have no angle component, and the e node is not a conic rho equation). A derivative that does not fail
-    /// gives the entry `J[row][column] = factor·d + J`.
-    ///
-    /// # Panics
-    ///
-    /// For a variable term with a record (slot 320 and slot 2480), for an angle component, and for the p node terms
-    /// (+256).
-    pub(crate) fn prepare_nl_derivatives(&mut self, s: &mut Subdiagram) {
-        if s.nl_rows.is_empty() {
-            return;
-        }
-        let mut entries = Vec::new();
-        for (index, &e) in s.equations.iter().enumerate() {
-            // `derivatives` (0xabd360) skips a row with no active row number. A linear row needs no callback:
-            // `write_equation_derivative` writes it.
-            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
-                continue;
-            };
-            if self.e_nodes[e].equation.kind == EType::LINEAR {
-                continue;
-            }
-            self.nl_row_derivatives(s, e, row, &mut entries);
-        }
-        s.nl_derivatives = Some(entries);
-    }
-
     /// `DCM2_nl_equation_row::write_derivative(J, limits)` (0x70a700) of the non-linear equation `e` with the row
     /// number `row`: one entry (row, column, factor, d) for each term that gives a derivative. O(t·n) in the terms and
     /// the records, and the callbacks of the derivatives.
@@ -908,9 +877,9 @@ impl<F: Application> System<F> {
     /// the row has an active row number: `J = factor·d + J` for each entry. O(t·n) in the terms and the records.
     ///
     /// A linear row gets [`Self::linear_row_derivatives`] (`DCM2_equation_row::write_derivative`, 0x70a540). A
-    /// non-linear row gets the entries of its row from [`Subdiagram::nl_derivatives`] if the rank test of
-    /// `resolvable` (0xaca400) prepared them (the finite difference changes the geometry), else
-    /// [`Self::nl_row_derivatives`] (`DCM2_nl_equation_row::write_derivative`, 0x70a700) with its callbacks.
+    /// non-linear row gets [`Self::nl_row_derivatives`] (`DCM2_nl_equation_row::write_derivative`, 0x70a700) with its
+    /// callbacks and its finite differences, at its position in the row list: the rows after it read the geometry
+    /// after the steps of the finite differences.
     ///
     /// # Panics
     ///
@@ -929,8 +898,6 @@ impl<F: Application> System<F> {
         let mut entries = Vec::new();
         if self.e_nodes[e].equation.kind == EType::LINEAR {
             self.linear_row_derivatives(s, e, row, &mut entries, limits);
-        } else if let Some(prepared) = &s.nl_derivatives {
-            entries.extend(prepared.iter().filter(|entry| entry.0 == row));
         } else {
             self.nl_row_derivatives(s, e, row, &mut entries);
         }
@@ -1468,8 +1435,8 @@ mod tests {
         assert!(s.process_for_resolve(&mut sub, false));
         assert_eq!((sub.n, sub.m, sub.side, sub.nl_rows.clone()), (3, 1, 3, vec![0]));
         assert!(!s.subdiagram_globally_overconstrained(&sub));
-        s.prepare_nl_derivatives(&mut sub);
-        let entries = sub.nl_derivatives.clone().expect("the prepared derivatives");
+        let mut entries = Vec::new();
+        s.nl_row_derivatives(&sub, e, 0, &mut entries);
         let columns: Vec<usize> = entries.iter().map(|&(_, column, _, _)| column).collect();
         assert_eq!(columns, [0, 1, 2]);
         assert!(

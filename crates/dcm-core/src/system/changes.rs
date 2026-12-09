@@ -55,12 +55,11 @@ pub const fn reset_mark(mark: i32, a: bool) -> i32 {
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node_list::worst_changed_status(status)` (0x72bed0) on one list, from the head: the fold of
-    /// [`worst_changed`] over the marks (+316). O(n).
-    ///
-    /// The original also walks the member list (slot 26) of each node. No node of the slice has a member list.
+    /// [`worst_changed`] over the marks (+316). After each node with a member list (slot 26), the function folds the
+    /// member list with the same status ([`Self::g_list_tree`]). O(n) in the nodes and the members.
     #[must_use]
     pub fn g_list_worst_changed(&self, list: Id<NodeList<GNode>>, status: i32) -> i32 {
-        nodes_of(&self.g_nodes, &self.g_lists, list)
+        self.g_list_tree(list)
             .into_iter()
             .fold(status, |s, g| worst_changed(s, self.g_nodes[g].changed))
     }
@@ -109,7 +108,10 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::reset_changed(a)` (0x65a230): [`reset_mark`] on each node of the lists of
     /// [`Self::calculate_changed_status`], in the same sequence. O(n) in the nodes.
     ///
-    /// The g list function (0x72bb30) also walks the member lists. No node of the slice has a member list.
+    /// The g list function (0x72bb30) resets each node, then the member list of a node with one (slot 26), from the
+    /// head ([`Self::g_list_tree`]). A member of a set thus loses the mark of `DCM_changed_g` (measured with `gdb` in
+    /// the api session 300: the mark "until `re_evaluate`" of the member app#7 goes, and the second `changed_g` of
+    /// app#7 resets its public status).
     pub fn reset_changed(&mut self, p: Id<Partition>, a: bool) {
         let q = &self.partitions[p];
         let (dimensions, radii) = (q.dimensions, q.radii);
@@ -126,7 +128,7 @@ impl<F: Application> System<F> {
         }
         self.reset_e_changed(p, a);
         for list in [unknown, resolved, unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            for g in self.g_list_tree(list) {
                 let node = &mut self.g_nodes[g];
                 node.changed = reset_mark(node.changed, a);
             }
