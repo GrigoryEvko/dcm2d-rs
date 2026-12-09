@@ -57,11 +57,29 @@
 //! exists. The original keeps the pointer of the data in the node (+408 of a g node, +224 of a p node), and its
 //! destructor walks the lists again to clear them: the map has the same lookups with no clean-up walk.
 //!
+//! The module [`model`] has the values of the processor, and its documentation gives the structure. Two points are
+//! better structured than the original:
+//!
+//! - No clean-up walk. The destructor of the processor (0x5366d0) walks the lists of the partition to clear the
+//!   pointers of the FOA data in the nodes (`clean_all_lists`, `null_foa_data`). The maps of the processor go with
+//!   it.
+//! - No hash table walk. The hash table of a freedom node (+144) is a map, because the original only looks into it.
+//!
 //! # What the port has
 //!
-//! The backdoor, the manager and partition layers of the test, `solving_for_foa` and its readers in the evaluate, and
-//! the two support tests. The analysis itself stops at `DCM2_foa_processor::generate` (0x538d50) with a named stop
-//! ([`System::create_first_order_representation`]).
+//! The backdoor, the manager and partition layers of the test, `solving_for_foa` and its readers in the evaluate, the
+//! two support tests, and the analysis of the nodes of points, lines, circles, and curves with constraints between
+//! them (module [`generate`]) and its matrix steps (module [`linear`]): the freedoms of each node, the derivative
+//! matrices of its constraints and of its radius constraints (`DCM2_foa_r_node_data`, also in a
+//! `DCM2_foa_g_node_if_data`), the generalised freedoms of the singular value decomposition, and the dependence on the
+//! freedoms of the supports. The module [`parameters`] has the help parameters of the alias parametric ends, their
+//! parameter equations, and the p node data. The other classes of FOA data and the singular tangent cases stop with
+//! a named stop that gives the function of the original.
+
+pub mod generate;
+pub mod linear;
+pub mod model;
+pub mod parameters;
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::SolvingMode;
@@ -235,7 +253,23 @@ impl<F: Application> System<F> {
         self.set_apply_transforms(p, ApplyState(1));
         self.reset_resolved_transforms(p);
         self.reset_dimension_transforms(p);
-        self.create_first_order_representation(p)
+        let (result, processor) = self.create_first_order_representation(p);
+        match result {
+            0 => 10,
+            1 => {
+                // Slot 30 (`a_system_variable(true)`) of each independent freedom: the freedoms that are not system
+                // variables.
+                let independent = processor
+                    .list_nodes(processor.named.independent)
+                    .into_iter()
+                    .filter(|&f| !self.foa_constraint_a_system_variable(&processor, f))
+                    .count();
+                let independent = i32::try_from(independent).unwrap_or(i32::MAX);
+                i32::from(freedoms - constraints != independent - processor.count_408)
+            }
+            -1 => -1,
+            _ => 50,
+        }
     }
 
     /// `DCM2_idimension_system::any_overdefined(false)` (0x535800) with the e node list: [`Self::any_overdefined`],
@@ -398,17 +432,23 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::create_first_order_representation()` (0x539430) of the partition `p`: the processor
-    /// of the analysis and `DCM2_foa_processor::generate` (0x538d50).
+    /// of the analysis (`foa_processor`) and `DCM2_foa_processor::generate` (0x538d50, `foa_generate` of the module
+    /// [`generate`]). The result is 2 for a user abort, 1 with no error, and 0 with an error, and the
+    /// processor. After the analysis the byte +104 is 0 again, and the byte +8 (`correct_s_indices_required`) gets its
+    /// value before the analysis (not after an abort). O(n) in the nodes, plus each generation.
     ///
     /// # Panics
     ///
-    /// Always: the processor of the first-order analysis has no port.
-    pub fn create_first_order_representation(&mut self, p: Id<Partition>) -> i32 {
-        let _ = p;
-        not_ported(
-            "DCM2_idimension_system::create_first_order_representation: DCM2_foa_processor::generate",
-            0x53_8d50,
-        )
+    /// At a part of the analysis that has no port (refer to the module documentation).
+    pub fn create_first_order_representation(&mut self, p: Id<Partition>) -> (i32, model::FoaProcessor) {
+        let mut processor = self.foa_processor();
+        let saved = self.globals.correct_s_indices_required;
+        let Some(errors) = self.foa_generate(p, &mut processor) else {
+            return (2, processor);
+        };
+        self.globals.solving_for_foa = false;
+        self.globals.correct_s_indices_required = saved;
+        (i32::from(!errors), processor)
     }
 }
 
@@ -453,6 +493,22 @@ mod tests {
         s.set_solving_for_foa(true);
         s.set_solving_mode(p, 1);
         assert!(s.globals.correct_s_indices_required);
+    }
+
+    #[test]
+    fn two_free_points_with_a_distance_have_the_freedoms_of_the_analysis() {
+        // The partition has 4 freedoms and 1 constraint. The analysis: the first point keeps its 2 independent
+        // freedoms, the second point has 2 generalised freedoms, and the one with the zero singular value stays
+        // independent. 3 = 4 − 1, thus the result 0.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([3.0, 4.0]));
+        app.dimensions.insert(9, (dcm_types::enums::DType::Distance, 5.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let a = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let b = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_d(AppPtr::from_addr(9), a, b).expect("a distance");
+        assert_eq!(s.test_fo_generation(SolvingMode::StandardSolve), vec![2, 0]);
     }
 
     #[test]

@@ -448,8 +448,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two different concentric points (the pin of the points), and for a partner with no flag (the recursion):
-    /// task B.4. No scenario gives them.
+    /// For two different concentric points (the pin of the points): task B.4. No scenario gives them. Also at the end
+    /// of the recursion budget +2672 (5000 levels).
     fn concentric_pin_process(&self, hub: Id<GNode>, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) -> bool {
         flagged.insert(g);
         for h in self.active_bonds(g) {
@@ -468,10 +468,14 @@ impl<F: Application> System<F> {
                 !(a.is_some() && b.is_some() && a != b),
                 "the pin of the concentric points of DCM2_concentric_pin::process_int (0x846a50) comes with task B.4"
             );
-            assert!(
-                flagged.contains(&partner),
-                "the recursion of DCM2_concentric_pin::process_int (0x846a1d) comes with task B.4"
-            );
+            if !flagged.contains(&partner) {
+                // The recursion at 0x846a1d. Each level takes 80 of the recursion budget +2672 (400000).
+                assert!(
+                    flagged.len() < 5000,
+                    "the recursion budget (+2672) of DCM2_concentric_pin::process_int (0x8468a0) comes with task B.4"
+                );
+                let _ = self.concentric_pin_process(hub, partner, flagged);
+            }
         }
         false
     }
@@ -903,14 +907,14 @@ impl<F: Application> System<F> {
                 })
             };
             if let Some(e) = implied {
-                // With `use_t_nodes` and a constraint of a2 and a3 (decompiled lines 345 thru 392), the original reads
-                // the t nodes of the bonds (+80) and makes equal t values only for two t nodes that are not null.
-                // With no t node in the global data (the counts +148 and +152), each bond has a null t node, thus the
-                // branch does nothing.
+                // With `use_t_nodes` and a constraint bond h of a2 and a3 (decompiled lines 345 thru 392), the original
+                // makes an equal t value only for a t node (+80) of h or of its pair (+64) that is not null. With the two
+                // t nodes null, the branch does nothing.
+                let t_node_of_constraint = self.constrained_by_type(a2, kind, a3, ladder.class).is_some_and(|h| {
+                    self.bonds[h].t_node.is_some() || self.bonds[h].pair.is_some_and(|q| self.bonds[q].t_node.is_some())
+                });
                 assert!(
-                    self.constrained_by_type(a2, kind, a3, ladder.class).is_none()
-                        || !self.use_t_nodes(ladder.p)
-                        || self.partitions[ladder.p].global_data.t_nodes == 0,
+                    !t_node_of_constraint || !self.use_t_nodes(ladder.p),
                     "the equal t values of the t nodes of DCM2_pin_ladder::run (0x84bd80) come with task B.4"
                 );
                 flagged.insert(e);
@@ -1090,10 +1094,14 @@ mod tests {
         assert_eq!(flagged, HashSet::from([a, b]), "the circle gets the flag");
     }
 
+    /// The first circle has the pin to its partner with no flag: the recursion gives the partner the flag. No circle
+    /// has a concentric point, thus no pin of points.
     #[test]
-    #[should_panic(expected = "the recursion of DCM2_concentric_pin::process_int (0x846a1d)")]
-    fn the_concentric_pins_stop_at_the_recursion_to_a_partner_with_no_flag() {
-        let (s, _, _) = patterned_circles();
-        let _ = s.concentric_pins(s.main);
+    fn the_concentric_pins_recurse_to_a_partner_with_no_flag() {
+        let (s, [a, b], pattern) = patterned_circles();
+        let mut flagged = HashSet::new();
+        assert!(!s.concentric_pin_process(pattern, a, &mut flagged));
+        assert_eq!(flagged, HashSet::from([a, b]));
+        assert!(!s.concentric_pins(s.main));
     }
 }

@@ -17,9 +17,21 @@ use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::view::TransformSlots;
 
+/// The curve of the base of an offset curve that a bond borrows from its system: the spline, the conic, or the
+/// parametric curve of the application of the base geometry (+392). An ellipse base borrows nothing.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub struct BaseCurve<'a> {
+    /// The spline of a spline base
+    pub spline: Option<super::spline_root::SplineRef<'a>>,
+    /// The conic of a conic base
+    pub conic: Option<super::geometry::ConicRef<'a>>,
+    /// The parametric curve of the application of a parametric base
+    pub parametric: Option<super::parametric::ParametricRef<'a>>,
+}
+
 /// The offset part of a bond geometry: the base curve and the distance of a `DCM2_orig_offset_curve`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct OffsetCurve {
+pub struct OffsetCurve<'a> {
     /// The type of the base curve (+392)
     pub base_kind: GeometryKind,
     /// The five transform slots of the base curve
@@ -31,6 +43,8 @@ pub struct OffsetCurve {
     /// The manager globals byte +19 (`use_best_code`): the second derivative of [`build_offset_data`] reads the third
     /// derivative of the base with slot 61 if it is set
     pub best_code: bool,
+    /// The curve of the base that the bond borrows
+    pub base_curve: BaseCurve<'a>,
 }
 
 /// Return `s·v`: the operator `operator*(double, D3U_vec2 const&)` rounds each product. O(1).
@@ -74,47 +88,115 @@ pub fn build_offset_data(e: CurveDerivatives, third: Option<Vec2>, d: f64, epsil
     }
 }
 
-/// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00) of an ellipse with no extension: the
-/// difference quotient of P″ (slot 61 with `true`). O(1).
+/// P″ at the parameter `t` of the base curve `base` of an offset: slot 61 with `true`, the side 2, and only the output
+/// P″ (a parametric curve of the application asks its evaluator only for P″). O(p²) in the degree of a spline.
 ///
-/// The step h is 100 times the parametric accuracy of the ellipse (+440, slot 187: `calc_par_acc` with the period 2π).
-/// The bounds handler of an ellipse (`DCM2_period_limits`, slot 14 `BH_step_over_bound` 0x2b9c70) gives 0, thus h keeps
-/// its sign, and the side `DCM_PN_DEFAULT` skips the discontinuity test. The result is (P″(t + h) − P″(t))/h, with
-/// `D3U_vec2::operator/`.
-fn estimate_ellipse_third_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
-    let p2 = base.ellipse_evaluator(ctx, t, true).second;
-    let h = crate::model::help_parameter::ParametricLimits::ELLIPSE.accuracy(ctx.epsilon) * 100.0;
-    let q2 = base.ellipse_evaluator(ctx, t + h, true).second;
+/// # Panics
+///
+/// For a base that is not an ellipse, a spline, a conic, or a parametric curve (task C.1ew).
+fn base_second_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
+    let side = super::spline_root::PN_DEFAULT;
+    match base.kind {
+        GeometryKind::ELLIPSE => base.ellipse_evaluator(ctx, t, true).second,
+        GeometryKind::SPLINE => base.spline_evaluator(ctx, t, true, side).second,
+        GeometryKind::CONIC => base.conic_evaluator(ctx, t, true).second,
+        GeometryKind::PARAMETRIC => {
+            base.parametric_app_evaluator(ctx, t, true, side, [false, false, true])
+                .second
+        }
+        other => panic!(
+            "the evaluator of the base of the geometry type {} of an offset curve comes with task C.1ew",
+            other.0
+        ),
+    }
+}
+
+/// `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)` (0x77ae00) of the base curve of an offset with
+/// no extension: the difference quotient of P″ (slot 61 with `true`, [`base_second_derivative`]). O(p²) in the degree
+/// of a spline.
+///
+/// 1. P″(t).
+/// 2. The step h is 100 times the parametric accuracy of the base (+440, slot 187: `calc_par_acc` of its limits).
+/// 3. Slot 199 (`bounds_handler`): the `DCM2_period_limits` of an ellipse gives 0 (`BH_step_over_bound`, 0x2b9c70),
+///    thus h keeps its sign. The `DCM2_para_limits` of a spline, a conic, or a parametric curve with limits gives
+///    `DCM2_limit_handler::BH_step_over_bound` (0x2b9a40, [`crate::numeric::second_rows::step_over_bound`]): 1 negates
+///    h, and 2 gives (0, 0).
+/// 4. The side `DCM_PN_DEFAULT` skips the discontinuity test (`is_discon` runs only for the sides 0 and 1).
+/// 5. The result is (P″(t + h) − P″(t))/h, with `D3U_vec2::operator/`.
+///
+/// # Panics
+///
+/// For a base with no limits (a periodic spline, or a parametric curve with no limits) or with a
+/// `DCM2_gen_bound_handler` (the discontinuities of a parametric curve): their `BH_step_over_bound` comes with task
+/// C.1ew. Also for the panics of [`base_second_derivative`].
+fn estimate_base_third_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
+    let p2 = base_second_derivative(base, ctx, t);
+    let mut h;
+    if base.kind == GeometryKind::ELLIPSE {
+        h = crate::model::help_parameter::ParametricLimits::ELLIPSE.accuracy(ctx.epsilon) * 100.0;
+    } else {
+        let general = base.parametric.is_some_and(|r| {
+            matches!(
+                r.curve.handler,
+                Some(crate::model::parametric::BoundHandler::General(_))
+            )
+        });
+        let limits = base.spline_limits();
+        assert!(
+            limits.limited && !general,
+            "BH_step_over_bound of the base of the geometry type {} with no limits or with discontinuities in \
+             estimate_3rd_derivative (0x77ae00) of an offset curve comes with task C.1ew",
+            base.kind.0
+        );
+        let accuracy = limits.accuracy(ctx.epsilon);
+        h = accuracy * 100.0;
+        let bounds = crate::numeric::parameter_bounds::ParaLimits {
+            hi: limits.hi,
+            lo: limits.lo,
+            accuracy,
+        };
+        match crate::numeric::second_rows::step_over_bound(bounds, t, h) {
+            1 => h = -h,
+            2 => return Vec2::new(0.0, 0.0),
+            _ => {}
+        }
+    }
+    let q2 = base_second_derivative(base, ctx, t + h);
     let d = q2 - p2;
     Vec2::new(d.x / h, d.y / h)
 }
 
-impl BondGeometry<'_> {
+impl<'a> BondGeometry<'a> {
     /// The offset part of the geometry.
     ///
     /// # Panics
     ///
     /// If the geometry is not an offset curve.
     #[must_use]
-    pub fn offset_curve(&self) -> OffsetCurve {
+    pub fn offset_curve(&self) -> OffsetCurve<'a> {
         self.offset.expect("the bond geometry is an offset curve")
     }
 
     /// The base curve of an offset curve: slot 114 (`offset_base`, 0x5d6d00), the geometry +392 with its own
-    /// transforms. O(1).
+    /// transforms, and the spline, the conic, or the parametric curve that it borrows. O(1).
     ///
     /// # Panics
     ///
     /// If the geometry is not an offset curve.
     #[must_use]
-    pub fn offset_base(&self) -> BondGeometry<'static> {
+    pub fn offset_base(&self) -> BondGeometry<'a> {
         let offset = self.offset_curve();
         BondGeometry {
             slots: offset.base_slots,
+            spline: offset.base_curve.spline,
+            conic: offset.base_curve.conic,
+            parametric: offset.base_curve.parametric,
             ..BondGeometry::new(offset.base_kind, self.value)
         }
     }
+}
 
+impl BondGeometry<'_> {
     /// Slot 129 of an offset curve: `DCM2_orig_offset_curve::offset_distance(transformed)` (0x5d7940). The distance
     /// +416, and with `transformed` and a state other than 0 the offset 1 of the transform of the offset curve
     /// (`apply_tr_offset_1_to`, 0x5b86d0). O(1).
@@ -161,38 +243,76 @@ impl BondGeometry<'_> {
         scaled(self.offset_distance(ctx, transformed), Vec2::new(u.y, -u.x))
     }
 
-    /// Slot 61 of an offset curve with no extension: `DCM2_offset_curve::parametric_evaluator(t, &Q, &Q′, &Q″, null,
-    /// transformed, side, false)` (0x5d8b60). O(1).
-    ///
-    /// d = `offset_distance(transformed)`, then `DCM2_curve_data(base, t, transformed, side)` (0x2c0370) gives P, P′, and
-    /// P″ of the base curve, then [`build_offset_data`]. With `second`, the base gives P‴ for Q″ with slot 61 and
-    /// `transformed` = `true` if the manager globals byte +19 ([`OffsetCurve::best_code`]) is set. The side has no
-    /// effect on an ellipse.
+    /// Slot 61 of an offset curve with no extension and the side 2: [`Self::offset_curve_evaluator`] with
+    /// `DCM_PN_DEFAULT`. O(p²) in the degree of a spline base.
     ///
     /// # Panics
     ///
-    /// If the geometry is not an offset of an ellipse, and for Q″ with `best_code` clear
-    /// (`DCM2_geometry::estimate_3rd_derivative`, 0x5bb6c0, task C.1ew).
+    /// For the panics of [`Self::offset_curve_evaluator`].
     #[must_use]
     pub fn offset_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool, second: bool) -> CurveDerivatives {
+        self.offset_curve_evaluator(ctx, t, transformed, super::spline_root::PN_DEFAULT, second)
+    }
+
+    /// Slot 61 of an offset curve with no extension: `DCM2_offset_curve::parametric_evaluator(t, &Q, &Q′, &Q″, null,
+    /// transformed, side, false)` (0x5d8b60). O(p²) in the degree of a spline base.
+    ///
+    /// d = `offset_distance(transformed)` (slot 129), then `DCM2_curve_data(base, t, transformed, side)` (0x2c0370)
+    /// gives P, P′, and P″ of the base curve (slot 61 of the base with the three outputs, thus a parametric curve of the
+    /// application gets one callback with the three outputs), then [`build_offset_data`]. The extensions of the base
+    /// are off during the call (`DCM2_disable_parametric_extensions`), and the port has none. With `second`, the base
+    /// gives P‴ for Q″: slot 61 with `transformed` and the side 2 if the manager globals byte +19
+    /// ([`OffsetCurve::best_code`]) is set, else `DCM2_geometry::estimate_3rd_derivative(t, true, DCM_PN_DEFAULT)`
+    /// (0x77ae00, the private function `estimate_base_third_derivative`). The side has no effect on an ellipse and on
+    /// a conic.
+    ///
+    /// # Panics
+    ///
+    /// For a base that is not an ellipse, a spline, a conic, or a parametric curve, for the exact P‴ of a base that is
+    /// not an ellipse or a spline, and for the panics of the evaluators of the base.
+    #[must_use]
+    pub fn offset_curve_evaluator(
+        &self,
+        ctx: &ViewContext,
+        t: f64,
+        transformed: bool,
+        side: i32,
+        second: bool,
+    ) -> CurveDerivatives {
         let base = self.offset_base();
-        assert!(
-            base.kind == GeometryKind::ELLIPSE,
-            "the evaluator of an offset of the geometry type {} (0x5d8b60) has no port (task C.1ew)",
-            base.kind.0
-        );
         let d = self.offset_distance(ctx, transformed);
-        let e = base.ellipse_evaluator(ctx, t, transformed);
-        let curve = CurveDerivatives {
-            point: e.point,
-            first: e.first,
-            second: e.second,
+        let curve = match base.kind {
+            GeometryKind::ELLIPSE => {
+                let e = base.ellipse_evaluator(ctx, t, transformed);
+                CurveDerivatives {
+                    point: e.point,
+                    first: e.first,
+                    second: e.second,
+                }
+            }
+            GeometryKind::SPLINE => base.spline_evaluator(ctx, t, transformed, side),
+            GeometryKind::CONIC => base.conic_evaluator(ctx, t, transformed),
+            GeometryKind::PARAMETRIC => {
+                base.parametric_app_evaluator(ctx, t, transformed, side, super::parametric::ALL_THREE)
+            }
+            other => panic!(
+                "the evaluator of an offset of the geometry type {} (0x5d8b60) comes with task C.1ew",
+                other.0
+            ),
         };
         let third = second.then(|| {
             if self.offset_curve().best_code {
-                base.ellipse_evaluator(ctx, t, true).third
+                match base.kind {
+                    GeometryKind::ELLIPSE => base.ellipse_evaluator(ctx, t, true).third,
+                    GeometryKind::SPLINE => base.spline_third_derivative(ctx, t, true, super::spline_root::PN_DEFAULT),
+                    other => panic!(
+                        "the exact third derivative (slot 61) of the base of the geometry type {} of an offset curve \
+                         in build_offset_data (0x5d8540) comes with task C.1ew",
+                        other.0
+                    ),
+                }
             } else {
-                estimate_ellipse_third_derivative(&base, ctx, t)
+                estimate_base_third_derivative(&base, ctx, t)
             }
         });
         build_offset_data(curve, third, d, ctx.epsilon)
@@ -350,6 +470,7 @@ mod tests {
                 distance,
                 parent_is_base: true,
                 best_code: false,
+                base_curve: BaseCurve::default(),
             }),
             ..BondGeometry::new(
                 GeometryKind::OFFSET_ELLIPSE,
@@ -413,6 +534,24 @@ mod tests {
         assert_eq!(moved.value, offset.value, "the base curve does not move");
         let d = moved.offset_distance(&ctx, true);
         assert!((d - 0.75).abs() < 1.0e-12 || (d - 0.25).abs() < 1.0e-12, "{d}");
+    }
+
+    /// `DCM2_geometry::build_offset_data` (0x5d8540) of the offset of a parametric curve, measured with `gdb` in the
+    /// `feat` session of the seed 3301 (the root of a COINCIDENT of a point and the offset at the add, step 70): the
+    /// base gives P = (131.5, 3.22), P′ = (1, 0.7), and P″ = (0, 0.7) at t = 1 (the callback with the three outputs),
+    /// the distance is 0.12, and the caller asks for Q and Q′ only.
+    #[test]
+    fn the_offset_of_a_parametric_curve_agrees_with_the_original() {
+        let v = |x: u64, y: u64| Vec2::new(f64::from_bits(x), f64::from_bits(y));
+        let e = CurveDerivatives {
+            point: v(0x4060_7000_0000_0000, 0x4009_c28f_5c28_f5c2),
+            first: v(0x3ff0_0000_0000_0000, 0x3fe6_6666_6666_6667),
+            second: v(0x0000_0000_0000_0000, 0x3fe6_6666_6666_6667),
+        };
+        let q = build_offset_data(e, None, f64::from_bits(0x3fbe_b851_eb85_1eb8), 1.0e-14);
+        let bits = |p: Vec2| (p.x.to_bits(), p.y.to_bits());
+        assert_eq!(bits(q.point), (0x4060_7233_bc86_37ca, 0x4008_f939_be82_c00c));
+        assert_eq!(bits(q.first), (0x3ff0_bd2c_5d25_9eb5, 0x3fe7_6f3e_1c01_77cb));
     }
 
     #[test]

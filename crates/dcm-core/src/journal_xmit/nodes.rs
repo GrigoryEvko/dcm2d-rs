@@ -1699,10 +1699,45 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 };
                 self.s.bond_geometry(g).value(&view)
             }
-            GeometryKind::OFFSET_ELLIPSE | GeometryKind::PARAMETRIC if !self.asks() => not_ported(&format!(
-                "slot 169 of the geometry type {} in a transmit section of the journal (xmit_dnodes, 0x33dda0)",
-                self.s.geometry(g).kind.0
-            )),
+            GeometryKind::OFFSET_ELLIPSE if !self.asks() => {
+                // `DCM2_orig_offset_curve::value` (0x5d7a80) with no query: slot 169 of the base curve (+392), the
+                // centre of the ellipse with the reads of the writer. The base is the first parent that is not an
+                // offset curve (`offset_base`, slot 114).
+                let mut base = g;
+                while let Some(parent) = self.s.g_nodes[base].offset_parent {
+                    base = parent;
+                }
+                let is_base = self.s.g_nodes[base].geometry == self.s.offset_geometry(g).base;
+                if !is_base || self.s.geometry(base).kind != GeometryKind::ELLIPSE {
+                    not_ported(
+                        "slot 169 of an offset curve whose base is not an ellipse g node in xmit_dnodes (0x33dda0)",
+                    );
+                }
+                self.ellipse_centre(base)
+            }
+            GeometryKind::PARAMETRIC if !self.asks() => {
+                // `DCM2_parametric::value(true)` (0x76d280) with no query: slot 66 gives the stored minimum (or the
+                // parameter of an active extension at the minimum end), then P of slot 61 at it (P only, the side 2)
+                // in the present state.
+                let Some(curve) = self.s.geometry(g).parametric.as_deref() else {
+                    not_ported("slot 169 of a copy parametric with no query in xmit_dnodes (0x33dda0)");
+                };
+                let b = curve.limits().lo;
+                let view = crate::construct::geometry::ViewContext {
+                    state: self.view(g).state,
+                    ..self.s.bond_globals().view
+                };
+                self.s
+                    .bond_geometry(g)
+                    .parametric_app_evaluator(
+                        &view,
+                        b,
+                        true,
+                        crate::construct::spline_root::PN_DEFAULT,
+                        crate::construct::parametric::POINT_ONLY,
+                    )
+                    .point
+            }
             GeometryKind::OFFSET_ELLIPSE => {
                 // `DCM2_orig_offset_curve::value` (0x5d7a80): slot 169 of the base curve (+392), the centre of an
                 // ellipse (`ellipse_centre(true)`, which asks the application).
@@ -1836,6 +1871,8 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     ///   geometry of the application asks `ellipse_direction` (then `D3U_normalise`), `ellipse_major_radius`,
     ///   `ellipse_minor_radius`, and `ellipse_center`, in this sequence. With d, a, b, and c of these answers,
     ///   A = a·d (or (0, 0) if a < ε) and B = (−b)·(d.y, −d.x) (or (0, 0) if b < ε), and P = (c + A·cos t) + B·sin t.
+    /// - An offset of an ellipse: with the query, the frustum evaluator of the base ellipse and the frustum offset
+    ///   distance, then `build_offset_data`. Else the evaluator of the cached base ellipse and the cached distance.
     ///
     /// # Panics
     ///
@@ -1879,7 +1916,9 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
                 let curve = self.frustum_ellipse_evaluator(base.app, t, view.epsilon);
                 crate::construct::offset::build_offset_data(curve, None, d, view.epsilon).point
             }
-            GeometryKind::ELLIPSE => {
+            // An offset of an ellipse with no query: `DCM2_offset_curve::parametric_evaluator` (0x5d8b60) of the
+            // cached base ellipse and the offset distance.
+            GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => {
                 let geometry = self.s.bond_geometry(g);
                 crate::construct::ellipse::help_parameter_point(&geometry, help, &view)
             }

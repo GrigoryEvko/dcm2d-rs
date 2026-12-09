@@ -88,7 +88,7 @@ pub fn r_l_pa(b: &mut BondData) -> i32 {
                 | GeometryKind::SPLINE
                 | GeometryKind::OFFSET_ELLIPSE
                 | GeometryKind::CONIC
-        ),
+        ) || super::spline_root::is_offset_curve(curve.kind),
         "DCM2_r_l_pa (0x78a6e0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
