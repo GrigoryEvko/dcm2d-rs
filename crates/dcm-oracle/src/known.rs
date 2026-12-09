@@ -162,18 +162,99 @@ pub struct OriginalUb {
     pub reason: &'static str,
 }
 
+/// The proof of the rows of `DCM_help_parameters` (task C.1oa). The per-seed evidence of `gdb` is in the report of
+/// the task.
+const HELP_PARAMETERS_REASON: &str = "slot 15 of DCM2_dimension_data (DCM2_dimension_data::help_parameter, 0x37fdf0) \
+     returns 0 with no write for an end with no dim end, and DCM2_dim_end::help_parameter (0x389800) for a dim end \
+     with no help object. DCM2_dimension_data::dimension_parameter (0x384810) then returns its unset local [rsp+8], \
+     which the journal line of dimension_system::help_parameters (0x3a5500) writes. Measured with gdb in each listed \
+     seed: slot 15 gives 0, the local is not written (often the stack-protector canary, which changes at each run), \
+     and the journal writes its bits. The port gives 0.0";
+
+/// The proof of the rows of `DCM_last_evaluation_type_p` (task C.1oa). The per-seed evidence of `gdb` is in the
+/// report of the task.
+const LAST_EVALUATION_TYPE_P_REASON: &str = "dimension_system::last_evaluation_type(p_node *) (0x3b7160, the call at \
+     0x3b7258) calls the t node method DCM2_idim_sys_manager::last_evaluation_type (0xaf85a0) with the p node, which \
+     reads the dwords +488, +496, +500, and +504 of it (DCM2_g_node::not_computed, 0x5f5da0). Measured with gdb in \
+     each listed seed: malloc_usable_size of the p node is 264, thus each read lies past the end of its allocation, \
+     in the next heap chunk. The port gives the result of the p node method (0x6971d0)";
+
+/// A row of [`ORIGINAL_UB`] for `DCM_help_parameters` in the API model of `seed`.
+const fn help_parameters_row(seed: u64) -> OriginalUb {
+    OriginalUb {
+        profile: GeneratorProfile::Api,
+        seed,
+        function: "DCM2_dimension_data::dimension_parameter",
+        address: 0x384810,
+        reason: HELP_PARAMETERS_REASON,
+    }
+}
+
+/// A row of [`ORIGINAL_UB`] for `DCM_last_evaluation_type_p` in the API model of `seed`.
+const fn last_evaluation_type_p_row(seed: u64) -> OriginalUb {
+    OriginalUb {
+        profile: GeneratorProfile::Api,
+        seed,
+        function: "DCM2_idim_sys_manager::last_evaluation_type(DCM2_t_node *)",
+        address: 0xaf85a0,
+        reason: LAST_EVALUATION_TYPE_P_REASON,
+    }
+}
+
+// Shorter names for the rows of the API models.
+use help_parameters_row as ub2;
+use last_evaluation_type_p_row as ub5;
+
 /// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
-/// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair.
-pub const ORIGINAL_UB: &[OriginalUb] = &[OriginalUb {
-    profile: GeneratorProfile::Wide,
-    seed: 7804,
-    function: "DCM2_geometry::inverted",
-    address: 0x6637f0,
-    reason: "DCM2_idimension_system::transform_from_initial (0x631de0, the call at 0x631f5f) of DCM_enquire_transform_\
-             from_initial2 before a solve gives the inversion bits of the geometry (g node +208) of an application \
-             size. That object is a DCM2_scalar_freedom of 136 bytes, and inverted reads its dword +376: heap memory \
-             after its end (measured with gdb: 0x64, thus the result 288)",
-}];
+/// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair, and each seed of the API rows
+/// has its own measurement (task C.1oa: 220 seeds of `DCM_help_parameters`, 101 seeds of
+/// `DCM_last_evaluation_type_p`).
+#[rustfmt::skip]
+pub const ORIGINAL_UB: &[OriginalUb] = &[
+    OriginalUb {
+        profile: GeneratorProfile::Wide,
+        seed: 7804,
+        function: "DCM2_geometry::inverted",
+        address: 0x6637f0,
+        reason: "DCM2_idimension_system::transform_from_initial (0x631de0, the call at 0x631f5f) of \
+                 DCM_enquire_transform_from_initial2 before a solve gives the inversion bits of the geometry (g node \
+                 +208) of an application size. That object is a DCM2_scalar_freedom of 136 bytes, and inverted reads \
+                 its dword +376: heap memory after its end (measured with gdb: 0x64, thus the result 288)",
+    },
+    ub2(0), ub2(4), ub2(9), ub2(44), ub2(158), ub2(165), ub2(219), ub2(226), ub2(287), ub2(289),
+    ub2(304), ub2(311), ub2(320), ub2(345), ub2(349), ub2(407), ub2(436), ub2(455), ub2(470), ub2(482),
+    ub2(495), ub2(503), ub2(510), ub2(535), ub2(541), ub2(546), ub2(570), ub2(598), ub2(608), ub2(635),
+    ub2(656), ub2(673), ub2(736), ub2(745), ub2(754), ub2(767), ub2(796), ub2(800), ub2(842), ub2(852),
+    ub2(939), ub2(946), ub2(983), ub2(1033), ub2(1051), ub2(1065), ub2(1076), ub2(1079), ub2(1135), ub2(1138),
+    ub2(1157), ub2(1178), ub2(1197), ub2(1208), ub2(1237), ub2(1239), ub2(1249), ub2(1293), ub2(1303), ub2(1332),
+    ub2(1347), ub2(1352), ub2(1411), ub2(1414), ub2(1467), ub2(1497), ub2(1503), ub2(1555), ub2(1633), ub2(1652),
+    ub2(1674), ub2(1686), ub2(1733), ub2(1776), ub2(1807), ub2(1823), ub2(1825), ub2(1830), ub2(1842), ub2(1858),
+    ub2(1859), ub2(1865), ub2(1896), ub2(1910), ub2(1971), ub2(1986), ub2(2005), ub2(2010), ub2(2028), ub2(2050),
+    ub2(2063), ub2(2064), ub2(2087), ub2(2149), ub2(2172), ub2(2175), ub2(2185), ub2(2194), ub2(2207), ub2(2214),
+    ub2(2223), ub2(2235), ub2(2265), ub2(2317), ub2(2321), ub2(2336), ub2(2341), ub2(2344), ub2(2368), ub2(2375),
+    ub2(2380), ub2(2393), ub2(2397), ub2(2410), ub2(2518), ub2(2567), ub2(2588), ub2(2596), ub2(2636), ub2(2662),
+    ub2(2670), ub2(2676), ub2(2678), ub2(2702), ub2(2707), ub2(2712), ub2(2714), ub2(2717), ub2(2721), ub2(2726),
+    ub2(2742), ub2(2766), ub2(2802), ub2(2819), ub2(2843), ub2(2847), ub2(2880), ub2(2894), ub2(2925), ub2(2947),
+    ub2(2948), ub2(2952), ub2(3008), ub2(3014), ub2(3062), ub2(3091), ub2(3112), ub2(3284), ub2(3360), ub2(3400),
+    ub2(3416), ub2(3445), ub2(3459), ub2(3483), ub2(3524), ub2(3554), ub2(3558), ub2(3564), ub2(3602), ub2(3605),
+    ub2(3612), ub2(3613), ub2(3625), ub2(3653), ub2(3666), ub2(3711), ub2(3741), ub2(3799), ub2(3817), ub2(3841),
+    ub2(3842), ub2(3845), ub2(3853), ub2(3898), ub2(3905), ub2(3912), ub2(3964), ub2(4090), ub2(4114), ub2(4150),
+    ub2(4162), ub2(4192), ub2(4196), ub2(4277), ub2(4284), ub2(4300), ub2(4319), ub2(4350), ub2(4351), ub2(4390),
+    ub2(4451), ub2(4503), ub2(4512), ub2(4528), ub2(4541), ub2(4559), ub2(4565), ub2(4588), ub2(4639), ub2(4643),
+    ub2(4652), ub2(4658), ub2(4691), ub2(4733), ub2(4766), ub2(4775), ub2(4798), ub2(4804), ub2(4823), ub2(4834),
+    ub2(4839), ub2(4841), ub2(4872), ub2(4957), ub2(4959), ub2(4960), ub2(4979), ub2(4985), ub2(4986), ub2(4992),
+    ub5(53), ub5(74), ub5(162), ub5(222), ub5(240), ub5(323), ub5(327), ub5(432), ub5(434), ub5(697),
+    ub5(715), ub5(839), ub5(845), ub5(954), ub5(1009), ub5(1101), ub5(1142), ub5(1183), ub5(1200), ub5(1312),
+    ub5(1330), ub5(1392), ub5(1486), ub5(1551), ub5(1567), ub5(1620), ub5(1666), ub5(1718), ub5(1793), ub5(1867),
+    ub5(1979), ub5(2295), ub5(2359), ub5(2367), ub5(2377), ub5(2383), ub5(2528), ub5(2537), ub5(2541), ub5(2570),
+    ub5(2652), ub5(2683), ub5(2686), ub5(2719), ub5(2749), ub5(2783), ub5(2789), ub5(2791), ub5(2797), ub5(2798),
+    ub5(2814), ub5(2845), ub5(2855), ub5(2874), ub5(2917), ub5(2940), ub5(3012), ub5(3113), ub5(3176), ub5(3191),
+    ub5(3288), ub5(3313), ub5(3365), ub5(3513), ub5(3544), ub5(3709), ub5(3717), ub5(3764), ub5(3793), ub5(3821),
+    ub5(3826), ub5(3850), ub5(3902), ub5(3987), ub5(3994), ub5(4004), ub5(4007), ub5(4051), ub5(4076), ub5(4111),
+    ub5(4190), ub5(4210), ub5(4256), ub5(4281), ub5(4353), ub5(4399), ub5(4415), ub5(4428), ub5(4433), ub5(4462),
+    ub5(4521), ub5(4587), ub5(4662), ub5(4704), ub5(4750), ub5(4757), ub5(4763), ub5(4817), ub5(4876), ub5(4913),
+    ub5(4958),
+];
 
 /// The row of [`ORIGINAL_UB`] of a model, or `None`. O(n) in the length of the list.
 #[must_use]
@@ -195,6 +276,25 @@ mod tests {
         assert_eq!((row.function, row.address), ("DCM2_geometry::inverted", 0x6637f0));
         assert_eq!(original_ub(GeneratorProfile::Cad, 7804), None);
         assert_eq!(original_ub(GeneratorProfile::Wide, 7805), None);
+        let help = original_ub(GeneratorProfile::Api, 4).expect("the row of api 4");
+        assert_eq!(help.address, 0x384810);
+        let p = original_ub(GeneratorProfile::Api, 74).expect("the row of api 74");
+        assert_eq!(p.address, 0xaf85a0);
+        assert_eq!(original_ub(GeneratorProfile::Api, 5), None);
+        assert_eq!(original_ub(GeneratorProfile::Ineq, 4), None);
+    }
+
+    #[test]
+    fn each_original_ub_row_has_its_own_profile_and_seed() {
+        let mut keys: Vec<(String, u64)> = super::ORIGINAL_UB
+            .iter()
+            .map(|row| (format!("{:?}", row.profile), row.seed))
+            .collect();
+        let count = keys.len();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), count);
+        assert_eq!(count, 1 + 220 + 101);
     }
 
     #[test]
