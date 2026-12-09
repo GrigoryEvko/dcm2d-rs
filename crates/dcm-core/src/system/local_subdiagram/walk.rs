@@ -31,8 +31,6 @@ const D_FLAG_2: u32 = 2;
 const D_FLAG_4: u32 = 4;
 /// The geometry type 15 of a star node: the walk also keeps the two other nodes of the star.
 const STAR_TYPE: i32 = 15;
-/// The constraint types of `currently_regenerating` (0x795300): 15 (`DEPENDENCE`) and 24.
-const REGENERATING_TYPES: [i32; 2] = [15, 24];
 
 /// The two arguments of `collect_local_subdiagram` (0x684c40) that stay the same in the walk: the set bond type (a2)
 /// and the symmetric pairs (a3).
@@ -407,7 +405,14 @@ impl<F: Application> System<F> {
                 if limit > 0 && a6 > limit {
                     return false;
                 }
-                // `DCM2_idimension_system::solving_for_foa` (0x635c10) is false: the port has no FOA solve.
+                // `solving_for_foa` (0x535d80): slot 69 (`actual_e_node`) of the e node is the e node itself, and the
+                // walk pushes the g nodes of its bond stack (+240) onto the set +1128 of the local data.
+                if equation.is_some() && self.solving_for_foa(self.partition_of(g)) {
+                    crate::system::foa::not_ported(
+                        "DCM2_g_node::collect_local_subdiagram of the terms of an e node with solving_for_foa",
+                        0x68_4c40,
+                    );
+                }
             }
         }
         for &h in &bonds {
@@ -568,22 +573,6 @@ impl<F: Application> System<F> {
             return;
         }
         data.rows += self.d_rows(d);
-    }
-
-    /// `DCM2_g_node::currently_regenerating()` (0x795300): an active bond of the type 15 or 24 whose first end is the
-    /// node, and whose d node is not between rigid (slot 147). O(b) in the bonds.
-    ///
-    /// # Panics
-    ///
-    /// For a node with an active bond of the type 15 or 24: slot 147 of such a d node is not read (task N.3).
-    fn currently_regenerating(&self, g: Id<GNode>) -> bool {
-        for h in self.active_bonds(g) {
-            let d = self.bonds[h].d_node;
-            if REGENERATING_TYPES.contains(&self.d_nodes[d].kind.0) {
-                not_in_slice("DCM2_g_node::currently_regenerating of a dependence", 0x79_5300, "N.3");
-            }
-        }
-        false
     }
 }
 

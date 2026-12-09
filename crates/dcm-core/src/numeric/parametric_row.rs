@@ -975,6 +975,7 @@ impl<F: Application> System<F> {
             return;
         }
         let state = self.globals.apply_state;
+        let undone = self.globals.prepare_undone;
         let g = s.record(p.record).node;
         let kind = self.g_kind(g);
         let d = self.bonds[p.bond].d_node;
@@ -986,7 +987,7 @@ impl<F: Application> System<F> {
             panic!("DCM2_dimension_data::reset_transform (0x387120) of a help vector of a parametric row")
         };
         if end.help.dword_28 != 1 && end.help.dword_32 != 1 {
-            end.help.reset_transform(state, true);
+            end.help.reset_transform(state, true, undone);
         }
     }
 

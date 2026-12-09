@@ -58,6 +58,26 @@ impl<F: Application> System<F> {
         if fixed <= 1 {
             self.re_order_circles(s);
         }
+        // LABEL_24 and LABEL_48: each path ends with `re_order_for_foa` if the g2 byte +104 is set.
+        if self.subdiagram_solving_for_foa(s) {
+            self.re_order_for_foa(s);
+        }
+    }
+
+    /// `DCM2_subdiagram::re_order_for_foa()` (0x53ce70): the members that are not offset nodes (slot 12 of the node
+    /// data, `offset_node`) keep their order at the start of the records, and the offset nodes follow in the opposite
+    /// order (they go onto a stack, and the copy starts at its top). Only the node pointers (+128) of the records move.
+    /// O(n) in the members.
+    fn re_order_for_foa(&self, s: &mut Subdiagram) {
+        let (mut order, mut offsets): (Vec<_>, Vec<_>) =
+            s.g.iter()
+                .map(|r| r.node)
+                .partition(|&g| self.g_nodes[g].offset_parent.is_none());
+        offsets.reverse();
+        order.append(&mut offsets);
+        for (record, node) in s.g.iter_mut().zip(order) {
+            record.node = node;
+        }
     }
 
     /// The model size of `re_order_nodes` (0xaa94b0): the manager globals +88 divided by +96. It is

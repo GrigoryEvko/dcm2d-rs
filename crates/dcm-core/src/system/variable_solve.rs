@@ -336,8 +336,8 @@ impl<F: Application> System<F> {
     ///
     /// With one active cf node that is an e node, the derivative d of the term ([`Self::cf_derivative_value`]) gives the
     /// result: for a linear equation it is the coefficient, for a non-linear equation the answer of
-    /// `equation_derivative_value`. If the derivative does not fail and the angular resolution (manager globals +96) is
-    /// not more than |d|, the case is 4. Else the s index is `define_from_single_double(0.0)`. Each other case gives
+    /// `equation_derivative_value`. If the derivative does not fail and the angular resolution (manager globals +96,
+    /// or 1e-8 with `solving_for_foa`) is not more than |d|, the case is 4. Else the s index is `define_from_single_double(0.0)`. Each other case gives
     /// the case 4.
     ///
     /// # Panics
@@ -353,8 +353,12 @@ impl<F: Application> System<F> {
         if self.inequality_variable(v) {
             return SIndex::new(SIndexCase(4));
         }
-        // `solving_for_foa` is false: the g2 globals byte +104 is 0.
-        let resolution = self.globals.resolutions.angular;
+        // `solving_for_foa` (the g2 globals byte +104) gives the tolerance 1e-8.
+        let resolution = if self.solving_for_foa(self.partition_of(v)) {
+            1.0e-8
+        } else {
+            self.globals.resolutions.angular
+        };
         if self
             .cf_derivative_value(e, v)
             .is_some_and(|d| crate::branch::jbe(resolution, d.abs()))

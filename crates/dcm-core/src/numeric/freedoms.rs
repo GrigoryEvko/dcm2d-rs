@@ -54,8 +54,8 @@ impl<F: Application> System<F> {
     ///
     /// With fixed neighbours (+80) and `translations` clear, the function returns at once, because +376
     /// (`use_t_nodes`) is clear in the port. Else it returns if `contains_pp_symmetry` (slot 13) is true, if the
-    /// record 0 has no node, or with `solving_for_foa`. The base `contains_pp_symmetry` (0xaa34b0) gives 0, slot 104
-    /// of a local subdiagram gives 1, and the port has no first-order analysis.
+    /// record 0 has no node, or with `solving_for_foa` of the system of the subdiagram (+32). The base
+    /// `contains_pp_symmetry` (0xaa34b0) gives 0, and slot 104 of a local subdiagram gives 1.
     ///
     /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e record (slot 4, `an_e_node`)
     /// whose e node (slot 69, `actual_e_node`) is an inequality (slot 160). With such a record, the first member that
@@ -72,6 +72,10 @@ impl<F: Application> System<F> {
     ///
     /// For `translations` (the flags of the linear patterns, task N.3).
     pub fn fix_translational_freedom(&self, s: &mut Subdiagram, translations: bool) {
+        // With `translations` or with no fixed neighbour, `solving_for_foa` of the system (+32) returns at once.
+        if (translations || s.fixed.is_empty()) && self.subdiagram_solving_for_foa(s) {
+            return;
+        }
         assert!(
             !translations,
             "fix_translational_freedom (0xac6b40) with translations comes with task N.3"
@@ -110,8 +114,9 @@ impl<F: Application> System<F> {
         set_fixed(&mut s.g[i], 1, RIGID_MOTION);
     }
 
-    /// `DCM2_subdiagram::fix_rotational_freedom()` (0xab6a70): with no first-order analysis and a null +184, the part
-    /// 0xab6640. The result is `true` if the rotation is fixed. The callers ignore it. O(n + m).
+    /// `DCM2_subdiagram::fix_rotational_freedom()` (0xab6a70): `false` with `solving_for_foa` of the system of the
+    /// subdiagram, else with a null +184 the part 0xab6640. The result is `true` if the rotation is fixed. The callers
+    /// ignore it. O(n + m).
     ///
     /// 1. With fixed neighbours and +376 (`use_t_nodes`) clear, the result is `true`.
     /// 2. Slot 104 of a local subdiagram (`local_subdiagram`, 0x683300) gives 1, thus the result is `true`. Slot 104
@@ -130,6 +135,9 @@ impl<F: Application> System<F> {
     /// For a member of the type 5, for an angle d record of a star, and for a member of the types 4 to 6 with
     /// angular freedoms (task N.3).
     pub fn fix_rotational_freedom(&self, s: &mut Subdiagram) -> bool {
+        if self.subdiagram_solving_for_foa(s) {
+            return false;
+        }
         if !s.fixed.is_empty() || s.local {
             return true;
         }
@@ -209,9 +217,16 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `solving_for_foa` of the system of the subdiagram `s` (+32, refer to [`Self::solving_for_foa`]): the partition
+    /// of the subdiagram, or the partition of its seed if the maker of the subdiagram gave none. O(1).
+    pub(crate) fn subdiagram_solving_for_foa(&self, s: &Subdiagram) -> bool {
+        let p = s.partition.unwrap_or_else(|| self.partition_of(s.seed));
+        self.solving_for_foa(p)
+    }
+
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 115 to 147): with +374 clear,
-    /// [`Self::fix_translational_freedom`] with `false`, then [`Self::fix_rotational_freedom`]. `solving_for_foa` is
-    /// false, and +184 is null. O(n + m).
+    /// [`Self::fix_translational_freedom`] with `false`, then [`Self::fix_rotational_freedom`]. The block of
+    /// `solving_for_foa` reads +184, which is null. O(n + m).
     pub fn fix_rigid_motions_for_resolve(&self, s: &mut Subdiagram) {
         if s.params_374 {
             return;
