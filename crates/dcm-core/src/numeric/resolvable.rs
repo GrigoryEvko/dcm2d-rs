@@ -362,8 +362,8 @@ impl<F: Application> System<F> {
     /// 5. For v = 2: if n is not more than `get_large_system_n_dof_threshold` (210), or the pre-solve executed (v50),
     ///    `matrix_rank(null, &estimate, null, false, 0)` gives the estimate of the solved rows. Else the estimate of
     ///    the first `matrix_rank` stays. Then LABEL_147: `estimate` gets it, and LABEL_149.
-    /// 6. For v = 3: `estimate` gets 0.0. The g2 byte +104 and the partition object +3280 set the parameter byte 3.
-    ///    The two are clear in the port. Then LABEL_149.
+    /// 6. For v = 3: `estimate` gets 0.0. The g2 byte +104 (`solving_for_foa`) and the partition object +3280 (null
+    ///    in the port) set the parameter byte 3. Then LABEL_149.
     /// 7. LABEL_149: the state is 1, and [`Self::calculate_if_internally_well_defined`] (LABEL_150). Without the
     ///    parameter byte 3, LABEL_120 and LABEL_121: [`Self::check_derivatives`], then [`Self::resolvable_end`].
     ///
@@ -385,7 +385,7 @@ impl<F: Application> System<F> {
     pub fn resolvable_after_solve(
         &mut self,
         s: &mut Subdiagram,
-        params: &SubResolvabilityParameters,
+        params: &mut SubResolvabilityParameters,
         rank: dcm_matrix::MatrixRank,
         executed: bool,
         estimate: Option<&mut f64>,
@@ -415,6 +415,10 @@ impl<F: Application> System<F> {
             };
             if let Some(estimate) = estimate {
                 *estimate = value;
+            }
+            // The g2 byte +104 (`solving_for_foa`) sets the parameter byte 3 of the caller for the result 3.
+            if solved == 3 && self.subdiagram_solving_for_foa(s) {
+                params.0[3] = true;
             }
             // LABEL_149 and LABEL_150.
             s.state = 1;

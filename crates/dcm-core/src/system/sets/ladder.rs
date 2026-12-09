@@ -718,8 +718,7 @@ impl<F: Application> System<F> {
     /// parametric. Else its rows (`n_constraints`) add to the angle rows (slot 204 gives `true`) or to the other rows.
     ///
     /// A line gives 0 for more than one angle row, and the code 10 for two rows in sum. A point or a circle (the types
-    /// 0, 2, and 12) gives 10 for two other rows. With no angle row, `solving_for_foa` gives 0: it is false in the
-    /// port.
+    /// 0, 2, and 12) gives 10 for two other rows. With no angle row, `solving_for_foa` gives 0.
     fn ladder_support_code(&self, g: Id<GNode>, externals: &[Id<Bond>], flagged: &HashSet<Id<GNode>>) -> i32 {
         let (mut angle_rows, mut rows) = (0, 0);
         for &h in externals.iter().rev() {
@@ -741,6 +740,9 @@ impl<F: Application> System<F> {
             } else {
                 rows += self.d_rows(d);
             }
+        }
+        if angle_rows == 0 && self.solving_for_foa(self.partition_of(g)) {
+            return 0;
         }
         match self.geometry(g).kind.0 {
             1 if angle_rows > 1 => 0,

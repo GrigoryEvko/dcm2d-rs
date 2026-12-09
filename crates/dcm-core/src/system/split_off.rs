@@ -264,9 +264,9 @@ impl<F: Application> System<F> {
     ///    the same test on the r node of each active radius bond (the list +176, `DCM2_hr_node::radius_node`).
     /// 2. The offset trees (slot 26, slot 12 of the node data, `n_offsets`): the port has no offset geometry.
     /// 3. `split_pgm_loop_rim_node` of `g`.
-    /// 4. `solving_for_foa` is false, thus a drag construction equivalence (`split_drag_construction_equivalence`)
-    ///    gives `true`. Else a point with a constraint frame list (+344) can give `true`: the slice has no constraint
-    ///    frame.
+    /// 4. With `solving_for_foa` and `DCM2_foa_processor::regenerating(g)` (`foa_regenerating`), `false`.
+    ///    Else a drag construction equivalence (`split_drag_construction_equivalence`) gives `true`. Else a point with
+    ///    a constraint frame list (+344) can give `true`: the slice has no constraint frame.
     ///
     /// Found in the session 180 of the profile `ineq`: the line of an angle with an inequality variable is never
     /// splittable, thus `two_point_splittable` (0x9bf4f0) merges its component (measured with `gdb`: the original
@@ -282,6 +282,9 @@ impl<F: Application> System<F> {
         }
         if self.split_pgm_loop_rim_node(g) {
             return true;
+        }
+        if self.solving_for_foa(self.partition_of(g)) && self.foa_regenerating(g) {
+            return false;
         }
         let mut visited = vec![g];
         self.split_drag_construction_equivalence(g, &mut visited)
@@ -617,8 +620,9 @@ impl<F: Application> System<F> {
     /// `true` without it, unless a direct drag has unresolved offsets (`unresolved_offsets`, also for the nodes of the
     /// list of slot 26). Each other type that is not 4 to 6 or 18 to 21 gives `false`.
     ///
-    /// A spline or a conic (the types 5 and 6), with `solving_for_foa` (0x535d80, the g2 globals byte +104) false and
-    /// no offset node (slot 12 of the node data):
+    /// A spline or a conic (the types 5 and 6) with no offset node (slot 12 of the node data): a regenerated parametric
+    /// (`a_regenerated_parametric(false)`) gives `false` with `solving_for_foa` (0x535d80, the g2 globals byte +104).
+    /// Then:
     ///
     /// 1. A direct drag (`being_dragged_directly(false)`) of the drag type 1 gives `true`, because
     ///    `unresolved_offsets` gives `false`.
@@ -644,6 +648,9 @@ impl<F: Application> System<F> {
             4 | 18 | 20 | 21 => not_ported("splittable_geometry of the types 4, 18, 20, and 21", 0x9b_2ed0),
             5 | 6 => {
                 let regenerated = self.a_regenerated_parametric(g, false);
+                if regenerated && self.solving_for_foa(self.partition_of(g)) {
+                    return false;
+                }
                 let drag_type = self.g_nodes[g].drag.map_or(7, |d| d.kind);
                 if self.being_dragged_directly(g, false) && drag_type == 1 {
                     return true;
@@ -2234,7 +2241,7 @@ impl<F: Application> System<F> {
     /// (slot 178, with an alt: [`Self::mark_resolved_alt`]) gives 0, or if the resolvable type (+288) is 2. Then:
     ///
     /// 1. Without `resolve_singular_subsystems`: `ensure_s_index_set` of the alt, and `false` for a singular s index
-    ///    of the alt (with the angular resolution).
+    ///    of the alt (with the angular resolution, or 1e-8 with `solving_for_foa` of the system of the alt).
     /// 2. In the singular mode (the manager globals byte +251): `ensure_s_index_set` of the alt, and the result is
     ///    `true` only if the s index of the alt is not low.
     /// 3. Else the result is `true`.
@@ -2249,7 +2256,8 @@ impl<F: Application> System<F> {
         }
         if !self.split_resolve_singular(g) {
             self.ensure_s_index_set(alt);
-            if self.node_s_index(alt).singular(self.globals.resolutions.angular, false) {
+            let foa = self.solving_for_foa(self.partition_of(alt));
+            if self.node_s_index(alt).singular(self.globals.resolutions.angular, foa) {
                 return false;
             }
         }
@@ -2271,10 +2279,28 @@ impl<F: Application> System<F> {
         result
     }
 
+    /// The test of `DCM2_two_point_marker::verify` (0x9b2120, the decompiled lines 50 thru 68 and 164 thru 170) with
+    /// `solving_for_foa`: two points p1 and p2 that are concentric (`DCM2_geometries_concentric` with the linear
+    /// resolution), or two lines that are parallel (`DCM2_geometries_parallel` with the angular resolution). A point
+    /// and a geometry of a different type give `false`. O(1).
+    fn foa_split_parents_degenerate(&self, p1: Id<GNode>, p2: Id<GNode>) -> bool {
+        use super::failure::rig::{geometries_concentric, geometries_parallel};
+        let view = self.bond_globals().view;
+        let (k1, k2) = (self.geometry(p1).kind.0, self.geometry(p2).kind.0);
+        let (a, b) = (self.bond_geometry(p1), self.bond_geometry(p2));
+        let resolutions = &self.globals.resolutions;
+        if k1 == 0 && k2 == 0 {
+            geometries_concentric(&a, &b, resolutions.linear, &view)
+        } else {
+            k1 == 1 && k2 == 1 && geometries_parallel(&a, &b, resolutions.angular, &view)
+        }
+    }
+
     /// `DCM2_two_point_marker::verify(list, sets)` (slot 369, 0x9b2120) of `marker`. O(n²) for the searches.
     ///
-    /// R2 (+544) joins the children c1 and c2, and its partner R1 joins the parents p1 and p2. `solving_for_foa` is
-    /// false. Two lines at +552 and +560 give `true` (`LABEL_22`). Else:
+    /// R2 (+544) joins the children c1 and c2, and its partner R1 joins the parents p1 and p2. With `solving_for_foa`,
+    /// two parents that `foa_split_parents_degenerate` accepts give `false`. Two lines at +552 and +560 give
+    /// `true` (`LABEL_22`). Else:
     ///
     /// 1. If a is split and c1 is not p1: `resolvable_at_split(c1, p1)`. A `true` result gives `true` if b is not
     ///    split or if it is the second result. Else, if b is split and c2 is not p2: `resolvable_at_split(c2, p2)`.
@@ -2299,6 +2325,9 @@ impl<F: Application> System<F> {
         let r1 = self.split_nodes.renormalised[&m.split].partner;
         let (c1, c2) = self.split_d_ends(m.split);
         let (p1, p2) = self.split_d_ends(r1);
+        if self.solving_for_foa(p) && self.foa_split_parents_degenerate(p1, p2) {
+            return false;
+        }
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
         if !(line(m.a) && line(m.b)) {
             let mut found = None;

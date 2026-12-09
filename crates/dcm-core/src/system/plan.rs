@@ -530,7 +530,8 @@ impl<F: Application> System<F> {
         if second {
             self.jiggle_dragged_geometries(p, false, false);
         }
-        let fixed = !matches!(self.partitions[p].mode, 4 | 5) && self.do_fix(p);
+        // With `solving_for_foa`, the original calls no `do_fix` (decompiled lines 53 thru 61).
+        let fixed = !matches!(self.partitions[p].mode, 4 | 5) && !self.solving_for_foa(p) && self.do_fix(p);
         assert!(
             !fixed || self.partitions[p].mode != 3,
             "the artificially fixed nodes of do_fix (0xb43ef0) in the mode 3 come with task K.3"
@@ -669,18 +670,20 @@ impl<F: Application> System<F> {
     ///   10280 is not 2 or 3 or the mode m is not 0. Then `DCM2_pre_resolve_2d_patterns`.
     ///
     /// The port has no field for the manager globals byte +234. With the options of the oracle the second branch
-    /// runs: `gdb` shows `DCM2_pre_resolve_2d_patterns` in `p4_pattern_2d`. `solving_for_foa` is false.
+    /// runs: `gdb` shows `DCM2_pre_resolve_2d_patterns` in `p4_pattern_2d`. The first-order test takes the first
+    /// branch ([`Self::solving_for_foa`]).
     ///
     /// # Panics
     ///
-    /// For a localised mode (4 or 5) with a 2D pattern node: `just_pre_resolve_patt2d_nodes` (0x85f920) comes with
-    /// task B.4.
+    /// For a localised mode (4 or 5) or `solving_for_foa` with a 2D pattern node: `just_pre_resolve_patt2d_nodes`
+    /// (0x85f920) comes with task B.4.
     pub fn pre_resolve(&mut self, p: Id<Partition>) {
         // `a_localised_solving_mode` (0x635b20): the first branch, which acts only on the 2D pattern nodes.
-        if matches!(self.partitions[p].mode, 4 | 5) {
+        if matches!(self.partitions[p].mode, 4 | 5) || self.solving_for_foa(p) {
             assert!(
                 self.partitions[p].global_data.patterns == 0,
-                "just_pre_resolve_patt2d_nodes (0x85f920) of a localised mode comes with task B.4"
+                "just_pre_resolve_patt2d_nodes (0x85f920) of a localised mode or of the first-order test comes with \
+                 task B.4"
             );
             return;
         }

@@ -120,6 +120,20 @@ impl VectorEnd {
         );
     }
 
+    /// `reset_transform(a1)` (slot 24, 0x61ad40) of the help object in the apply-transforms state `state`: in the
+    /// states 4, 5, 8, and 13 (the bit set 0x2130), with the g2 globals byte +136 (`undone`) clear, and with `a1` or
+    /// with the byte +24 clear, the vector of the slot of the state gets the negative of the vector of slot 1
+    /// (`operator-`). Else that vector becomes (0, 0). +160 becomes 2. O(1).
+    pub fn reset_transform(&mut self, state: ApplyState, a1: bool, undone: bool) {
+        let k = state.slot();
+        self.help.slots[k] = if state.composes_with_slot_1() && !undone && (a1 || !self.undo_for_dynamic) {
+            -self.help.slots[1]
+        } else {
+            Vec2::ZERO
+        };
+        self.reset_state = 2;
+    }
+
     /// `initialise(globals)` (slot 22, 0x619fc0) of the help object: (0, 0) goes into the vector of each slot and 3
     /// into +160. The vector of slot 3 stays only if the byte +23 of the manager globals is set, which the port takes
     /// as 0 (as `HelpParameter::initialise` does). The base vector does not change. O(1).
@@ -208,6 +222,30 @@ mod tests {
             (end.help.base, end.help.slots[0]),
             (Vec2::new(1.0, 2.0), Vec2::new(-1.0, -2.0))
         );
+    }
+
+    #[test]
+    fn reset_transform_negates_slot_1_only_in_the_composed_states() {
+        // The state 5 uses slot 2 and composes with slot 1: slot 2 gets −(2, −2).
+        let state = ApplyState(5);
+        assert_eq!(state.slot(), 2);
+        let mut end = solved();
+        end.reset_transform(state, false, false);
+        assert_eq!((end.help.slots[2], end.reset_state), (Vec2::new(-2.0, 2.0), 2));
+        // The g2 globals byte +136 (`undone`) and the byte +24 without `a1` give (0, 0).
+        let mut end = solved();
+        end.reset_transform(state, false, true);
+        assert_eq!(end.help.slots[2], Vec2::ZERO);
+        let mut end = solved();
+        end.undo_for_dynamic = true;
+        end.reset_transform(state, false, false);
+        assert_eq!(end.help.slots[2], Vec2::ZERO);
+        end.reset_transform(state, true, false);
+        assert_eq!(end.help.slots[2], Vec2::new(-2.0, 2.0));
+        // The state 1 does not compose: its slot becomes (0, 0).
+        let mut end = solved();
+        end.reset_transform(ApplyState(1), true, false);
+        assert_eq!(end.help.slots[ApplyState(1).slot()], Vec2::ZERO);
     }
 
     #[test]

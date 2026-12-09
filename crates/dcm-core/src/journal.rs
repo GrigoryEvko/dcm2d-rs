@@ -138,7 +138,8 @@ const OPTION_ORDER: [i32; 80] = [
 
 /// The backdoors `DCM2_*` with a port of their lines that are not in [`crate::system::backdoors::SystemInt`] and
 /// [`crate::system::backdoors::SystemOnly`] (refer to [`backdoor`]).
-const PORTED_BACKDOORS: [&str; 17] = [
+const PORTED_BACKDOORS: [&str; 18] = [
+    "DCM2_test_FO_generation",
     "DCM2_set_dormant_state",
     "DCM2_freeze_p_node",
     "DCM2_set_max_partition_size",

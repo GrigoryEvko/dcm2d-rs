@@ -127,7 +127,7 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.t_nodes > 0 || self.create_t_nodes() {
             return;
         }
-        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) && self.model_supported_for_foa(p) {
+        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) && self.model_supported_for_foa(p, true) {
             let flags = &mut self.globals.backdoor;
             flags.create_t_nodes = true;
             flags.t_nodes_used = true;
@@ -167,13 +167,15 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::model_supported_for_foa(true)` (0x535ae0) of the partition `p`: `true` if the first
-    /// order analysis (and thus the temporary t nodes) supports each node of the partition. O(n + m + e) in the g
-    /// nodes with the members of their sets, the d nodes, and the e nodes.
+    /// `DCM2_idimension_system::model_supported_for_foa(a1)` (0x535ae0) of the partition `p`: `true` if the first
+    /// order analysis (and thus the temporary t nodes) supports each node of the partition. `consider_t_nodes` gives
+    /// `a1` true, and the first-order test (`DCM2_idimension_system::test_fo_generation`, 0x5398f0) gives false.
+    /// O(n + m + e) in the g nodes with the members of their sets, the d nodes, and the e nodes.
     ///
     /// 1. Each node of `unknown_list` (+56), from the head: a copy node (slot 304, `a_copy_g_node`) or a node that
-    ///    `supported_gnode` (0x535610, refer to `supported_g_node`) refuses gives `false`. A set (the type bits 0x4000380 at +28) gets the same test
-    ///    on each node of its member list (slot 228, then `glist`, +536).
+    ///    `supported_gnode(g, false, a1)` (0x535610, refer to `supported_g_node`) refuses gives `false`. A set
+    ///    (the type bits 0x4000380 at +28) gets the same test on each node of its member list (slot 228, then
+    ///    `glist`, +536).
     /// 2. Each d node of `dimension_list` (+104), from the head, that is an equal derivative d node (slot 242), or
     ///    that is not of the type 17 and not between rigid nodes (slot 147, `between_rigid(false)`), must have one of
     ///    the types 0 thru 2, 4 thru 7, 9, 12 thru 23, 26, 30, 31, or 72 (the masks 0x2F7 and 0x10000000000C4FFF).
@@ -181,17 +183,17 @@ impl<F: Application> System<F> {
     ///
     /// The `DCM2_apply_transforms` object of the original (the state 0) changes no value that the tests read.
     #[must_use]
-    pub fn model_supported_for_foa(&self, p: Id<Partition>) -> bool {
+    pub fn model_supported_for_foa(&self, p: Id<Partition>, a1: bool) -> bool {
         const SET_BITS: u32 = 0x400_0380;
         let unknown = self.partitions[p].unknown;
         for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
-            if self.g_nodes[g].copy_of.is_some() || !self.supported_g_node(g) {
+            if self.g_nodes[g].copy_of.is_some() || !self.supported_g_node(g, false, a1) {
                 return false;
             }
             if self.geometry(g).type_bit & SET_BITS != 0 {
                 let members = self.set_members_list(g);
                 for m in nodes_of(&self.g_nodes, &self.g_lists, members) {
-                    if self.g_nodes[m].copy_of.is_some() || !self.supported_g_node(m) {
+                    if self.g_nodes[m].copy_of.is_some() || !self.supported_g_node(m, false, a1) {
                         return false;
                     }
                 }
@@ -219,7 +221,7 @@ impl<F: Application> System<F> {
     /// Slot 147 of a d node with the argument `false`: `DCM2_star_d_node::between_rigid` (0x9cbfe0) for a star d node
     /// (the three nodes of the star are `unmovable(false)`, or the three are in one rigid set), else the base function
     /// ([`Self::d_between_rigid`]). O(1).
-    fn foa_between_rigid(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn foa_between_rigid(&self, d: Id<DNode>) -> bool {
         if self.star_of_d(d).is_none() {
             return self.d_between_rigid(d, false);
         }
@@ -232,15 +234,18 @@ impl<F: Application> System<F> {
         rigid_set(own).is_some_and(|set| rigid_set(a) == Some(set) && rigid_set(b) == Some(set))
     }
 
-    /// The static `supported_gnode(g, false, true)` (0x535610) of `model_supported_for_foa`. O(1).
+    /// The static `supported_gnode(g, a2, a3)` (0x535610) of `model_supported_for_foa` (a2 `false`) and of
+    /// `resolved_model_supported_for_foa` (a2 `true`, a3 `false`). O(b) in the bonds of `g`.
     ///
     /// - An ellipse (the type 3) needs L ≤ the major radius and L ≤ the minor radius (slots 57 and 58 with `true`),
     ///   with L the linear resolution (manager globals +88). Each compare is `comisd` with `jbe`.
-    /// - The types 22, 23, and 24 give `false` (the argument a2 is `false`).
+    /// - The types 22 and 24 give `false`, and the type 23 gives `a2`.
     /// - A t node (the type 27) gives `true` (slot 279, `t_node`, is not null).
-    /// - Each other type gives `true`. The paths of the types 4 thru 6 test the regenerated curves, but with the
-    ///   argument a3 `true` each path gives `true`, and the tests have no side effect.
-    fn supported_g_node(&self, g: Id<GNode>) -> bool {
+    /// - A spline (the type 5) gives `a3` or not `regenerating_depending_on_regenerating` (0x535370,
+    ///   [`Self::regenerating_depending_on_regenerating`]).
+    /// - A parametric curve or a conic (the types 4 and 6) refer to [`Self::supported_regenerated_curve`].
+    /// - Each other type gives `true`.
+    pub(crate) fn supported_g_node(&self, g: Id<GNode>, a2: bool, a3: bool) -> bool {
         match self.geometry(g).kind.0 {
             3 => {
                 let view = self.bond_globals().view;
@@ -250,7 +255,10 @@ impl<F: Application> System<F> {
                 crate::branch::jbe(linear, geometry.ellipse_major_radius(&view, true))
                     && crate::branch::jbe(linear, geometry.ellipse_minor_radius(&view, true))
             }
-            22..=24 => false,
+            4 | 6 => self.supported_regenerated_curve(g, a3),
+            5 => a3 || !self.regenerating_depending_on_regenerating(g),
+            22 | 24 => false,
+            23 => a2,
             _ => true,
         }
     }
@@ -406,7 +414,7 @@ mod tests {
             .globals
             .options
             .set_key(crate::options::keys::X2D_BEHAVIOUR, 1, || false);
-        assert!(s.model_supported_for_foa(p));
+        assert!(s.model_supported_for_foa(p, true));
         s.consider_t_nodes(p);
         let flags = &s.globals.backdoor;
         assert!(flags.create_t_nodes && flags.temp_create_t_nodes && flags.t_nodes_used);
@@ -431,7 +439,7 @@ mod tests {
             app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, minor));
             let mut s = System::new(app, 1.0e-8, 1000.0);
             let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
-            s.model_supported_for_foa(s.partition_of(g))
+            s.model_supported_for_foa(s.partition_of(g), true)
         };
         assert!(!supported(1.0e-12));
         assert!(supported(2.0));

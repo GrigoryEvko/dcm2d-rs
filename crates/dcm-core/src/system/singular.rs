@@ -40,7 +40,7 @@ pub struct SingularBlock {
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::correct_s_indices_required()` (0x635ab0): `true` with the singular mode (manager
     /// globals byte +251), with a model box (+3280, null in the port), in the modes 4 and 5, or when the system solves
-    /// for the first-order analysis (false in the port). Else the g2 globals byte +8
+    /// for the first-order analysis ([`Self::solving_for_foa`]). Else the g2 globals byte +8
     /// ([`super::Globals::correct_s_indices_required`]). O(1).
     ///
     /// Only a part of the readers of the g2 byte +8 call this function: `calculate_s_index` (0x90fa80) reads the byte
@@ -49,15 +49,16 @@ impl<F: Application> System<F> {
     pub fn correct_s_indices(&self, p: Id<Partition>) -> bool {
         self.globals.singular_mode
             || matches!(self.partitions[p].mode, 4 | 5)
+            || self.solving_for_foa(p)
             || self.globals.correct_s_indices_required
     }
 
     /// `DCM2_idimension_system::resolve_singular_subsystems()` (0x637b50): `false` with the singular mode (manager
     /// globals byte +251), with a model box (+3280, null in the port), and in the modes 4 and 5. Else "not
-    /// `solving_for_foa`", which is `true` in the port. O(1).
+    /// `solving_for_foa`" ([`Self::solving_for_foa`]). O(1).
     #[must_use]
     pub fn resolve_singular_subsystems(&self, p: Id<Partition>) -> bool {
-        !self.globals.singular_mode && !matches!(self.partitions[p].mode, 4 | 5)
+        !self.globals.singular_mode && !matches!(self.partitions[p].mode, 4 | 5) && !self.solving_for_foa(p)
     }
 
     /// `D3U_option<bool>::set_option_internal(value, true)` (0x97c150) of option 10030: a change of the value calls

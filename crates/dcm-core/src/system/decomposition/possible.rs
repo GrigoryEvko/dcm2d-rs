@@ -340,7 +340,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. u is the value (slot 169) of the first end of the record `k` minus the value of its second end. A length
     ///    of u less than the linear resolution L of the manager globals gives −1. Else u becomes u / |u|.
-    /// 2. The tolerance is the angular resolution A (1e-8 with `solving_for_foa`, which is `false` in the port).
+    /// 2. The tolerance is the angular resolution A, or 1e-8 with `solving_for_foa` of the system of the line.
     /// 3. The line of the other record (its first end if that is a line, else its second end) gives its direction d
     ///    (slot 172 with `(true, true)`). The result is 0 if A is not more than |d % u| (`comisd` with `jbe`, thus a
     ///    NaN gives 0). Else −1.
@@ -361,7 +361,12 @@ impl<F: Application> System<F> {
         };
         let view = self.bond_globals().view;
         let d = self.bond_geometry(line).line_direction(&view, true, true);
-        crate::branch::jbe(res.angular, d.dot(u).abs()).then_some(0)
+        let tolerance = if self.solving_for_foa(self.partition_of(line)) {
+            1.0e-8
+        } else {
+            res.angular
+        };
+        crate::branch::jbe(tolerance, d.dot(u).abs()).then_some(0)
     }
 
     /// The value of the geometry of `g` (slot 169, `value(true)`) in the present view. O(1).
