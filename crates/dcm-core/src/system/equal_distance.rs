@@ -372,8 +372,8 @@ impl<F: Application> System<F> {
     /// 1. The g node constructor (0x5e4ee0) with a new `DCM2_scalar_freedom` of the type 13 (`NUMBER`) puts the node
     ///    at the head of `unknown_list`.
     /// 2. `DCM2_equal_size`: +544 = the class, the word +548 = 0, a new hes list at +528, and `set_status(1, 0)`.
-    /// 3. +552 = 0, and the byte +560 = `in_x2d_workflow` or `a_localised_solving_mode`. The two are false in the
-    ///    port (option 1038100 and the localised solve are off).
+    /// 3. +552 = 0, and the byte +560 = `in_x2d_workflow` or `a_localised_solving_mode` (the mode of the partition is
+    ///    4 or 5). `in_x2d_workflow` is false in the port (option 1038100 is off, and the object +3280 is null).
     /// 4. `initialise`: slot 376 (`set_start_size(0.0)`), `set_value(0.0, 0)`, +552 = 0, +536 = 0, then
     ///    `DCM2_g_node::initialise` (0x5fa9b0). The types table has no type classes before `prune_overconstrained`,
     ///    thus `create_new_type_classes` does not run.
@@ -390,7 +390,7 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_equal_first` (0x4862b0) and `DCM2_equal_second` (0x486380) are the constructor of a `DCM2_equal_der`
     /// (0x486100) with a new `DCM2_vec_2d_freedom` of the type 14 (`VECTOR`), +552 = (0, 0), and the byte +550 =
-    /// `a_localised_solving_mode` (false in the port). Slot 194 (`DCM2_equal_der::initialise`, 0x489000): the start
+    /// `a_localised_solving_mode`. Slot 194 (`DCM2_equal_der::initialise`, 0x489000): the start
     /// vector of the freedom and +552 get (0, 0), `set_value((0, 0), 0)`, +536 = 0, then `DCM2_g_node::initialise`.
     pub fn new_equal_size(&mut self, p: Id<Partition>, class: i32, kind: EqualSizeKind) -> Id<GNode> {
         let vector = kind.derivative_vector();
@@ -405,6 +405,8 @@ impl<F: Application> System<F> {
         let g = self.insert_g_node(geometry, bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
+        // `a_localised_solving_mode` (0x635b20): the mode +608 is 4 or 5. `in_x2d_workflow` is false in the port.
+        let localised = matches!(self.partitions[p].mode, 4 | 5);
         self.g_nodes[g].equal_size = Some(Box::new(EqualSize {
             kind,
             class,
@@ -412,7 +414,7 @@ impl<F: Application> System<F> {
             value: 0.0,
             start_value: 0.0,
             size: 0.0,
-            scalar_size: false,
+            scalar_size: localised,
             zero: None,
             active: 0,
             hes_sequence: Vec::new(),

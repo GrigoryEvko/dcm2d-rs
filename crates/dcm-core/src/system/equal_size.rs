@@ -354,15 +354,16 @@ impl<F: Application> System<F> {
     /// 3. Slot 186 (`DCM2_equal_size::restore_graph`, 0x480320) is the base, thus a node with the status 11 gets slot
     ///    29 (`set_status(13, 0)`).
     ///
-    /// With the byte +560 (a size of the application): the root −1 gives `true`, with the status 13 for the status
-    /// 11. Else, without the byte 3 of the arguments, slot 187 (`non_incremental_compute`, 0x47f7c0), then slot 367.
-    /// With the incremental byte, a transform of the scalar freedom with |t| more than slot 378 (`accuracy_threshold`,
-    /// 0x47f880: the linear accuracy) gives [`Self::mark_incremental`]. Then step 3, and the result of slot 367.
+    /// With the byte +560 (a size of the application, or a size made in a localised mode): the root −1 gives `true`,
+    /// with the status 13 for the status 11. Else, without the byte 3 of the arguments, slot 187
+    /// (`non_incremental_compute`, 0x47f7c0), then slot 367. With the incremental byte, a transform of the scalar
+    /// freedom with |t| more than slot 378 (`accuracy_threshold`, 0x47f880: the linear accuracy) gives
+    /// [`Self::mark_incremental`]. Then step 3, and the result of slot 367.
     ///
     /// # Panics
     ///
-    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
-    /// solve, task K.5), and for `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
+    /// For the byte +560 of an equal size that is not a `DCM2_equal_dist` (task K.5), and for
+    /// `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
     pub fn equal_scalar_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         if self.equal_size(g).kind.derivative_vector() {
             return self.equal_der_compute(g, args);
@@ -371,13 +372,9 @@ impl<F: Application> System<F> {
         if self.unmovable(g) || (root != -1 && self.s_status(g) != RESOLVED) {
             return true;
         }
-        if self.is_external_equal_dist(g) {
-            return self.external_equal_dist_compute(g, args);
+        if self.equal_size(g).scalar_size {
+            return self.scalar_size_compute(g, args);
         }
-        assert!(
-            !self.equal_size(g).scalar_size,
-            "the byte +560 of DCM2_equal_scalar::compute (0x4826d0) comes with task K.5"
-        );
         if args.incremental {
             self.mark_incremental(g);
         }
@@ -425,9 +422,26 @@ impl<F: Application> System<F> {
         self.equal_der_compute_size(g) || self.g_nodes[g].root_number == -1
     }
 
-    /// The branch of [`Self::equal_scalar_compute`] with the byte +560, for a size of the application. O(h) in the hes
-    /// nodes.
-    fn external_equal_dist_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+    /// The branch of [`Self::equal_scalar_compute`] with the byte +560: a size of the application
+    /// (`DCM2_external_equal_dist`), or an equal size that its constructor made in a localised solving mode (the
+    /// modes 4 and 5, refer to [`Self::new_equal_size`]). O(h) in the hes nodes.
+    ///
+    /// Slot 367 (`compute_size`) and slot 378 (`accuracy_threshold`, 0x47f880: the linear accuracy) are the slots of
+    /// a `DCM2_equal_dist`. Measured with `gdb` in the api session 461 (the `DCM_old_transform_and_eval2_mode` in the
+    /// mode 4): the full compute of the drag calls `DCM2_equal_scalar::compute` (0x4826d0) of a `DCM2_equal_dist`
+    /// with the byte +560 = 1 and the incremental byte 1, and the node keeps the bit 0 of +488 clear. Thus
+    /// `compute_incremental_core` does not compute it again.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size of another class with the byte +560 (its slots 367 and 378, task K.5).
+    fn scalar_size_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        use super::equal_distance::EqualSizeKind;
+        let kind = self.equal_size(g).kind;
+        assert!(
+            matches!(kind, EqualSizeKind::External | EqualSizeKind::Dist),
+            "the byte +560 of DCM2_equal_scalar::compute (0x4826d0) of the equal size {kind:?} comes with task K.5"
+        );
         if self.g_nodes[g].root_number == -1 {
             if self.s_status(g) == RESOLVED {
                 self.set_g_status(g, COMPUTED);
@@ -680,7 +694,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the byte +560 (task K.5), and if `d` has no equal size.
+    /// If `d` has no equal size.
     #[must_use]
     pub fn equal_distance_handler_size(&self, d: Id<DNode>) -> f64 {
         let g = self
@@ -692,15 +706,15 @@ impl<F: Application> System<F> {
     /// Slot 377 of an equal size `g` (`DCM2_equal_scalar::size`, 0x480350): +552 with the byte +560 clear, else
     /// `DCM2_scalar_freedom::value(true)`. O(1).
     ///
-    /// The byte +560 is set only for a size of the application. Its slot 377 (`DCM2_external_equal_dist::size`,
-    /// 0x4be4a0) calls `size_start_value` only with the manager globals byte +146, which is 0 in the port: thus it is
-    /// the base function.
+    /// The byte +560 is set for a size of the application and for an equal size that its constructor made in a
+    /// localised mode. The slot 377 of a size of the application (`DCM2_external_equal_dist::size`, 0x4be4a0) calls
+    /// `size_start_value` only with the manager globals byte +146, which is 0 in the port: thus it is the base
+    /// function.
     ///
     /// # Panics
     ///
-    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
-    /// solve, task K.5), if `g` is not an equal size, and for a `DCM2_equal_der`, which has no slot 377 (a path of
-    /// the original that reads the size of an equal size of the types 21 and 22 is not in the port).
+    /// If `g` is not an equal size, and for a `DCM2_equal_der`, which has no slot 377 (a path of the original that
+    /// reads the size of an equal size of the types 21 and 22 is not in the port).
     #[must_use]
     pub fn equal_scalar_size(&self, g: Id<GNode>) -> f64 {
         let es = self.equal_size(g);
@@ -712,10 +726,9 @@ impl<F: Application> System<F> {
             "slot 377 (size) of the DCM2_equal_der of an EQUAL_FIRST_DERIVATIVE or an EQUAL_SECOND_DERIVATIVE comes \
              with task C.1fo"
         );
-        assert!(
-            !es.scalar_size,
-            "slot 377 (0x480350) of an equal size with the byte +560 comes with task K.5"
-        );
+        if es.scalar_size {
+            return es.value_in(self.globals.apply_state);
+        }
         es.size
     }
 
@@ -1193,6 +1206,51 @@ pub(crate) mod tests {
         s.equal_size_mut_for_resolve(size).size = 1.0;
         assert!(s.equal_scalar_compute(size, &args));
         assert_eq!(s.equal_size(size).size, 1.0);
+    }
+
+    /// An equal size that its constructor makes in a localised mode (the mode 4 of the partition) has the byte +560:
+    /// slot 377 reads the scalar freedom, and the compute with the incremental byte marks the node only for a
+    /// transform more than the linear accuracy (the path of `DCM2_equal_scalar::compute` with the byte +560, measured
+    /// in the api session 461). Without the localised mode, the incremental byte always marks the node.
+    #[test]
+    fn an_equal_size_of_a_localised_mode_reads_its_scalar_freedom() {
+        let args = ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: true,
+            status_only: true,
+        };
+        let compute = |mode: i32| {
+            let (mut s, _, _, d) = model(B4, &[0, 2]);
+            let main = s.main;
+            s.partitions[main].mode = mode;
+            s.process_equal_distance_constraints(main);
+            let Some(EqualLink::Owner { size, internal }) = s.d_nodes[d].equal else {
+                panic!("slot 89 gave the d node its equal size");
+            };
+            s.equal_d_resolved(internal[1]);
+            let unknown = s.partitions[main].unknown;
+            s.move_equal_v_dependent(main, internal[1], unknown);
+            assert!(s.equal_scalar_compute(size, &args));
+            (s, size)
+        };
+        let (s, size) = compute(4);
+        let es = s.equal_size(size);
+        assert!(
+            es.scalar_size,
+            "the constructor writes a_localised_solving_mode into the byte +560"
+        );
+        let state = s.globals.apply_state;
+        assert_eq!(s.equal_scalar_size(size), es.value_in(state));
+        let t = crate::model::scalar_freedom::transform(&es.transforms, state);
+        assert_eq!(s.g_nodes[size].flags & 1 != 0, t.abs() > s.globals.linear_accuracy);
+        let (s, size) = compute(0);
+        assert!(!s.equal_size(size).scalar_size);
+        assert_eq!(
+            s.g_nodes[size].flags & 1,
+            1,
+            "the incremental byte marks the node with no byte +560"
+        );
     }
 
     #[test]
