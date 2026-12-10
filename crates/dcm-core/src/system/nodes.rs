@@ -447,7 +447,8 @@ pub struct GNode {
     /// `toggle_status` (0x5de5a0) exchanges +84 with the status of the state, and `toggle_to_inter_status`
     /// (0x5de640) exchanges +88 with it.
     pub stored_status: [i32; 2],
-    /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) deletes it
+    /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) and `clean_up` (0x5fb440)
+    /// delete it
     pub drag: Option<super::drag_plan::DragData>,
     /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870, `DCM2_angular_g_node`
     /// +528, `position_only_partner` 0x35c7e0, and `DCM2_position_g_node` +528, `position_only_partner` 0x35c840), or
