@@ -678,14 +678,15 @@ impl<F: Application> System<F> {
     /// - An ellipse: `make_ellipse_point_coi(curve, point)` (0x25f8f0). The same test of an existing COINCIDENT, with
     ///   the fixed parameter of its pair bond. Then a point on the ellipse (`DCM2_ellipse_coincident_to_point`,
     ///   0x445eb0) makes a bond with help points.
-    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` and `DCM2_geometries_coincident` (0x5c4ab0). A point
-    ///   that is not on the curve gives no bond, thus the port does no test of an existing bond for it.
+    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` ([`Self::bf_existing_bond`]) and
+    ///   `DCM2_geometries_coincident` (0x5c4ab0). A point that is not on the curve gives no bond, thus the port does no
+    ///   test of an existing bond for it. With no existing bond, `make_constraint(a1, a2, COINCIDENT, +40, null,
+    ///   true, ...)` (0x5f0ff0, [`Self::make_constraint`]) and the bit 1 of +296 of the new d node.
     ///
     /// # Panics
     ///
-    /// For an ellipse or a curve of the types 1, 2, and 12 that gets a bond: the ellipse bond with help points and the
-    /// `existing_bond` test with the type classes come with task C.1gm. Also where [`Self::make_para_point_bond`]
-    /// panics.
+    /// For an ellipse that gets a bond: the ellipse bond with help points comes with task C.1gm. Also where
+    /// [`Self::make_para_point_bond`] and [`Self::make_constraint`] panic.
     fn set_member_make_coi(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
         let (curve, point) = if self.geometry(a1).kind.0 == 0 {
             (a2, a1)
@@ -744,12 +745,53 @@ impl<F: Application> System<F> {
             }
             _ => point_on_curve(position, self.value(curve), linear),
         };
+        if !made {
+            return;
+        }
         assert!(
-            !made,
-            "DCM2_between_fixed::make_coi (0x25fa40) of a point on a curve of the geometry type {kind} in the members \
-             of a set (add_set_coincidents, 0x25fb80): the ellipse bond with help points or the existing_bond test \
-             comes with task C.1gm"
+            kind != 3,
+            "DCM2_between_fixed::make_coi (0x25fa40) of a point on an ellipse in the members of a set \
+             (add_set_coincidents, 0x25fb80): the ellipse bond with help points comes with task C.1gm"
         );
+        // `existing_bond` reads only the type classes, thus the port asks it after `DCM2_geometries_coincident`.
+        if self.bf_existing_bond(b, a1, a2, ConstraintKind::COINCIDENT) {
+            return;
+        }
+        let d = self.make_constraint(a1, a2, ConstraintKind::COINCIDENT, b.list);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
+    }
+
+    /// `DCM2_between_fixed::existing_bond(a1, a2, kind)` (0x25a760). O(b) in the items of the type class of `a1`.
+    ///
+    /// 1. With no type classes ([`Self::use_type_classes`]), or with the byte +32 (`in_partition`), the result is
+    ///    `false`.
+    /// 2. `DCM2_type_class::constrained(T2, kind, true, false, true)` (0xb34370) of the type class T1 of `a1`, with the
+    ///    type class T2 of `a2` (`DCM2_g_node::type_class`, 0xb39120): no bond gives `false`.
+    /// 3. With two fixed nodes (+140 is 0) and a d node D of the bond between fixed geometries (bit 1 of +296), the
+    ///    result is `true`. Else the result is `true` only if `a1` and `a2` have one set S (`my_set`) and S is the set
+    ///    of D (`DCM2_d_node::inside_set`, 0x40b1b0).
+    ///
+    /// # Panics
+    ///
+    /// For a node with no type class: the original reads the null class.
+    fn bf_existing_bond(&self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>, kind: ConstraintKind) -> bool {
+        if !self.use_type_classes() || b.in_partition {
+            return false;
+        }
+        let class = |g: Id<GNode>| {
+            self.node_type_class(g)
+                .unwrap_or_else(|| panic!("existing_bond (0x25a760) reads the null type class of a node"))
+        };
+        let Some(h) = self.type_class_constrained(class(a1), class(a2), kind.0, true, false, true) else {
+            return false;
+        };
+        let d = self.bonds[h].d_node;
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
+        if fixed(a1) && fixed(a2) && self.d_nodes[d].flags & BETWEEN_FIXED != 0 {
+            return true;
+        }
+        let set = self.my_set(a1);
+        set.is_some() && set == self.my_set(a2) && set == self.d_inside_set(d)
     }
 
     /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and

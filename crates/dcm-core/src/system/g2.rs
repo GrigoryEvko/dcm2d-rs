@@ -13,6 +13,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::model_box::ModelBox;
 use super::prepare::Box2;
 use super::{Globals, Partition, System};
 use crate::manager::Resolutions;
@@ -30,6 +31,8 @@ pub struct G2Globals {
     pub correct_s_indices_required: bool,
     /// The model box (the `D3U_box2` at +16)
     pub model_box: Box2,
+    /// The `DCM2_model_box` of option 1038100 (the pointer at +72)
+    pub x2d_model_box: Option<ModelBox>,
     /// The linear accuracy (+88)
     pub linear_accuracy: f64,
     /// The incremental accuracy (+96)
@@ -57,6 +60,7 @@ impl G2Globals {
             last_apply_state: ApplyState(0),
             correct_s_indices_required: false,
             model_box: Box2::UNSET,
+            x2d_model_box: None,
             linear_accuracy,
             incremental_accuracy: linear_accuracy,
             cache_status: 0,
@@ -74,6 +78,7 @@ impl G2Globals {
             last_apply_state: globals.last_apply_state,
             correct_s_indices_required: globals.correct_s_indices_required,
             model_box: globals.model_box,
+            x2d_model_box: globals.x2d_model_box,
             linear_accuracy: globals.linear_accuracy,
             incremental_accuracy: globals.incremental_accuracy,
             cache_status: globals.cache_status,
@@ -89,6 +94,7 @@ impl G2Globals {
         globals.last_apply_state = self.last_apply_state;
         globals.correct_s_indices_required = self.correct_s_indices_required;
         globals.model_box = self.model_box;
+        globals.x2d_model_box = self.x2d_model_box;
         globals.linear_accuracy = self.linear_accuracy;
         globals.incremental_accuracy = self.incremental_accuracy;
         globals.cache_status = self.cache_status;

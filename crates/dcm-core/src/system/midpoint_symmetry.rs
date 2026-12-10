@@ -294,7 +294,7 @@ impl<F: Application> System<F> {
     /// `DCM2_star_d_node::other_two_bonds(&a, &b)` (0x9cc0a0) of the star d node `d` of `star`: with C the end of the
     /// third star d node (+544), the two end d nodes (+528, +536) if the end of `d` is C, else the partner d node of
     /// `d` (`DCM2_star_node::partner_bond`) and the third d node. O(1).
-    fn star_other_two(&self, star: Id<GNode>, d: Id<DNode>) -> [Id<DNode>; 2] {
+    pub(super) fn star_other_two(&self, star: Id<GNode>, d: Id<DNode>) -> [Id<DNode>; 2] {
         let nodes = self.g_nodes[star]
             .star
             .as_ref()
