@@ -285,11 +285,9 @@ impl<F: Application> System<F> {
     ///
     /// - A PARAMETER_VALUE (46) has a p node (`DCM2_g_node::parameter_node` of its first end): the d node of the bond
     ///   of the p node (+112) is C, the COINCIDENT of the fixed parameter.
-    /// - With no t nodes: [`Self::prune_conic_in_set`] of D, and then of C.
-    ///
-    /// # Panics
-    ///
-    /// With t nodes (slot 129 of D and the bit 1 of +296): task C.1et.
+    /// - With t nodes, a D that is a system d node (slot 129) and not a DEPENDENCE (the types 15 and 24) gets the bit
+    ///   1 of +296, and the walk goes to the next bond.
+    /// - Else [`Self::prune_conic_in_set`] of D, and then of C.
     fn prune_conic_set_bonds(&mut self, g: Id<GNode>) {
         let bonds: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
             .into_iter()
@@ -311,10 +309,12 @@ impl<F: Application> System<F> {
             if crate::numeric::cache::a_dimension(node.kind) || self.d_status(d) == PRUNED {
                 continue;
             }
-            assert!(
-                !self.use_t_nodes(p),
-                "the t nodes of process_rigid_stack (0x310a90) come with task C.1et"
-            );
+            // With t nodes (the decompiled lines 525 thru 541), a system d node (slot 129) that is not a DEPENDENCE
+            // (15 or 24) gets the bit 1 of +296 and no prune.
+            if self.use_t_nodes(p) && !matches!(self.d_nodes[d].kind.0, 15 | 24) && self.d_system(d) {
+                self.d_nodes[d].flags |= 2;
+                continue;
+            }
             if self.d_nodes[d].flags & D_PARAMETER_BITS != 0 {
                 continue;
             }
@@ -1026,12 +1026,12 @@ impl<F: Application> System<F> {
     ///
     /// Each call makes a COINCIDENT between the conic and the point with a help point dimension of the type 6 on the
     /// conic at the parameter (`new_parameter`), at the head of `d`, with `just_constructed`, slot 51, and
-    /// `make_fixed_parameter` of the bond on the conic.
+    /// `make_fixed_parameter` of the bond on the conic ([`Self::make_fixed_bond_parameter`]: a t node with t nodes).
+    /// With t nodes, a d node in a set (slot 263) gets the bit 1 of +296.
     ///
     /// # Panics
     ///
-    /// For a point that is already coincident to the conic (`fixed_parameter_at`, task C.1et), and with t nodes (the bit
-    /// 2 of +296).
+    /// For a point that is already coincident to the conic (`fixed_parameter_at`, task C.1et).
     fn add_conic_control_point_cois(&mut self, g: Id<GNode>, d: Id<NodeList<DNode>>) {
         if !self.conic(g).app.curve.bezier {
             return;
@@ -1051,17 +1051,16 @@ impl<F: Application> System<F> {
                 "fixed_parameter_at in add_control_point_coi_if_required (0x310170) of a point coincident to the conic \
                  comes with task C.1et"
             );
-            let p = self.partition_of(g);
-            assert!(
-                !self.use_t_nodes(p),
-                "add_control_point_coi_if_required (0x310170) with t nodes comes with task C.1et"
-            );
             let tol = self.globals.resolutions.relative;
             let mut help = HelpParameter::new(false);
             help.new_parameter(t, limits, tol);
             let node = self.make_help_coincident(g, cp, help, d);
             let h = self.d_nodes[node].bonds[0];
-            self.make_fixed_parameter(h, 0);
+            self.make_fixed_bond_parameter(h, 0);
+            // Slot 263 (`within_set`), then the bit 1 of +296 with `use_t_nodes` of the partition of the d node.
+            if self.within_set(node) && self.use_t_nodes(self.partition_of_d(node)) {
+                self.d_nodes[node].flags |= 2;
+            }
         }
     }
 }
@@ -1168,5 +1167,38 @@ mod tests {
             .curve
             .set_control_point(1, d3u::geom::Vec2::new(1.0, 0.0));
         assert!(s.conic_valid_circle(g));
+    }
+
+    /// With t nodes, the COINCIDENT of each end control point of a fixed Bezier conic gets a fixed t node on its bond
+    /// (measured with `gdb` in the feat session of the seed 193: the status 0 of the types tables, a fixed conic, and
+    /// slot 86), with a t star, the parametric end 0, and the next identity class.
+    #[test]
+    fn with_t_nodes_a_control_point_coincident_gets_a_fixed_t_node() {
+        let (mut s, g, _) = conic_with_rho_r_nodes(&[]);
+        assert!(s.conic(g).app.curve.bezier);
+        s.fix(g);
+        s.globals.backdoor.create_t_nodes = true;
+        let p = s.partition_of(g);
+        let system = s.partitions[p].system_dimensions;
+        s.add_conic_control_point_cois(g, system);
+        let coincidents: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, system)
+            .into_iter()
+            .filter(|&d| s.d_nodes[d].kind == ConstraintKind::COINCIDENT)
+            .collect();
+        assert_eq!(coincidents.len(), 2);
+        let mut classes = Vec::new();
+        for d in coincidents {
+            let h = s.d_nodes[d].bonds[0];
+            let t = s.bonds[h].t_node.expect("the bond on the conic has a t node");
+            let data = s.g_nodes[t].t_node.as_deref().expect("a t node has its data");
+            assert!(data.star.is_some() && data.value_set);
+            assert_eq!(data.parametric_end, 0);
+            assert_eq!(s.g_nodes[t].fixed, FixedState::FIXED);
+            assert!(s.geometry(t).internal);
+            classes.push(s.g_nodes[t].identity_class);
+        }
+        classes.sort_unstable();
+        assert_eq!(classes, [1, 2]);
+        assert_eq!(s.partitions[p].global_data.t_nodes, 2);
     }
 }

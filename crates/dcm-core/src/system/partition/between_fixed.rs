@@ -771,8 +771,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes (the bit of the parameter bond is not written then, task C.1gm). Also if the p node has no
-    /// parameter bond: the original then stops (`BUG`).
+    /// If the p node has no parameter bond: the original then stops (`BUG`). Also for the panics of
+    /// [`Self::make_fixed_t_parameter`].
     fn make_para_point_bond(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>, position: Vec2, t: f64) {
         let limits = self.bond_geometry(curve).spline_limits();
         let tol = self.globals.resolutions.relative;
@@ -805,11 +805,12 @@ impl<F: Application> System<F> {
             if !self.alias_is_parametric(g) {
                 continue;
             }
+            if self.use_t_nodes(b.system) {
+                // With t nodes, the t node of the bond and no bit of a parameter bond.
+                self.make_fixed_t_parameter(h, 0);
+                continue;
+            }
             let p = self.make_fixed_parameter(h, 0);
-            assert!(
-                !self.use_t_nodes(b.system),
-                "make_bond_with_help_points (0x25f4d0) of the members of a set with t nodes comes with task C.1gm"
-            );
             let Some(parameter) = self.p_nodes.nodes[p].parameter_bond else {
                 panic!(
                     "the p node of make_bond_with_help_points (0x25f4d0) has no parameter bond: the original stops (BUG)"
@@ -972,6 +973,11 @@ impl<F: Application> System<F> {
     /// test. Else the gate is open if a node of the stack of p has a bond that is not between fixed
     /// (`no_really_active`), and a closed gate skips each curve with only between-fixed bonds. A coincident opens
     /// the gate for the next curves of p (line 301).
+    ///
+    /// # Panics
+    ///
+    /// With t nodes, for a parametric curve in X (`make_para_point_coi`), and for a point on an ellipse: the original
+    /// makes a bond with help points there (the decompiled lines 305 thru 340, task C.1ml).
     fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
@@ -1008,7 +1014,15 @@ impl<F: Application> System<F> {
                 let on = if self.geometry(c).kind == GeometryKind::ELLIPSE {
                     self.assert_no_part_child([p, c], "DCM2_ellipse_coincident_to_point", 0x445eb0);
                     let globals = self.bond_globals();
-                    ellipse_coincident_to_point(position, &self.bond_geometry(c), linear, &globals)
+                    let on = ellipse_coincident_to_point(position, &self.bond_geometry(c), linear, &globals);
+                    if on && self.use_t_nodes(b.system) {
+                        crate::system::t_nodes::t_node_stop(
+                            "the bond with help points of a fixed point on a fixed ellipse (DCM2_ellipse_projected_point \
+                             and make_bond_with_help_points, 0x25f4d0) of add_point_curve_coincidents",
+                            0x26_1c70,
+                        );
+                    }
+                    on
                 } else {
                     point_on_curve(position, self.value(c), linear)
                 };
@@ -1075,8 +1089,15 @@ impl<F: Application> System<F> {
     /// that have only between-fixed bonds are not a pair (the flag FA). The last node is never i. O(f²).
     ///
     /// The byte +32 (decompiled line 209) acts only on a pair that `DCM2_can_be_simple_tangent` refuses, and the
-    /// lines, the circles, and the ellipses are simple tangents. A j in the identity class of i (g +144 more than 0)
-    /// gets no test. Each pair gets [`geometries_tangent`], which records the reads of a part child.
+    /// lines, the circles, and the ellipses are simple tangents. With `use_t_nodes` (refer to
+    /// [`crate::system::t_nodes`]), a pair with an ellipse takes the path of a pair that is not simple: thus
+    /// `partition()` (the byte +32 is 1) makes no tangent between a fixed ellipse and a fixed line. A j in the identity
+    /// class of i (g +144 more than 0) gets no test. Each other pair gets [`geometries_tangent`], which records the
+    /// reads of a part child.
+    ///
+    /// Measured with `gdb` in the feat session of the seed 3005 (with t nodes): in `partition()`, `add_tangents` calls
+    /// `DCM2_geometries_tangent` for each pair of a line and a circle, and for no pair with an ellipse. Thus the fixed
+    /// line 43, which touches the fixed ellipse 57, stays in the system of its relative transform.
     ///
     /// # Panics
     ///
@@ -1123,10 +1144,14 @@ impl<F: Application> System<F> {
                 if same_class || partners.contains(&j) || !both_curves || (alone.contains(&i) && alone.contains(&j)) {
                     continue;
                 }
-                // `DCM2_can_be_simple_tangent` (0x5c15f0): the types 1 thru 3 and 12, and not two lines. The manager
-                // globals byte +16 (the t nodes) is 0, thus a pair that is not simple goes to decompiled line 107.
+                // Decompiled lines 96 thru 106: with `use_t_nodes`, a pair with an ellipse goes to the type class
+                // path, as a pair that `DCM2_can_be_simple_tangent` (0x5c15f0, the types 1 thru 3 and 12, and not two
+                // lines) refuses. The byte +16 sends both to line 156, and else the options of line 107 decide: the
+                // same test as `use_type_classes`.
                 let simple_type = |k: GeometryKind| matches!(k.0, 1..=3 | 12);
-                if !(simple_type(kind(self, i)) && simple_type(kind(self, j))) {
+                let t_ellipse = self.use_t_nodes(b.system)
+                    && (kind(self, i) == GeometryKind::ELLIPSE || kind(self, j) == GeometryKind::ELLIPSE);
+                if t_ellipse || !(simple_type(kind(self, i)) && simple_type(kind(self, j))) {
                     // Lines 107 to 121 (`use_type_classes`, options 1038100 and 10510), then line 156 (the byte +32).
                     if !self.use_type_classes() || b.in_partition {
                         continue;
