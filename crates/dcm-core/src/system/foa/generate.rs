@@ -1758,25 +1758,7 @@ impl<F: Application> System<F> {
             _ => self.quiet_view_value(g),
         };
         let data = *pr.g_data.get(&g).expect("the end of a d node has its FOA data");
-        let reference = match pr.data[data].centre {
-            Some(centre) => centre,
-            None if (7..=10).contains(&kind.0) => Vec2::new(0.0, 0.0),
-            None if u32::try_from(kind.0).is_ok_and(|t| t < 32 && (VALUE_REFERENCE_TYPES >> t) & 1 != 0) => match value
-            {
-                GeometryValue::Point { position } => position,
-                GeometryValue::Line { point, .. } => {
-                    // `DCM2_line::value(true)` (slot 169): `line_base_point`.
-                    self.record_line_reads(g, &[crate::system::no_cache::LineRead::Point]);
-                    point
-                }
-                GeometryValue::Circle { centre, .. } => centre,
-                // `value(true)` of a curve: the centre of an ellipse (0x43eb00), the start of a spline (0x5dd270),
-                // the point at 0.5 of a conic (0x306080), and the point at the lower limit of a parametric curve
-                // (0x76d280). The curves have a cache, thus no read sends a callback.
-                _ => self.bond_geometry(g).value(&self.bond_globals().view),
-            },
-            None => Vec2::new(0.0, 0.0),
-        };
+        let reference = self.foa_reference(g, pr.data[data].centre, &value);
         let geometry = NumericGeometry {
             value,
             fixed_radius: kind == GeometryKind::FIXED_RADIUS_CIRCLE,
@@ -1806,6 +1788,33 @@ impl<F: Application> System<F> {
             g,
             geometry,
             derivatives,
+        }
+    }
+
+    /// The reference point of `init_for_foa(scales, centre)` (0x74eeb0) for the g node `g` with the value `value`:
+    /// the centre if it is valid, (0, 0) for the types 7 thru 10, and `value(true)` (slot 169) for the types of the
+    /// mask 0xF847F. O(1).
+    pub(super) fn foa_reference(&self, g: Id<GNode>, centre: Option<Vec2>, value: &GeometryValue) -> Vec2 {
+        let kind = self.geometry(g).kind;
+        match centre {
+            Some(centre) => centre,
+            None if (7..=10).contains(&kind.0) => Vec2::new(0.0, 0.0),
+            None if u32::try_from(kind.0).is_ok_and(|t| t < 32 && (VALUE_REFERENCE_TYPES >> t) & 1 != 0) => {
+                match *value {
+                    GeometryValue::Point { position } => position,
+                    GeometryValue::Line { point, .. } => {
+                        // `DCM2_line::value(true)` (slot 169): `line_base_point`.
+                        self.record_line_reads(g, &[crate::system::no_cache::LineRead::Point]);
+                        point
+                    }
+                    GeometryValue::Circle { centre, .. } => centre,
+                    // `value(true)` of a curve: the centre of an ellipse (0x43eb00), the start of a spline (0x5dd270),
+                    // the point at 0.5 of a conic (0x306080), and the point at the lower limit of a parametric curve
+                    // (0x76d280). The curves have a cache, thus no read sends a callback.
+                    _ => self.bond_geometry(g).value(&self.bond_globals().view),
+                }
+            }
+            None => Vec2::new(0.0, 0.0),
         }
     }
 
@@ -1877,7 +1886,7 @@ impl<F: Application> System<F> {
             }
         }
         if self.foa_regenerating(g1) || self.foa_regenerating(g2) {
-            not_ported("DCM2_foa_d_node_data::write_regenerating_derivatives", 0x50_ada0);
+            self.foa_write_regenerating_derivatives(pr, c, data, a1, a2, row);
         }
     }
 
