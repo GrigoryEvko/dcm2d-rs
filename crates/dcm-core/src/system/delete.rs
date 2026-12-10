@@ -214,6 +214,12 @@ impl<F: Application> System<F> {
             }
             self.erase_dimension_variable(d);
             self.erase_p_nodes_of_bonds(d);
+            // Slot 21 of the second bond, then of the first bond: the bonds leave the lists of their g nodes. A
+            // variable g node that a later `erase_variable_g_node` erases walks its bond list, thus a bond of an erased
+            // d node must not stay there (the SIMPLE_DEPENDENCE of a variable in the api seeds 1274 and 1730).
+            let [first, second] = self.d_nodes[d].bonds;
+            self.erase_bond(second);
+            self.erase_bond(first);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
             self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
