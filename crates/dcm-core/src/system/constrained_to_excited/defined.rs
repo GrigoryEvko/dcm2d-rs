@@ -7,15 +7,16 @@
 //! - `determine_defined_classes` (0x4ba860), the inner `process_defined_classes` (0x4b9d10), `solve_stack`
 //!   (0x4b9520), `add_two_aways` (0x49b790) with `stack_two_aways` (0x4997b0), `initialise_internal_freedoms`
 //!   (0x4a40e0) with `DCM2_internal_freedom::current_state` (0x65f5e0) and `class_now_defined` (0x4a3ed0) of an
-//!   internal freedom, `detect_contradictions` (0x4b7110), and `set_partially_excited_by_line_intersections`
-//!   (0x4a54c0).
+//!   internal freedom, `detect_contradictions` (0x4b7110), `set_partially_excited_by_line_intersections`
+//!   (0x4a54c0), `stack_one_aways` (0x4b8800) with `stack_one_aways_via_radius` (0x499680), `stack_from_sets`
+//!   (0x4b8460), `defined_value` (0x4a43e0), `usable_bond` (0x49ccf0 and 0x49aa60), and `exciting_value` (0x4a41e0).
 //!
-//! Each callee that the port does not have is a named stop at its entry: `stack_one_aways` (0x4b8800),
-//! `propagate_fully_defining` (0x4b4510), `class_defined` (0x4b7e30), `propagate_from_internal_freedom`
+//! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
+//! the local types tables of a set (`DCM2_set_g_node::local_types_table`, 0x960ff0; the make of the type classes does
+//! not have `DCM2_set_g_node::complete_local_tables`, 0x965010), `propagate_fully_defining` (0x4b4510), `class_defined` (0x4b7e30), `propagate_from_internal_freedom`
 //! (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two `propagate_partially_excited` functions (0x49c330
 //! and 0x4a3b30), `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
-//! `exciting_value` (0x4a41e0), `stack_constraints_to_excited`
-//! (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0), `process_redundant_constraints` (0x4b6870), the circle
+//! `stack_constraints_to_excited` (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0), `process_redundant_constraints` (0x4b6870), the circle
 //! test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90, the timing 3 only).
 //!
 //! # The measure
@@ -31,17 +32,27 @@
 //!
 //! In the `feat` profile (the 421 models that stopped at the call), 344 models ran the first entry to its end and
 //! stopped after `prune_overconstrained` at the model box of option 1038100 (task C.1oj). With the model box
-//! (`super::super::model_box`), `current_state`, and the alignments of option 1038100 (task C.1oq), the core stops
-//! of the profile are `stack_one_aways` (164 direction classes, 54 point classes, 31 classes of the kind 196608,
-//! and 2 circle classes), `equal_dist_class_defined_by_distances` (23), and `linear_pattern_value_defined` (4).
+//! (`super::super::model_box`), `current_state`, the alignments of option 1038100, and `stack_one_aways` (task
+//! C.1oq), the core stops of the profile are `propagate_fully_defining(true)` (165 direction classes, 66 point
+//! classes, 31 classes of the kind 196608, and 2 circle classes), `equal_dist_class_defined_by_distances` (23),
+//! and `linear_pattern_value_defined` (4).
+//!
+//! Measured with `gdb` in the `feat` model of the seed 2748 (size 12): 195 calls of `stack_one_aways`, 36 of them
+//! go to `stack_one_aways_from_number`, and `stack_from_sets` reads the local types tables of a set 144 times.
+
+use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
 use super::{Excited, Flagged};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::numeric::cache::a_dimension;
-use crate::system::type_classes::{FcState, GComp, InternalFreedom, TABLE_COUNT, TcItem, TypeClass};
+use crate::system::equal_distance::EqualLink;
+use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::type_classes::make::{n_sub_classes, sub_class};
+use crate::system::type_classes::{ClassFlavour, FcState, GComp, InternalFreedom, TABLE_COUNT, TcItem, TypeClass};
 use crate::system::{Partition, System};
 
 /// The constraint type DISTANCE: `stack_two_aways` and `set_partially_excited_by_line_intersections` read the
@@ -55,6 +66,10 @@ const RELATIVE_TRANSFORM_TABLE: usize = 14;
 const TIMING_REDUNDANT: i32 = 3;
 /// The value of `current_state` before its first member: the double at 0xb8d560
 const MEMBER_VALUE_START: f64 = -999.0;
+/// The mode 4 of the analysis (+40): `stack_one_aways` then reads the sub classes also of a direction class
+const MODE_4: i32 = 4;
+/// Bit 2 of the d node flag word +296: a d node with an offset tree
+const D_OFFSET_TREE: u32 = 0x4;
 
 /// Panic at the entry of a callee of `process_defined_classes` that the port does not have.
 fn core_stop(function: &str, address: u32) -> ! {
@@ -250,12 +265,21 @@ impl<F: Application> System<F> {
             }
             let fixed: Vec<Id<TypeClass>> = x.fixed.newest_first().collect();
             for c in fixed {
+                let tt = self.type_classes.classes[c].tt;
                 for &item in &self.type_classes.classes[c].items {
                     let h = self.type_classes.items[item].bond;
                     let d = self.bonds[h].d_node;
                     let [h1, h2] = self.d_nodes[d].bonds;
-                    if !self.bonds[h1].passive && !self.bonds[h2].passive {
-                        core_stop("exciting_value", 0x4a_41e0);
+                    if !self.bonds[h1].passive
+                        && !self.bonds[h2].passive
+                        && self.excited_exciting_value(x, d, tt)
+                        && self.excited_usable_bond(x, h, true)
+                    {
+                        let partner = self.excited_partner_class(item);
+                        let state = self.type_classes.classes[partner].state;
+                        if !matches!(state, FcState::Defined | FcState::Fixed | FcState::Frozen) {
+                            f.push(partner);
+                        }
                     }
                 }
             }
@@ -677,23 +701,348 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_constrained_to_excited::stack_one_aways(c, F)` (0x4b8800).
+    /// `DCM2_constrained_to_excited::stack_one_aways(c, F)` (0x4b8800): the classes one bond away from the class `c`
+    /// go onto F. O(m·b + i) for m members with b bonds and i bond items.
+    ///
+    /// C is the class of the kind of `c` (`DCM2_type_class::type_class`, 0xb33f30) and k its kind. A class is
+    /// flagged if the flagged nodes +1104 or +2200 have it ([`Excited::flagged`]). Then:
+    ///
+    /// 1. Unless `direction_only` with k = 1 and a mode other than 4: for a class that is not a scalar class (slot 26,
+    ///    `scalar_type_class`), each member from the head and each sub class s of its type with s ≠ k and all bits of
+    ///    k pushes the class of s of the member (slot 334) if it is not flagged. The kind 0x40000 then goes to
+    ///    `stack_one_aways_from_number` (0x4a4530) and ends.
+    /// 2. Each bond item of C (+104) from the head, with its bond h, its d node d, and the class P of the partner item
+    ///    (+80): the value node v is the variable of d (`variable_g`) or its equal distance (slot 274,
+    ///    [`Self::excited_equal_dist`]). A flagged P ends the item, after the push of the scalar class S of v if v
+    ///    exists and S is not flagged. Else, with `defined_value(d)` and `usable_bond(h, true)`: a d node with a rigid
+    ///    star (slot 280) whose `g_comp` has all bits of k pushes P and the class of `g_comp_third` of the third node
+    ///    of the star (slot 334). A d node with no rigid star pushes P.
+    /// 3. Each member from the head and each bond h of its list (+168, all bonds) from the head with `usable_bond(h,
+    ///    false)` (the clone 0x49aa60), `defined_value(d)`, and a star (slot 279): the other two nodes and the other
+    ///    two bonds of the star d node give the classes of the two nodes (slot 334 with `applies_to` of the first bond
+    ///    of each other star d node), or with `direction_only` their direction classes. If both exist, each one that
+    ///    is not flagged goes onto F.
+    /// 4. A kind with a bit of 0x11E and no bit 0x80: `stack_one_aways_via_radius` (0x499680,
+    ///    [`Self::excited_stack_one_aways_via_radius`]).
+    /// 5. `DCM2_type_class::collect_sets(&S, &M, false)` (0xb3c410): the first member of each set (`my_set`) of the
+    ///    members, from the head. Then `stack_from_sets(C, M, F)` (0x4b8460, [`Self::excited_stack_from_sets`]).
     ///
     /// # Panics
     ///
-    /// Always (task K.5).
+    /// For `stack_one_aways_from_number` (task K.5), the push of a null scalar class (the original reads +32 of null),
+    /// and the panics of the helpers.
     fn excited_stack_one_aways(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
-        let _ = f;
-        let kind = self.type_classes.classes[c].kind().0;
-        let pass = if x.direction_only {
-            "the direction classes"
-        } else {
-            "all classes"
+        let own = self.type_classes.classes[c].kind();
+        let c5 = self
+            .sub_class_of(c, own)
+            .expect("stack_one_aways (0x4b8800) reads the class of the kind of its class");
+        let class = &self.type_classes.classes[c5];
+        let (kind, tt) = (class.kind(), class.tt);
+        let not_flagged = |t: Id<TypeClass>| !x.flagged(Some(t));
+        if x.mode == MODE_4 || !x.direction_only || kind != GComp::DIRECTION {
+            if !matches!(class.flavour, ClassFlavour::Scalar(_)) {
+                for &g in &class.members {
+                    let k = self.geometry(g).kind;
+                    for s in (0..n_sub_classes(k)).filter_map(|i| sub_class(k, i)) {
+                        if s != kind
+                            && s.0 & kind.0 == kind.0
+                            && let Some(t) = self.type_classes.type_class(g, s, tt)
+                            && not_flagged(t)
+                        {
+                            f.push(t);
+                        }
+                    }
+                }
+            }
+            if kind == GComp::SCALAR {
+                core_stop("stack_one_aways_from_number", 0x4a_4530);
+            }
+        }
+        for &item in &class.items {
+            let h = self.type_classes.items[item].bond;
+            let d = self.bonds[h].d_node;
+            let partner = self.excited_partner_class(item);
+            if x.flagged(Some(partner)) {
+                let value = self.variable_of_dimension(d).or_else(|| self.excited_equal_dist(d));
+                if let Some(v) = value {
+                    let scalar = self.type_classes.type_class(v, GComp::SCALAR, tt);
+                    if !x.flagged(scalar) {
+                        f.push(
+                            scalar
+                                .expect("stack_one_aways (0x4b8c15) pushes the scalar class of a value node with none"),
+                        );
+                    }
+                }
+                continue;
+            }
+            if !self.excited_defined_value(x, d, tt) || !self.excited_usable_bond(x, h, true) {
+                continue;
+            }
+            match self.excited_rigid_star_of_d(d) {
+                Some(star) => {
+                    if self.rigid_star_g_comp(star).0 & kind.0 != kind.0 {
+                        continue;
+                    }
+                    f.push(partner);
+                    let third = self.star_third_node(star);
+                    if let Some(t) = self
+                        .type_classes
+                        .type_class(third, self.rigid_star_g_comp_third(star), tt)
+                    {
+                        f.push(t);
+                    }
+                }
+                None => {
+                    f.push(partner);
+                }
+            }
+        }
+        for &g in &class.members {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if !self.excited_usable_bond(x, h, false) || !self.excited_defined_value(x, d, tt) {
+                    continue;
+                }
+                let Some(star) = self.star_of_d(d) else {
+                    continue;
+                };
+                let (n1, n2) = self.other_two_nodes(star, d);
+                let [b1, b2] = self.star_other_two(star, d);
+                let class_of = |n: Id<GNode>, b: Id<DNode>| {
+                    let comp = self.applies_to(self.d_nodes[b].bonds[0]);
+                    self.type_classes.type_class(n, comp, tt)
+                };
+                let (mut t1, mut t2) = (class_of(n1, b1), class_of(n2, b2));
+                if x.direction_only {
+                    t1 = self.type_classes.type_class(n1, GComp::DIRECTION, tt);
+                    t2 = self.type_classes.type_class(n2, GComp::DIRECTION, tt);
+                }
+                if let (Some(t1), Some(t2)) = (t1, t2) {
+                    if not_flagged(t1) {
+                        f.push(t1);
+                    }
+                    if not_flagged(t2) {
+                        f.push(t2);
+                    }
+                }
+            }
+        }
+        if kind.0 & 0x11E != 0 && kind.0 & 0x80 == 0 {
+            self.excited_stack_one_aways_via_radius(x, c5, f);
+        }
+        let mut sets = HashSet::new();
+        let members: Vec<Id<GNode>> = class
+            .members
+            .iter()
+            .copied()
+            .filter(|&g| self.my_set(g).is_some_and(|s| sets.insert(s)))
+            .collect();
+        self.excited_stack_from_sets(c5, &members, f);
+    }
+
+    /// `DCM2_constrained_to_excited::stack_one_aways_via_radius(c, F)` (0x499680): each member of `c` from the head
+    /// and each of the first (the active count +16) radius bonds of its list (+176) from the head whose r node has a
+    /// variable (`variable_g`) pushes the scalar class of the variable (slot 334 with 0x40000) if it is not flagged.
+    /// O(m·r).
+    ///
+    /// # Panics
+    ///
+    /// For a tt other than 0 (the bit 0x80 of +228 of the r node, which the port does not keep, task K.5), and for a
+    /// variable with no scalar class (the original reads +32 of null).
+    fn excited_stack_one_aways_via_radius(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
+        let class = &self.type_classes.classes[c];
+        let tt = class.tt;
+        for &g in &class.members {
+            let Some(list) = self.g_nodes[g].radius_bonds else {
+                continue;
+            };
+            let count = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
+            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .take(count)
+            {
+                if tt != 0 {
+                    core_stop(
+                        "the bit 0x80 of +228 of an r node of stack_one_aways_via_radius in the tt 1 or 2",
+                        0x49_96f6,
+                    );
+                }
+                let Some(v) = self.r_nodes[self.radius_bonds[h].r_node].variable else {
+                    continue;
+                };
+                let scalar = self.type_classes.type_class(v, GComp::SCALAR, tt);
+                if !x.flagged(scalar) {
+                    f.push(scalar.expect("stack_one_aways_via_radius (0x499680) pushes a null scalar class"));
+                }
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::stack_from_sets(c, M, F)` (0x4b8460) with the first member of each set of the
+    /// members of `c` (`collect_sets`, in the sequence of the pushes). O(s) for s sets.
+    ///
+    /// Each set of M (`my_set`), from the newest push, pushes its class: a rigid set (10) `set_class`, a scalable
+    /// set (7) `scalable_set_class`. Then the kinds 512 and 1025 read the components 512 and 1025 of the local types
+    /// tables of a rigid set, and the kind 1 the component 1 of the local types tables of a rigid and of a scalable
+    /// set. A spline class (16385) with a fixed spline member that is not dragged and has no constant curvature
+    /// pushes only the set classes. Each other kind does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For the local types tables of a set (`DCM2_set_g_node::local_types_table`, 0x960ff0, set +616, the tt 2), and
+    /// for a spline class with a set (task K.5).
+    fn excited_stack_from_sets(&self, c: Id<TypeClass>, members: &[Id<GNode>], f: &mut Flagged<TypeClass>) {
+        let class = &self.type_classes.classes[c];
+        let (kind, tt) = (class.kind(), class.tt);
+        if members.is_empty() {
+            return;
+        }
+        let scalable_tables = match kind {
+            GComp::POSITION | GComp::LINE => false,
+            GComp::DIRECTION => true,
+            GComp::SPLINE => core_stop("stack_from_sets of a spline class with a member in a set", 0x4b_8460),
+            _ => return,
         };
-        core_stop(
-            &format!("stack_one_aways of a class of the kind {kind} ({pass})"),
-            0x4b_8800,
-        )
+        for &g in members.iter().rev() {
+            let set = self.my_set(g).expect("collect_sets keeps the members in a set");
+            let (comp, tables) = match self.geometry(set).kind.0 {
+                10 => (GComp::RIGID_SET, true),
+                7 => (GComp::SCALABLE_SET, scalable_tables),
+                _ => continue,
+            };
+            let t = self
+                .type_classes
+                .type_class(set, comp, tt)
+                .expect("stack_from_sets (0x4b8460) pushes the class of a set that has none");
+            f.push(t);
+            if tables {
+                core_stop("the local types tables of a set in stack_from_sets", 0x4b_8460);
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::defined_value(d)` (0x4a43e0): `true` if the value of `d` is known. O(1).
+    ///
+    /// A d node with an equal size (slot 77) gives `true`, unless the size has a scalar class (slot 268,
+    /// `equal_scalar`, and `scalar_type_class`: only an equal distance has one), which then must be flagged. The
+    /// vector class of an equal derivative (slot 278) is null: the size has no type class data. A d node with a
+    /// variable (`variable_g`) gives `true` if the scalar class of the variable is flagged (no class gives `false`).
+    /// Each other d node gives `true`.
+    fn excited_defined_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
+        if let Some(size) = self.equal_size_of_d(d) {
+            return self
+                .type_classes
+                .type_class(size, GComp::SCALAR, tt)
+                .is_none_or(|t| x.flagged(Some(t)));
+        }
+        match self.variable_of_dimension(d) {
+            Some(v) => {
+                let scalar = self.type_classes.type_class(v, GComp::SCALAR, tt);
+                scalar.is_some() && x.flagged(scalar)
+            }
+            None => true,
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::exciting_value(d)` (0x4a41e0): `true` if the value of `d` comes from a class of
+    /// the flagged nodes +1104 (the mask +2168 only). O(1).
+    ///
+    /// A d node with an equal size (slot 77) needs the scalar class of the size (only an equal distance has one; the
+    /// vector class of an equal derivative is null). A d node with a variable needs the scalar class of the variable
+    /// (slot 334 with 0x40000). Each other d node gives slot 145 (`DCM2_d_node::non_rigid_value`, 0x400ac0, the
+    /// base of each class): no equal handler (+288), `a_dimension`, no variable, and no rigidity bit.
+    ///
+    /// # Panics
+    ///
+    /// For a variable with no scalar class (the original reads +32 of null).
+    fn excited_exciting_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
+        if let Some(size) = self.equal_size_of_d(d) {
+            return self
+                .type_classes
+                .type_class(size, GComp::SCALAR, tt)
+                .is_some_and(|t| x.defined.contains(t));
+        }
+        if let Some(v) = self.variable_of_dimension(d) {
+            let scalar = self
+                .type_classes
+                .type_class(v, GComp::SCALAR, tt)
+                .expect("exciting_value (0x4a41e0) reads the scalar class of a variable with none");
+            return x.defined.contains(scalar);
+        }
+        let node = &self.d_nodes[d];
+        !self.an_internal_equal_dimension(d) && a_dimension(node.kind) && !node.rigid
+    }
+
+    /// `DCM2_constrained_to_excited::usable_bond(h, a2)` (0x49ccf0, and the clone 0x49aa60 with `a2` false): `true` if
+    /// the analysis can use the d node d of the bond `h`. O(1).
+    ///
+    /// A minimum (slot 122, `is_a_minimum`), a CURVE_LENGTH, and without `a2` a d node with an offset tree (bit 2 of
+    /// +296) give `false`. Then the mode 3 (and the mode 2 in the tt 0) needs the two bonds active (+52 = 0). The
+    /// modes 0, 1, 4, and 5 give `true` for a d node that is not passive (slot 106), and a passive d node gives
+    /// `true` only if its equal distance (slot 274) has d as its defining hes node (`DCM2_equal_size::defining`,
+    /// [`Self::equal_size_defining`]). Each other mode gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a tt other than 0: the bit 0x80 of +228 of d, which the port does not keep (task K.5).
+    fn excited_usable_bond(&self, x: &Excited, h: Id<Bond>, a2: bool) -> bool {
+        let d = self.bonds[h].d_node;
+        if self.active_tt(self.partition_of_d(d)) != 0 {
+            core_stop(
+                "the bit 0x80 of +228 of a d node of usable_bond in the tt 1 or 2",
+                0x49_ccf0,
+            );
+        }
+        if self.is_a_minimum(d) {
+            return false;
+        }
+        let node = &self.d_nodes[d];
+        if node.kind == ConstraintKind::CURVE_LENGTH || (!a2 && node.flags & D_OFFSET_TREE != 0) {
+            return false;
+        }
+        let [h1, h2] = node.bonds;
+        match x.mode {
+            2 | 3 => !self.bonds[h1].passive && !self.bonds[h2].passive,
+            0 | 1 | 4 | 5 => {
+                !self.d_passive(d)
+                    || self
+                        .excited_equal_dist(d)
+                        .is_some_and(|size| self.equal_size_defining(size) == Some(d))
+            }
+            _ => true,
+        }
+    }
+
+    /// `DCM2_d_node::equal_dist()` (slot 274, 0x401fb0): the equal size of the hes node of `d` (the handler +288 →
+    /// +16) if it is an equal distance (slot 270, `DCM2_equal_dist::equal_dist`), else `None`. O(1).
+    fn excited_equal_dist(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        match self.d_nodes[d].equal {
+            Some(
+                EqualLink::Handler { size, .. }
+                | EqualLink::Derivative { size, .. }
+                | EqualLink::Parameter { size, .. },
+            ) if self.is_equal_dist(size) => Some(size),
+            _ => None,
+        }
+    }
+
+    /// `DCM2_d_node::rigid_star_node()` (slot 280) of `d`: the symmetry star (+320) of a SYMMETRIC, and for a star d
+    /// node of a rigid star (`DCM2_rigid_star_d_node::rigid_star_node`, 0x9cb060) its star. Each other d node gives
+    /// `None` (the base 0x287940). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a PATTERNED (0x7bd820) and an EQUAL_RELATIVE_TRANSFORM (0x94b8e0): the star +320 (task K.5).
+    fn excited_rigid_star_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        match self.d_nodes[d].kind {
+            ConstraintKind::SYMMETRIC => self.d_nodes[d].star,
+            ConstraintKind::PATTERNED => core_stop("DCM2_patterned_d_node::rigid_star_node", 0x7b_d820),
+            ConstraintKind::EQUAL_RELATIVE_TRANSFORM => core_stop(
+                "DCM2_equal_relative_transform::equal_relative_transform_star",
+                0x94_b8e0,
+            ),
+            _ => self.star_of_d(d).filter(|&s| self.g_nodes[s].rigid_star.is_some()),
+        }
     }
 
     /// `DCM2_constrained_to_excited::propagate_fully_defining(c, A, B, first)` (0x4b4510).
@@ -789,13 +1138,43 @@ mod tests {
 
     /// The model of `p4_relative_transform` with its classes: the five fixed points have point classes in the state
     /// 3. The pass of all classes puts them onto the stack of the classes, and the inner `process_defined_classes`
-    /// calls `stack_one_aways` of the newest one first.
+    /// calls `stack_one_aways` of the newest one first (no member is in a set), then `propagate_fully_defining`.
     #[test]
-    #[should_panic(expected = "stack_one_aways of a class of the kind 512 (all classes) (0x4b8800)")]
+    #[should_panic(expected = "propagate_fully_defining(true) of a class of the kind 512")]
     fn a_fixed_point_class_goes_to_stack_one_aways() {
         let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
         let main = s.main;
         s.process_defined_classes(main, 0, None);
+    }
+
+    /// `stack_one_aways` of a fixed point class of `p4_relative_transform` with no flagged class: the bond item of a
+    /// rigid star d node pushes its partner class and the class of the third node of the star.
+    #[test]
+    fn stack_one_aways_pushes_the_partner_classes() {
+        use super::super::Excited;
+        use crate::system::type_classes::GComp;
+        let (s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
+        let c = s
+            .type_classes
+            .classes
+            .iter()
+            .find(|(_, k)| k.state == FcState::Fixed && !k.items.is_empty())
+            .map(|(c, _)| c)
+            .expect("a fixed class with bond items");
+        let partners: Vec<_> = s.type_classes.classes[c]
+            .items
+            .iter()
+            .map(|&i| s.excited_partner_class(i))
+            .collect();
+        let x = Excited::new(0);
+        let mut f = Flagged::default();
+        s.excited_stack_one_aways(&x, c, &mut f);
+        let pushed: Vec<_> = f.newest_first().collect();
+        // The one item is a star d node (the type 64) of the relative transform star: its partner class goes first,
+        // then the relative transform class (0x8000) of the third node of the star (`g_comp_third`).
+        assert_eq!(pushed.len(), 2);
+        assert!(partners.contains(&pushed[1]));
+        assert_eq!(s.type_classes.classes[pushed[0]].kind(), GComp::RELATIVE_TRANSFORM);
     }
 
     /// `current_state` of the radius freedom of a free circle: no r node gives 0, a rigid RADIUS gives 3, and a second
