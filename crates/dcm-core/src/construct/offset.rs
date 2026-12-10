@@ -117,8 +117,9 @@ fn base_second_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec
 ///
 /// 1. P″(t).
 /// 2. The step h is 100 times the parametric accuracy of the base (+440, slot 187: `calc_par_acc` of its limits).
-/// 3. Slot 199 (`bounds_handler`): the `DCM2_period_limits` of an ellipse gives 0 (`BH_step_over_bound`, 0x2b9c70),
-///    thus h keeps its sign. The `DCM2_para_limits` of a spline, a conic, or a parametric curve with limits gives
+/// 3. Slot 199 (`bounds_handler`): the `DCM2_period_limits` of an ellipse and of a curve with no limits (a periodic
+///    spline, or a periodic parametric curve with no discontinuity) gives 0 (`BH_step_over_bound`, 0x2b9c70), thus h
+///    keeps its sign. The `DCM2_para_limits` of a spline, a conic, or a parametric curve with limits gives
 ///    `DCM2_limit_handler::BH_step_over_bound` (0x2b9a40, [`crate::numeric::second_rows::step_over_bound`]): 1 negates
 ///    h, and 2 gives (0, 0).
 /// 4. The side `DCM_PN_DEFAULT` skips the discontinuity test (`is_discon` runs only for the sides 0 and 1).
@@ -126,9 +127,8 @@ fn base_second_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec
 ///
 /// # Panics
 ///
-/// For a base with no limits (a periodic spline, or a parametric curve with no limits) or with a
-/// `DCM2_gen_bound_handler` (the discontinuities of a parametric curve): their `BH_step_over_bound` comes with task
-/// C.1ew. Also for the panics of [`base_second_derivative`].
+/// For a base with a `DCM2_gen_bound_handler` (the discontinuities of a parametric curve): its `BH_step_over_bound`
+/// comes with task C.1ew. Also for the panics of [`base_second_derivative`].
 fn estimate_base_third_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
     let p2 = base_second_derivative(base, ctx, t);
     let mut h;
@@ -141,24 +141,27 @@ fn estimate_base_third_derivative(base: &BondGeometry, ctx: &ViewContext, t: f64
                 Some(crate::model::parametric::BoundHandler::General(_))
             )
         });
-        let limits = base.spline_limits();
         assert!(
-            limits.limited && !general,
-            "BH_step_over_bound of the base of the geometry type {} with no limits or with discontinuities in \
-             estimate_3rd_derivative (0x77ae00) of an offset curve comes with task C.1ew",
+            !general,
+            "BH_step_over_bound of the base of the geometry type {} with discontinuities in estimate_3rd_derivative \
+             (0x77ae00) of an offset curve comes with task C.1ew",
             base.kind.0
         );
+        let limits = base.spline_limits();
         let accuracy = limits.accuracy(ctx.epsilon);
         h = accuracy * 100.0;
-        let bounds = crate::numeric::parameter_bounds::ParaLimits {
-            hi: limits.hi,
-            lo: limits.lo,
-            accuracy,
-        };
-        match crate::numeric::second_rows::step_over_bound(bounds, t, h) {
-            1 => h = -h,
-            2 => return Vec2::new(0.0, 0.0),
-            _ => {}
+        // A base with no limits has a `DCM2_period_limits`, whose `BH_step_over_bound` (0x2b9c70) gives 0.
+        if limits.limited {
+            let bounds = crate::numeric::parameter_bounds::ParaLimits {
+                hi: limits.hi,
+                lo: limits.lo,
+                accuracy,
+            };
+            match crate::numeric::second_rows::step_over_bound(bounds, t, h) {
+                1 => h = -h,
+                2 => return Vec2::new(0.0, 0.0),
+                _ => {}
+            }
         }
     }
     let q2 = base_second_derivative(base, ctx, t + h);

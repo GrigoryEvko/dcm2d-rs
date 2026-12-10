@@ -25,6 +25,7 @@
 //! interface has a geometry (`geom`, slot 8) and its own limit handler (`NR1_bounds`, slot 1). Refer to [`Nr1Limits`]
 //! and [`Nr1Geometry`] for the differences.
 
+use super::period_limits::PeriodLimits;
 use super::solve_statuses::{Stat, Write, record};
 use crate::construct::parametric_bounds::{BoundKind, GenBounds};
 use crate::measure::parametric::CurveData;
@@ -70,6 +71,9 @@ pub enum Nr1Limits {
     /// The `DCM2_gen_bound_handler` (vtable 0xd8ca38) of a parametric curve of the application with discontinuities:
     /// [`Nr1Interface::gen_bounds`] gives its bounds (refer to [`crate::construct::parametric_bounds`])
     General,
+    /// The `DCM2_period_limits` (vtable 0xd8c9c0) of a curve with no limits and no discontinuity, with two
+    /// `DCM2_periodic_limit` bounds: refer to [`super::period_limits`]
+    Period(PeriodLimits),
 }
 
 /// The geometry of the interface (slot 8, `geom`) for the steps of `DCM2_newtraph_1D` that read it.
@@ -159,12 +163,22 @@ pub(crate) struct Bracketed {
 ///   `BH_parameter_accuracy(relative)`, which gives its argument): an x more than the upper value plus the accuracy
 ///   becomes the upper value, and an x less than the lower value minus the accuracy becomes the lower value. Both
 ///   give `false`. The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
+/// - [`Nr1Limits::Period`] (`DCM2_period_limits::BH_bracket_parameter`, 0x2ba1c0) maps x into the period
+///   ([`PeriodLimits::bracket`] with `relative`), sets its two limits as the bounds, and gives `true`.
 ///
 /// # Panics
 ///
 /// For [`Nr1Limits::Curve`], which has its own function ([`crate::construct::spline_root::bracket_parameter`]).
 pub(crate) fn bracket_limits(limits: Nr1Limits, x: f64, lower: f64, upper: f64, relative: f64) -> Bracketed {
     let (lower, upper) = match limits {
+        Nr1Limits::Period(p) => {
+            return Bracketed {
+                ok: true,
+                x: p.bracket(x, relative),
+                lower: p.lo(),
+                upper: p.hi(),
+            };
+        }
         Nr1Limits::Curve { .. } => {
             panic!("bracket_limits of the limits of a curve: use spline_root::bracket_parameter")
         }
@@ -660,8 +674,8 @@ impl Newton1d {
     }
 
     /// `BH_parameter_accuracy(relative)` (slot 11) of the limit handler: the parametric accuracy of the curve (slot
-    /// 187) for `DCM2_para_limits` (0x2b9c60), else `relative` (`DCM2_limit_handler` and `DCM2_ellipse_limits`,
-    /// 0x2b9be0). O(1).
+    /// 187) for `DCM2_para_limits` (0x2b9c60), else `relative` (`DCM2_limit_handler`, `DCM2_ellipse_limits`, and
+    /// `DCM2_period_limits`, 0x2b9be0). O(1).
     ///
     /// # Panics
     ///
@@ -674,7 +688,9 @@ impl Newton1d {
                     .accuracy
             }
             Nr1Limits::General => Self::bounds_of(si).accuracy(),
-            Nr1Limits::Default | Nr1Limits::Ellipse { .. } | Nr1Limits::Bounds { .. } => relative,
+            Nr1Limits::Default | Nr1Limits::Ellipse { .. } | Nr1Limits::Bounds { .. } | Nr1Limits::Period(_) => {
+                relative
+            }
         }
     }
 
@@ -707,12 +723,14 @@ impl Newton1d {
 
     /// `BH_limits(&hi, &lo)` (slot 6) of the handler: the periodic flag and the two limits. `DCM2_limit_handler`
     /// (0x2b9a00) gives the two bounds and `false`, and so do its subclasses of the port. `DCM2_gen_bound_handler`
-    /// (0x2b9e30) gives its two limits and the byte +49. O(1).
+    /// (0x2b9e30) gives its two limits and the byte +49. `DCM2_period_limits` (0x2b9d80) gives its two limits and
+    /// `true`. O(1).
     fn handler_limits(&self, si: &impl Nr1Interface) -> (bool, f64, f64) {
-        if self.handler == Nr1Limits::General {
-            return Self::bounds_of(si).limits();
+        match self.handler {
+            Nr1Limits::General => Self::bounds_of(si).limits(),
+            Nr1Limits::Period(p) => (true, p.hi(), p.lo()),
+            _ => (false, self.upper, self.lower),
         }
-        (false, self.upper, self.lower)
     }
 
     /// Make the bounds `pair` of the general handler the bounds of the solve (+8 and +16), with their two values.
@@ -732,15 +750,15 @@ impl Newton1d {
     /// Slot 7 of `DCM2_function_limits` (vtable 0xdbe340, read with `gdb`) and of `DCM2_para_limits` (vtable
     /// 0xd8c8b0) is this base function.
     ///
-    /// The limits of an ellipse (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) map x as in
-    /// [`bracket_limits`] and give `true`. A [`Nr1Limits::General`] handler gives `GenBounds::bracket_parameter`
-    /// with the flag 0.
+    /// The limits of an ellipse (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) and of a periodic curve
+    /// (`DCM2_period_limits::BH_bracket_parameter`, 0x2ba1c0) map x as in [`bracket_limits`] and give `true`. A
+    /// [`Nr1Limits::General`] handler gives `GenBounds::bracket_parameter` with the flag 0.
     ///
     /// The result is the success, x after the bracket, and the two values of the bounds of the bracket: the upper
     /// value of the lower bound and the lower value of the upper bound.
     fn bracket_copy(&self, si: &impl Nr1Interface, x: f64, relative: f64) -> (bool, f64, f64, f64) {
         match self.handler {
-            Nr1Limits::Ellipse { .. } => {
+            Nr1Limits::Ellipse { .. } | Nr1Limits::Period(_) => {
                 let b = bracket_limits(self.handler, x, self.lower, self.upper, relative);
                 (b.ok, b.x, b.lower, b.upper)
             }
@@ -900,8 +918,10 @@ impl Newton1d {
     /// 4. The point t is the result 1 if `turn` and −ε₁₀ > (d·r)·s, or without `turn` and (d·r)·s > ε₁₀, or if ε₁₀ is
     ///    more than the product of r and the r of the step before.
     /// 5. Else t becomes s + t. A t on the other side of x′ than the t before gives the kind 0, and so does the 50th
-    ///    step. A t nearer to a bound than a also gives the kind 0: the bounds have no discontinuity, and
-    ///    `BH_next_lower` and `BH_next_higher` (slots 10 and 9, 0x2b9bd0, of each handler of the port) give 0.
+    ///    step. A t nearer to a bound than a: the bounds have no discontinuity, and `BH_next_lower` or `BH_next_higher`
+    ///    (slots 10 and 9) follows ([`Self::wrap_over_bound`]). No next interval gives the kind 0. Else t goes to
+    ///    the wrapped value, the step becomes the signed step of step 1 again, and the function at t gives (r, d) with
+    ///    no prediction. The tests of step 4 follow.
     ///
     /// The `gdb` census of the mode 1 in the CAD sessions 2794, 409, 1759, and 3491: `DCM2_pp_lpa_data` with the
     /// default limits ±1e10 (`DCM2_function_limits`, vtable 0xdbe340) of an ellipse. Refer to
@@ -945,23 +965,44 @@ impl Newton1d {
         let mut t = start;
         let mut last = t;
         for i in 0..STEPS_OVER_TURNING_POINT {
+            let mut wrapped = None;
             if i != 0 {
                 if 0.0 > (last - start) * (t - start) {
                     return (0, x);
                 }
-                if self.lower + accuracy > t || t > self.upper - accuracy {
-                    return (0, x);
+                let near = if self.lower + accuracy > t {
+                    Some(false)
+                } else if t > self.upper - accuracy {
+                    Some(true)
+                } else {
+                    None
+                };
+                if let Some(upper) = near {
+                    let Some(w) = self.wrap_over_bound(upper, accuracy) else {
+                        return (0, x);
+                    };
+                    wrapped = Some(w);
                 }
             }
-            let (mut r1, mut d1) = (0.0, 0.0);
-            if !si.data(&mut r1, &mut d1, t) {
-                return (0, x);
+            if let Some(w) = wrapped {
+                // LABEL_27 (0x748d75): the function at the wrapped t, and the first signed step again, with no
+                // prediction.
+                t = w;
+                step = signed;
+                if !si.data(&mut r, &mut d, t) {
+                    return (0, x);
+                }
+            } else {
+                let (mut r1, mut d1) = (0.0, 0.0);
+                if !si.data(&mut r1, &mut d1, t) {
+                    return (0, x);
+                }
+                let predicted = d * step + r;
+                r = r1;
+                let ratio = (predicted - r1).abs() / (r1.abs() + relative);
+                d = d1;
+                step = if 0.1 > ratio { step * 1.5 } else { step * 0.5 };
             }
-            let predicted = d * step + r;
-            r = r1;
-            let ratio = (predicted - r1).abs() / (r1.abs() + relative);
-            d = d1;
-            step = if 0.1 > ratio { step * 1.5 } else { step * 0.5 };
             let v = (d * r) * step;
             let past = if turn { -relative > v } else { v > relative };
             if past || relative > before * r {
@@ -973,6 +1014,25 @@ impl Newton1d {
             before = r;
         }
         (0, x)
+    }
+
+    /// The wrap of [`Self::step_over_turning_pt`] (0x748d35 and 0x748f0f) at the lower or the `upper` bound of the
+    /// walk, with the accuracy a: `BH_next_lower` (slot 10) or `BH_next_higher` (slot 9) of the handler with the
+    /// flag 1. The result is the new t, or `None` if the handler has no next interval. O(1).
+    ///
+    /// `DCM2_limit_handler::BH_next_lower` (0x2b9bd0, of each handler but the periodic one) gives 0.
+    /// `DCM2_period_limits` (0x2b9dc0) gives its two limits again: then t is the lower value of the new upper bound
+    /// minus a·5 (hi − a·5) after the lower bound, or (a·5) plus the upper value of the new lower bound (lo) after the
+    /// upper bound. The double 5.0 is at 0xb8fa10.
+    fn wrap_over_bound(&self, upper: bool, accuracy: f64) -> Option<f64> {
+        let Nr1Limits::Period(p) = self.handler else {
+            return None;
+        };
+        Some(if upper {
+            accuracy * 5.0 + p.lo()
+        } else {
+            p.hi() - accuracy * 5.0
+        })
     }
 
     /// `DCM2_newtraph_1D::nr_solve(&out, x, mg, g2)` (0x749de0). The result is the success and the value that the solve
@@ -1604,10 +1664,19 @@ impl Newton1d {
     ///   step is the 0.0 of the action.
     /// - Else: `set_failure(17, 0)`, and the step is 0.0.
     ///
-    /// The bounds of a [`Nr1Limits::General`] handler: refer to [`Self::general_step`].
+    /// The bounds of a [`Nr1Limits::General`] handler: refer to [`Self::general_step`]. A `DCM2_periodic_limit` of a
+    /// [`Nr1Limits::Period`] handler calls `handle_periodic` (0x744380): refer to [`Self::step_to_periodic_limit`].
     fn step_to_bound(&mut self, si: &mut impl Nr1Interface, upper: bool, angular: f64, relative: f64) {
         self.step = if self.handler == Nr1Limits::General {
             self.general_step(si, upper, angular, relative)
+        } else if let Nr1Limits::Period(p) = self.handler {
+            let k = usize::from(upper);
+            let (step, state) =
+                self.periodic_step(si, self.bound_states[k], p.value(upper), p.next_bound(upper), upper);
+            if let Some(s) = state {
+                self.bound_states[k] = s;
+            }
+            step
         } else {
             let k = usize::from(upper);
             let mut step = 0.0;
@@ -1794,35 +1863,53 @@ impl Newton1d {
     /// bound n·|d| < s. Else the step is (n·99 + v)·0.01 − x.
     fn step_to_periodic_limit(&mut self, si: &mut impl Nr1Interface, i: usize, upper: bool) -> f64 {
         let b = Self::bounds_of(si);
-        if b.state(i) == 1 {
-            (self.status, self.failure) = (18, 0);
-            return 0.0;
+        let (state, value, next) = (b.state(i), b.lower_value(i), b.next_bound(i));
+        let (step, new_state) = self.periodic_step(si, state, value, next, upper);
+        if let Some(s) = new_state {
+            Self::bounds_of(si).set_state(i, s);
         }
-        let value = b.lower_value(i);
+        step
+    }
+
+    /// The steps of `DCM2_step_action::handle_periodic(limit, relative)` (0x744380) on a periodic limit with the
+    /// state `state`, the value `value`, and `next_bound` `next`, the lower or the `upper` bound of the solve: refer
+    /// to [`Self::step_to_periodic_limit`]. The result is the step and the new state of the limit (`None` for no
+    /// change). O(1): one evaluation.
+    fn periodic_step(
+        &mut self,
+        si: &mut impl Nr1Interface,
+        state: i32,
+        value: f64,
+        next: f64,
+        upper: bool,
+    ) -> (f64, Option<i32>) {
+        if state == 1 {
+            (self.status, self.failure) = (18, 0);
+            return (0.0, None);
+        }
         let (mut r, mut d) = (0.0, 0.0);
         let _ = si.data(&mut r, &mut d, value);
         if si.solved(r) {
             self.x = value;
             self.residual = r;
             (self.status, self.failure) = (SOLVED, 0);
-            return 0.0;
+            return (0.0, None);
         }
-        let b = Self::bounds_of(si);
-        b.set_state(i, 3);
         let slope = self.derivative.abs();
         let sign = if self.derivative >= 0.0 { 1.0 } else { -1.0 };
         let scaled = self.x * slope - sign * self.residual;
-        let next = b.next_bound(i);
+        // `comisd` with `jnb` (0x744425) and with `jb` (0x744468): a NaN takes the Newton step.
         let newton = if upper {
-            scaled < next * slope
+            crate::branch::jb(scaled, next * slope)
         } else {
-            next * slope < scaled
+            crate::branch::jb(next * slope, scaled)
         };
-        if newton {
+        let step = if newton {
             -(self.residual / self.derivative)
         } else {
             (next * 99.0 + value) * 0.01 - self.x
-        }
+        };
+        (step, Some(3))
     }
 
     /// `DCM2_newtraph_1D::reduce_residual(relative)` (0x7499a0) with no geometry of the interface. The result is
@@ -1958,6 +2045,7 @@ impl Newton1d {
                     self.bound_states[k] = 0;
                 }
             }
+            Nr1Limits::Period(p) => self.x = self.next_value_at_period_limit(p, active, relative),
             Nr1Limits::Default | Nr1Limits::Bounds { .. } => {}
         }
         self.active = None;
@@ -2112,6 +2200,30 @@ impl Newton1d {
         let shift = if upper { -period } else { period };
         self.set_gen_bounds(si, pair);
         Self::bounds_of(si).set_state(i, 0);
+        x + shift
+    }
+
+    /// `DCM2_bound_update::handle_periodic(limit, relative)` (0x7446a0) on the lower or the `upper` limit of a
+    /// [`Nr1Limits::Period`] handler `p`: the steps of [`Self::next_value_at_periodic_limit`]. The result is the new x.
+    /// O(1).
+    ///
+    /// `BH_next_higher` and `BH_next_lower` of `DCM2_period_limits` (0x2b9dc0) give the same two limits, thus the
+    /// bounds of the solve do not change, and x past the limit moves by one period (− for the upper limit).
+    fn next_value_at_period_limit(&mut self, p: PeriodLimits, upper: bool, relative: f64) -> f64 {
+        let k = usize::from(upper);
+        let x = self.x;
+        let value = p.value(upper);
+        // `comisd` with `ja` (0x7446ed) and with `jbe` (0x744720): a NaN x does not move.
+        let stays = if upper {
+            crate::branch::jbe(x, value - relative)
+        } else {
+            crate::branch::jbe(value + relative, x)
+        };
+        self.bound_states[k] = 0;
+        if stays {
+            return x;
+        }
+        let shift = if upper { -p.period() } else { p.period() };
         x + shift
     }
 }

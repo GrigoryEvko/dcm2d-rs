@@ -137,19 +137,18 @@ fn recursive_length(
 /// 4. Else (option 10410 gives the same sums with the task manager): for each span, the rule on the span with the
 ///    integrand |P′(t)| of the curve of the spline with no transform (`DCM2_spline_curve_length_integral::integrand`,
 ///    0x32b920, `DCM2_bs2_curve::evaluate` with one derivative), then [`recursive_length`] with Lg (g2 +88). The length
-///    is the sum of the lengths of the spans, from 0.0.
+///    is the sum of the lengths of the spans, from 0.0. The integrand of a periodic spline first maps t into the
+///    period (`map_to_period` with E and the knots n − p − 1 and p).
 ///
 /// # Panics
 ///
-/// For a periodic spline (the `map_to_period` of the integrand) and a span whose rule fails (the original reads an
-/// unset length): task C.1nd.
+/// For a span whose rule fails (the original reads an unset length): task C.1nd.
 fn spline_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a1: f64, a2: f64) -> f64 {
     let spline = b.spline_curve();
     let curve = spline.curve;
-    assert!(
-        spline.limits.limited,
-        "the period of DCM2_spline_curve_length_integral::integrand (0x32b920) comes with task C.1nd"
-    );
+    // The byte +248 of the integral (slot 70 is not 1): the integrand maps t into the period of the knots p and
+    // n − p − 1 (the limits of slot 66).
+    let period = (!spline.limits.limited).then_some((spline.limits.hi, spline.limits.lo));
     let order = curve.degree + 1;
     let rule = (2 * order - 1) * if curve.rational { 5 } else { 1 };
     let accuracy = parametric_accuracy(b, globals);
@@ -178,7 +177,11 @@ fn spline_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a1: f64, a2:
         }
         return sum;
     }
+    let epsilon = globals.epsilon;
     let mut f = |t: f64| {
+        let t = period.map_or(t, |(hi, lo)| {
+            crate::model::help_parameter::map_to_period(t, epsilon, hi, lo)
+        });
         let s = curve.span_index(t, crate::model::spline::Side::Lower);
         let pairs = curve.evaluate(s, t, 1);
         let d = pairs.get(1).copied().unwrap_or([0.0, 0.0]);

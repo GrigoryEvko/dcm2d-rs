@@ -211,10 +211,14 @@ impl<F: Application> System<F> {
     /// `gdb` measured each `process_spline` of `x2_comsol_spline` (twelve calls, eight of them on the
     /// `InterpolationCurve`): the `INTERP` calls take this path.
     ///
+    /// A periodic spline: with no `CP_N`, step 3 runs on the first n − p control points and the last p repeat the
+    /// first p ([`Self::wrap_periodic_control_points`]). With `CP_N` and the control point type 2, step 3 runs on all
+    /// n control points, then [`Self::merge_periodic_control_points`].
+    ///
     /// # Panics
     ///
-    /// For a spline with t nodes, for a periodic spline, and for the stops of the called
-    /// functions (task B.3). The port has no rigid set, thus the arm of a spline in a rigid set does not occur.
+    /// For a spline with t nodes, and for the stops of the called functions (task B.3). The port has no rigid set,
+    /// thus the arm of a spline in a rigid set does not occur.
     fn process_spline(&mut self, g: Id<GNode>, a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         let p = self.partition_of(g);
         let spline = self.spline(g);
@@ -222,14 +226,20 @@ impl<F: Application> System<F> {
         self.spline_mut(g).fast_solver = None;
         let cp_type = self.control_point_type(g);
         self.stop_with_t_nodes(p, "DCM2_spline_g_node_data::process_spline", 0x9a_07a0);
-        assert!(
-            limited,
-            "process_spline (0x9a07a0) of a periodic spline comes with task B.3"
-        );
         if dependence == INTERP {
             self.process_spline_conditions(g, cp_type, d);
             return;
         }
+        // TODO(task K.3): the matrix session 3026 (a rigid periodic spline with control vectors, near two part children
+        // of fixed lines with no cache) passes this function, and then the port reads the lines in the prune rules
+        // (`equal_dist_sensible_value`) where the original reads them in `mark_unresolvable_equal_distances` and in
+        // `initialise_type_classes`. Until that read sequence has a port, the control point types 0 and 1 of a
+        // periodic spline stop here.
+        assert!(
+            limited || cp_type == 2,
+            "process_spline (0x9a07a0) of a periodic spline with the control point type {cp_type} (a rigid or fixed \
+             spline): the reads of the lines with no cache in the pre-process that follows come with task K.3"
+        );
         if mask & super::spline::bits::CP_G_NODES != 0 {
             self.make_dependence_bonds(g, d);
         }
@@ -237,7 +247,21 @@ impl<F: Application> System<F> {
         let rigid = self.spline(g).rigidity == RIGID;
         let fixed = self.g_nodes[g].fixed;
         let fix_points = (rigid || fixed == FixedState::FIXED) && mask & super::spline::bits::CP_G_NODES == 0;
-        let n = self.spline(g).control_nodes.len();
+        let all = self.spline(g).control_nodes.len();
+        let degree = self.spline(g).curve.degree;
+        // v134 and v120 (0x9a0e00): a periodic spline with no `CP_N` makes the first n − p control points, and the
+        // last p repeat the first p ([`Self::wrap_periodic_control_points`]).
+        let wrap = !limited && mask & super::spline::bits::CP_N == 0;
+        let n = if wrap {
+            assert!(
+                all > degree,
+                "process_spline (0x9a07a0) of a periodic spline with no more control points than its degree reads \
+                 the control point infos out of their bounds"
+            );
+            all - degree
+        } else {
+            all
+        };
         for i in 0..n {
             if self.control_point(g, i).is_some() {
                 continue;
@@ -248,9 +272,93 @@ impl<F: Application> System<F> {
             }
             self.new_internal_control_point(g, i, a1, d, fix_points.then_some(fixed));
         }
+        if wrap {
+            self.wrap_periodic_control_points(g, n, degree);
+        } else if !limited && cp_type == 2 {
+            self.merge_periodic_control_points(g, degree);
+        }
         self.spline_internal_refresh(g);
         self.add_implied_control_point_cois(g, d);
         self.process_spline_conditions(g, cp_type, d);
+    }
+
+    /// `LABEL_47` of `process_spline` (0x9a07a0, the decompiled lines 439 thru 520) of a periodic spline `g` with no
+    /// `CP_N`: the control point info `n + j` gets the g node of the info `j` (through its bond, as
+    /// [`Self::control_point`] reads it) and the bond of the info `j`, for j in 0 thru `degree` − 1. O(p) in the
+    /// degree.
+    fn wrap_periodic_control_points(&mut self, g: Id<GNode>, n: usize, degree: usize) {
+        for j in 0..degree {
+            let node = self.control_point(g, j);
+            let spline = self.spline_mut(g);
+            let bond = spline.control_bonds[j];
+            spline.control_nodes[n + j] = node;
+            spline.control_bonds[n + j] = bond;
+        }
+    }
+
+    /// `LABEL_81` of `process_spline` (0x9a07a0, the decompiled lines 641 thru 770) of a periodic spline `g` with the
+    /// control point type 2: the last control points that repeat the first ones. O(p²) in the degree p.
+    ///
+    /// Only a mask with `CP_N` and `CP_VECTORS` (0x500) and p > 0 acts. For q = p down to 1, with s = n − q: the
+    /// control points j and j + s for j in 0 thru q − 1 must be two different g nodes that are not null, with
+    /// positions (slot 50 of the geometry) whose distance is not more than L (manager globals +88, `comisd` with
+    /// `ja`, thus a NaN passes). The first q that passes acts, for k in 0 thru q − 1, on a = the control point k and
+    /// b = the control point k + s: if the identity class (+144) of a is 0 or less, or not the class of b, then
+    ///
+    /// - with a and b system nodes (slot 55), b is erased (slot 21), and the info k + s gets a and the bond of the
+    ///   info k;
+    /// - else an IDENTICAL of a and b (`DCM2_g_node::make_constraint`, with the bit 0x200 of +228).
+    ///
+    /// # Panics
+    ///
+    /// For the IDENTICAL of a control point that is not a system node: `make_constraint(a, IDENTICAL, b, D, null,
+    /// null, NOT_SPECIFIED, 0, 1)` comes with task C.1ot.
+    fn merge_periodic_control_points(&mut self, g: Id<GNode>, degree: usize) {
+        use super::spline::bits::{CP_N, CP_VECTORS};
+        let spline = self.spline(g);
+        if spline.mask & (CP_N | CP_VECTORS) != CP_N | CP_VECTORS || degree == 0 {
+            return;
+        }
+        let n = spline.control_nodes.len();
+        let linear = self.globals.resolutions.linear;
+        for q in (1..=degree).rev() {
+            let shift = n - q;
+            let repeats = (0..q).all(|j| {
+                let (Some(a), Some(b)) = (self.control_point(g, j), self.control_point(g, j + shift)) else {
+                    return false;
+                };
+                if a == b {
+                    return false;
+                }
+                let (pa, pb) = (self.control_point_position(a), self.control_point_position(b));
+                let distance = d3u::geom::Vec2::new(pa[0] - pb[0], pa[1] - pb[1]).length();
+                crate::branch::jbe(distance, linear)
+            });
+            if !repeats {
+                continue;
+            }
+            for k in 0..q {
+                let a = self.control_point(g, k).expect("a repeated control point is not null");
+                let b = self
+                    .control_point(g, k + shift)
+                    .expect("a repeated control point is not null");
+                let class = self.g_nodes[a].identity_class;
+                if class > 0 && class == self.g_nodes[b].identity_class {
+                    continue;
+                }
+                assert!(
+                    self.system_node(a) && self.system_node(b),
+                    "the IDENTICAL of the repeated control points of a periodic spline in process_spline (0x9a07a0) \
+                     comes with task C.1ot"
+                );
+                self.erase_g_node(b);
+                let spline = self.spline_mut(g);
+                let bond = spline.control_bonds[k];
+                spline.control_nodes[k + shift] = Some(a);
+                spline.control_bonds[k + shift] = bond;
+            }
+            return;
+        }
     }
 
     /// The steps of the label 11 of `process_spline` (0x9a07a0) of the spline `g` with the control point type

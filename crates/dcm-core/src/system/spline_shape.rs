@@ -211,11 +211,11 @@ impl<F: Application> System<F> {
     /// 4. Else, each control point (slot 33, [`Self::control_point`]) that is not null gives its position: slot 169
     ///    (`DCM2_point::value(true)`, 0x5b7a20) is the cached point with the transform of the apply state
     ///    ([`Self::transformed_position`]). [`Self::spline_update_control_point`] (slot 145) writes it into the curve.
-    /// 5. Slot 45 of `g` (`update_cache(false, true, true, 0)`): [`Self::update_g_cache`] with `all` and the options
-    ///    0. `g` has no offset and no copy, thus the first argument has no effect. The original of `g` (slot 62) is
-    ///    `g`.
-    /// 6. With `a3`: `gather_offset_tree(stack, true, false)` (0x76aa90) gives `g` only, because `g` has no offset.
-    ///    Each fixed p node (+248 is 0) of the p node list of `g` (slot 216, +184), from the head, gets
+    /// 5. Slot 45 of `g` (`update_cache(false, true, true, 0)`): [`Self::update_g_cache_tree`] with `all` and the
+    ///    options 0. The first argument `false` gives the offsets and copies of `g` slot 200 of their geometry, not a
+    ///    read. The original of `g` (slot 62) is `g`.
+    /// 6. With `a3`: `gather_offset_tree(stack, true, false)` (0x76aa90) gives `g` and its offsets (a fixed p node of
+    ///    an offset is a named stop: the sequence of the tree has no port). Each fixed p node (+248 is 0) of the p node list of `g` (slot 216, +184), from the head, gets
     ///    [`Self::update_locked_hp`]. The p node +160 is null: no function of the port makes such a p node.
     ///
     /// The result is `true`, or `false` from the step 3. The original does not read the arguments `a1` and
@@ -263,9 +263,21 @@ impl<F: Application> System<F> {
                 self.spline_update_control_point(g, i, [p.x, p.y]);
             }
         }
-        self.update_g_cache(g, true, 0);
+        // `update_cache(false, true, true, 0)`: the offsets of the spline do not read the application.
+        self.update_g_cache_tree(g, false, true, 0);
         if !a3 {
             return true;
+        }
+        for o in self.offset_tree(g) {
+            assert!(
+                self.p_nodes.by_g.get(&o).is_none_or(|&list| {
+                    nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list)
+                        .into_iter()
+                        .all(|p| self.p_nodes.nodes[p].fixed != FixedState::FIXED)
+                }),
+                "update_locked_hp of a fixed p node of an offset of a spline in apply_shape_change (0x99b250, the \
+                 sequence of gather_offset_tree) comes with task C.1ot"
+            );
         }
         if let Some(&list) = self.p_nodes.by_g.get(&g) {
             for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {

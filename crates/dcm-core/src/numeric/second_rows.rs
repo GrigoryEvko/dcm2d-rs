@@ -734,7 +734,8 @@ impl<F: Application> System<F> {
             .help_parameter_limits(g, "estimate_3rd_derivative (0x77ae00)")
             .accuracy(relative)
             * 100.0;
-        if let Some(bounds) = self.help_parameter_bounds(g) {
+        // The `DCM2_period_limits` of a periodic spline: `BH_step_over_bound` (0x2b9c70) gives 0.
+        if let Some(super::parameter_bounds::ParameterHandler::Limits(bounds)) = self.help_parameter_bounds(g) {
             match step_over_bound(bounds, t, h) {
                 1 => h = -h,
                 2 => return Vec2::ZERO,
