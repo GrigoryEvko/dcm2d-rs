@@ -20,13 +20,15 @@ use super::not_ported;
 use crate::measure::derivative::NumericGeometry;
 use crate::measure::parametric::{
     CurveData, EndInput, FootFlags, ParameterState, ParametricContext, ParametricDerivatives, ParametricEnd,
-    Scalability, dm_parametric_derivatives, parametric_derivative,
+    Scalability, dm_parametric_derivatives, dm_parametric_residual, parametric_derivative, parametric_residual,
 };
+use crate::measure::residual::dm_residual_with_curve;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::no_cache::LineRead;
+use crate::system::patterns::circular::map_into_range;
 
 /// The parameter scale (+48) that `init_for_foa` (0x74eeb0) writes for a circle and an ellipse: 1/(2π).
 const CIRCLE_PARAMETER_SCALE: f64 = f64::from_bits(0x3FC4_5F30_6DC9_C883);
@@ -325,6 +327,128 @@ impl<F: Application> System<F> {
             if let Some(value) = self.foa_end_derivative(pr, s, d, ends) {
                 set_at(a2, row, pr.freedoms[s].column, -value);
             }
+        }
+    }
+
+    /// `DCM2_foa_d_node_data::residual(k)` (slot 50, 0x50bd60) of the record `c` of the d node `d`: the dimension
+    /// residual for k less than the constraints (+248, [`Self::foa_dimension_residual`]), else the residual of the
+    /// parameter row k − constraints ([`Self::foa_parameter_row_residual`]). O(k) in the iterations of the
+    /// projections.
+    pub(super) fn foa_d_residual(&self, pr: &FoaProcessor, c: Id<CData>, d: Id<DNode>, k: i32) -> f64 {
+        let rows = self.d_nodes[d].rows;
+        if rows > k {
+            self.foa_dimension_residual(pr, c, d, k)
+        } else {
+            self.foa_parameter_row_residual(pr, c, d)
+        }
+    }
+
+    /// The two parametric inputs of the residuals of the record `c` of `d`: the numeric geometries of the ends with
+    /// `init_for_foa` and the centres of their data, the numeric parameters with the values of
+    /// `dm_init_parameter_values`, and their curve data (`pt_on_curve`). O(k) in the iterations of the projections.
+    fn foa_residual_ends(&self, pr: &FoaProcessor, d: Id<DNode>) -> [(ParametricEnd, CurveData, ParameterState); 2] {
+        let gs = self.d_ends(d);
+        let [(c1, s1), (c2, s2)] = self.foa_numeric_parameters(d, gs);
+        let n1 = self.foa_numeric_geometry(pr, gs[0]);
+        let n2 = self.foa_numeric_geometry(pr, gs[1]);
+        self.foa_parametric_line_reads(gs);
+        [
+            (self.foa_parametric_end(gs[0], &n1.geometry), c1, s1),
+            (self.foa_parametric_end(gs[1], &n2.geometry), c2, s2),
+        ]
+    }
+
+    /// `DCM2_foa_d_node_data::dimension_residual(k)` (0x50b500) of the record `c` of `d`: with a parameter (+144 or
+    /// +148), `dm_parametric_residual` of the parametric ends ([`Self::foa_residual_ends`]) and the root of the
+    /// dimension data (slot 170). Else `DCM2_derivatives::dm_residual(g1, g2, data, k)` for the types of the mask
+    /// 0x400BF (an angle of the type 4 maps into [−π, π]), and for a COINCIDENT that is not a regenerating identity.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the equal derivatives (the types 49 and 51), for a regenerating identity (`regenerating_identity_residual`),
+    /// and for the other types (the original returns an unset value).
+    fn foa_dimension_residual(&self, pr: &FoaProcessor, c: Id<CData>, d: Id<DNode>, k: i32) -> f64 {
+        let data = &self.d_nodes[self.dimension_data_owner(d)].data;
+        if pr.c_data[c].parameters != [0, 0] {
+            let [(e1, c1, s1), (e2, c2, s2)] = self.foa_residual_ends(pr, d);
+            let first = EndInput {
+                end: &e1,
+                curve: &c1,
+                parameter: s1,
+                scale: Scalability::NONE,
+            };
+            let second = EndInput {
+                end: &e2,
+                curve: &c2,
+                parameter: s2,
+                scale: Scalability::NONE,
+            };
+            return dm_parametric_residual(first, second, data.roots[1], self.globals.resolutions.relative);
+        }
+        let kind = self.d_nodes[d].kind.0;
+        let [g1, g2] = self.d_ends(d);
+        let plain = u32::try_from(kind).is_ok_and(|t| t <= 51 && (0x400BF_u64 >> t) & 1 != 0);
+        let coincident = kind == 6;
+        if coincident && self.d_nodes[d].flags & 1 != 0 && self.currently_regenerating(g1) {
+            not_ported(
+                "DCM2_derivatives::regenerating_identity_residual of the FOA residual",
+                0x50_b500,
+            );
+        }
+        if !plain && !coincident {
+            not_ported("dimension_residual of the FOA of this d node type", 0x50_b500);
+        }
+        let v1 = self.node_present_value(g1);
+        let v2 = self.node_present_value(g2);
+        self.dm_residual_reads(data.kind, g1, g2);
+        let curve = |first| self.curve_end_point(d, [g1, g2], first);
+        let measure = dm_residual_with_curve(
+            &v1,
+            &v2,
+            data.kind,
+            data.roots[1],
+            k,
+            self.globals.resolutions.relative,
+            curve,
+        );
+        if kind == 4 {
+            map_into_range(measure, -core::f64::consts::PI, core::f64::consts::PI)
+        } else {
+            measure
+        }
+    }
+
+    /// `DCM2_foa_d_node_data::parameter_row_residual(k)` (0x50b9a0) of the record `c` of `d`: with a parameter of the
+    /// first end (+144), `parametric_residual` with the first end as the parametric end. Else with the second end as
+    /// the parametric end, and the flag a5 for two parameters (+144 = (1, 1)). The row k has no effect. O(1).
+    fn foa_parameter_row_residual(&self, pr: &FoaProcessor, c: Id<CData>, d: Id<DNode>) -> f64 {
+        let data = &self.d_nodes[self.dimension_data_owner(d)].data;
+        let [(e1, c1, s1), (e2, c2, s2)] = self.foa_residual_ends(pr, d);
+        let in1 = EndInput {
+            end: &e1,
+            curve: &c1,
+            parameter: s1,
+            scale: Scalability::NONE,
+        };
+        let in2 = EndInput {
+            end: &e2,
+            curve: &c2,
+            parameter: s2,
+            scale: Scalability::NONE,
+        };
+        let parameters = pr.c_data[c].parameters;
+        let flags = |both| FootFlags {
+            both,
+            locked_other: false,
+            locked: false,
+            data_flags: data.flags,
+        };
+        let ctx = self.foa_parametric_context(pr);
+        if parameters[0] != 0 {
+            parametric_residual(in1, in2, flags(false), &ctx)
+        } else {
+            parametric_residual(in2, in1, flags(parameters == [1, 1]), &ctx)
         }
     }
 

@@ -289,9 +289,18 @@ impl<F: Application> System<F> {
             }
             self.radius_bond_lists.remove(list);
         }
-        if !self.system_node(g) && self.g_nodes[g].part_parent.is_none() && !self.geometry(g).internal {
-            let ag = self.geometry(g).app;
-            self.app.erased_node(NodeType::GNode, g_handle(g), ag);
+        if !self.system_node(g) && self.g_nodes[g].part_parent.is_none() {
+            // `DCM2_g_node::erased_node` (0x5e5400): first the PGM frustum (+32 bit 1) through slot 25 of the profile
+            // manager with the PGM frustum pointer, if the manager globals byte +25 is 0 (only `erase_all` sets it,
+            // and it has its own path), then the application frustum (+32 bit 0).
+            let pgm = self.geometry(g).pgm;
+            if pgm.frustum {
+                self.pgm_erased_g_node(g, pgm.pointer);
+            }
+            if !self.geometry(g).internal {
+                let ag = self.geometry(g).app;
+                self.app.erased_node(NodeType::GNode, g_handle(g), ag);
+            }
         }
         self.rigidity_on_erase_g(g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
@@ -353,11 +362,12 @@ impl<F: Application> System<F> {
             ConstraintKind::MIDPOINT => self.erase_midpoint_links(d),
             // `DCM2_symmetric_d_node::erase` (0x415110) writes null into +328 of the object at +344 before the base
             // erase. Only `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +344, and its port stops by name
-            // before it writes.
-            ConstraintKind::SYMMETRIC => assert!(
-                self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
-                "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) comes with task B.4"
-            ),
+            // before it writes. The star (+320) and the internal equal radius d nodes (+328, +336) stay: they are in
+            // the system lists, and `clean_up_nodes` erases them. The auto-constrain erases its SYMMETRIC candidates
+            // after the evaluate, before `re_initialise` (`apply_all_constraints`, 0x2a1430).
+            ConstraintKind::SYMMETRIC => {
+                self.symmetric_equal_radii.remove(&d);
+            }
             // `DCM2_normal_d_node::erase` (0x7403f0): slot 37 (`clean_up`), then the base erase. The reset before
             // cleaned up the node.
             ConstraintKind::NORMAL => assert!(
@@ -392,7 +402,16 @@ impl<F: Application> System<F> {
         self.erase_variable_of_d_node(d, in_dimension_list);
         if in_dimension_list {
             let ad = self.d_nodes[d].app;
-            self.app.erased_node(NodeType::DNode, d_handle(d), ad);
+            // `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0): slot 25 of the profile manager (if there is one) for
+            // the flag 0x20 of the dimension data, else the application frustum.
+            if self.d_nodes[d].data.flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+                if let Some(manager) = self.pgm.shared_manager() {
+                    self.app.send_frustum_reads();
+                    manager.pgm_erased_node(1, d_handle(d), ad);
+                }
+            } else {
+                self.app.erased_node(NodeType::DNode, d_handle(d), ad);
+            }
         }
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
         self.d_nodes.remove(d).expect("a live d node");

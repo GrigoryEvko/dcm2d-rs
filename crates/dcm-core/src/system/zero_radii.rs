@@ -282,7 +282,7 @@ impl<F: Application> System<F> {
 
     /// A new rigid RADIUS r node of the internal value `value` on `circle` at the head of `list`, with
     /// `make_readout` (empty) and slot 51 (`initialise(false, true, false)`). O(1) plus the type classes.
-    fn new_rigid_radius(&mut self, list: Id<NodeList<RNode>>, circle: Id<GNode>, value: f64) -> Id<RNode> {
+    pub(crate) fn new_rigid_radius(&mut self, list: Id<NodeList<RNode>>, circle: Id<GNode>, value: f64) -> Id<RNode> {
         let r = self.insert_r_node(list, AppPtr::NULL, circle, ConstraintKind::RADIUS, Some(value));
         self.r_nodes[r].data.rigidity = RIGID;
         self.initialise_new_r_node(r);

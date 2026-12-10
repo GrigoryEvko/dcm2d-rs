@@ -104,6 +104,7 @@ pub mod locks;
 pub mod manager;
 pub mod midpoint;
 pub mod midpoint_symmetry;
+pub mod model_box;
 pub mod model_satisfied;
 pub mod move_evaluate;
 pub mod move_to_set;
@@ -118,6 +119,7 @@ mod normal_construct;
 mod normal_help;
 mod normal_rules;
 pub mod offset;
+mod offset_implied;
 mod offset_rules;
 pub mod old_transform;
 pub mod order;
@@ -271,6 +273,9 @@ pub struct Globals {
     pub incremental_accuracy: f64,
     /// The model box (the `D3U_box2` at g2 globals +16): `initialise_accuracies` fills it.
     pub model_box: prepare::Box2,
+    /// The `DCM2_model_box` of option 1038100 (the pointer at g2 globals +72): `prepare_for_resolve` makes it, and
+    /// `DCM2_gm_jiggle` reads it. The partition constructor writes null. Refer to [`model_box`].
+    pub x2d_model_box: Option<model_box::ModelBox>,
     /// The byte "use best code" (manager globals +19, `set_use_best_code` 0x5a67f0)
     pub use_best_code: bool,
     /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
@@ -352,6 +357,7 @@ impl Globals {
             abort_flag: false,
             incremental_accuracy: linear_accuracy,
             model_box: prepare::Box2::UNSET,
+            x2d_model_box: None,
             use_best_code: false,
             correct_s_indices_required: false,
             solving_for_foa: false,
@@ -1080,14 +1086,15 @@ impl<F> System<F> {
     }
 
     /// Return the result of slot 6 of the geometry of a g node (`internal`). A `DCM2_copy_geometry` gives the
-    /// result of its original (0x5b06f0). A different geometry gives [`Geometry::internal`]. O(k) in the copies.
+    /// result of its original (0x5b06f0). A different geometry gives the test `+32 == 0`
+    /// ([`Geometry::internal_word`]), which is `false` for a geometry of the PGM interface. O(k) in the copies.
     #[must_use]
     pub fn geometry_internal(&self, g: Id<GNode>) -> bool {
         let mut id = self.g_nodes[g].geometry;
         while let Some(original) = self.geometries[id].original {
             id = original;
         }
-        self.geometries[id].internal
+        self.geometries[id].internal_word()
     }
 
     /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because

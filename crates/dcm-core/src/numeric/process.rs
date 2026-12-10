@@ -828,7 +828,7 @@ impl<F: Application> System<F> {
     /// The angle scale step of `process_for_resolve` and `process_for_compute`: each member with an angle unknown
     /// (`DCM2_numeric_g::angle_component`, 0x74d520, and a column of 0 or more) gets the angle scale of that column
     /// from `angle_scales`. O(n) in the members.
-    fn copy_angle_scales(&self, s: &mut Subdiagram, angle_scales: &[f64]) {
+    pub(crate) fn copy_angle_scales(&self, s: &mut Subdiagram, angle_scales: &[f64]) {
         let angles: Vec<i32> = s.g.iter().map(|r| self.subdiagram_angle_component(s, r.node)).collect();
         for (r, a) in s.g.iter_mut().zip(angles) {
             if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
@@ -1570,8 +1570,8 @@ impl<F: Application> System<F> {
     ///
     /// A set (the cases 7 to 10) gets `DCM2_set_g_node::average_value(true)` (0x960bd0) of slot 228 (the set itself):
     /// the mean of the members with no projection of the lines, which the function also writes into +584. The byte
-    /// +368 of the subdiagram, which selects slot 372 in place of the average, is 0 in the port. A set with no member
-    /// gives (0, 0).
+    /// +368 of the subdiagram ([`Subdiagram::foa`]) selects slot 372 (`foa_centre`) in place of the average. A set
+    /// with no member gives (0, 0).
     ///
     /// # Panics
     ///
@@ -1581,6 +1581,7 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         // Only the parametric case reads the sizes (+240 and +288).
         let size = s.size.map(|z| (z.size, z.centre));
+        let foa = s.foa;
         for r in &mut s.g {
             let kind = self.geometry(r.node).kind.0;
             assert!(
@@ -1593,7 +1594,7 @@ impl<F: Application> System<F> {
                     let (size, centre) = size.expect("estimate_size runs before initialise_rigid_centres");
                     r.reference = self.spline_rigid_centre(r.node, size, centre);
                 }
-                7..=10 => r.reference = self.set_average_value(r.node, false),
+                7..=10 => r.reference = self.rigid_centre_of_set(r.node, foa),
                 _ => {}
             }
         }
@@ -1614,10 +1615,21 @@ impl<F: Application> System<F> {
             if self.geometry(g).kind == GeometryKind::LINE || s.record_of(set).is_none() {
                 continue;
             }
-            let reference = self.set_average_value(set, false);
+            let reference = self.rigid_centre_of_set(set, s.foa);
             if let Some(r) = s.set_members.iter_mut().find(|r| r.node == g) {
                 r.reference = reference;
             }
+        }
+    }
+
+    /// The reference point of a set (the cases 7 thru 10 of `initialise_rigid_centre`, 0xaaf3e0): with the byte +368
+    /// (`foa`), slot 372 (`foa_centre`) of slot 228 of the set, else `DCM2_set_g_node::average_value(true)`
+    /// (0x960bd0). O(m) in the members.
+    fn rigid_centre_of_set(&mut self, set: Id<GNode>, foa: bool) -> Vec2 {
+        if foa {
+            self.foa_set_centre(set)
+        } else {
+            self.set_average_value(set, false)
         }
     }
 
@@ -1863,7 +1875,7 @@ impl<F: Application> System<F> {
     /// `component_constrained(record, c)` (0xab5fc0), from the record 0. Thus a split child gets the constraints of
     /// the members of its original (measured with `gdb` in `g1_zero_triangle_class_test`: the component 0 of the
     /// split child of the line 6 is an unknown). The node has no offsets.
-    fn component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
+    pub(crate) fn component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return true;
         }
@@ -2095,13 +2107,25 @@ impl<F: Application> System<F> {
     /// `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) keeps the regenerated nodes of the call.
     /// The pattern rows are not in the slice of the regenerate: their ends are not regenerated parametrics.
     ///
+    /// With the byte +368 ([`Subdiagram::foa`]), the rows are those of `process_for_foa` (0x53ad80), with the row
+    /// tests of `process_for_resolve`: a minimum d node, a d node with the bit 16 of +296 (`drag_construction`), and
+    /// an r node with the bit 1 of +248 get no row. Only a row of the list +304 adds its rows to m: a row of the list
+    /// +320 does not, and an e record gets the rows of `process_for_compute`. No loop row follows. The result is the
+    /// d node of each d record whose row went into the list +304, in the order of the records: `process_for_foa`
+    /// calls `allocate_foa_data` (slot 132) of those d nodes. Without the byte the result is empty.
+    ///
     /// # Panics
     ///
-    /// For a scale factor row, and for the panics of the row tests and of the regenerate.
-    fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
+    /// For a scale factor row, and for the panics of the row tests and of the regenerate. With the byte +368, for a
+    /// renormalised d node in a set (`DCM2_foa_renormalised_in_set_row`).
+    pub(crate) fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) -> Vec<Id<DNode>> {
         self.delete_rows(s);
         // Only the head of the list +336 (`min_row`, 0x6f2ef0) has a reader, thus the rows of an earlier pass go.
         s.min_rows.clear();
+        let foa = s.foa;
+        let mut foa_rows = Vec::new();
+        // The d node of the record of the loop and the count of the rows of the list +304 before its row.
+        let mut pending: Option<(usize, Id<DNode>)> = None;
         let mut state = SingularRowState::default();
         // The stack of the `DCM2_dimension_row_parametric_sentinel` of the process call (refer to
         // `regenerate_row_ends`).
@@ -2109,11 +2133,22 @@ impl<F: Application> System<F> {
         // The e records of a local subdiagram are in the v array with the d and r records.
         let mut next_equation = 0;
         for j in 0..s.v.len() {
-            self.make_equation_rows(s, &mut next_equation, j, compute);
+            if let Some((before, d)) = pending.take()
+                && s.rows.len() > before
+            {
+                foa_rows.push(d);
+            }
+            self.make_equation_rows(s, &mut next_equation, j, compute || foa);
             // A duplicate record (+48) gets no row: the r branch needs no mark, and the d branch then needs a d node
             // with no mark (0xac7e40, decompiled lines 437 and 439, and 0xac8e20, lines 458 and 489).
             if self.pattern_row_flagged(s, j) || !required(&s.v[j]) || s.v[j].duplicate {
                 continue;
+            }
+            if foa && self.foa_skips_record(s, j) {
+                continue;
+            }
+            if foa && let VNode::D(d) = s.v[j].node {
+                pending = Some((s.rows.len(), d));
             }
             let list = self.subdiagram_list(s, ListOwner::V(s.v[j].node));
             if list.is_none() {
@@ -2289,9 +2324,10 @@ impl<F: Application> System<F> {
             let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
             row.pp_on_l = pp_on_l;
             if list == RowList::Variable {
-                // `process_for_compute` (0xac8e20, decompiled line 504) adds only the rows of the list +304 to m.
-                // `process_for_resolve` (0xac7e40, decompiled line 492) adds the row of each list.
-                if !compute {
+                // `process_for_compute` (0xac8e20, decompiled line 504) and `process_for_foa` (0x53ad80, LABEL_109)
+                // add only the rows of the list +304 to m. `process_for_resolve` (0xac7e40, decompiled line 492) adds
+                // the row of each list.
+                if !compute && !foa {
                     s.m += row.n_active_rows();
                 }
                 s.variable_rows.push(VariableRow::Matrix(Box::new(row)));
@@ -2300,15 +2336,23 @@ impl<F: Application> System<F> {
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
+        if let Some((before, d)) = pending.take()
+            && s.rows.len() > before
+        {
+            foa_rows.push(d);
+        }
         let end = s.v.len();
-        self.make_equation_rows(s, &mut next_equation, end, compute);
+        self.make_equation_rows(s, &mut next_equation, end, compute || foa);
         // `DCM2_subdiagram::recalculate_scales` (0x75a400): slot 680 of each row of the list +304 from its head. Only
         // a `DCM2_equal_curvature_row` (0x6e35a0) and a `DCM2_equal_curvature_derivative_row` (0x6e35b0) act in the
         // port.
         for index in (0..s.rows.len()).rev() {
             let _ = self.equal_curvature_rows_recalculate_scales(s, index);
         }
-        self.make_loop_rows(s, compute);
+        // `process_for_foa` makes no loop row.
+        if !foa {
+            self.make_loop_rows(s, compute);
+        }
         // The constructor of a `DCM2_sing_tang_para_row` (0x6db000) can set the byte +178.
         if state.modified {
             s.modified = true;
@@ -2318,6 +2362,40 @@ impl<F: Application> System<F> {
         self.singular_pre_verify_row_numbers(s);
         for k in (0..s.dependence_rows.len()).rev() {
             self.initialise_dependencies(s, k);
+        }
+        foa_rows
+    }
+
+    /// The record tests of the row loop of `process_for_foa` (0x53ad80) before the row: `true` if the record `j`
+    /// gets no row. A d node that is a minimum (slot 122, `is_a_minimum`) or a drag construction (slot 88, the bit 16
+    /// of +296), and an r node that is a drag construction (slot 88, the bit 1 of +248), get no row. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node (slot 82) in a set (slot 263) whose partner (slot 162) is not between rigid nodes
+    /// (slot 147) and whose first end is in a non-rigid set (slot 111): the original makes a
+    /// `DCM2_foa_renormalised_in_set_row`, which the port does not have. The non-rigid sets are the scalable sets
+    /// (the types 7 thru 9).
+    fn foa_skips_record(&self, s: &Subdiagram, j: usize) -> bool {
+        match s.v[j].node {
+            VNode::R(r) => self.r_nodes[r].drag_construction,
+            VNode::D(d) => {
+                if self.is_a_minimum(d) || self.d_nodes[d].flags & 0x1_0000 != 0 {
+                    return true;
+                }
+                if let Some(r) = self.split_nodes.renormalised.get(&d)
+                    && self.within_set(d)
+                    && !self.d_between_rigid(r.partner, false)
+                {
+                    let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                    assert!(
+                        !matches!(self.geometry(self.graph_node(g)).kind.0, 7..=9),
+                        "the DCM2_foa_renormalised_in_set_row of process_for_foa (0x53ad80) of a renormalised d node \
+                         in a scalable set comes with task C.1nn"
+                    );
+                }
+                false
+            }
         }
     }
 
@@ -2577,8 +2655,8 @@ impl<F: Application> System<F> {
             // Case 0x2E: a d node that is not a `DCM2_var_para_d_node` (slot 78) asks `interp_parameter_bond` first.
             // Then an internal equal parameter value gets a `DCM2_equal_parameter_row(first, d, list)` (0x6e1480),
             // a `DCM2_var_para_d_node` a `DCM2_var_parameter_row(first, d, list)` (0x6dfcc0), and each other d node
-            // a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0), because the byte +368 is clear. Each row has
-            // one row. Refer to `numeric/parameter_row.rs`.
+            // a `DCM2_fixed_parameter_row(first, d, list)` (0x6dfdb0) if the byte +368 ([`Subdiagram::foa`]) is
+            // clear. With the byte, that d node gets no row. Each row has one row. Refer to `numeric/parameter_row.rs`.
             46 => {
                 let var_para = self.var_para_pnode(d).is_some();
                 assert!(
@@ -2589,6 +2667,8 @@ impl<F: Application> System<F> {
                     ParameterRowKind::Equal
                 } else if var_para {
                     ParameterRowKind::Var
+                } else if s.foa {
+                    return None;
                 } else {
                     ParameterRowKind::Fixed
                 };

@@ -1301,7 +1301,7 @@ impl<F: Application> System<F> {
     /// spline end.
     ///
     /// 1. `use_t_nodes` of the partition, the byte +368, a type other than 7 (a TANGENT), or the byte +448 give
-    ///    `false`. The port does not write the byte +368. The byte +448 is [`Subdiagram::fixed_hp_pass`].
+    ///    `false`. The byte +368 is [`Subdiagram::foa`], and the byte +448 is [`Subdiagram::fixed_hp_pass`].
     /// 2. With no alias parametric end, the result is `false`.
     /// 3. If only one end is an alias parametric, the other end must be a line or a circle (the types 1, 2, and 12).
     /// 4. Slot 66 (`parametric_limits`) of each alias end must give `true`: an ellipse writes 2π and 0.0 and gives
@@ -1320,6 +1320,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn possible_end_tangent_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
         if self.use_t_nodes(self.subdiagram_partition(s))
+            || s.foa
             || s.fixed_hp_pass
             || self.d_nodes[d].kind != ConstraintKind::TANGENT
         {
