@@ -217,6 +217,21 @@ fn name(text: &str) -> EnumValue {
     EnumValue::Name(text.to_owned())
 }
 
+/// Return the knots and the control points of a uniform periodic B-spline of the degree `degree` on the n control
+/// points `points`, as the original reads them. The control points are the n points, then the first `degree` points
+/// again. The n + 2 degree + 1 knots are (i − degree) / n, thus the curve has the parameters 0 to 1. O(n).
+///
+/// `update_spline` (0x99c9f0) copies cp_n + degree + 1 knots, also for a periodic spline. `process_spline`
+/// (0x9a07a0) gives the last `degree` control points the g nodes of the first `degree` control points.
+fn periodic_spline(points: &[Vec2], degree: usize) -> (Vec<f64>, Vec<Vec2>) {
+    let n = points.len();
+    let knots = (0..=n + 2 * degree)
+        .map(|i| (i as f64 - degree as f64) / n as f64)
+        .collect();
+    let wrapped = points.iter().cycle().take(n + degree).copied().collect();
+    (knots, wrapped)
+}
+
 /// Return a step that calls a C function of the table [`crate::calls::CALLS`].
 fn call(function: &str, args: Vec<Arg>) -> Step {
     Step::Call {
@@ -740,6 +755,7 @@ impl Api {
                     control_nodes: Vec::new(),
                     weights: Vec::new(),
                     interpolation: Vec::new(),
+                    period_end: None,
                 }));
                 let a = self.geometry(Shape::Point(self.at(1.2, 1.6)));
                 let b = self.geometry(Shape::Point(self.at(1.0, 0.0)));

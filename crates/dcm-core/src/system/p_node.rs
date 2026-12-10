@@ -858,8 +858,11 @@ impl<F: Application> System<F> {
     /// The write of `DCM2_d_node::lock_help_points(d, g)` (0x856560, `locked`) or `unlock_help_points(d, g)`
     /// (0x8566f0) for a geometry `g` of the d node `d` with dimension data that is not single-geometry data: if
     /// `help_point_available(g)`, the help object of the end of `g` (the first end with `g`, slot 16 of the data)
-    /// gets 1 (or 0) at +28. O(1).
+    /// gets 1 (or 0) at +28. Single-geometry data (slot 48) with a g node gives 0 at once and changes nothing. O(1).
     pub(crate) fn set_help_point_lock(&mut self, d: Id<DNode>, g: Id<GNode>, locked: bool) {
+        if self.d_nodes[d].data.single_geometry {
+            return;
+        }
         let first = g == self.bonds[self.d_nodes[d].bonds[0]].g_node;
         let kind = self.geometry(g).kind;
         let data = &mut self.d_nodes[d].data;
@@ -877,7 +880,16 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::lock_help_points(null)` (0x856560, `locked`) or `unlock_help_points(null)` (0x8566f0) of the d
     /// node `d` with dimension data that is not single-geometry data: [`Self::set_help_point_lock`] for the g node of
     /// the bond +120, then for the g node of its pair. O(1).
+    ///
+    /// Single-geometry data (slot 48) writes 1 (or 0) at +28 of the help objects of its two ends
+    /// (`enquire_help_points`).
     pub(crate) fn set_help_points_lock(&mut self, d: Id<DNode>, locked: bool) {
+        if self.d_nodes[d].data.single_geometry {
+            for end in self.d_nodes[d].data.parameters.iter_mut().flatten() {
+                end.help.dword_28 = i32::from(locked);
+            }
+            return;
+        }
         let h = self.d_nodes[d].bonds[0];
         let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
         for g in [self.bonds[h].g_node, self.bonds[pair].g_node] {

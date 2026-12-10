@@ -24,7 +24,7 @@
 //! random numbers (the seed with a salt of its own), thus no other profile changes.
 //!
 //! The original refuses some adds: a curve length on a circle, an interpolating spline that `is_spline` (0x99a040)
-//! rejects (three conditions, a `DERIV1_DIR`, a curvature, or a periodic spline), a coincidence of a circle of zero
+//! rejects (three conditions, a `DERIV1_DIR`, or a curvature), a coincidence of a circle of zero
 //! radius and a line, a midpoint of lines, an identical constraint on one conic, a lock of the center of a scalable
 //! set, and a pattern of two sets. The generator adds such a node without a record in the set of nodes in the system,
 //! thus no later step uses it.
@@ -279,6 +279,7 @@ impl Feat {
             control_nodes: nodes,
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         }))
     }
 
@@ -296,11 +297,13 @@ impl Feat {
             control_nodes: Vec::new(),
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         }))
     }
 
     /// Add an interpolating spline of degree 3 with the conditions `conditions` to the scenario, with no step. The
-    /// spline needs the nodes of its conditions.
+    /// spline needs the nodes of its conditions. A periodic spline has its conditions in the parameters 0 to 1, and the
+    /// period ends at 1.
     fn interpolating(&mut self, rigidity: &str, periodic: bool, conditions: Vec<InterpolationSpec>) -> u32 {
         self.held.extend(conditions.iter().filter_map(|c| c.node));
         self.api.geometry(Shape::Spline(SplineSpec {
@@ -314,6 +317,7 @@ impl Feat {
             control_nodes: Vec::new(),
             weights: Vec::new(),
             interpolation: conditions,
+            period_end: periodic.then_some(1.0),
         }))
     }
 
@@ -1595,9 +1599,9 @@ impl Feat {
         }
     }
 
-    /// Trigger 13, the periodic splines and the discontinuities: a periodic spline of four to six control points with
-    /// a tangent line, a distance, and sometimes a curve length, a periodic interpolating spline (which `is_spline`
-    /// rejects), and a parametric curve with a discontinuity and a point on it.
+    /// Trigger 13, the periodic splines and the discontinuities: a periodic spline of four to six control points (and
+    /// the first three again, refer to [`periodic_spline`]) with a tangent line, a distance, and sometimes a curve
+    /// length, a periodic interpolating spline, and a parametric curve with a discontinuity and a point on it.
     fn periodic_island(&mut self) {
         let m = self.api.rng.between(4, 6);
         let r = self.pick_value(1.0, 1.6);
@@ -1608,7 +1612,7 @@ impl Feat {
                 self.at(p[0] + dx, p[1] + dy)
             })
             .collect();
-        let knots: Vec<f64> = (0..=m).map(|i| snap(i as f64 / m as f64, 1e-6)).collect();
+        let (knots, points) = periodic_spline(&points, 3);
         let rigidity = ["DCM_BS_RIGIDITY_FLEXIBLE", "DCM_BS_RIGIDITY_RIGID"][usize::from(self.api.rng.chance(0.3))];
         let closed = self.api.geometry(Shape::Spline(SplineSpec {
             rigidity: name(rigidity),
@@ -1621,6 +1625,7 @@ impl Feat {
             control_nodes: Vec::new(),
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         }));
         let tangent = self.line(-r - 1.0, r * 0.75, [1.0, 0.0]);
         let near = self.point(0.0, -r - 0.5);
@@ -1656,7 +1661,8 @@ impl Feat {
                 })
                 .collect();
             let spline = self.interpolating("DCM_BS_RIGIDITY_FLEXIBLE", true, conditions);
-            // `is_spline` rejects each periodic interpolating spline of the test application (the bit 0x20000).
+            // The original accepts the spline with its interp_n + 1 parameters. The islands use no part of the spline
+            // after its add, thus the step is the step of a refused add, and the random numbers do not change.
             self.refused(spline);
         }
         if self.api.rng.chance(0.7) {
@@ -2101,6 +2107,47 @@ mod tests {
         assert_eq!(generate_with(GeneratorProfile::Feat, 7, 12), first);
         assert_eq!(GeneratorProfile::parse("feat"), Some(GeneratorProfile::Feat));
         assert_eq!(GeneratorProfile::Feat.application(), Profile::Oracle);
+    }
+
+    /// Each periodic spline is valid input for the original: a spline of n control points has n + 3 control points
+    /// (the last three repeat the first three) and n + 7 knots, and an interpolating spline has interp_n + 1
+    /// parameters that do not decrease.
+    #[test]
+    fn each_periodic_spline_has_the_counts_of_the_original() {
+        let (mut points, mut interpolating) = (0, 0);
+        for seed in 0..300 {
+            for spec in &make(seed, 12).geometry {
+                let Shape::Spline(spline) = &spec.shape else {
+                    continue;
+                };
+                if !spline.periodic {
+                    assert_eq!(spline.period_end, None, "the seed {seed}");
+                    continue;
+                }
+                let degree = usize::try_from(spline.degree).unwrap();
+                if spline.interpolation.is_empty() {
+                    let cp_n = spline.control_points.len();
+                    assert_eq!(spline.knots.len(), cp_n + degree + 1, "the seed {seed}");
+                    let n = cp_n - degree;
+                    assert_eq!(
+                        spline.control_points[n..],
+                        spline.control_points[..degree],
+                        "the seed {seed}"
+                    );
+                    assert_eq!((spline.knots[degree], spline.knots[n + degree]), (0.0, 1.0));
+                    points += 1;
+                } else {
+                    let parameters = spline.interp_parameters();
+                    assert_eq!(parameters.len(), spline.interpolation.len() + 1, "the seed {seed}");
+                    assert!(parameters.is_sorted(), "the seed {seed}: {parameters:?}");
+                    interpolating += 1;
+                }
+            }
+        }
+        assert!(
+            points > 10 && interpolating > 3,
+            "{points} and {interpolating} periodic splines"
+        );
     }
 
     /// The session switches are the first steps, before each add.

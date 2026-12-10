@@ -443,9 +443,16 @@ impl<F: Application> System<F> {
     /// For the stops of [`Self::update_hp_cache`].
     pub(crate) fn d_update_parametric_help_data(&mut self, d: Id<DNode>, h: Id<Bond>) {
         if self.d_nodes[d].kind.0 == 25 {
-            // Slot 201 of a curve length d node is its own function. The generic path asks `dimension_parameters` one
-            // time more than the original in the feat session of the seed 4670 (index 768).
-            super::curve_length::not_ported("DCM2_curve_length_d_node::update_parametric_help_data", 0x2f_40f0);
+            // Slot 201 of a curve length d node (0x2f40f0): the end of `h` (end 0 for the first bond) with a help
+            // object gets `update_my_hp_cache(true)`, with no angle test and no normal support.
+            let i = usize::from(self.d_nodes[d].bonds[0] != h);
+            if let Some(end) = self.data(VNode::D(d)).parameters[i]
+                && end.mask & 8 == 0
+                && !end.help.locked()
+            {
+                self.update_hp_cache(VNode::D(d), i, true);
+            }
+            return;
         }
         if self.d_an_angle(d) {
             return;
