@@ -585,8 +585,8 @@ impl<F: Application> System<F> {
         let steps: [fn(&mut Self, Id<GNode>) -> bool; 4] = [
             Self::case4_process,
             Self::prune_offsets_case_1,
-            Self::prune_offsets_case_3,
-            Self::prune_offsets_case_4,
+            Self::prune_offsets_case_3_behind_stop,
+            Self::prune_offsets_case_4_behind_stop,
         ];
         let mut acted = self.imply_prune_from_offsets_case_3(p, g, false) || c1;
         for (i, step) in steps.into_iter().enumerate() {

@@ -114,7 +114,8 @@ impl<F: Application> System<F> {
     /// in a set), case 6, and case 7. Then cases 2 and 3 for the system dimension list, cases 3 and 5 for the
     /// dimension list, and case 4 for each base curve with more than one offset.
     ///
-    /// The cases 1 and 6 have a port ([`Self::prune_offset_bonds_case_1`], [`Self::prune_offset_bonds_case_6`]). The
+    /// The cases 1, 6, and 7 have a port ([`Self::prune_offset_bonds_case_1`], [`Self::prune_offset_bonds_case_6`],
+    /// [`Self::prune_offset_bonds_case_7`]). The
     /// cases 3 and 5 have a port ([`Self::prune_offset_bonds_case_3`], [`Self::prune_offset_bonds_case_5`]) that stays
     /// behind its stop. The other cases stop by name at the shapes above: their prunes and status changes have no
     /// port.
@@ -138,12 +139,7 @@ impl<F: Application> System<F> {
                 self.prune_offset_bonds_case_1(p, b);
             }
             self.prune_offset_bonds_case_6(p, b);
-            let coincident = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[b].bonds)
-                .into_iter()
-                .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT);
-            if self.g_nodes[b].fixed == super::nodes::FixedState::FIXED && coincident {
-                stop("prune_offset_bonds_case_7 (0x9fd2c0)");
-            }
+            self.prune_offset_bonds_case_7(b);
         }
         let lists = [self.partitions[p].system_dimensions, self.partitions[p].dimensions];
         for (i, list) in lists.into_iter().enumerate() {
@@ -382,6 +378,127 @@ impl<F: Application> System<F> {
                 }
             }
         }
+    }
+
+    /// `prune_offset_bonds_case_7(g)` (0x9fd2c0, static) of the base curve `g`. O(c⁴) in the COINCIDENT bonds of the
+    /// walks.
+    ///
+    /// 1. `g` must be fixed (+140 is 0). Each active COINCIDENT of `g` (`store_all_active(6)`, from the top) to a point
+    ///    P with no fixed info (`DCM2_idimension_system::fixed_info`), with an active equal distance
+    ///    (`store_all_active_equal_dist`, the stack E) and more than one active COINCIDENT.
+    /// 2. Each active COINCIDENT m of P (from the top) to a line L with a fixed info that is fixed
+    ///    (`DCM2_fixed_info::fixed`): if [`Self::case_7_fixed_line_point`] holds, the d node of m gets `prune(14)`
+    ///    (slot 58) and `DCM2_prune_repeated_constraint(d, null, null, false, false)` (0x8e70d0).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::case_7_fixed_line_point`], [`Self::prune_d_node`], and [`Self::prune_repeated_constraint_with`].
+    fn prune_offset_bonds_case_7(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].fixed != FixedState::FIXED {
+            return;
+        }
+        for h in self.active_stack(g, ConstraintKind::COINCIDENT) {
+            let point = self.other_node(h);
+            if self.geometry(point).kind != GeometryKind::POINT || self.fixed_info(point).is_some() {
+                continue;
+            }
+            let mut equals = Vec::new();
+            self.store_all_active_equal_dist(point, None, &mut equals);
+            if equals.is_empty() {
+                continue;
+            }
+            let lines = self.active_stack(point, ConstraintKind::COINCIDENT);
+            if lines.len() <= 1 {
+                continue;
+            }
+            for &m in &lines {
+                let line = self.other_node(m);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                let Some(info) = self.fixed_info(line).filter(|i| self.fixed_info_fixed(i)) else {
+                    continue;
+                };
+                if self.case_7_fixed_line_point(g, point, &equals, &info) {
+                    let d = self.bonds[m].d_node;
+                    let _ = self.prune_d_node(d, NodeStatus::Pruned);
+                    let _ = self.prune_repeated_constraint_with(d, None, false, false);
+                }
+            }
+        }
+    }
+
+    /// The inner walk of [`Self::prune_offset_bonds_case_7`] for the point P (`point`) of `g`, the equal distance bonds
+    /// E of P (push order), and the fixed info of the line. O(c³).
+    ///
+    /// Each bond e of E (from the top) to a circle Z (the types 2 and 12) that is `concentric` to P. Each active
+    /// COINCIDENT of Z (from the top) to a point Q that is not of the identity class of P, with more than one active
+    /// COINCIDENT. Each such bond n of Q (from the top) to an offset node C (slot 12) whose root (slot 13) has the
+    /// class of `g`. The p node of C for the pair of n must be fixed (+248 is 0), and `any_equal_distances(g, C)`
+    /// (0x4649b0) must give a d node of the class number of the d node of e. Then P(t) of `g` (slot 61 with
+    /// `transformed` and the side 2) at the parameter value t of the p node, and its distance to the geometry of the
+    /// fixed info (`DCM2_gm_distance_to_point`, 0x5c2ec0). The result is `true` at the first absolute distance that is
+    /// not more than L (manager globals +88, `comisd` with `ja`).
+    ///
+    /// # Panics
+    ///
+    /// For a fixed info with no geometry, and as [`crate::construct::spline_root::curve_point`].
+    fn case_7_fixed_line_point(
+        &self,
+        g: Id<GNode>,
+        point: Id<GNode>,
+        equals: &[Id<Bond>],
+        info: &super::effectively_fixed::FixedInfo,
+    ) -> bool {
+        let class_of = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let same = |x: Id<GNode>, y: Id<GNode>| class_of(x) > 0 && class_of(x) == class_of(y);
+        let globals = self.bond_globals();
+        let geometry = info
+            .geometry
+            .as_ref()
+            .expect("the fixed info of a fixed line of prune_offset_bonds_case_7 (0x9fd2c0) has a geometry (+8)");
+        for &e in equals.iter().rev() {
+            let z = self.other_node(e);
+            if !is_circle(self.geometry(z).kind) || !self.concentric(z, point) {
+                continue;
+            }
+            for k in self.active_stack(z, ConstraintKind::COINCIDENT) {
+                let q = self.other_node(k);
+                if self.geometry(q).kind != GeometryKind::POINT || same(q, point) {
+                    continue;
+                }
+                let around = self.active_stack(q, ConstraintKind::COINCIDENT);
+                if around.len() <= 1 {
+                    continue;
+                }
+                for &n in &around {
+                    let c = self.other_node(n);
+                    if self.g_nodes[c].offset_parent.is_none() || !same(self.offset_root(c), g) {
+                        continue;
+                    }
+                    let pair = self.bonds[n].pair.expect("a bond of a d node has a pair (+64)");
+                    let Some(pn) = self
+                        .parameter_node_of_bond(c, pair)
+                        .filter(|&x| self.p_nodes.nodes[x].fixed == FixedState::FIXED)
+                    else {
+                        continue;
+                    };
+                    let Some(eq) = self.equal_distance_to(g, c) else {
+                        continue;
+                    };
+                    if self.class_number(eq) != self.class_number(self.bonds[e].d_node) {
+                        continue;
+                    }
+                    let t = self.p_node_parameter_value(pn);
+                    let at = crate::construct::spline_root::curve_point(&self.bond_geometry(g), &globals.view, t, 2);
+                    let distance = crate::measure::geometries::gm_distance_to_point(at, geometry, &globals.view).abs();
+                    if crate::branch::jbe(distance, globals.linear) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// `DCM2_h_node::has_parameter()` (0x859d40) of the bond `h`: with t nodes (`use_t_nodes`), `true` if `h` has a
@@ -726,17 +843,20 @@ impl<F: Application> System<F> {
     /// - `DCM2_imply_prune_from_offsets_case4::process` (0xa0cda0): a spline base (`valid_seed`, 0xa0b730).
     /// - `prune_offsets_case_1` (0x9ffdb0, prune form): more than two nodes in the tree of the base and of its offsets
     ///   with an internal status other than 11 (`gather_offset_tree(.., false, false)`).
-    /// - `prune_offsets_case_3` and `_4` (0x9fea00, 0xa12530, prune form): a COINCIDENT bond of the base.
+    /// - `prune_offsets_case_3` and `_4` (0x9fea00, 0xa12530, prune form): [`Self::prune_offsets_case_3`] and
+    ///   [`Self::prune_offsets_case_4`], behind the named stop of [`Self::prune_offsets_case_3_behind_stop`] for a
+    ///   base curve with a COINCIDENT bond.
     ///
     /// Then, in the prune form, each d node of the d node list that is not passive at its two bonds and is an internal
     /// equal distance gets `prune_offsets_case_2` (0x9fbf10), which needs more than one offset geometry (+36).
     ///
-    /// The port has the tests of the needs of case 4 and of the prune cases. A model with one of them stops by name:
-    /// their actions have no port.
+    /// The port has the tests of the needs of case 4, of `prune_offsets_case_1`, and of `prune_offsets_case_2`. A
+    /// model with one of them stops by name: their actions have no port.
     ///
     /// # Panics
     ///
-    /// If case 4 or a prune case can act (task C.1ew), and for the panics of the cases 1 thru 3.
+    /// If case 4, `prune_offsets_case_1`, or `prune_offsets_case_2` can act (task C.1ew), and for the panics of the
+    /// other cases.
     pub(crate) fn constraints_implied_by_offsets(&mut self, p: Id<Partition>, prune: bool) -> bool {
         let offsets = self.partitions[p].global_data.offsets;
         if offsets == 0 {
@@ -808,29 +928,284 @@ impl<F: Application> System<F> {
             .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT)
     }
 
-    /// `prune_offsets_case_3(g)` (0x9fea00, static) of the base curve `g`: `false` for a base with no COINCIDENT bond.
-    /// O(b).
+    /// The call site of [`Self::prune_offsets_case_3`] in the prune form of `DCM2_constraints_implied_by_offsets`
+    /// (0xa1eb30): a named stop for a base curve with a COINCIDENT bond. O(b), plus the case.
+    ///
+    /// Measured on 2026-12-10 (task C.1ov): with the stop away, 41 matrix models of the stop (the seeds 190, 317,
+    /// 353, 368, 594, 770, 858, 973, 1037, 1152, 1158, 1247, 1449, 1545, 1805, 1821, 1857, 1954, 2076, 2358, 2380,
+    /// 2395, 2481, 2621, 2664, 2735, 2767, 2837, 2839, 2965, 3096, 3156, 3477, 3595, 3768, 3782, 3831, 4105, 4251,
+    /// 4460, and 4546) go to a difference, and no model goes to "agree". In seed 594 (the size 40), neither the
+    /// original (`gdb`: no stop at the prune calls 0x9ff11c and 0xa12e9c) nor the port prunes in the two cases. The
+    /// first difference is at the entry 99 of `DCM_re_evaluate(1)` (step 17): after the reads of the geometries, the
+    /// original sends `g_status(0, 11, app#14)`, and the port reads `offset_orientation(app#12, app#6)` and
+    /// `offset_distance` again, several times. Thus the cause is after the prune pass, in a path that these models reach
+    /// first with the two cases. When that path agrees, remove the stop.
     ///
     /// # Panics
     ///
-    /// For a base with a COINCIDENT bond: the case has no port (task C.1ew).
-    pub(crate) fn prune_offsets_case_3(&mut self, g: Id<GNode>) -> bool {
+    /// For a base curve with a COINCIDENT bond (task C.1ew).
+    pub(crate) fn prune_offsets_case_3_behind_stop(&mut self, g: Id<GNode>) -> bool {
         assert!(
             !self.has_coincident_bond(g),
             "prune_offsets_case_3 and _4 (0x9fea00, 0xa12530) of a base curve with a COINCIDENT bond have no port \
              (task C.1ew)"
         );
-        false
+        self.prune_offsets_case_3(g)
     }
 
-    /// `prune_offsets_case_4(g)` (0xa12530, static) of the base curve `g`: `false` for a base with no COINCIDENT bond.
-    /// O(b).
+    /// The call site of [`Self::prune_offsets_case_4`], with the stop of [`Self::prune_offsets_case_3_behind_stop`].
+    /// O(b), plus the case.
     ///
     /// # Panics
     ///
-    /// For a base with a COINCIDENT bond: the case has no port (task C.1ew).
+    /// For a base curve with a COINCIDENT bond (task C.1ew).
+    pub(crate) fn prune_offsets_case_4_behind_stop(&mut self, g: Id<GNode>) -> bool {
+        assert!(
+            !self.has_coincident_bond(g),
+            "prune_offsets_case_3 and _4 (0x9fea00, 0xa12530) of a base curve with a COINCIDENT bond have no port \
+             (task C.1ew)"
+        );
+        self.prune_offsets_case_4(g)
+    }
+
+    /// The first test of `prune_offsets_case_3` and `_4` for the bond h of `store_all_bonds(6)` of the base: the other
+    /// node P of h if it is a point (the type 0), and h is active (+52 is 0), or P has the flag of the dependees of
+    /// the base, or the d node of h has the bit 1 of +296. Else `None`. O(1).
+    fn offsets_case_point(&self, h: Id<Bond>, flag: &HashSet<Id<GNode>>) -> Option<Id<GNode>> {
+        let point = self.other_node(h);
+        let reached =
+            !self.bonds[h].passive || flag.contains(&point) || self.d_nodes[self.bonds[h].d_node].flags & 2 != 0;
+        (reached && self.geometry(point).kind == GeometryKind::POINT).then_some(point)
+    }
+
+    /// `prune_offsets_case_3(g)` (0x9fea00, static) of the base curve `g`. The result is always `false`. O(c⁵) in the
+    /// COINCIDENT bonds of the walks.
+    ///
+    /// 1. The dependees of `g` get a flag F, with identicals (`set_flag_on_dependees(F, true)`).
+    /// 2. Each bond h of `store_all_bonds(6)` of `g` (also the passive bonds, from the top) to a point P that passes
+    ///    [`Self::offsets_case_point`]. Each active COINCIDENT of P (from the top) to a line L. Each active COINCIDENT of
+    ///    L (from the top) to a point Q that is not of the identity class of P, with more than one active COINCIDENT
+    ///    (the stack S).
+    /// 3. Each bond k of S (from the top) to an offset node C (slot 12) whose root (slot 13) has the class of `g`, with
+    ///    the bit 0x40 of +296 on its d node and a p node P1 of C for the pair of k (`parameter_node`), with an active
+    ///    TANGENT of C (the stack T).
+    /// 4. Each bond of S (from the top) to a circle Z (the types 2 and 12) that is `concentric` to P, with
+    ///    `equal_distance_with(P, Z, g, C)` (0x464c00) or `tangent_to(Z, C)`: the first bond t of T (from the top)
+    ///    that is active, goes to a line `perpendicular` to L, and has a p node P2 of C with one equal parameter class
+    ///    with P1 (`DCM2_p_node_util::equal_parameter(P1, P2, true)`) gets `prune(14)` (slot 58), and the walk goes to
+    ///    the next k.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::equal_distance_with`] and [`Self::prune_d_node`].
+    pub(crate) fn prune_offsets_case_3(&mut self, g: Id<GNode>) -> bool {
+        let mut flag = HashSet::new();
+        self.flag_dependees(g, true, &mut flag);
+        let mut bonds = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let class_of = |s: &Self, x: Id<GNode>| s.g_nodes[x].identity_class;
+        let same = |s: &Self, x: Id<GNode>, y: Id<GNode>| class_of(s, x) > 0 && class_of(s, x) == class_of(s, y);
+        for &h in bonds.iter().rev() {
+            let Some(point) = self.offsets_case_point(h, &flag) else {
+                continue;
+            };
+            for m in self.active_stack(point, ConstraintKind::COINCIDENT) {
+                let line = self.other_node(m);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                for n in self.active_stack(line, ConstraintKind::COINCIDENT) {
+                    let q = self.other_node(n);
+                    if self.geometry(q).kind != GeometryKind::POINT || same(self, q, point) {
+                        continue;
+                    }
+                    let around = self.active_stack(q, ConstraintKind::COINCIDENT);
+                    if around.len() <= 1 {
+                        continue;
+                    }
+                    for &k in &around {
+                        let c = self.other_node(k);
+                        if self.g_nodes[c].offset_parent.is_none()
+                            || !same(self, self.offset_root(c), g)
+                            || self.d_nodes[self.bonds[k].d_node].flags & 0x40 == 0
+                        {
+                            continue;
+                        }
+                        let pair = self.bonds[k].pair.expect("a bond of a d node has a pair (+64)");
+                        let Some(p1) = self.parameter_node_of_bond(c, pair) else {
+                            continue;
+                        };
+                        let tangents = self.active_stack(c, ConstraintKind::TANGENT);
+                        if tangents.is_empty() {
+                            continue;
+                        }
+                        'circles: for &z_bond in &around {
+                            let z = self.other_node(z_bond);
+                            if !is_circle(self.geometry(z).kind) || !self.concentric(z, point) {
+                                continue;
+                            }
+                            if !self.equal_distance_with(point, z, g, c) && self.offset_eqd_tangent_bond(z, c).is_none()
+                            {
+                                continue;
+                            }
+                            for &t in &tangents {
+                                let other = self.other_node(t);
+                                if self.bonds[t].passive
+                                    || self.geometry(other).kind != GeometryKind::LINE
+                                    || !self.perpendicular(other, line)
+                                {
+                                    continue;
+                                }
+                                let Some(p2) = self.parameter_node_of_bond(c, t) else {
+                                    continue;
+                                };
+                                if self.equal_parameter(p1, p2) {
+                                    let _ = self.prune_d_node(self.bonds[t].d_node, NodeStatus::Pruned);
+                                    break 'circles;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// `prune_offsets_case_4(g)` (0xa12530, static) of the base curve `g`. The result is always `false`. O(c⁶) in the
+    /// COINCIDENT bonds of the walks.
+    ///
+    /// 1. The dependees of `g` get a flag F, with identicals. Each bond h of `store_all_bonds(6)` of `g` (from the top)
+    ///    to a point P that passes [`Self::offsets_case_point`]. Each active equal distance of P
+    ///    (`store_all_active_equal_dist`, from the top) to a circle Z that is `concentric` to P. Each active COINCIDENT
+    ///    of Z (from the top) to a point Q that is not of the identity class of P, with more than two active COINCIDENT
+    ///    bonds (the stack S).
+    /// 2. Each bond k of S (from the top) to an offset node C (slot 12) whose root (slot 13) is `g`, with the bit 0x40
+    ///    of +296 on its d node, `equal_distance_with(g, C, P, Z)`, and a p node P1 of C for the pair of k. Each active
+    ///    TANGENT t of C (from the top) to a line M with a p node P2 of C for t of one equal parameter class with P1.
+    /// 3. Each bond of S (from the top) to a line N `perpendicular` to M, with more than one active COINCIDENT. Each such
+    ///    bond (from the top) to a point R whose class is 0 or less, or is not the class of Q or of P: refer to
+    ///    [`Self::offsets_case_4_prune`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::equal_distance_with`], [`Self::class_number`], and [`Self::prune_d_node`].
     pub(crate) fn prune_offsets_case_4(&mut self, g: Id<GNode>) -> bool {
-        self.prune_offsets_case_3(g)
+        let mut flag = HashSet::new();
+        self.flag_dependees(g, true, &mut flag);
+        let mut bonds = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let class_of = |s: &Self, x: Id<GNode>| s.g_nodes[x].identity_class;
+        let same = |s: &Self, x: Id<GNode>, y: Id<GNode>| class_of(s, x) > 0 && class_of(s, x) == class_of(s, y);
+        let offset_of_g = |s: &Self, x: Id<GNode>| s.g_nodes[x].offset_parent.is_some() && s.offset_root(x) == g;
+        for &h in bonds.iter().rev() {
+            let Some(point) = self.offsets_case_point(h, &flag) else {
+                continue;
+            };
+            let mut equals = Vec::new();
+            self.store_all_active_equal_dist(point, None, &mut equals);
+            for &e in equals.iter().rev() {
+                let z = self.other_node(e);
+                if !is_circle(self.geometry(z).kind) || !self.concentric(z, point) {
+                    continue;
+                }
+                for zk in self.active_stack(z, ConstraintKind::COINCIDENT) {
+                    let q = self.other_node(zk);
+                    if self.geometry(q).kind != GeometryKind::POINT || same(self, q, point) {
+                        continue;
+                    }
+                    let around = self.active_stack(q, ConstraintKind::COINCIDENT);
+                    if around.len() <= 2 {
+                        continue;
+                    }
+                    for &k in &around {
+                        let c = self.other_node(k);
+                        if !offset_of_g(self, c)
+                            || self.d_nodes[self.bonds[k].d_node].flags & 0x40 == 0
+                            || !self.equal_distance_with(g, c, point, z)
+                        {
+                            continue;
+                        }
+                        let pair = self.bonds[k].pair.expect("a bond of a d node has a pair (+64)");
+                        let Some(p1) = self.parameter_node_of_bond(c, pair) else {
+                            continue;
+                        };
+                        for t in self.active_stack(c, ConstraintKind::TANGENT) {
+                            let m = self.other_node(t);
+                            if self.geometry(m).kind != GeometryKind::LINE {
+                                continue;
+                            }
+                            if !self
+                                .parameter_node_of_bond(c, t)
+                                .is_some_and(|p2| self.equal_parameter(p1, p2))
+                            {
+                                continue;
+                            }
+                            for &nb in &around {
+                                let n = self.other_node(nb);
+                                if self.geometry(n).kind != GeometryKind::LINE || !self.perpendicular(n, m) {
+                                    continue;
+                                }
+                                let on_n = self.active_stack(n, ConstraintKind::COINCIDENT);
+                                if on_n.len() <= 1 {
+                                    continue;
+                                }
+                                for rb in on_n {
+                                    let r = self.other_node(rb);
+                                    if self.geometry(r).kind != GeometryKind::POINT {
+                                        continue;
+                                    }
+                                    let cr = class_of(self, r);
+                                    if cr > 0 && (cr == class_of(self, q) || cr == class_of(self, point)) {
+                                        continue;
+                                    }
+                                    self.offsets_case_4_prune(g, c, point, r);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// The last step of [`Self::prune_offsets_case_4`] for the point R, with more than two active COINCIDENT bonds
+    /// (the stack U). Each bond of U (from the top) to an offset node W whose root is `g`, that is not C, with
+    /// `any_equal_distances(g, W)` E1: the first bond u of U (from the top) to a circle Y `concentric` to P with
+    /// `any_equal_distances(P, Y)` E2 of the class number of E1 gets `prune(14)`, and the walk ends. O(c²) in the
+    /// COINCIDENT bonds of R.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::class_number`] and [`Self::prune_d_node`].
+    fn offsets_case_4_prune(&mut self, g: Id<GNode>, c: Id<GNode>, point: Id<GNode>, r: Id<GNode>) {
+        let around = self.active_stack(r, ConstraintKind::COINCIDENT);
+        if around.len() <= 2 {
+            return;
+        }
+        for &wb in &around {
+            let w = self.other_node(wb);
+            if self.g_nodes[w].offset_parent.is_none() || self.offset_root(w) != g || w == c {
+                continue;
+            }
+            let Some(e1) = self.equal_distance_to(g, w) else {
+                continue;
+            };
+            for &u in &around {
+                let y = self.other_node(u);
+                if !is_circle(self.geometry(y).kind) || !self.concentric(y, point) {
+                    continue;
+                }
+                let Some(e2) = self.equal_distance_to(point, y) else {
+                    continue;
+                };
+                if self.class_number(e1) == self.class_number(e2) {
+                    let _ = self.prune_d_node(self.bonds[u].d_node, NodeStatus::Pruned);
+                    return;
+                }
+            }
+        }
     }
 }
 
