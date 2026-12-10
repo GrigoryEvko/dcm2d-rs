@@ -52,8 +52,7 @@ impl<F: Application> System<F> {
     ///
     /// A d node of a partition gets its `erased_node` callback with the null pointer: `DCM2_high_frustum_wrapper::
     /// erased_node` (0x61d6e0) reads the pointer after the change. A d node of the PGM frustum (the flag 0x20 of its
-    /// dimension data) sends slot 25 of the profile manager in its place, but only the slots 8 thru 10 of the interface
-    /// add such a node, and they have no port.
+    /// dimension data, the slots 8 thru 10 of the interface) sends slot 25 of the profile manager in its place.
     pub fn pgm_erase_d(&mut self, d: DArg) {
         match d {
             DArg::Loop(h) => {
