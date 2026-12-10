@@ -189,6 +189,17 @@ impl<'a> BondGeometry<'a> {
     /// [`Self::spline_limits`] and [`Self::parametric_period`].
     #[must_use]
     pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
+        if self.kind == GeometryKind::OFFSET_ELLIPSE {
+            // `DCM2_orig_offset_curve::new_bound_handler` (0x5d7250): slot 584 gives no discontinuity, and slot 66 of
+            // the offset (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of the base ellipse with
+            // no extension: `false` with 2π and 0.0. The period is 2π (slot 71 of the base).
+            let limits = ParametricLimits::ELLIPSE;
+            return Nr1Limits::Period(crate::system::period_limits::PeriodLimits::new(
+                limits.hi,
+                limits.lo,
+                core::f64::consts::TAU,
+            ));
+        }
         if is_offset_curve(self.kind) {
             let base = self.offset_base();
             assert!(
@@ -243,7 +254,7 @@ impl<'a> BondGeometry<'a> {
         if let Some(curve) = self.parametric {
             return curve.curve.period;
         }
-        if self.kind == GeometryKind::ELLIPSE {
+        if matches!(self.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) {
             return core::f64::consts::TAU;
         }
         assert!(

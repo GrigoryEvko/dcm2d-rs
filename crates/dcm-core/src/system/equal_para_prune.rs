@@ -299,12 +299,24 @@ impl<F: Application> System<F> {
     ///   `DCM2_equal_parameter_handler::unprune` (0x471190): slot 53 (`make_active`) and slot 29 (`set_status(1,
     ///   0)`) of the d node, `DCM2_ap_node::activate` (0x61dab0) of its hes node, the bit 0x40 of +296 of the d node
     ///   of the bond of its p node, and the byte +32 of the handler becomes 0.
+    /// - An internal distance or an internal d node of an equal derivative: slot 8 of its handler
+    ///   (`DCM2_equal_dimension_handler::equal_parameter_handler`, 0x471360) gives null, thus slot 53 (the base
+    ///   `make_active`, [`Self::make_active_internal`]) and slot 29 (`set_status(1, 0)`). The byte +32 of the handler
+    ///   does not change.
     /// - Else [`Self::unprune_d_node`].
     ///
     /// # Panics
     ///
     /// For a d node with an other helper object (task B.4).
     pub(crate) fn unprune_d_node_any(&mut self, d: Id<DNode>) {
+        if matches!(
+            self.d_nodes[d].equal,
+            Some(EqualLink::Handler { .. } | EqualLink::Derivative { .. })
+        ) {
+            self.make_active_internal(d);
+            self.set_d_status(d, NodeStatus::Unresolved as i32);
+            return;
+        }
         if !matches!(self.d_nodes[d].equal, Some(EqualLink::Parameter { .. })) {
             self.unprune_d_node(d);
             return;

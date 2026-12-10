@@ -108,21 +108,37 @@ impl<F: Application> System<F> {
     /// the module `set_node`. The size type 11 makes a `DCM2_external_equal_dist`: refer to the module
     /// `external_equal`. A parametric curve (4) gets a `DCM2_parametric`: refer to the module `parametric`.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
-        let node = self.add_g_to_partition(ag);
+        let node = self.add_g_to_partition(ag, false);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         node
     }
 
-    /// The partition `add_g(ag, false)` (0x650250): the part of [`Self::add_g`] in the main partition.
+    /// The partition `add_g(ag, pgm)` (0x650250): the part of [`Self::add_g`] in the main partition. `pgm` is the
+    /// PGM flag of slot 27 of the PGM interface.
     ///
     /// After the geometry read, a solved partition (`e_status` 1 or 2, the test at 0x650518) keeps its plan: refer
     /// to [`Self::resolve_new_g_node`]. Each other partition gets the byte +2428 = 0, thus its balance is not
     /// valid.
-    fn add_g_to_partition(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
+    ///
+    /// With `pgm`, `DCM2_frustum_geometry_type` asks slot 53 of the profile manager for the type, the geometry gets
+    /// the PGM frustum of [`crate::pgm::frustum::PgmBits::added`] (the end of `make_geometry_data`, 0x5e4750), and the
+    /// refresh of the node gets the options 2 (`update_cache(true, true, true, 2 * pgm)`).
+    ///
+    /// # Panics
+    ///
+    /// With `pgm`: for a set type, the size type, a parametric curve, and a null profile manager, which have no port
+    /// of their PGM paths.
+    pub(crate) fn add_g_to_partition(&mut self, ag: AppPtr, pgm: bool) -> Option<Id<GNode>> {
         let kind = if ag.is_null() {
             GeometryKind::NOT_GEOMETRY
+        } else if pgm {
+            let Some(manager) = self.pgm.shared_manager() else {
+                crate::pgm::not_ported("the PGM g_identify with no profile manager", 0x55_cdd0);
+            };
+            self.app.send_frustum_reads();
+            GeometryKind(manager.pgm_g_identify(ag))
         } else {
             GeometryKind(self.app.g_identify(ag) as i32)
         };
@@ -130,6 +146,14 @@ impl<F: Application> System<F> {
             return None;
         }
         let p = self.main;
+        if pgm
+            && (SetKind::of(kind).is_some() || kind == GeometryKind::DISTANCE_SIZE || kind == GeometryKind::PARAMETRIC)
+        {
+            crate::pgm::not_ported(
+                "the add of slot 27 of a set, a size, or a parametric curve (the PGM paths of their constructors)",
+                0x65_0250,
+            );
+        }
         if let Some(set) = SetKind::of(kind) {
             return self.add_set_g_node(p, ag, set);
         }
@@ -139,6 +163,13 @@ impl<F: Application> System<F> {
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::new());
         let mut geometry = Geometry::new(kind, ag, caching);
+        if pgm && !geometry.is_not_geometry() {
+            // The end of `make_geometry_data` for a geometry with a `DCM2_geometry_freedom` (slot 20 is not null):
+            // `switch_to_pgm_frustum` and `set_pgm_managed(true)`.
+            geometry.pgm = crate::pgm::frustum::PgmBits::added(ag);
+            geometry.app = AppPtr::NULL;
+            geometry.internal = true;
+        }
         if kind == GeometryKind::PARAMETRIC {
             // `make_geometry_data` (0x5e4750) makes a `DCM2_parametric` (0x7728d0) for the type 4. Its cache refresh
             // asks `parametric_direction`, `parametric_limits`, and `parametric_n_discons` (measured in
@@ -152,7 +183,7 @@ impl<F: Application> System<F> {
         self.set_creation_number(node);
         // The plain g node of the default case sets the changed flag of the deduce object (+2712, its +64).
         self.partitions[p].deduce.changed = true;
-        self.update_g_cache(node, true, 0);
+        self.update_g_cache(node, true, if pgm { 2 } else { 0 });
         if matches!(self.partitions[p].e_status, 1 | 2) {
             self.resolve_new_g_node(p, node);
         } else {
@@ -207,8 +238,9 @@ impl<F: Application> System<F> {
     /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
     /// geometry read runs. Then the node data refresh (slot 39): a spline refreshes its control points
     /// ([`Self::update_spline_cache`]), and the other node data of the port have no refresh. With `all` and the bit 2
-    /// of `opts`, the resolving bias of a free geometry asks the application (`g_transform_bias`). Slot 320 has no
-    /// effect. Then slot 176
+    /// of `opts`, the resolving bias of a free geometry asks the application (`g_transform_bias`). Slot 320
+    /// (`cache_geometry_position`) gives a node with no entry an entry of the PGM positions caches, if they exist.
+    /// Then slot 176
     /// of the geometry of each part child runs, which is empty for the plain geometry (0x5b0620): refer to
     /// [`Geometry::frustum_reads`].
     ///
@@ -280,6 +312,12 @@ impl<F: Application> System<F> {
         }
         if all && opts & 2 == 2 {
             self.update_resolving_bias(node);
+        }
+        // Slot 320 (`cache_geometry_position`, 0x823500) with the geometry positions cache of the PGM (manager globals
+        // +352): a node with no entry gets one while the caches exist, for example a node of slot 27 after slot 51.
+        if let Some(mut caches) = self.pgm.positions.take() {
+            self.cache_geometry_position(node, &mut caches);
+            self.pgm.positions = Some(caches);
         }
         if read_tree && (!self.g_nodes[node].offsets.is_empty() || !self.g_nodes[node].copies.is_empty()) {
             self.update_offset_tree_cache(node, all, opts);
@@ -359,6 +397,9 @@ impl<F: Application> System<F> {
             return;
         }
         if geometry.internal {
+            if geometry.reads_pgm_frustum() {
+                self.read_pgm_geometry(node);
+            }
             return;
         }
         if geometry.offset.is_some() {
@@ -424,6 +465,22 @@ impl<F: Application> System<F> {
         geometry.answers = Some(answers);
     }
 
+    /// `DCM2_g_node::should_update_resolving_bias` (0x5f5e30): `false` for a system node (slot 55) and a fixed node
+    /// (+140 is 0). For a geometry with a type bit of 0xF047F or the type 26, the inverse of
+    /// `DCM2_geometry_freedom::internal` ([`Geometry::internal_word`]). For the other types, only a variable node
+    /// (slot 310) with the same test on its geometry. O(1).
+    pub(crate) fn should_update_resolving_bias(&self, node: Id<GNode>) -> bool {
+        /// The type bits of `should_update_resolving_bias` that test the geometry itself.
+        const OWN_TYPE_BITS: u32 = 0x000F_047F;
+        let g = &self.g_nodes[node];
+        let geometry = &self.geometries[g.geometry];
+        let own = geometry.type_bit & OWN_TYPE_BITS != 0 || geometry.kind.0 == 26;
+        g.fixed != FixedState::FIXED
+            && !self.system_node(node)
+            && (own || self.is_variable_g(node))
+            && !geometry.internal_word()
+    }
+
     /// `DCM2_resolving_bias::update_cache` (0x8fc1f0): the bias record {kind, weight} of a node (g node +520).
     ///
     /// A fixed node, and a node for which `should_update_resolving_bias` (0x5f5e30) is false, get {1, 0.0} if
@@ -437,13 +494,8 @@ impl<F: Application> System<F> {
     /// of its geometry. Thus a set gets no callback. Measured with `gdb` in the api seed 3196: the cache update of a
     /// scalable set and its three points calls `g_transform_bias` for the three points only.
     pub(crate) fn update_resolving_bias(&mut self, node: Id<GNode>) {
-        /// The type bits of `should_update_resolving_bias` that test the geometry itself.
-        const OWN_TYPE_BITS: u32 = 0x000F_047F;
         let g = &self.g_nodes[node];
-        let geometry = &self.geometries[g.geometry];
-        let own = geometry.type_bit & OWN_TYPE_BITS != 0 || geometry.kind.0 == 26;
-        let should_update = !self.system_node(node) && (own || self.is_variable_g(node)) && !geometry.internal;
-        if g.fixed == FixedState::FIXED || !should_update {
+        if g.fixed == FixedState::FIXED || !self.should_update_resolving_bias(node) {
             if let Some(record) = &mut self.g_nodes[node].bias {
                 *record = (1, 0.0);
             }
@@ -451,9 +503,14 @@ impl<F: Application> System<F> {
         }
         let ag = self.geometries[g.geometry].app;
         // Slot 298 of a public variable is `DCM2_variable_g_node::enquire_transform_bias_data_from_frustum` (0xb7f390):
-        // the callback `v_transform_bias` (measured in the journal of `j7_comsol_variable_journal`).
+        // the callback `v_transform_bias` (measured in the journal of `j7_comsol_variable_journal`). The wrapper of a
+        // geometry (0x55dfb0 with the flag false) asks the application only with an application pointer (+40): a
+        // geometry of the PGM interface has none before slot 30 (`set_application_pointer_g`), and then the answer is
+        // 0 with the weight 0.
         let (kind, weight): (ffi::DCM_transform_bias, f64) = if g.public_variable.is_some() {
             self.app.v_transform_bias(ag)
+        } else if ag.is_null() {
+            (ffi::DCM_transform_bias(0), 0.0)
         } else {
             self.app.g_transform_bias(ag)
         };

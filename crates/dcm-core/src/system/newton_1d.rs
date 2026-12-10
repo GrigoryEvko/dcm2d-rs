@@ -2264,6 +2264,68 @@ mod tests {
     /// The bracketed solve starts at the middle of the two sign points. For an affine function, the Newton step from
     /// the middle is the root, and the solve that follows converges at once.
     #[test]
+    fn a_periodic_handler_maps_the_start_into_the_period() {
+        /// The function r = x − 0.25 with the periodic limits [0, 1].
+        struct Periodic(Affine);
+        impl Nr1Interface for Periodic {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                self.0.data(r, d, x)
+            }
+            fn solved(&self, r: f64) -> bool {
+                self.0.solved(r)
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                self.0.solved_low(r)
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+            fn limits(&self) -> Nr1Limits {
+                Nr1Limits::Period(PeriodLimits::new(1.0, 0.0, 1.0))
+            }
+        }
+        let mut f = Periodic(Affine {
+            c: -0.25,
+            k: 1.0,
+            xs: Vec::new(),
+            max: None,
+        });
+        let mut solver = Newton1d::default();
+        assert_eq!(solver.nr_solve(&mut f, 2.25, ANGULAR, RELATIVE), (true, Some(0.25)));
+        assert_eq!((solver.lower, solver.upper), (0.0, 1.0));
+        assert_eq!(f.0.xs[0], 0.25);
+    }
+
+    /// A Newton step past the upper periodic limit goes to `handle_periodic` (0x744380): the function at the limit is
+    /// solved, thus x becomes the limit with the status 2.
+    #[test]
+    fn a_step_past_a_periodic_limit_that_solves_at_the_limit_stops_there() {
+        struct Sine;
+        impl Nr1Interface for Sine {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                *r = d3u::maths::sin(TAU * x);
+                *d = TAU * d3u::maths::cos(TAU * x);
+                true
+            }
+            fn solved(&self, r: f64) -> bool {
+                1.0e-14 > r.abs()
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                1.0e-14 > r.abs()
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+            fn limits(&self) -> Nr1Limits {
+                Nr1Limits::Period(PeriodLimits::new(1.0, 0.0, 1.0))
+            }
+        }
+        let mut solver = Newton1d::default();
+        assert_eq!(solver.nr_solve(&mut Sine, 0.95, ANGULAR, RELATIVE), (true, Some(1.0)));
+        assert_eq!(solver.status, SOLVED);
+    }
+
+    #[test]
     fn the_bracketed_solve_starts_at_the_middle_of_the_sign_points() {
         let mut f = Affine {
             c: -1.0,

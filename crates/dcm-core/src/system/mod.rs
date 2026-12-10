@@ -540,6 +540,9 @@ pub struct Partition {
     /// `prune_overconstrained` (0x644410): `collect_from` (0x8bdd10) makes them at its first push, and `find`
     /// (0x8bdfa0) reads them. `None` is the null object. `prune_overconstrained` starts with `None`
     pub satisfied_in_parallel: Option<Vec<Id<DNode>>>,
+    /// The pp alignment handler (+2544) of the running `prune_overconstrained` (0x644410): the prune writes it at its
+    /// start (0x644670). `None` before the first prune. The rules borrow it with `System::with_pp_handler`.
+    pub(crate) pp_handler: Option<pp_alignment::PpAlignmentHandler>,
     /// The two stacks (+1024 and +2080) of the `DCM2_equal_para_imply` of the running `prune_overconstrained`
     /// (0x644410): each COINCIDENT of `imply_ep_case_1` (0x4698e0) with its internal equal parameter value, in the
     /// sequence of the pushes. `prune_redundant_equal_d_nodes` (0x469840) takes them from the top.
@@ -704,6 +707,7 @@ impl Partition {
             singularity_degree: 0,
             transform_substitutions: Vec::new(),
             satisfied_in_parallel: None,
+            pp_handler: None,
             equal_para_implied: Vec::new(),
             model_changes: None,
             depth_seeds: Vec::new(),
@@ -1077,14 +1081,15 @@ impl<F> System<F> {
     }
 
     /// Return the result of slot 6 of the geometry of a g node (`internal`). A `DCM2_copy_geometry` gives the
-    /// result of its original (0x5b06f0). A different geometry gives [`Geometry::internal`]. O(k) in the copies.
+    /// result of its original (0x5b06f0). A different geometry gives the test `+32 == 0`
+    /// ([`Geometry::internal_word`]), which is `false` for a geometry of the PGM interface. O(k) in the copies.
     #[must_use]
     pub fn geometry_internal(&self, g: Id<GNode>) -> bool {
         let mut id = self.g_nodes[g].geometry;
         while let Some(original) = self.geometries[id].original {
             id = original;
         }
-        self.geometries[id].internal
+        self.geometries[id].internal_word()
     }
 
     /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because

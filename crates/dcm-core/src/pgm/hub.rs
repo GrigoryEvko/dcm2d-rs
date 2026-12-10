@@ -519,6 +519,54 @@ pub(crate) mod tests {
         }
     }
 
+    impl crate::pgm::PgmFrustum for Inactive {
+        fn pgm_g_identify(&self, _: AppPtr) -> i32 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_point_point(&self, _: AppPtr) -> [f64; 2] {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_line_point(&self, _: AppPtr) -> [f64; 2] {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_line_direction(&self, _: AppPtr) -> [f64; 2] {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_circle_centre(&self, _: AppPtr) -> [f64; 2] {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_circle_radius(&self, _: AppPtr) -> f64 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_transform(&self, _: &[[f64; 3]; 3], _: AppPtr) {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_g_transform_bias(&self, _: AppPtr) -> i32 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_erased_node(&self, _: i32, _: dcm_types::handles::AnyNode, _: AppPtr) {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_dimension_type(&self, _: AppPtr) -> i32 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_dimension_value(&self, _: AppPtr) -> (i32, f64) {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_dimension_rigid(&self, _: AppPtr) -> Option<i32> {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_tangent_alignment(&self, _: AppPtr) -> i32 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_dimension_alignment(&self, _: usize, _: AppPtr) -> i32 {
+            unreachable!("the test adds no node through the interface")
+        }
+        fn pgm_dimension_half_space(&self, _: usize, _: AppPtr, _: AppPtr, _: AppPtr) -> (Option<i32>, Option<i32>) {
+            unreachable!("the test adds no node through the interface")
+        }
+    }
+
     /// A system with the geometries `shapes`, the coincidents `pairs` (indices into `shapes`), and a loop length of
     /// one edge from `edge` (the start, the curve, and the end as indices). Return the system, the g nodes, and the
     /// loop node.

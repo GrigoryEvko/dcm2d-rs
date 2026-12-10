@@ -24,7 +24,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::NodeStatus;
 use crate::model::arena::Id;
-use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+use crate::model::dimension::flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED, MEASURED_SIDE};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::NodeList;
 use crate::system::nodes::{DNode, GNode};
@@ -304,16 +304,23 @@ impl<F: Application> System<F> {
     ///
     /// 1. The result is `false` if g1 is not a line or an ellipse (the type without bit 1 is 1).
     /// 2. If the pp alignment classes (+164) of g1 and g2 have one global part (`DCM2_pp_al_global_part`, the class
-    ///    without the two low bits, not 0): the result is `false`. With a specified alignment of S (the dimension flag
-    ///    0x40), the original first compares the rotation of the two classes with slot 184 of S.
-    /// 3. Else the result is `false` if S has no specified alignment. Else the PARALLEL of g1 and g2 with the
-    ///    alignment of slot 184.
+    ///    without the two low bits, not 0): with a specified alignment of S (the dimension flag 0x40), if the rotation
+    ///    of the two classes (`DCM2_pp_al_rotation_from_classes`) is 0 and slot 184 of S (`is_positive_pp_aligned`,
+    ///    [`Self::is_positive_pp_aligned`]) is not `true`, or the reverse, `set_symmetry_not_resolvable(S)`
+    ///    ([`Self::set_symmetry_not_resolvable`]). The result is `false`.
+    /// 3. Else the result is `false` if S has no specified alignment, if `allowed_implication(g1, g2)` is `false`, or
+    ///    if `causes_tc_contradiction(g1, g2, PARALLEL)` ([`Self::causes_parallel_contradiction`]) is `true`.
+    /// 4. Else with P = slot 184 of S: `make_constraint(g1, g2, PARALLEL, system_dimension_list, alignment, true)`
+    ///    (0x6003f0, [`Self::make_aligned_constraint`]) with the alignment 2 for P and 3 else. The dimension flags
+    ///    get 0xC0, and 0x10 for P (else 0x10 is clear). Then `DCM2_pp_alignment_handler::add_constraint` of the
+    ///    handler of the prune ([`Self::pp_add_constraint`]). With `collect_constraint_loops(2)`, a
+    ///    `DCM2_constraint_loop` ("imply_symmetry_identicals_alignments") gets the star (its third d node) and the
+    ///    new d node (`add_implied`). The result is `true`.
     ///
     /// # Panics
     ///
-    /// For a SYMMETRIC d node with a specified alignment: slot 184, `set_symmetry_not_resolvable`, and the aligned
-    /// PARALLEL come with task B.4.
-    fn imply_symmetry_identicals_alignments(&self, d: Id<DNode>) -> bool {
+    /// As [`Self::causes_parallel_contradiction`], and outside `prune_overconstrained` (no pp alignment handler).
+    fn imply_symmetry_identicals_alignments(&mut self, d: Id<DNode>) -> bool {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -322,17 +329,48 @@ impl<F: Application> System<F> {
             .as_ref()
             .expect("a star g node has its data")
             .origin;
-        let h1 = self.d_nodes[origin].bonds[0];
-        let g1 = self.bonds[h1].g_node;
+        let [h1, h2] = self.d_nodes[origin].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         if self.geometry(g1).kind.0 & !2 != 1 {
             return false;
         }
-        assert!(
-            self.d_nodes[origin].data.flags & ALIGNMENT_SPECIFIED == 0,
-            "DCM2_imply_symmetry_identicals_alignments (0x267810) of a SYMMETRIC with a specified alignment comes with \
-             task B.4"
-        );
-        false
+        let (c1, c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
+        let specified = self.d_nodes[origin].data.flags & ALIGNMENT_SPECIFIED != 0;
+        if c1 & !3 != 0 && c1 & !3 == c2 & !3 {
+            let mut rotation = (c2 & 3) - (c1 & 3);
+            if rotation < 0 {
+                rotation += 4;
+            }
+            if specified && (rotation == 0) != self.is_positive_pp_aligned(origin) {
+                self.set_symmetry_not_resolvable(origin);
+            }
+            return false;
+        }
+        if !specified {
+            return false;
+        }
+        let positive = self.is_positive_pp_aligned(origin);
+        let p = self.partition_of(g1);
+        if !self.allowed_implication(g1, g2) || self.causes_parallel_contradiction(p, g1, g2) {
+            return false;
+        }
+        let list = self.partitions[p].system_dimensions;
+        let alignment = if positive { 2 } else { 3 };
+        let new = self.make_aligned_constraint(g1, g2, ConstraintKind::PARALLEL, list, alignment);
+        self.update_type_classes_of_new_d(p, new);
+        let data = &mut self.d_nodes[new].data;
+        data.flags |= ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED;
+        if positive {
+            data.flags |= MEASURED_SIDE;
+        } else {
+            data.flags &= !MEASURED_SIDE;
+        }
+        self.with_pp_handler(p, |s, handler| s.pp_add_constraint(new, handler));
+        if self.collect_constraint_loops(p, 2) {
+            let third = self.star_d_nodes(star)[2];
+            self.partitions[p].plan.symmetry_identical_loops.push(vec![third, new]);
+        }
+        true
     }
 
     /// `DCM2_symmetry_triangle(d, list)` (0xa63fd0) of the symmetry star d node `d` with the axis A and the ends g

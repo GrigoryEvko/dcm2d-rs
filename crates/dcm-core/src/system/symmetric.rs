@@ -189,17 +189,33 @@ impl<F: Application> System<F> {
     /// `DCM2_symmetric_d_node::pp_alignment_satisfied()` (slot 183, 0x85bd40): `true` if the flag 0x40 (the
     /// alignment is specified) of the dimension data is clear. O(1).
     ///
-    /// # Panics
-    ///
-    /// With the flag 0x40: the test of the reflected directions (`DCM2_gm_reflect_dir` and the root 1) comes with
-    /// task B.4.
+    /// With the flag 0x40: the directions d1 of g1 and d2 of g2 (slot 172 with `(true, true)`), and r =
+    /// `DCM2_gm_reflect_dir(d1, axis)` (slot 52 of the axis with `(true, true)`). With R the root 1 of the dimension
+    /// data and m = r · d2: R − 1 < 0 gives `false`. Else with b = (R − 1) & 1, m > −A (A the angular resolution)
+    /// gives `false` for b = 1, and m ≤ −A (also a NaN) gives `false` for b = 0. Else the result is `true`.
     #[must_use]
     pub fn symmetric_pp_alignment_satisfied(&self, d: Id<DNode>) -> bool {
-        assert!(
-            self.d_nodes[d].data.flags & 0x40 == 0,
-            "the direction test of pp_alignment_satisfied (0x85bd40) comes with task B.4"
-        );
-        true
+        if self.d_nodes[d].data.flags & 0x40 == 0 {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let d1 = self.bond_geometry(self.bonds[h1].g_node).direction(&view);
+        let d2 = self.bond_geometry(self.bonds[h2].g_node).direction(&view);
+        let axis = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
+        let r =
+            crate::construct::three_ended::reflect_dir(d1, self.bond_geometry(axis).line_direction(&view, true, true));
+        let root = self.d_nodes[d].data.root(1) - 1;
+        let m = r.dot(d2);
+        if root < 0 {
+            return false;
+        }
+        let odd = root & 1 != 0;
+        if m > -self.globals.resolutions.angular {
+            !odd
+        } else {
+            odd
+        }
     }
 
     /// The alignment of a SYMMETRIC d node in `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): the type 9
@@ -216,11 +232,12 @@ impl<F: Application> System<F> {
     ///
     /// For bit 0x20 of the dimension flags: task B.4.
     pub(crate) fn symmetry_alignment_of(&self, ad: dcm_types::AppPtr, flags: u32) -> i32 {
-        assert!(
-            flags & 0x20 == 0,
-            "the symmetry alignment of the manager globals +344 in dimension_alignment (0x55d590) comes with task B.4"
-        );
-        let a = self.app.symmetry_alignment(ad).0;
+        // The flag 0x20: slot 86 of the profile manager in place of the application frustum.
+        let a = if flags & 0x20 != 0 {
+            self.pgm_frustum_manager(0x55_d590).pgm_dimension_alignment(86, ad)
+        } else {
+            self.app.symmetry_alignment(ad).0
+        };
         if (1..=3).contains(&a) { a } else { 0 }
     }
 
@@ -608,11 +625,26 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the direction test of pp_alignment_satisfied (0x85bd40)")]
-    fn a_specified_alignment_stops_at_the_direction_test() {
-        let (mut s, _, d) = symmetric_points();
+    fn a_specified_alignment_reads_the_reflected_direction_and_the_root() {
+        // The line (0, 1) + t (0.6, 0.8) reflects in the x axis to the direction (0.6, −0.8), which the second line
+        // has: r · d2 = 1, more than −A.
+        let mut s = system(
+            Shape::Line([0.0, 1.0], [0.6, 0.8]),
+            Shape::Line([0.0, -1.0], [0.6, -0.8]),
+        );
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two lines and an axis");
+        assert!(
+            s.symmetric_pp_alignment_satisfied(d),
+            "no specified alignment gives true"
+        );
         s.d_nodes[d].data.flags |= 0x40;
-        let _ = s.symmetric_pp_alignment_satisfied(d);
+        for (root, expected) in [(0, false), (1, true), (2, false), (3, true)] {
+            s.d_nodes[d].data.roots = [root, root];
+            assert_eq!(s.symmetric_pp_alignment_satisfied(d), expected, "the root {root}");
+        }
     }
 
     #[test]
