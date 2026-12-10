@@ -670,23 +670,53 @@ impl<F: Application> System<F> {
     /// working record (+16) gets the cached record (+8).
     ///
     /// The copy occurs if the kinds differ or `|w8 − w16| > E` (`comisd` with `jbe`, thus a NaN does not copy). A
-    /// fixed node gets {1, 0.0}. No cached record deletes the working record. The PGM step that follows needs a
-    /// PGM frustum pointer at geometry +48, which is null in the slice.
+    /// fixed node gets {1, 0.0}. No cached record deletes the working record. Then the PGM step: refer to
+    /// [`Self::resolving_bias_from_pgm`].
     pub(super) fn initialise_resolving_bias(&mut self, g: Id<GNode>) {
         let e = self.globals.resolutions.relative;
         let node = &mut self.g_nodes[g];
-        let Some((kind, weight)) = node.bias else {
-            node.active_bias = None;
-            return;
-        };
-        let copy = node
-            .active_bias
-            .is_none_or(|(k16, w16)| kind != k16 || (weight - w16).abs() > e);
-        if copy {
-            node.active_bias = Some((kind, weight));
+        match node.bias {
+            None => node.active_bias = None,
+            Some((kind, weight)) => {
+                let copy = node
+                    .active_bias
+                    .is_none_or(|(k16, w16)| kind != k16 || (weight - w16).abs() > e);
+                if copy {
+                    node.active_bias = Some((kind, weight));
+                }
+                if node.fixed == FixedState::FIXED {
+                    node.active_bias = Some((1, 0.0));
+                }
+            }
         }
-        if node.fixed == FixedState::FIXED {
-            node.active_bias = Some((1, 0.0));
+        self.resolving_bias_from_pgm(g);
+    }
+
+    /// The PGM step of `DCM2_resolving_bias::initialise` (0x8fc530) and `update_from_pgm` (0x8fc2f0): with
+    /// `should_update_resolving_bias` (0x5f5e30) and a PGM frustum pointer (geometry +48),
+    /// `DCM2_frustum_wrapper::pgm_g_transform_bias` (0x55df20) asks slot 63 of the profile manager. The answer 1
+    /// (`DCM_TRANSFORM_BIAS_CHANGE`) gives the working record {0, 0.0}, and 2 (`DCM_TRANSFORM_BIAS_DONT_CHANGE`) gives
+    /// {2, 0.0}, with a new record if necessary. Each other answer does not change the record. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a PGM frustum pointer with no profile manager: the original reads a null pointer.
+    pub(crate) fn resolving_bias_from_pgm(&mut self, g: Id<GNode>) {
+        let pointer = self.geometry(g).pgm.pointer;
+        if pointer.is_null() || !self.should_update_resolving_bias(g) {
+            return;
+        }
+        let Some(manager) = self.pgm.shared_manager() else {
+            crate::pgm::not_ported(
+                "the transform bias of a PGM frustum pointer with no profile manager",
+                0x55_df20,
+            );
+        };
+        self.app.send_frustum_reads();
+        match manager.pgm_g_transform_bias(pointer) {
+            1 => self.g_nodes[g].active_bias = Some((0, 0.0)),
+            2 => self.g_nodes[g].active_bias = Some((2, 0.0)),
+            _ => {}
         }
     }
 

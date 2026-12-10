@@ -207,6 +207,11 @@ impl Linked for ENode {
 /// The flag word (+20) of the equation object of `add_e(app, false)`: `4·a3 + 2` with `a3 = false` (the constructor
 /// `DCM2_linear_equation(type, app, a3, mg)`, 0x45d110). Bit 1: the constant comes from `equation_constant_value`.
 const FLAGS_FROM_CALLBACK: u32 = 2;
+/// The flag word of `add_e(app, true)` (slot 21 of the PGM interface): `4·a3 + 2` with `a3 = true`. Bit 2: the frustum
+/// wrapper sends no status, no satisfied status, and no residual of the equation to the application.
+pub(crate) const FLAGS_PGM: u32 = 6;
+/// The bit 2 of the flag word: an equation of the PGM (refer to [`FLAGS_PGM`])
+pub(crate) const FLAG_PGM: u32 = 4;
 /// The flag word of `DCM2_linear_equation(value)` (0x45d0d0): the bit 0, the constant is fixed.
 const FLAGS_FIXED: u32 = 1;
 /// The flag word of `DCM2_linear_equation(type, value, app)` (0x45d150): the bits 0 and 1.
@@ -358,6 +363,34 @@ impl<F: Application> System<F> {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         Some(e)
+    }
+
+    /// `DCM2_idim_sys_manager::add_e(ae, true)` (0x68f8c0) and the partition `add_e(ae, true)` (0x62cc90): the
+    /// equation of slot 21 of the PGM interface (`add_e`, 0x814840). O(1).
+    ///
+    /// With the PGM flag, the manager does not ask `allowed_to_add_v` and does not call `new_v_node`, and
+    /// `DCM2_frustum_wrapper::equation_type` (0x55fef0) gives 0 (`DCM_LINEAR_EQUATION`) with no callback. The
+    /// constructor `DCM2_e_node(list, ae, true, mg, gd, 0)` makes a `DCM2_linear_equation` with the flag word 6
+    /// (`FLAGS_PGM`). Thus slot 50 (`update_cache(true)`, 0x45cdb0) asks `equation_constant_value` of the application
+    /// frustum, and the frustum wrapper sends no `e_status`, no `e_satisfied_status`, and no `equation_residual` for
+    /// the node (the bit 2 of the flag word). The manager deletes the two checkers.
+    pub fn add_pgm_equation(&mut self, ae: AppPtr) -> Id<ENode> {
+        let p = self.next_idim_sys();
+        let e = self.insert_e_node(
+            p,
+            Equation {
+                kind: EType::LINEAR,
+                flags: FLAGS_PGM,
+                offset: 0.0,
+                app: ae,
+                constant: 0.0,
+                bounds: Bounds::default(),
+            },
+        );
+        self.update_e_cache(e, true);
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        e
     }
 
     /// The constructor of `DCM2_e_node` (0x459360, 0x459530, and 0x459760) with the equation object `equation`: the
@@ -759,7 +792,7 @@ impl<F: Application> System<F> {
         let (old, flags, ae) = (node.status, node.equation.flags, node.app());
         (node.status, node.previous_status) = (0, [0, 0]);
         if flags & 2 != 0 && old != 0 {
-            self.e_status_callback(old, 0, ae);
+            self.e_status_callback(old, 0, ae, flags);
         }
     }
 

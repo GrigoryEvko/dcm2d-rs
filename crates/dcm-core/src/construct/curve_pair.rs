@@ -755,6 +755,51 @@ pub fn curves_dimension_points(
     (if r.ok { 3 } else { 0 }, h1, h2)
 }
 
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for two curves of
+/// [`is_help_parameter_curve`]. The result is the result of the original: 1 or −1 if the points of
+/// [`curves_dimension_points`] agree with `target`, else the result of `check_ends` (0x389c80). O(k) in the
+/// iterations of the turning point.
+///
+/// 1. [`curves_dimension_points`] gives the result r and the help parameters h1 and h2. The result 0 goes to
+///    `check_ends`. Else r is 3, thus the sign s is 1 (the result 2 gives −1).
+/// 2. With w = |w1 − w2|·s (w1 and w2 the points of h1 and h2, `vector(true)`): if L > |w − target|, the result is s.
+/// 3. The two curves have no radius (the type bits 0x404 are clear). If L > |−w − target|, the result is −s.
+/// 4. The near points of `DCM2_gm_near_point` need two types outside the mask 0xD0070, but each pair has a spline
+///    (0x20), a conic (0x40), a parametric curve (0x10), or an offset of an ellipse (0x80000), because two ellipses
+///    do not come here. Thus the result is `check_ends`, which gives 0 for two ends that are not points.
+///
+/// Each compare with L (the linear resolution, manager globals +88) is `comisd` with `ja`: a NaN does not agree.
+///
+/// # Panics
+///
+/// For the panics of [`curves_dimension_points`] and of the evaluators.
+#[must_use]
+pub fn curves_correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    globals: &BondGlobals,
+    linear: f64,
+) -> i32 {
+    use crate::measure::correct_points::check_ends;
+    let (result, h1, h2) = curves_dimension_points(g1, g2, data, globals);
+    if result == 0 {
+        return check_ends(g1, g2, target, linear);
+    }
+    let (sign, other) = if result == 2 { (-1, 1) } else { (1, -1) };
+    let w1 = help_parameter_point(g1, &h1, globals);
+    let w2 = help_parameter_point(g2, &h2, globals);
+    let w = (w1 - w2).length() * f64::from(sign);
+    if linear > (w - target).abs() {
+        return sign;
+    }
+    if linear > (-w - target).abs() {
+        return other;
+    }
+    check_ends(g1, g2, target, linear)
+}
+
 /// The measure of `DCM2_dm_distance(&m, g1, g2, data, root, false, …)` (0x395570) for two curves of
 /// [`is_help_parameter_curve`]: [`curves_dimension_points`] (`DCM2_get_dimension_points` for a COINCIDENT and a
 /// TANGENT, `DCM2_get_improved_dimension_points` with the same result for the other types, because the two ends have

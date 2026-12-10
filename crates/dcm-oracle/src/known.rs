@@ -162,8 +162,8 @@ pub struct OriginalUb {
     pub reason: &'static str,
 }
 
-/// The proof of the rows of `DCM_help_parameters` (task C.1oa). The per-seed evidence of `gdb` is in the report of
-/// the task.
+/// The proof of the rows of `DCM_help_parameters` (tasks C.1oa and C.1ol). The per-seed evidence of `gdb` is in the
+/// reports of the tasks.
 const HELP_PARAMETERS_REASON: &str = "slot 15 of DCM2_dimension_data (DCM2_dimension_data::help_parameter, 0x37fdf0) \
      returns 0 with no write for an end with no dim end, and DCM2_dim_end::help_parameter (0x389800) for a dim end \
      with no help object. DCM2_dimension_data::dimension_parameter (0x384810) then returns its unset local [rsp+8], \
@@ -207,7 +207,7 @@ use last_evaluation_type_p_row as ub5;
 
 /// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
 /// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair, and each seed of the API rows
-/// has its own measurement (task C.1oa: 228 seeds of `DCM_help_parameters`, 103 seeds of
+/// has its own measurement (tasks C.1oa and C.1ol: 236 seeds of `DCM_help_parameters`, 103 seeds of
 /// `DCM_last_evaluation_type_p`).
 #[rustfmt::skip]
 pub const ORIGINAL_UB: &[OriginalUb] = &[
@@ -245,6 +245,10 @@ pub const ORIGINAL_UB: &[OriginalUb] = &[
     ub2(4839), ub2(4841), ub2(4872), ub2(4957), ub2(4959), ub2(4960), ub2(4979), ub2(4985), ub2(4986), ub2(4992),
     // The seeds that reach the path after the merge of main a5fab5be.
     ub2(73), ub2(1391), ub2(2148), ub2(2449), ub2(2673), ub2(3604), ub2(4304), ub2(4869),
+    // The seeds that reach the path after the ports of task C.1od (the gdb proofs of task C.1ol).
+    ub2(1381), ub2(1611), ub2(2046), ub2(2665), ub2(2989), ub2(3562), ub2(4366),
+    // The seed that reaches the path after the merge of task C.1og (the gdb proof of task C.1ol).
+    ub2(2585),
     ub5(53), ub5(74), ub5(162), ub5(222), ub5(240), ub5(323), ub5(327), ub5(432), ub5(434), ub5(697),
     ub5(715), ub5(839), ub5(845), ub5(954), ub5(1009), ub5(1101), ub5(1142), ub5(1183), ub5(1200), ub5(1312),
     ub5(1330), ub5(1392), ub5(1486), ub5(1551), ub5(1567), ub5(1620), ub5(1666), ub5(1718), ub5(1793), ub5(1867),
@@ -298,7 +302,7 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 1 + 228 + 103);
+        assert_eq!(count, 1 + 236 + 103);
     }
 
     #[test]

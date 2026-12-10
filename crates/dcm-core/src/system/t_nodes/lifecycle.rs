@@ -45,6 +45,12 @@ impl<F: Application> System<F> {
             let free = self.g_nodes[g].fixed.0 > 1;
             self.t_lock_help(g, !free);
         }
+        // The base initialise makes the type classes of the node with `modify_type_classes` (0x5fa9b0, decompiled line
+        // 127), before its counts: `make_fixed_parameter` (0x85a5a0) sets the status 1 for its t node.
+        if self.modify_type_classes(p) {
+            let tt = self.active_tt(p);
+            self.create_new_type_classes_of_node(p, g, tt);
+        }
         self.initialise_base_g_node(p, g);
         // A fixed node (+140 is 0) counts at +152, and each other node at +148: the port keeps the sum.
         self.partitions[p].global_data.t_nodes += 1;
@@ -180,8 +186,11 @@ impl<F: Application> System<F> {
     /// `DCM2_t_node::fix()` (slot 86, 0xb036d0) of the t node `t`: a fixed node becomes free, and each other node
     /// becomes fixed. O(1) plus one callback.
     ///
-    /// 1. A node that is not fixed with a type class gets slot 44 of the class.
-    /// 2. The short path (a system node, a part child, a lock, or the bit 2 of +32 of the geometry) has no port.
+    /// 1. A node that is not fixed with a type class gets slot 44 of its scalar class (`set_fixed_excitation`,
+    ///    0xb3d6c0, [`Self::set_scalar_excitation`]).
+    /// 2. The short path (a system node, a part child, a lock, or the bit 2 of +32 of the geometry):
+    ///    `set_fixed_state(0, 5)` and the lock of the help object for a node that is not fixed, else
+    ///    `set_fixed_state(2, 5)` and the unlock.
     /// 3. +516 gets +508. A node that is not fixed gets `set_fixed_state(0, 0)` and `lock_parameter` (0xb02030, the
     ///    dword +28 = 1 of the help object of its dim end). A fixed node gets `set_fixed_state(2, 0)`, slot 29
     ///    (`set_status(16, false)`), and +28 = 0 of that help object.
@@ -192,11 +201,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type class of step 1 and the short path of step 2 (task C.1ml).
+    /// For the panics of [`Self::set_scalar_excitation`] and of [`Self::t_lock_help`].
     pub(crate) fn fix_t_node(&mut self, t: Id<GNode>) {
         let free = self.g_nodes[t].fixed != FixedState::FIXED;
-        if free && self.type_classes.type_nodes.keys().any(|k| k.0 == t) {
-            super::t_node_stop("slot 44 of the type class of DCM2_t_node::fix", 0xb0_36d0);
+        if free && let Some(class) = self.own_type_class(t) {
+            // Slot 44 of the scalar class: `DCM2_scalar_type_class::set_fixed_excitation` (0xb3d6c0).
+            self.set_scalar_excitation(class, t, crate::system::type_classes::FcState::Fixed);
         }
         let short = self.t_system(t) || self.part_parent(t) != t || self.fixing_by_lock(t);
         if short {
@@ -227,6 +237,48 @@ impl<F: Application> System<F> {
         let node = &mut self.g_nodes[t];
         node.previous_status[1] = node.status;
         node.previous_underdefined[1] = node.underdefined;
+    }
+
+    /// `DCM2_t_node::freeze(a1)` (slot 91, 0xb033c0) of the t node `t`: a frozen node (+140 is 1) becomes free, and
+    /// each other node becomes frozen. The argument is not read. O(1).
+    ///
+    /// 1. A node with a type class gets `DCM2_type_class::unfreeze` (frozen) or slot 45 of its scalar class (free,
+    ///    `set_frozen_excitation`, 0xb3d7b0, [`Self::set_scalar_excitation`]).
+    /// 2. The long path (not a system node, its own part parent, and no bit 2 of +32 of the geometry) sends the status
+    ///    change, as [`Self::fix_t_node`] does.
+    /// 3. The short path: `set_fixed_state(1, 5)` and the dword +28 = 1 of the help object of the dim end for a node
+    ///    whose value comes from its bond (slot 375), or `set_fixed_state(2, 5)` and +28 = 0 for a frozen node.
+    ///
+    /// # Panics
+    ///
+    /// For the unfreeze of step 1 and the long path of step 2 (task C.1ml).
+    pub(crate) fn freeze_t_node(&mut self, t: Id<GNode>) {
+        let state = self.g_nodes[t].fixed;
+        if let Some(class) = self.own_type_class(t) {
+            if state == FixedState::FROZEN {
+                super::t_node_stop("DCM2_type_class::unfreeze of DCM2_t_node::freeze", 0xb0_33c0);
+            }
+            if state == FixedState::FREE {
+                // Slot 45 of the scalar class: `DCM2_scalar_type_class::set_frozen_excitation` (0xb3d7b0).
+                self.set_scalar_excitation(class, t, crate::system::type_classes::FcState::Frozen);
+            }
+        }
+        if !self.t_system(t) && self.part_parent(t) == t {
+            super::t_node_stop(
+                "the long path of DCM2_t_node::freeze (a t node that is not a system node)",
+                0xb0_33c0,
+            );
+        }
+        let from_h = self.g_nodes[t]
+            .t_node
+            .as_deref()
+            .is_some_and(super::TNodeData::value_from_h);
+        let frozen = state == FixedState::FROZEN;
+        let next = if frozen { FixedState::FREE } else { FixedState::FROZEN };
+        self.set_fixed_state(t, next, 5);
+        if from_h {
+            self.t_lock_help(t, !frozen);
+        }
     }
 
     /// The first part of `DCM2_application_equal_t_node::initialise(a1, a2, a3)` (slot 51, 0xaf79c0) of the d node `d`:

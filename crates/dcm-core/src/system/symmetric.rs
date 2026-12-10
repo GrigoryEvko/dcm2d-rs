@@ -232,11 +232,12 @@ impl<F: Application> System<F> {
     ///
     /// For bit 0x20 of the dimension flags: task B.4.
     pub(crate) fn symmetry_alignment_of(&self, ad: dcm_types::AppPtr, flags: u32) -> i32 {
-        assert!(
-            flags & 0x20 == 0,
-            "the symmetry alignment of the manager globals +344 in dimension_alignment (0x55d590) comes with task B.4"
-        );
-        let a = self.app.symmetry_alignment(ad).0;
+        // The flag 0x20: slot 86 of the profile manager in place of the application frustum.
+        let a = if flags & 0x20 != 0 {
+            self.pgm_frustum_manager(0x55_d590).pgm_dimension_alignment(86, ad)
+        } else {
+            self.app.symmetry_alignment(ad).0
+        };
         if (1..=3).contains(&a) { a } else { 0 }
     }
 

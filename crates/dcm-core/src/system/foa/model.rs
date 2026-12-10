@@ -219,6 +219,25 @@ pub enum DataKind {
     /// A plain `DCM2_foa_data` (vtable 0xD90358): the source data (+176) of a `DCM2_foa_indirect`, with the freedoms
     /// whose dependence the indirect data writes. Its g node is the g node of its indirect data.
     Source,
+    /// `DCM2_foa_numerical_g_node_data` (vtable 0xD919F0, 0x100 bytes), a `DCM2_foa_subdiagram_data`: the freedoms of
+    /// the members of the subdiagram of a numerical g node, with the rows of the subdiagram. The original data has no
+    /// g node (+160 is null). The port keeps the numerical g node in [`FoaData::g`], and `fixed` and
+    /// `meaningful_generation_index` give the results of a null g node. Refer to the module `numerical`.
+    Numerical,
+}
+
+/// The fields of a `DCM2_foa_subdiagram_data` after the fields of `DCM2_foa_g_data`. The freedoms (+104) are the
+/// freedoms of the subdiagram unknowns, the auxiliary freedoms (+128, +136) the freedoms of the help parameters, and
+/// the system variables (+112, +120, [`FoaData::indirect_supports`]) the constraint freedoms of the rows.
+#[derive(Clone, Debug, Default)]
+pub struct NumericalData {
+    /// The derivative scales of the subdiagram before the analysis (the copy +208 of the subdiagram +392): the
+    /// destructor (0x51d6f0) gives them back to the subdiagram
+    pub saved_scales: crate::numeric::scales::DerivativeScales,
+    /// The count +184: the freedoms of the fixed neighbours that `collect_supports` (0x51e0a0) gives the next unknowns
+    pub fixed_supports: i32,
+    /// The auxiliary freedoms with the status 1 (the count +188, the array +192): they go to the local supports
+    pub dependent_auxiliary: Vec<Id<FreedomNode>>,
 }
 
 /// The FOA data of a g node: `DCM2_foa_g_data` (0xB0 bytes) and its subclasses.
@@ -428,6 +447,11 @@ pub struct FoaProcessor {
     pub unsatisfied_not_covered: bool,
     /// The generating objects (+392): the `DCM2_foa_g_node_if_data` of the radius nodes
     pub generating: Vec<Id<FoaData>>,
+    /// The fields of each `DCM2_foa_numerical_g_node_data`
+    pub numerical: HashMap<Id<FoaData>, NumericalData>,
+    /// The subdiagram of the numerical g node during the generation of its data. The g node keeps it again after
+    /// the generation.
+    pub subdiagram: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
 }
 
 impl FoaProcessor {
@@ -469,6 +493,8 @@ impl FoaProcessor {
             count_408: 0,
             unsatisfied_not_covered: false,
             generating: Vec::new(),
+            numerical: HashMap::new(),
+            subdiagram: None,
         }
     }
 
