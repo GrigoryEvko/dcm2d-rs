@@ -1013,6 +1013,7 @@ impl Importer {
             control_nodes: Vec::new(),
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         };
         let (mut rational, mut cp_n) = (false, None);
         let mut conditions = Conditions::default();

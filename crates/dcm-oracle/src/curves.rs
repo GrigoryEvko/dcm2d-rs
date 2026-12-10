@@ -254,7 +254,8 @@ pub fn add_spline_args(id: u32, spline: &SplineSpec, nodes: Vec<Value>) -> Resul
 ///
 /// - The dependence and the parameterisation (−1 for a field that is not given)
 /// - The number of conditions
-/// - The vectors and the parameters of the conditions
+/// - The vectors and the parameters of the conditions (and the end of the period, refer to
+///   [`SplineSpec::period_end`])
 /// - The types and the durations of the conditions.
 ///
 /// Then `nodes` gives the control g nodes and the g nodes of the conditions. A spline of control points gets none of
@@ -277,7 +278,7 @@ pub fn spline_args(first: Value, spline: &SplineSpec, nodes: Vec<Value>) -> Resu
         let (dependence, parameterisation) = choices(spline)?;
         let (types, durations) = condition_enums(spline)?;
         let vectors: Vec<f64> = spline.interpolation.iter().flat_map(|c| c.vector).collect();
-        let parameters: Vec<f64> = spline.interpolation.iter().map(|c| c.parameter).collect();
+        let parameters = spline.interp_parameters();
         args.extend([
             Value::Int(dependence.into()),
             Value::Int(parameterisation.into()),
@@ -675,7 +676,7 @@ pub struct SplineArrays {
     interp_v_nodes: Vec<*mut c_void>,
     /// The vectors of the conditions, (x, y) for each condition
     interp_vectors: Vec<f64>,
-    /// The parameters of the conditions
+    /// The parameters of the conditions, and then the end of the period if the spline has it
     interp_parameters: Vec<f64>,
     /// The `DCM_bs_itype` of each condition
     interp_types: Vec<c_int>,
@@ -698,7 +699,7 @@ impl SplineArrays {
             interp_nodes,
             interp_v_nodes: vec![ptr::null_mut(); 2 * conditions.len()],
             interp_vectors: conditions.iter().flat_map(|c| c.vector).collect(),
-            interp_parameters: conditions.iter().map(|c| c.parameter).collect(),
+            interp_parameters: spline.interp_parameters(),
             interp_types: Vec::new(),
             interp_durations: Vec::new(),
         }

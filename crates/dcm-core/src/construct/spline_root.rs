@@ -170,6 +170,11 @@ impl<'a> BondGeometry<'a> {
     /// The bounds of a 1-D solve on the curve: `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0) gives slot 199
     /// (`bounds_handler`) of the curve, here the limit handler of the limits of slot 66 ([`Self::spline_limits`]), or
     /// the `DCM2_gen_bound_handler` of a parametric curve with discontinuities ([`Nr1Limits::General`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a spline with no limits (a periodic spline): `DCM2_parametric::new_bound_handler` (0x772110) gives it a
+    /// `DCM2_period_limits` (0x2ba520) with two `DCM2_periodic_limit` bounds, which come with task C.1oh.
     #[must_use]
     pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
         if is_offset_curve(self.kind) {
@@ -188,6 +193,10 @@ impl<'a> BondGeometry<'a> {
             return Nr1Limits::General;
         }
         let limits = self.spline_limits();
+        assert!(
+            limits.limited || self.kind != GeometryKind::SPLINE,
+            "the DCM2_period_limits (0x2ba520) of a periodic spline in a Newton solve comes with task C.1oh"
+        );
         crate::system::newton_1d::Nr1Limits::Curve {
             lo: limits.lo.to_bits(),
             hi: limits.hi.to_bits(),

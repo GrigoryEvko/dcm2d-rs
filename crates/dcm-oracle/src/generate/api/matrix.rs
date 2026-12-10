@@ -866,13 +866,14 @@ impl Matrix {
                         control_nodes: Vec::new(),
                         weights: Vec::new(),
                         interpolation: Vec::new(),
+                        period_end: None,
                     }),
                 )
             }
             Curve::Periodic { points } => {
                 let rigidity = ["DCM_BS_RIGIDITY_RIGID", "DCM_BS_RIGIDITY_FLEXIBLE"][self.api.rng.below(2)];
-                let m = points.len();
                 let drawn: Vec<Vec2> = points.iter().map(|p| self.jitter(*p)).collect();
+                let (knots, drawn) = periodic_spline(&drawn, 3);
                 self.node(
                     Design::Curve(curve.clone()),
                     Shape::Spline(SplineSpec {
@@ -881,11 +882,12 @@ impl Matrix {
                         dependence: None,
                         parameterisation: None,
                         degree: 3,
-                        knots: (0..=m).map(|i| i as f64 / m as f64).collect(),
+                        knots,
                         control_points: drawn,
                         control_nodes: Vec::new(),
                         weights: Vec::new(),
                         interpolation: Vec::new(),
+                        period_end: None,
                     }),
                 )
             }
@@ -970,6 +972,7 @@ impl Matrix {
                 control_nodes: Vec::new(),
                 weights: Vec::new(),
                 interpolation: conditions,
+                period_end: None,
             }),
         )
     }
@@ -996,6 +999,7 @@ impl Matrix {
                 control_nodes: nodes.to_vec(),
                 weights: Vec::new(),
                 interpolation: Vec::new(),
+                period_end: None,
             }),
         )
     }
@@ -3290,6 +3294,41 @@ mod tests {
         assert_eq!(generate_with(GeneratorProfile::Matrix, 7, 40), first);
         assert_eq!(GeneratorProfile::parse("matrix"), Some(GeneratorProfile::Matrix));
         assert_eq!(GeneratorProfile::Matrix.application(), Profile::Oracle);
+    }
+
+    /// The knots and the control points of a periodic spline give the curve of the design: the B-spline of the knots
+    /// is the uniform periodic spline of the n points. Each generated periodic spline has n + 3 control points and
+    /// n + 7 knots, as the original reads them.
+    #[test]
+    fn each_periodic_spline_has_the_counts_of_the_original_and_the_curve_of_the_design() {
+        let ring = vec![[1.0, 0.0], [0.0, 1.5], [-1.0, 0.2], [0.1, -1.0], [0.8, -0.6]];
+        let (knots, wrapped) = periodic_spline(&ring, 3);
+        assert_eq!((knots.len(), wrapped.len()), (12, 8));
+        for i in 0..40 {
+            let u = f64::from(i) / 40.0;
+            assert!(
+                distance(de_boor(3, &knots, &wrapped, u), periodic(&ring, u)) < 1e-12,
+                "u = {u}"
+            );
+        }
+        let mut found = 0;
+        for seed in 0..300 {
+            for spec in &make(seed, 40).geometry {
+                if let Shape::Spline(spline) = &spec.shape
+                    && spline.periodic
+                {
+                    let cp_n = spline.control_points.len();
+                    assert_eq!(spline.knots.len(), cp_n + 4, "the seed {seed}");
+                    assert_eq!(
+                        spline.control_points[cp_n - 3..],
+                        spline.control_points[..3],
+                        "the seed {seed}"
+                    );
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 5, "{found} periodic splines");
     }
 
     /// Each session is valid for the runner, each constraint and dimension is a permitted triple of the table, the
