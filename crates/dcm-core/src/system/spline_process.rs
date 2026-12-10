@@ -201,7 +201,8 @@ impl<F: Application> System<F> {
     ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (refer to
     ///    [`Self::new_internal_control_point`]). A spline with control vectors has only null control points.
     /// 4. `internal_refresh(true)` (refer to [`Self::spline_internal_refresh`]), then
-    ///    [`Self::add_implied_control_point_cois`].
+    ///    [`Self::add_implied_control_point_cois`]. With `use_t_nodes`, the two steps come in the other sequence, and
+    ///    the implied COINCIDENT constraints get t nodes ([`Self::make_fixed_bond_parameter`]).
     /// 5. The steps of the label 11: refer to [`Self::process_spline_conditions`]. For the dependence `CP`,
     ///    `spline_attributes_ok` (0x9abd00) is false (slot 52, `an_interp_dependent_spline`), thus +384 stays null
     ///    (measured in `b3_comsol_spline`).
@@ -217,15 +218,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline with t nodes, and for the stops of the called functions (task B.3). The port has no rigid set,
-    /// thus the arm of a spline in a rigid set does not occur.
+    /// For a periodic spline with the control point type 0 or 1 (task K.3), and for the stops of the called functions
+    /// (task B.3). The port has no rigid set, thus the arm of a spline in a rigid set does not occur.
     fn process_spline(&mut self, g: Id<GNode>, a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         let p = self.partition_of(g);
         let spline = self.spline(g);
         let (mask, dependence, limited) = (spline.mask, spline.dependence, spline.limits.limited);
         self.spline_mut(g).fast_solver = None;
         let cp_type = self.control_point_type(g);
-        self.stop_with_t_nodes(p, "DCM2_spline_g_node_data::process_spline", 0x9a_07a0);
         if dependence == INTERP {
             self.process_spline_conditions(g, cp_type, d);
             return;
@@ -277,8 +277,15 @@ impl<F: Application> System<F> {
         } else if !limited && cp_type == 2 {
             self.merge_periodic_control_points(g, degree);
         }
-        self.spline_internal_refresh(g);
-        self.add_implied_control_point_cois(g, d);
+        // With `use_t_nodes` (the decompiled lines 519 and 789, LABEL_79), the implied COINCIDENT constraints come
+        // before `internal_refresh`.
+        if self.use_t_nodes(p) {
+            self.add_implied_control_point_cois(g, d);
+            self.spline_internal_refresh(g);
+        } else {
+            self.spline_internal_refresh(g);
+            self.add_implied_control_point_cois(g, d);
+        }
         self.process_spline_conditions(g, cp_type, d);
     }
 
@@ -461,7 +468,8 @@ impl<F: Application> System<F> {
     ///    the spline and the point at the head of `D`, `just_constructed`, slot 51 (`initialise(0, true, false)`), and
     ///    the bit 0x200 of +228 (refer to [`Self::make_help_coincident`]). Its first bond goes to +176.
     /// 5. At an end, `DCM2_h_node::make_fixed_parameter(0, false, false)` (0x85a5a0) on that bond
-    ///    ([`Self::make_fixed_parameter`]).
+    ///    ([`Self::make_fixed_parameter`]). With `use_t_nodes`, `process_t_interp_g_coi` (0x620fa0) in the place of
+    ///    this step: an ic t node on the bond. The original skips `make_var_interp_d_node` then.
     ///
     /// `gdb` measured the 32 calls of `x2_comsol_spline`: each condition gives the DEPENDENCE (15) and the COINCIDENT
     /// (6), and the two end conditions (the parameters 0.0 and 1.0) give the PARAMETER_VALUE (46) of the fixed
@@ -471,7 +479,7 @@ impl<F: Application> System<F> {
     ///
     /// For a condition that is not `G_COI` (an internal point, a line, or a variable), for another duration (an
     /// internal point on the spline), and for a point that is already coincident to the spline (`fixed_parameter_at`
-    /// and `has_defined_parameter`), task B.3.
+    /// and `has_defined_parameter`), task B.3. With t nodes, at `process_t_interp_g_coi` (task C.1ml).
     fn process_interp_dependent(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
         let c = self.spline(g).conditions[i];
         assert!(
@@ -503,6 +511,13 @@ impl<F: Application> System<F> {
         let node = self.make_help_coincident(g, point, help, d);
         let h = self.d_nodes[node].bonds[0];
         self.spline_mut(g).conditions[i].coincidence = Some(h);
+        if self.use_t_nodes(self.partition_of(g)) {
+            crate::system::t_nodes::t_node_stop(
+                "DCM2_ic_node::process_t_interp_g_coi (the DCM2_ic_t_node of a G_COI condition) of \
+                 process_interp_dependent",
+                0x62_0fa0,
+            );
+        }
         if at_end {
             self.make_fixed_parameter(h, 0);
         }
@@ -853,8 +868,8 @@ impl<F: Application> System<F> {
     /// no internal help point dimension. With the help point before `just_constructed`, its `update_hp_cache` asks
     /// the application for the parameter with a null dimension pointer, which the original does not do. The port
     /// keeps no bit 0x200 of +228 (only the constraint loops read it). The fixed parameter is
-    /// [`Self::make_fixed_parameter`]. The test of `inside_set` that follows changes nothing, because the port has no
-    /// set. O(n) in the p nodes of `g`.
+    /// [`Self::make_fixed_bond_parameter`]: a t node with t nodes. With t nodes, a d node inside a set gets the bit 1
+    /// of +296. O(n) in the p nodes of `g`.
     ///
     /// `gdb` measured the sequence of the two calls in `b3_comsol_spline`: `DCM2_r_pa_p` (0x789d00, from slot 51,
     /// `activate`, `set_root_number`, and `DCM2_rigid_set_g_root`), then `DCM2_p_node::fix`, then
@@ -873,7 +888,12 @@ impl<F: Application> System<F> {
         help.new_parameter(t, limits, tol);
         let node = self.make_help_coincident(g, cp, help, d);
         let h = self.d_nodes[node].bonds[0];
-        self.make_fixed_parameter(h, 0);
+        self.make_fixed_bond_parameter(h, 0);
+        // `inside_set` (0x40b1b0: slot 263, then the member list of the set), then the bit 1 of +296 with
+        // `use_t_nodes`.
+        if self.within_set(node) && self.use_t_nodes(self.partition_of_d(node)) {
+            self.d_nodes[node].flags |= 2;
+        }
     }
 
     /// The COINCIDENT d node of the spline `g` and the point `cp` with an internal help point dimension that holds

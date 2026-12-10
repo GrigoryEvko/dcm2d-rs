@@ -21,7 +21,7 @@ impl<F: Application> System<F> {
     /// transforms 0. The s node constructor puts the node at the head of the unknown list (+56), and the node takes the
     /// next handle. The node has 1 freedom and the fixed state 2 (free). The constructors of the subclasses write 0
     /// into +32 of the geometry: the geometry is internal.
-    fn new_t_g_node(&mut self, p: Id<Partition>, data: TNodeData) -> Id<GNode> {
+    pub(super) fn new_t_g_node(&mut self, p: Id<Partition>, data: TNodeData) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::T_NODE, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());

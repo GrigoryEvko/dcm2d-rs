@@ -503,11 +503,14 @@ pub fn dm_distance_with_globals(
             data.flags & DATA_HELP_POINTS == 0,
             "the help points of the data in DCM2_dm_distance (0x395570) of two curves come with task G.7"
         );
-        assert!(
-            !correct,
-            "DCM2_correct_dimension_points (0x38f3c0) of two curves of the types {} and {} comes with task B.3",
-            g1.kind.0, g2.kind.0
-        );
+        // `DCM2_correct_dimension_points` (0x38f3c0) with a result other than 0 gives m = target (the decompiled
+        // lines 103 thru 109 of 0x395570).
+        if correct
+            && crate::construct::curve_pair::curves_correct_dimension_points(g1, g2, data, target, globals, tol.linear)
+                != 0
+        {
+            return (true, target);
+        }
         return crate::construct::curve_pair::curves_measured_distance(g1, g2, data, globals);
     }
     if is_ellipse_end(g1.kind) || is_ellipse_end(g2.kind) {

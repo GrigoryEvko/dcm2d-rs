@@ -199,10 +199,36 @@ impl<F: Application + Automatic> AppFrustum<F> {
         points: [Vector; 2],
         values: [f64; 2],
     ) {
-        self.unported("DCM_automatic_dir_dimension");
-        self.app
-            .automatic_dir_dimension(kind, value, nodes, apps, direction, line, points, values)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dir_dimension"));
+        // `DCM2_application_frustum::automatic_dir_dimension` (0x54c420): `( TYPE value %g1 %g2 %a1 %a2 direction %gl
+        // %al p1 p2 v1 v2 )` in the two lines, with `vector2` (0xb6d990) for the three vectors.
+        let g_pointers = self.g_pointers(&nodes);
+        let line_pointer = self.g_pointers(&[line.0])[0];
+        let write = |l: &mut d3u::journal::Line<'_>| {
+            l.enumeration(dcm_types::texts::DCM_directed_type(kind.0), kind.0)
+                .double(value);
+            for &pointer in &g_pointers {
+                l.pointer(pointer);
+            }
+            for app in &apps {
+                l.pointer(app.addr());
+            }
+            let vector = |l: &mut d3u::journal::Line<'_>, v: Vector| {
+                match v {
+                    Some(point) => l.vector(&point),
+                    None => l.pointer(0),
+                };
+            };
+            vector(l, direction);
+            l.pointer(line_pointer).pointer(line.1.addr());
+            vector(l, points[0]);
+            vector(l, points[1]);
+            l.double(values[0]).double(values[1]);
+        };
+        self.same_lines("DCM_automatic_dir_dimension", write, || {
+            self.app
+                .automatic_dir_dimension(kind, value, nodes, apps, direction, line, points, values)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dir_dimension"));
+        });
     }
 
     pub(crate) fn autocon_weight(
@@ -227,16 +253,30 @@ impl<F: Application + Automatic> AppFrustum<F> {
         })
     }
 
+    /// `DCM2_application_frustum::autocon_weight(type, g1, g2, g3, a1, a2, a3)` (0x54a410, the field
+    /// `DCM_autocon_weight3`): `( TYPE %g1 %g2 %g3 %a1 %a2 %a3 )`, the comment of the default, then the same tokens
+    /// and `: weight`.
     pub(crate) fn autocon_weight3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) -> f64 {
-        self.unported("DCM_autocon_weight3");
-        self.app.autocon_weight3(d_type, nodes, apps)
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: None,
+        };
+        self.weight_lines("DCM_autocon_weight3", &tokens, || {
+            self.app.autocon_weight3(d_type, nodes, apps)
+        })
     }
 
+    /// `DCM2_application_frustum::automatic_class` (0x54a6b0): the two lines of [`Self::deduced_class`], with the
+    /// name `DCM_automatic_class`. The function has no default. O(n) in the nodes.
     pub(crate) fn automatic_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) {
-        self.unported("DCM_automatic_class");
-        self.app
-            .automatic_class(d_type, nodes, apps)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_class"));
+        self.class_lines("DCM_automatic_class", d_type, nodes, apps, || {
+            self.app
+                .automatic_class(d_type, nodes, apps)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_class"));
+        });
     }
 
     pub(crate) fn automatic_constraint(
@@ -263,16 +303,36 @@ impl<F: Application + Automatic> AppFrustum<F> {
         });
     }
 
+    /// `DCM2_application_frustum::automatic_constraint(type, g1, g2, g3, a1, a2, a3)` (0x54a8a0, the field
+    /// `DCM_automatic_constraint3`): `( TYPE %g1 %g2 %g3 %a1 %a2 %a3 )` in the two lines. The function has no default.
     pub(crate) fn automatic_constraint3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) {
-        self.unported("DCM_automatic_constraint3");
-        self.app
-            .automatic_constraint3(d_type, nodes, apps)
-            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint3"));
+        let tokens = ConstraintTokens {
+            d_type,
+            value: None,
+            nodes: self.g_pointers(&nodes),
+            apps: &apps,
+            help: None,
+        };
+        self.constraint_lines("DCM_automatic_constraint3", &tokens, || {
+            self.app
+                .automatic_constraint3(d_type, nodes, apps)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint3"));
+        });
     }
 
     /// `DCM2_application_frustum::deduced_class` (0x54aae0): two equal lines `( TYPE n [ %g ... ] [ %a ... ] )`, with
     /// `operator<<(D3U_jarray_void_cptr)` for the two arrays. The function has no default. O(n) in the nodes.
     pub(crate) fn deduced_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) {
+        self.class_lines("DCM_deduced_class", d_type, nodes, apps, || {
+            self.app
+                .deduced_class(d_type, nodes, apps)
+                .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_class"));
+        });
+    }
+
+    /// The two equal lines of a class callback `name` (`deduced_class` and `automatic_class`) around `run`:
+    /// `( TYPE n [ %g ... ] [ %a ... ] )`. O(n) in the nodes.
+    fn class_lines(&self, name: &'static str, d_type: DType, nodes: &[GNode], apps: &[AppPtr], run: impl FnOnce()) {
         let pointers: Vec<usize> = nodes
             .iter()
             .map(|&g| self.journal_node_pointer(dcm_types::handles::AnyNode::G(g)))
@@ -291,11 +351,7 @@ impl<F: Application + Automatic> AppFrustum<F> {
             }
             l.token("]");
         };
-        self.same_lines("DCM_deduced_class", write, || {
-            self.app
-                .deduced_class(d_type, nodes, apps)
-                .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_class"));
-        });
+        self.same_lines(name, write, run);
     }
 
     pub(crate) fn deduced_constraint(
