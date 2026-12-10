@@ -99,6 +99,7 @@ pub(in crate::system) fn relaxed_hps(
         view,
         linear,
         flip: globals.circle_help_points,
+        bond: Some(globals),
     };
     if data.kind == ConstraintKind::NORMAL {
         gm_normal_tp(g1, g2, points, turning)

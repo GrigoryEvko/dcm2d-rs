@@ -37,13 +37,13 @@
 //! The excitation has no effect on the later callbacks in these models: the port that leaves the class of the axis
 //! as it is gives the same classes of the 22 models as the port that gives it the state 3.
 //!
-//! # `process_defined_classes` with option 1038100 (the design, not ported)
+//! # `process_defined_classes` with option 1038100 (the design, the entry layer ported)
 //!
 //! With the object +3280 (null in the port) or option 1038100, `prune_overconstrained` (0x644410, decompiled lines
 //! 1107 thru 1126) makes `DCM2_temp_all_move_transforms(system, "BEFORE_STRIPPING", false)` (0x702660: it applies
 //! the move transforms if the byte +2537 is clear, and its destructor 0x7026b0 resets them again), then calls
 //! `DCM2_idimension_system::process_defined_classes(0, null)` (0x4bb430). After the call, the flag `v338` of the
-//! prune becomes 0 if the byte +12 of the active types tables is set. The port stops at the call (`prune.rs`).
+//! prune becomes 0 if the byte +12 of the active types tables is set. The flag is read only for the object +3280.
 //!
 //! ## The entry
 //!
@@ -60,8 +60,10 @@
 //!    integer +48 of their nodes, each node of the stack +8624 gets 0 in its integer +48, each node of the temporary
 //!    list +13984 gets slot 21 (`erase`), and the d node lists get `reset_int(0)`.
 //!
-//! The call at the decompiled line 2266 (the timing 3, after the rules) runs with the same gate, thus a port of the
-//! timing 0 must also port `process_redundant_constraints` (428 decompiled lines) or stop at it by name.
+//! The call at the decompiled line 2266 (the timing 3, after the rules) has another gate: the local byte of the
+//! decompiled line 2256 is the result of `DCM2_user_abort` (line 2019), which only slot 25 of the object +3280 (line
+//! 2024) changes. With no abort and no object, the byte is 0, thus the timing 3 does not occur in the port, and
+//! `process_redundant_constraints` (428 decompiled lines) is a named stop for it.
 //!
 //! ## The analysis
 //!
@@ -76,9 +78,22 @@
 //! `direction_only`, the same for the sub class 1 of each direction class (table 0) and for the sub class 0x8000 of
 //! each class of the table 14 (state 3 only), then `initialise_internal_freedoms` (0x4a40e0) of the internal freedom
 //! list. Then the inner `process_defined_classes(S, F)` (0x4b9d10) with a new flag set F, and without
-//! `direction_only` in the modes 0, 1, 2, 4, and 5: `stack_one_aways` (0x4b8800) of each class of +9680, the classes
-//! of the bonds of the internal freedoms (+3240) with an exciting value and a usable bond, `solve_stack(F, true)`
-//! (0x4b9520), and `set_partially_excited_by_line_intersections` (0x4a54c0).
+//! `direction_only` in the modes 0, 1, 2, 4, and 5: `stack_one_aways` (0x4b8800) of each class of +1104 (the stack
+//! data at +2144, from the newest), the partner classes of the bonds of each class of +2200 (the stack data at +3240)
+//! with an exciting value and a usable bond, `solve_stack(F, true)` (0x4b9520), and
+//! `set_partially_excited_by_line_intersections` (0x4a54c0).
+//!
+//! ## The parts that the port has (task C.1oj)
+//!
+//! The entry layer is in the submodule `defined`: the entry with the constructor and the destructor,
+//! `determine_defined_classes`, the inner `process_defined_classes`, `solve_stack`, `add_two_aways` with
+//! `stack_two_aways`, `initialise_internal_freedoms`, `detect_contradictions`, and
+//! `set_partially_excited_by_line_intersections`. The path is on: each callee that the port does not have is a named
+//! stop at its entry (refer to the module doc of `defined`). A model whose entries find no defined class and no
+//! internal freedom runs the whole analysis. The next parts in the order of the `feat` model 1699 are
+//! `stack_one_aways`, `propagate_fully_defining`, `class_defined` (with `stack_rigidities_to_defined`,
+//! `stack_constraints_to_excited`, `stack_constraints_to_fixed`, and `solve_from`), and
+//! `equal_dist_class_defined_by_distances`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
@@ -140,13 +155,15 @@
 //! one time, pop gives the last one), the stacks as vectors, and the integer +48 of the d nodes in
 //! [`super::nodes::DNode::number`], as the module `constrained_to_fixed` does.
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::move_evaluate::{G_MOVE_TRANSFORM, G_MOVED};
 use super::nodes::{Bond, GNode, Geometry};
 use super::type_classes::equivalent::GeoView;
-use super::type_classes::{FcState, GComp, TcItem, TypeClass};
+use super::type_classes::{FcState, GComp, InternalFreedom, TcItem, TypeClass};
 use super::{Partition, System};
 use crate::construct::dispatch::GeometrySolver;
 use crate::construct::geometry::{BondGeometry, ViewContext};
@@ -158,6 +175,8 @@ use crate::model::transform::Transform2d;
 use crate::model::view::{TransformSlots, ViewModelMode, view_state};
 use crate::resolve::s_index::{LOW_S_INDEX, SIndexCase};
 
+mod defined;
+
 /// The constraint types of the active bonds of `DCM2_g_node::currently_regenerating` (0x795300)
 const REGENERATING_TYPES: [i32; 2] = [15, 24];
 /// The value of an s index with no value in `compute(h, c)` (0x4a28e0): `define_from_single_double(0.3)`
@@ -166,33 +185,143 @@ const NO_VALUE_S_INDEX: f64 = 0.3;
 /// (`make_geometry_solver`, 0x49f290, and `solve`, 0x4ad790)
 const INTERNAL_FREEDOM_BITS: u32 = 0x18A;
 
-/// The flagged classes of one `DCM2_constrained_to_excited` object: the two lists of `class_now_defined` (0x4a3910).
+/// A `DCM2_flagged_nodes` of the analysis (for example `DCM2_flagged_type_classes`): a stack of nodes and their
+/// flags. A push of a node with the flag does nothing, and a pop takes the top node and removes its flag.
 ///
-/// The original also pushes each class onto a stack (+9680 for the state 3, +10736 for the state 2). This path does
-/// not read the stacks.
-#[derive(Default, Debug)]
-struct Excited {
+/// `DCM2_flagged_nodes_base::push` (0x500660) writes at `data − 8` of the embedded stack, thus the loops of the
+/// original that read the stack data from the index 0 read the newest node first ([`Self::newest_first`]).
+#[derive(Debug)]
+pub(super) struct Flagged<T> {
+    /// The nodes in the sequence of the pushes: the top is the last item
+    stack: Vec<Id<T>>,
+    /// The nodes with the flag
+    flags: HashSet<Id<T>>,
+}
+
+impl<T> Default for Flagged<T> {
+    fn default() -> Self {
+        Self {
+            stack: Vec::new(),
+            flags: HashSet::new(),
+        }
+    }
+}
+
+impl<T> Flagged<T> {
+    /// `DCM2_flagged_nodes_base::push(node)` (0x500660): `false` if the node has the flag, else the node goes onto
+    /// the stack and gets the flag. O(1).
+    pub(super) fn push(&mut self, x: Id<T>) -> bool {
+        if !self.flags.insert(x) {
+            return false;
+        }
+        self.stack.push(x);
+        true
+    }
+
+    /// `DCM2_flagged_nodes_base::pop` (0x5009b0): the top node, which loses its flag. O(1).
+    pub(super) fn pop(&mut self) -> Option<Id<T>> {
+        let x = self.stack.pop()?;
+        self.flags.remove(&x);
+        Some(x)
+    }
+
+    /// The test of the flag (+1064 → +8) on the flag word (+32) of a node: `true` if the node has the flag. O(1).
+    pub(super) fn contains(&self, x: Id<T>) -> bool {
+        self.flags.contains(&x)
+    }
+
+    /// `true` if the count of the stack (+1048) is 0. O(1).
+    pub(super) fn is_empty(&self) -> bool {
+        self.stack.is_empty()
+    }
+
+    /// The nodes of the stack from the index 0 of its data (+1040), that is from the newest push. O(1) for the
+    /// iterator.
+    pub(super) fn newest_first(&self) -> impl Iterator<Item = Id<T>> + '_ {
+        self.stack.iter().rev().copied()
+    }
+}
+
+/// The object `DCM2_constrained_to_excited` (constructor 0x49aed0, destructor 0x49b3f0): the fields that the ported
+/// functions read and write. Each field gives its offset.
+#[derive(Debug)]
+pub(super) struct Excited {
+    /// The mode (+40): the `DCM2_cte_process_timing` of `process_defined_classes`, or 5 for `process_new_star`
+    mode: i32,
     /// The flagged nodes +1104: the classes in the state 2
-    defined: Vec<Id<TypeClass>>,
+    defined: Flagged<TypeClass>,
     /// The flagged nodes +2200: the classes in the state 3
-    fixed: Vec<Id<TypeClass>>,
+    fixed: Flagged<TypeClass>,
+    /// The flagged nodes +3296: the internal freedoms whose constrained value has the state 2
+    intf_defined: Flagged<InternalFreedom>,
+    /// The flagged nodes +4392: the internal freedoms whose constrained value has the state 3
+    intf_fixed: Flagged<InternalFreedom>,
+    /// The flagged nodes +12880: the classes of `class_now_defined` while `solve_stack` runs (the byte +14009)
+    partial: Flagged<TypeClass>,
+    /// The bytes +13976 thru +13979: a contradiction (+13976) and the other three stops of the analysis
+    stops: [bool; 4],
+    /// The byte +14008: `determine_defined_classes` of the direction classes
+    direction_only: bool,
+    /// The byte +14009: `solve_stack` runs
+    solving_stack: bool,
 }
 
 impl Excited {
-    /// `class_now_defined(c)` (0x4a3910) with the byte +14009 at 0: a class in the state 3 goes to the flagged nodes
-    /// +2200, and a class in the state 2 to the flagged nodes +1104. O(1).
+    /// The constructor (0x49aed0) with the mode `mode`: empty flagged nodes and stacks, and the bytes +13976 thru
+    /// +14010 at 0. `process_defined_classes` writes `timing <= 3` into the byte +14011, which no ported function
+    /// reads. O(1).
+    fn new(mode: i32) -> Self {
+        Self {
+            mode,
+            defined: Flagged::default(),
+            fixed: Flagged::default(),
+            intf_defined: Flagged::default(),
+            intf_fixed: Flagged::default(),
+            partial: Flagged::default(),
+            stops: [false; 4],
+            direction_only: false,
+            solving_stack: false,
+        }
+    }
+
+    /// `class_now_defined(c)` (0x4a3910). O(1).
+    ///
+    /// With the byte +14009, the class goes to the flagged nodes +12880. Else a class in the state 3 goes to the
+    /// flagged nodes +2200, and a class in the state 2 to the flagged nodes +1104. The original also pushes the class
+    /// onto the stack +9680 (the state 3) or +10736 (the state 2) with no flag test. Only
+    /// `process_with_changed_classes` and the `propagate_partially_excited` functions read these stacks, which the
+    /// port does not have, thus the port keeps no stack.
     fn class_now_defined(&mut self, class: Id<TypeClass>, state: FcState) {
+        if self.solving_stack {
+            self.partial.push(class);
+            return;
+        }
         match state {
-            FcState::Fixed => self.fixed.push(class),
-            FcState::Defined => self.defined.push(class),
+            FcState::Fixed => {
+                self.fixed.push(class);
+            }
+            FcState::Defined => {
+                self.defined.push(class);
+            }
             _ => {}
         }
     }
 
     /// The test of the two masks (+2168 and +3264) on the flags (+32) of a class: `true` if one of the two flagged
-    /// lists has the class. A null class gives `false`. O(k) in the flagged classes.
+    /// nodes has the class. A null class gives `false`. O(1).
     fn flagged(&self, class: Option<Id<TypeClass>>) -> bool {
-        class.is_some_and(|c| self.fixed.contains(&c) || self.defined.contains(&c))
+        class.is_some_and(|c| self.fixed.contains(c) || self.defined.contains(c))
+    }
+
+    /// The three masks (+2168, +3264, and +13944) of the loops of the inner `process_defined_classes` and of
+    /// `solve_stack`: `true` if the flagged nodes +1104, +2200, or +12880 have the class. O(1).
+    fn known(&self, class: Id<TypeClass>) -> bool {
+        self.defined.contains(class) || self.fixed.contains(class) || self.partial.contains(class)
+    }
+
+    /// `true` if one of the bytes +13976 thru +13979 is set. O(1).
+    fn stopped(&self) -> bool {
+        self.stops.iter().any(|&b| b)
     }
 }
 
@@ -271,7 +400,7 @@ impl<F: Application> System<F> {
         if !matches!(sa, FcState::Defined | FcState::Fixed) || so == FcState::Frozen {
             return;
         }
-        let mut x = Excited::default();
+        let mut x = Excited::new(5);
         x.class_now_defined(a, sa);
         x.class_now_defined(o, so);
         let first = self.star_d_nodes(star)[0];

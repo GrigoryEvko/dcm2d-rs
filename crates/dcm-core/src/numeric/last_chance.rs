@@ -2017,20 +2017,17 @@ impl<F: Application> System<F> {
 
     /// Slot 263 (`within_set`) of a d node: `DCM2_star_d_node::within_set` (0x9cba10) for a star d node, which needs
     /// the same set (`my_set`) of the gact node, the goth node, and the third node of its star, and the base
-    /// (`System::within_set`) for each other class. `DCM2_curve_length_d_node` (0x2f3ae0) has its own slot. O(1).
+    /// (`System::within_set`, which has the slot of `DCM2_curve_length_d_node`, 0x2f3ae0) for each other class. O(1).
     ///
     /// # Panics
     ///
-    /// For a curve length d node (task N.6, part b), and where `System::within_set` panics.
+    /// Where `System::within_set` panics.
     pub(crate) fn lc_within_set(&self, d: Id<DNode>) -> bool {
         if let Some(star) = self.star_of_d(d) {
             let set = self.my_set(self.gact_node(star));
             return set.is_some()
                 && set == self.my_set(self.goth_node(star))
                 && set == self.my_set(self.star_third_node(star));
-        }
-        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH {
-            not_ported("DCM2_curve_length_d_node::within_set", 0x2f_3ae0, "N.6 (part b)");
         }
         self.within_set(d)
     }

@@ -238,8 +238,9 @@ impl<F: Application> System<F> {
     /// A part child refreshes its parent in its place (slot 316, a tail call). The cache status becomes 2, then the
     /// geometry read runs. Then the node data refresh (slot 39): a spline refreshes its control points
     /// ([`Self::update_spline_cache`]), and the other node data of the port have no refresh. With `all` and the bit 2
-    /// of `opts`, the resolving bias of a free geometry asks the application (`g_transform_bias`). Slot 320 has no
-    /// effect. Then slot 176
+    /// of `opts`, the resolving bias of a free geometry asks the application (`g_transform_bias`). Slot 320
+    /// (`cache_geometry_position`) gives a node with no entry an entry of the PGM positions caches, if they exist.
+    /// Then slot 176
     /// of the geometry of each part child runs, which is empty for the plain geometry (0x5b0620): refer to
     /// [`Geometry::frustum_reads`].
     ///

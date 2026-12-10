@@ -352,13 +352,8 @@ impl<F: Application> System<F> {
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
-        if self.curve_length_solve.of_d.contains_key(&d) {
-            // Slot 21 of a curve length d node erases its solve object first (the g node erase of the type 23).
-            super::curve_length::not_ported(
-                "DCM2_curve_length_d_node::erase (0x2f4d20) of the solve object (0x2f4c30)",
-                0x2f_4d20,
-            );
-        }
+        // Slot 21 of a curve length d node (0x2f4d20) erases its solve object first.
+        self.erase_curve_length_solve_object(d);
         // `DCM2_equal_parameter_d_node::erase` (0x46a9b0) before the base erase.
         self.erase_equal_parameter_links(d);
         match kind {

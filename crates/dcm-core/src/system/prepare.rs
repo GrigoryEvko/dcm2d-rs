@@ -605,13 +605,21 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
+        if self.d_nodes[d].app_equal_t.is_some() {
+            // Slot 51 of `DCM2_application_equal_t_node` is its own function (0xaf79c0).
+            self.initialise_application_equal_t(d);
+        }
         if let Some(class) = self.d_nodes[d].t_d.as_mut() {
             // Slot 51 of a `DCM2_t_curve_length_d_node` (0xaf1f30) writes null into +328 before the base function. A
             // `DCM2_t_equal_derivative_d_node` has the base slot 51.
             class.tcl_star = None;
-        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+        } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH
+            && self.star_of_d(d).is_none()
+        {
             // Slot 51 of `DCM2_curve_length_d_node` (0x2f4dc0) makes the solve object (+312) first: a g node of the
-            // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition.
+            // type NOT_GEOMETRY (`DCM2_curve_length_solve_object`, 0x2f4b20) in the g node list of the partition. A
+            // `DCM2_tcl_star_d_node` (the type 25) of a tcl star has the slot 51 of the star d nodes (0x9cca40), which
+            // calls the base function.
             self.initialise_curve_length_solve_object(d);
         }
         // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte

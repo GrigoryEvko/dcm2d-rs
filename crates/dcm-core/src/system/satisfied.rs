@@ -281,8 +281,7 @@ impl<F: Application> System<F> {
     /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
-    /// `false`. A PATTERNED uses the case 16 (`patterned_satisfied`), but a PATTERNED of a circular pattern outside a
-    /// partly over-defined subdiagram gives `true` (task S.3). A COINCIDENT with the bit 0
+    /// `false`. A PATTERNED uses the case 16 (`patterned_satisfied`). A COINCIDENT with the bit 0
     /// of +296 (an identity) uses the identity test of `measure_dimension` (`identity_coincident_satisfied`).
     ///
     /// A PATT2D_EQ_LINK (63) is a plain d node (the vtable 0xdb7590, measured with `gdb` in `p4_pattern_2d`). After
@@ -442,20 +441,11 @@ impl<F: Application> System<F> {
             // The case 16 measures each PATTERNED (decompiled lines 1344 thru 1386). Measured with `gdb`: in the CAD
             // model of the seed 1942, a PATTERNED of a partly over-defined subdiagram, and in the CAD model of the
             // seed 19499 (size 30), a PATTERNED that is not satisfied after an evaluate. `post_solve_satisfied` gives
-            // each the status 8.
-            //
-            // TODO(task S.3): the measure of a circular pattern (slots 179 and 180 of `DCM2_circular_pattern` in
-            // `DCM2_geometries_patterned`) has no port. Until it has one, a PATTERNED of a circular pattern is
-            // measured only in a partly over-defined subdiagram (where the measure stops), and is satisfied
-            // elsewhere, as `p4_circular_pattern` needs.
-            let pattern = self.patterned_d(d).expect("a PATTERNED d node").pattern;
-            let circular = self.geometry(pattern).kind == GeometryKind::CIRCULAR_PATTERN;
-            let part_od = self.satisfied_ends(d).iter().any(|&g| {
-                self.g_nodes[g]
-                    .computing_object
-                    .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].part_od.is_some())
-            });
-            return (circular && !part_od) || self.patterned_satisfied(d);
+            // each the status 8. A circular pattern uses slots 179 and 180 of `DCM2_circular_pattern` (0x5be9a0 and
+            // 0x5c4d60). Measured with `gdb` in the `matrix` session of the seed 2550: after the second solve, the six
+            // PATTERNED d nodes of a circular pattern of points and its PATTERN_VALUE get the status 8, and
+            // `DCM2_g_node::not_changed` of `post_solve_satisfied` gives the points the status 10.
+            return self.patterned_satisfied(d);
         }
         // The handler +288 of an internal distance is a `DCM2_equal_distance_handler`: its slot 6 gives null (refer to
         // the doc). Measured with `gdb` in the CAD models of the seeds 1031 (`failing_constraints`) and 13072.
@@ -1097,11 +1087,8 @@ impl<F: Application> System<F> {
 
     /// Tell if the port measures slot 107 of an r node. O(1).
     ///
-    /// The port measures RADIUS (3), MAJOR_RADIUS (10), MINOR_RADIUS (11), PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2
-    /// (29), DISTANCE_SIZE_VALUE (39), and PATTERN_VALUE (27) of a linear pattern. It does not measure PATTERN_VALUE of a circular pattern: slot
-    /// 138 of the circular pattern node
-    /// (0x79daa0) gives the node, and its slot 372 (`DCM2_circular_pattern_node::equal_values`, 0x79e0b0) needs
-    /// `DCM2_g_misc::map_to_period` (task B.4).
+    /// The port measures RADIUS (3), MAJOR_RADIUS (10), MINOR_RADIUS (11), CURVE_LENGTH (25), PATTERN_VALUE (27) of a
+    /// linear or a circular pattern, PATTERN_2D_VALUE_1 (28), PATTERN_2D_VALUE_2 (29), and DISTANCE_SIZE_VALUE (39).
     ///
     /// # Panics
     ///
@@ -1110,11 +1097,7 @@ impl<F: Application> System<F> {
     pub fn r_satisfied_measure(&self, r: Id<RNode>) -> SatisfiedMeasure {
         let node = &self.r_nodes[r];
         match node.kind.0 {
-            3 | 10 | 11 | 25 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
-            27 if self.geometry(self.radius_bond_owner(r)).kind == GeometryKind::LINEAR_PATTERN => {
-                SatisfiedMeasure::Measured
-            }
-            27 => SatisfiedMeasure::NotMeasured,
+            3 | 10 | 11 | 25 | 27 | 28 | 29 | 39 => SatisfiedMeasure::Measured,
             kind => panic!("satisfied (slot 107, 0x93fc50) of the r node type {kind} comes with task S.3"),
         }
     }
@@ -1160,11 +1143,10 @@ impl<F: Application> System<F> {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
         }
-        assert!(
-            self.r_nodes[r].conic_circular.is_none(),
-            "satisfied (slot 107, 0x93e770) of a conic circular r node: DCM2_conic::valid_circle (0x305d00) comes with \
-             task C.1et"
-        );
+        if self.r_nodes[r].conic_circular.is_some() {
+            // Slot 107 of a `DCM2_conic_circular_r_node` is its own function (0x93e770).
+            return self.conic_valid_circle(self.radius_bond_owner(r));
+        }
         // Without the manager globals byte +19, slot 82 decides first: `DCM2_renormalise_r_node::renormalised`
         // (0x93dec0) gives 1, thus a renormalise r node is satisfied with no measure. Measured with `gdb` in the
         // COMSOL model 9244: the two RADIUS renormalise r nodes of `numerical_occs_solved` give 1 at once.
@@ -1207,7 +1189,23 @@ impl<F: Application> System<F> {
             }
         };
         *residue = m;
-        self.globals.resolutions.linear > (self.r_solved_value(r) - m).abs()
+        let t = self.r_solved_value(r);
+        if self.r_nodes[r].kind.0 == 27 && self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN {
+            // Slot 138 of a circular pattern node (0x79daa0) gives the node itself, thus slot 372 decides.
+            return self.circular_equal_values(t, m);
+        }
+        self.globals.resolutions.linear > (t - m).abs()
+    }
+
+    /// `DCM2_circular_pattern_node::equal_values(a, b)` (slot 372, 0x79e0b0): `true` if the two angles are equal to
+    /// the angular resolution A of the manager globals (+96), in the period 2π. O(1).
+    ///
+    /// v = `DCM2_g_misc::map_to_period(|b − a|, E, 2π, 0)` (0x5d5970) with the relative resolution E (+104). The
+    /// result is `A > v` or `A > |v − 2π|` (`comisd` with `jbe`, thus a NaN gives `false`).
+    fn circular_equal_values(&self, a: f64, b: f64) -> bool {
+        let r = self.globals.resolutions;
+        let v = crate::model::help_parameter::map_to_period((b - a).abs(), r.relative, TAU, 0.0);
+        r.angular > v || r.angular > (v - TAU).abs()
     }
 }
 

@@ -892,10 +892,14 @@ impl<F: Application> System<F> {
     /// `add_coincidents` (0x262540), and `add_tangents` (0x261000) skips it: `DCM2_tangent_geometry_type` and
     /// `DCM2_can_be_tangent` give `false` for it, and the flag FA is only for the types 1 thru 3 and 12.
     ///
+    /// A fixed t node (the type 27, refer to [`crate::system::t_nodes`]) is the same: no group of `add_coincidents`
+    /// takes the type 27, the tangent types (0x3C107E) do not include it, `add_coincident_line_to_centres` (0x25bfe0)
+    /// acts only on the types 0, 1, 2, 3, 12, and 17, and `add_equal_radii` (0x25cb70) only on circles.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a conic, a parametric curve, or a
-    /// variable (task K.3).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, a spline, a conic, a parametric curve, a
+    /// variable, or a t node (task K.3).
     fn assert_between_fixed_kinds(&self, list: &[Id<GNode>]) {
         for &g in list {
             let kind = self.geometry(g).kind;
@@ -910,6 +914,7 @@ impl<F: Application> System<F> {
                         | GeometryKind::CONIC
                         | GeometryKind::PARAMETRIC
                         | GeometryKind::NUMBER
+                        | GeometryKind::T_NODE
                 ),
                 "the between-fixed constraints of a fixed geometry of type {} are not ported: task K.3",
                 kind.0
@@ -1772,9 +1777,9 @@ impl<F: Application> System<F> {
     /// data +172) does not change between two fixed geometries, because slot 276 gives 1 or 3.
     ///
     /// The function has no call of `DCM2_pp_alignment_handler::add_constraint`, as 0x5f0ff0 has. The initialise calls
-    /// `process_new_constraint` (0x85d640) if the partition +2544 holds a handler. That function does nothing while
-    /// the byte +0 of the handler is 0: `prune_overconstrained` sets it in `alignment_specified_stage` (0x85cca0),
-    /// after the between-fixed steps (measured in `c8_fillet`).
+    /// `process_new_constraint` (0x85d640, [`Self::pp_process_new_constraint`]) if the partition +2544 holds a handler
+    /// of a running prune. That function does nothing while the byte +0 of the handler is 0: `prune_overconstrained`
+    /// sets it in `alignment_specified_stage` (0x85cca0), after the between-fixed steps (measured in `c8_fillet`).
     pub(crate) fn make_aligned_constraint(
         &mut self,
         g1: Id<GNode>,
@@ -1788,6 +1793,7 @@ impl<F: Application> System<F> {
         self.just_constructed(d);
         self.initialise_new_d_node(d);
         self.set_alignment(d);
+        self.pp_process_new_constraint(d);
         d
     }
 
@@ -1873,6 +1879,7 @@ impl<F: Application> System<F> {
             normal: None,
             equal_derivative: None,
             t_d: None,
+            app_equal_t: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(crate::system::delete::d_handle(d));

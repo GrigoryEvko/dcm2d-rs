@@ -733,6 +733,7 @@ impl Sketch {
             control_nodes: nodes.clone(),
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         };
         let id = self.geometry(Shape::Spline(spec.clone()), Shape::Spline(spec));
         self.cad.locked.extend(nodes.iter().copied());

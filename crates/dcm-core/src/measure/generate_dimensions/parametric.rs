@@ -910,17 +910,6 @@ fn curves_turning_point(
             c1.g.kind.0, c2.g.kind.0
         ));
     }
-    if c1.g.kind == GeometryKind::PARAMETRIC || c2.g.kind == GeometryKind::PARAMETRIC {
-        // The walk of `generate_pa_pa` after this turning point evaluates a parametric curve of the application at the
-        // end of its parameter range: the original asks for P(−1.0) where the port asks for P(1.0) (the api sessions of
-        // the seeds 1742, 3910, and 399, with the limits −1 and 1). Each failed 2-D solve of the original
-        // (`DCM2_parametric_turning_point`, 0x781de0) starts at the parameter 1.0 of the curve.
-        not_ported(&format!(
-            "DCM2_gm_turning_point of the curve types {} and {} with a parametric curve of the application in the walk \
-             of generate_pa_pa (the help parameter at the end of the range)",
-            c1.g.kind.0, c2.g.kind.0
-        ));
-    }
     if !alternative {
         let (t1, t2) = (c1.parameter(h1), c2.parameter(h2));
         let (ok, [o1, o2]) = crate::construct::curve_pair::turning_point_of_curves(c1.g, c2.g, t1, t2, c1.globals);

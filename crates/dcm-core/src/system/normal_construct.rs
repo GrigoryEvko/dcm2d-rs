@@ -31,7 +31,9 @@ use crate::construct::spline_root::{PN_DEFAULT, parametric_point};
 use crate::measure::dimension_points::{
     HelpVector, gm_near_point_with_globals, gm_projected_point, help_point_available,
 };
-use crate::measure::turning_point::{TurningGlobals, TurningPoints, gm_normal_tp, gm_turning_point};
+use crate::measure::turning_point::{
+    TurningGlobals, TurningPoints, circle_circle_normal_np, gm_normal_tp, gm_turning_point,
+};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::help_parameter::{HelpParameter, ParameterEnd};
@@ -73,6 +75,44 @@ pub(crate) fn circ_line_intersection(c: Vec2, r: f64, q: Vec2, d: Vec2, h: Vec2,
     let (plus, minus) = (foot + d * k, foot - d * k);
     let side = (h - c).dot(d);
     Some(if (plus - c).dot(d) * side < 0.0 { minus } else { plus })
+}
+
+/// `DCM2_circ_circ_intersection(c1, c2, h, out1, out2, null)` (0x5c57b0): the intersection of two circles nearest the
+/// side of the help point `h`, or `None`. O(1).
+///
+/// With the centres c1 and c2 (slot 53), the radii r1 and r2 (slot 54), d = |c1 − c2|, and L the linear resolution:
+/// the result is `None` if d is more than r1 + r2 + L, or if d is less than |r1 − r2| − L or less than L. Else with
+/// a = (d² − (r1 + r2)(r1 − r2)) / d² · 0.5, the point m = a·c1 + (1 − a)·c2. If d is more than r1 + r2 − L, or if
+/// |r1 − r2| + L is more than d, the circles touch, and the result is m. Else k = sqrt(0.25·(r1 − r2 + d)·(r1 + r2 − d)
+/// ·(r2 + d − r1)·(r1 + d + r2) / d²), and the points are m ± (k / d)·!(c1 − c2), with ! = (y, −x). The result is the
+/// point with the minus sign if (h − m) × (c1 − c2) is less than 0, else the point with the plus sign.
+pub(crate) fn circ_circ_intersection(
+    (c1, r1): (Vec2, f64),
+    (c2, r2): (Vec2, f64),
+    h: Vec2,
+    linear: f64,
+) -> Option<Vec2> {
+    let d = (c1 - c2).length();
+    // The tests of the original are `<=` of C: a NaN distance gives `None`.
+    let at_most = |a: f64, b: f64| a <= b;
+    if !at_most(d, r1 + r2 + linear) {
+        return None;
+    }
+    let difference = (r1 - r2).abs();
+    if !(at_most(difference - linear, d) && at_most(linear, d)) {
+        return None;
+    }
+    let sum = r1 + r2;
+    let a = (d * d - sum * (r1 - r2)) / (d * d) * 0.5;
+    let m = c1 * a + c2 * (1.0 - a);
+    if d > sum - linear || difference + linear > d {
+        return Some(m);
+    }
+    let k = d3u::maths::sqrt(0.25 * (r1 - r2 + d) * (sum - d) * (r2 + d - r1) * (r1 + d + r2) / (d * d));
+    let w = c1 - c2;
+    let n = Vec2::new(w.y, -w.x) * (k / d);
+    let (plus, minus) = (m + n, m - n);
+    Some(if (h - m).cross(c1 - c2) < 0.0 { minus } else { plus })
 }
 
 /// The point and the line of one half of a normal: the results `a6` and `a7` of `construct_half` (0x7426a0).
@@ -135,6 +175,10 @@ impl<F: Application> System<F> {
     pub(super) fn normal_get_help_points_with_result(&self, d: Id<DNode>, relax: bool) -> ([EndHelp; 2], Option<bool>) {
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        if is_circle(k1) && is_circle(k2) {
+            let (points, result) = self.circle_circle_normal_help_points(d, relax);
+            return (points.map(EndHelp::Vector), result);
+        }
         if (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1)) {
             let (points, result) = self.normal_help_points(d, relax);
             return (points.map(EndHelp::Vector), result);
@@ -185,6 +229,7 @@ impl<F: Application> System<F> {
             view,
             linear: globals.linear,
             flip: globals.circle_help_points,
+            bond: Some(&globals),
         };
         if !(relax && self.normal_rotation(d)) {
             // `DCM2_gm_normal_tp(g1, h1, g2, h2, h1, h2, nr)` with the geometries in the sequence of the bonds.
@@ -222,6 +267,106 @@ impl<F: Application> System<F> {
             }
         };
         (if circle_first { [hc, hl] } else { [hl, hc] }, None)
+    }
+
+    /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, relax)` (0x73fa20) for two circles C1 and C2. The nr
+    /// information of two circles has no discontinuity, and the parameter node of a circle is null. O(k) in the
+    /// iterations of the solve.
+    ///
+    /// - Two ends with help points (`DCM2_dim_end::dm_help_point`): `DCM2_gm_normal_tp(C1, h1, C2, h2, h1, h2, nr)`
+    ///   (`LABEL_5`), which goes to the case of two circles of `circle_normal_tp` (0x5cf9d0).
+    /// - One end with a help point: the other help point gets the position of its circle (slot 169), then the
+    ///   projection of the help point onto its circle (`DCM2_gm_projected_point`) if the projection does not fail.
+    ///   Then `DCM2_gm_normal_tp` as above.
+    /// - No help point: h1 and h2 get the positions of the two circles (slot 169), then `DCM2_gm_normal_np(C1, C2, h1,
+    ///   h2)` (0x5d1650), which goes to the case of two circles of `circle_normal_np` (0x5d0970,
+    ///   [`circle_circle_normal_np`]).
+    ///
+    /// With `relax` and `normal_rotation`, the help points (of a help point or of a projection) go to
+    /// `relax_normal_parameters` (0x73d850): the intersection of the two circles ([`circ_circ_intersection`]) nearest
+    /// the side of h1, else `DCM2_gm_turning_point` of the two circles. With no help point, the positions go to
+    /// `DCM2_gm_intersection_point`, else `DCM2_gm_near_point` (`LABEL_16`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the turning points and of the near points.
+    fn circle_circle_normal_help_points(&self, d: Id<DNode>, relax: bool) -> ([Vec2; 2], Option<bool>) {
+        let [b1, b2] = self.d_nodes[d].bonds;
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let (c1, c2) = (
+            self.bond_geometry(self.bonds[b1].g_node),
+            self.bond_geometry(self.bonds[b2].g_node),
+        );
+        // The reads of the original: the help point of the first end, else the position of C1, then the help point of
+        // the second end, else the position of C2.
+        let e1 = self.circle_end_help_point(b1);
+        let base1 = e1.is_none().then(|| c1.value(view));
+        let e2 = self.circle_end_help_point(b2);
+        let (h1, h2) = match (e1, e2) {
+            (Some(h1), Some(h2)) => (h1, h2),
+            (Some(h1), None) => {
+                let base = c2.value(view);
+                let (projected, failed) = gm_projected_point(h1, &c2, &globals);
+                (h1, if failed { base } else { projected })
+            }
+            (None, Some(h2)) => {
+                let base = base1.unwrap_or_else(|| c1.value(view));
+                let (projected, failed) = gm_projected_point(h2, &c1, &globals);
+                (if failed { base } else { projected }, h2)
+            }
+            (None, None) => {
+                let (mut p1, mut p2) = (HelpVector::default(), HelpVector::default());
+                let first = base1.unwrap_or_else(|| c1.value(view));
+                p1.new_vector(first);
+                p2.new_vector(c2.value(view));
+                if relax && self.normal_rotation(d) {
+                    // `LABEL_16`: `DCM2_gm_intersection_point(C1, h1, C2, h2, h1, h2, null)` with h1 at the centre of
+                    // C1, else `DCM2_gm_near_point(&q, C1, C2, null)`: h1 gets the near point on C2, and h2 the near
+                    // point q on C1. The result is 1.
+                    let (q1, q2) = (c1.value(view), c2.value(view));
+                    let (r1, r2) = (c1.radius(view), c2.radius(view));
+                    if let Some(x) = circ_circ_intersection((q1, r1), (q2, r2), first, globals.linear) {
+                        return ([x, x], Some(true));
+                    }
+                    let (p, q, _) = gm_near_point_with_globals(&c1, &c2, globals.linear, &globals);
+                    return ([p, q], Some(true));
+                }
+                let result = circle_circle_normal_np(&c1, &c2, &mut p1, &mut p2, &globals);
+                return ([p1.vector(view.state, true), p2.vector(view.state, true)], Some(result));
+            }
+        };
+        let turning = TurningGlobals {
+            view,
+            linear: globals.linear,
+            flip: globals.circle_help_points,
+            bond: Some(&globals),
+        };
+        let (mut p1, mut p2) = (HelpVector::default(), HelpVector::default());
+        p1.new_vector(h1);
+        p2.new_vector(h2);
+        let (mut o1, mut o2) = (p1, p2);
+        let points = TurningPoints {
+            h1: &p1,
+            h2: &p2,
+            out1: &mut o1,
+            out2: &mut o2,
+        };
+        if relax && self.normal_rotation(d) {
+            // `relax_normal_parameters` (0x73d850): `DCM2_gm_intersection_point` gives
+            // `DCM2_circ_circ_intersection(C1, C2, h1, h1′, h2′)` (0x5c57b0), else `DCM2_gm_turning_point` of the two
+            // circles. A circle has no limits, thus the tests of the nr information give nothing, and the help points
+            // get the copies. The caller does not read the result.
+            let (q1, q2) = (c1.value(view), c2.value(view));
+            let (r1, r2) = (c1.radius(view), c2.radius(view));
+            if let Some(x) = circ_circ_intersection((q1, r1), (q2, r2), h1, globals.linear) {
+                return ([x, x], None);
+            }
+            let _ = gm_turning_point(&c1, &c2, points, turning);
+            return ([o1.vector(view.state, true), o2.vector(view.state, true)], None);
+        }
+        let result = gm_normal_tp(&c1, &c2, points, turning);
+        ([o1.vector(view.state, true), o2.vector(view.state, true)], Some(result))
     }
 
     /// [`Self::normal_help_points`] of a line and a circle whose two ends have no help point (no help object at the
@@ -288,17 +433,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_normal_d_node::prepare_for_resolve(true, null, null)` (slot 89, 0x743750) of the normal d node `d` of a
-    /// line and a circle or a parametric curve. O(b) in the bonds of the two ends.
+    /// line and a circle or a parametric curve, or of two circles. O(b) in the bonds of the two ends.
     ///
-    /// 1. A new support array of 8 null entries (+312). The help points of [`Self::normal_help_points`] (a circle) or
-    ///    of [`Self::curve_normal_help_points`] (a curve).
+    /// 1. A new support array of 8 null entries (+312). The help points of [`Self::normal_help_points`] (a circle),
+    ///    of [`Self::circle_circle_normal_help_points`] (two circles), or of [`Self::curve_normal_help_points`] (a
+    ///    curve).
     /// 2. `construct_half` of the first end (with `a4` true), then of the second end ([`Self::construct_normal_half`]).
     /// 3. A PERPENDICULAR support d node of the two lines T1 and T2: slot 39, slot 51 (`initialise(0, 1, 0)`). With a
     ///    normal alignment that is not `DCM_NORM_ALIGN_FREE`, the pp alignment (+72) of the PERPENDICULAR is 5 for 1, 1
     ///    for 2, and 4 for 0, then `set_logicals_from_cached_pp_alignment`. It is the support 7.
     /// 4. The foot points F1 (P1, or T1 for a line end) and F2. If they have no identity class in common and F1 is not
-    ///    coincident to F2 (`DCM2_g_node::coincident_to`), a COINCIDENT support d node of F1 and F2: slots 39 and 51. It
-    ///    is the support 6.
+    ///    coincident to F2 (`DCM2_g_node::coincident_to`), a COINCIDENT support d node of F1 and F2: slots 39 and 51.
+    ///    With the bit 0 of +296 (an identity COINCIDENT), `DCM2_g_node::prune_identity_class(F1, class of F2, false,
+    ///    COINCIDENT)` (0x48d470). It is the support 6.
     /// 5. `prune_with_t_nodes(1, REDUNDANT)` of the normal d node. With constraint loops of the kind 2
     ///    (`collect_constraint_loops(2)`), a `DCM2_constraint_loop` of the d stack.
     ///
@@ -307,15 +454,17 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two ends that are not a line and a circle or a curve (tasks B.3 and B.4), for two points P1 and P2
-    /// (`replace_coincident`, 0x742530), for an identity COINCIDENT (`prune_identity_class`), and for the constraint
-    /// loop of the kind 2 (task B.4). Also for the panics of the called functions.
+    /// For two ends that are not a line and a circle, a line and a curve, or two circles (tasks B.3 and B.4), for two
+    /// points P1 and P2 of a curve (`replace_coincident`, 0x742530), and for the constraint loop of the kind 2 (task
+    /// B.4). Also for the panics of the called functions.
     pub(crate) fn prepare_normal_for_resolve(&mut self, d: Id<DNode>) {
         let p = self.partition_of_d(d);
         let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
-        let circle = (k1 == GeometryKind::LINE && is_circle(k2)) || (k2 == GeometryKind::LINE && is_circle(k1));
+        let circle = (k1 == GeometryKind::LINE && is_circle(k2))
+            || (k2 == GeometryKind::LINE && is_circle(k1))
+            || (is_circle(k1) && is_circle(k2));
         assert!(
             circle || line_and_curve(self, d).is_some(),
             "DCM2_normal_d_node::prepare_for_resolve (0x743750) of the geometry types {} and {} comes with tasks B.3 \
@@ -354,15 +503,16 @@ impl<F: Application> System<F> {
             let coincident = self.new_normal_support(d, [f1, f2], ConstraintKind::COINCIDENT, list, None);
             self.initialise_normal_support(coincident);
             stack.push(coincident);
-            assert!(
-                self.d_nodes[coincident].flags & 1 == 0,
-                "prune_identity_class of the COINCIDENT of two foot points in DCM2_normal_d_node::prepare_for_resolve \
-                 (0x743750) comes with task B.4"
-            );
+            if self.d_nodes[coincident].flags & 1 != 0 {
+                let class = self.g_nodes[f2].identity_class;
+                self.prune_identity_class(f1, class, false, Some(coincident));
+            }
             self.set_normal_support(d, 6, coincident);
         }
+        // Two foot points get `replace_coincident` only for an end with a discontinuity in the nr information: a circle
+        // has none.
         assert!(
-            first.point.is_none() || second.point.is_none(),
+            first.point.is_none() || second.point.is_none() || circle,
             "DCM2_normal_d_node::replace_coincident (0x742530) comes with task B.4"
         );
         self.prune_with_t_nodes(d, NodeStatus::Redundant);
@@ -1115,5 +1265,44 @@ mod tests {
         assert_eq!(s.d_nodes[tangent].flags & 0x20, 0);
         assert!(s.partitions[p].plan.artificially_fixed_p_nodes.is_empty());
         assert!(!s.unfix_artificially_fixed_p_nodes(p));
+    }
+
+    #[test]
+    fn two_circles_intersect_on_the_side_of_the_help_point() {
+        let linear = 1.0e-8;
+        let (c1, c2) = ((Vec2::new(0.0, 0.0), 5.0), (Vec2::new(8.0, 0.0), 5.0));
+        // The two points are (4, ±3). The help point selects the side.
+        assert_eq!(
+            circ_circ_intersection(c1, c2, Vec2::new(4.0, 1.0), linear),
+            Some(Vec2::new(4.0, 3.0))
+        );
+        assert_eq!(
+            circ_circ_intersection(c1, c2, Vec2::new(4.0, -1.0), linear),
+            Some(Vec2::new(4.0, -3.0))
+        );
+        // Two circles that touch from outside give the touch point.
+        let touch = circ_circ_intersection(
+            (Vec2::new(0.0, 0.0), 2.0),
+            (Vec2::new(4.0, 0.0), 2.0),
+            Vec2::ZERO,
+            linear,
+        );
+        assert_eq!(touch, Some(Vec2::new(2.0, 0.0)));
+        // Circles that are too far apart, one inside the other, or concentric give no point.
+        let far = circ_circ_intersection(
+            (Vec2::new(0.0, 0.0), 1.0),
+            (Vec2::new(5.0, 0.0), 1.0),
+            Vec2::ZERO,
+            linear,
+        );
+        assert_eq!(far, None);
+        let inside = circ_circ_intersection(
+            (Vec2::new(0.0, 0.0), 5.0),
+            (Vec2::new(1.0, 0.0), 1.0),
+            Vec2::ZERO,
+            linear,
+        );
+        assert_eq!(inside, None);
+        assert_eq!(circ_circ_intersection(c1, c1, Vec2::ZERO, linear), None);
     }
 }
