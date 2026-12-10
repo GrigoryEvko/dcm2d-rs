@@ -4,7 +4,9 @@
 //! Slot 51 of the interface (`cache_geometry_positions(true, false)`, 0x8218e0) deletes the two caches and makes new
 //! ones. Each geometry of the dimension lists gets an entry (`DCM2_geometry_positions_cache::cache_geometry_position`,
 //! 0x586490) with the position of the geometry without the transform of slot 0, and the entry writes that position
-//! back into the geometry. Each help object of an end of a d node gets an entry
+//! back into the geometry. A set g node gets a set entry (`DCM2_set_position_cache`) after the entries of its
+//! members, and a copy geometry gets a copy entry (`DCM2_copy_geometry_position_cache`) with the transforms of its
+//! slots. Each help object of an end of a d node gets an entry
 //! (`DCM2_help_point_positions_cache::cache_help_point_position`, 0x6191c0). The slots 61 and 62
 //! (`set_starting_positions`, 0x824a60 and 0x824d70) put each geometry and each help object back into the position of
 //! its entry, and write the change into the transform slots 0 and 1.

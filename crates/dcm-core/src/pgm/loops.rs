@@ -437,9 +437,10 @@ impl<F: Application> System<F> {
     ///
     /// A variable dimension (+400) is satisfied. A node with no hub (+384) is not. Else the hub gives the value v of
     /// the edges of the loop (slot 368, `calculate_current_value(0, 0, null)`, refer to
-    /// [`Self::calculate_current_value_of_loop`]), and V is the value of the node (+336). With Lg the linear accuracy
-    /// (g2 globals +88): a length (slot 335) is satisfied if Lg > |V − v|. An area is satisfied if Lg > |V − v|, or
-    /// else if Lg > |√|V| − √|v||. The compares are `comisd` with `ja`, thus a NaN gives `false`.
+    /// [`Self::calculate_current_value_of_loop`]), and V is the value of the node (+336). With L the linear resolution
+    /// (the manager globals of the node at +64, then +88; `gdb` measured 1e-8 in the pgm seed 4866, where the linear
+    /// accuracy of the g2 globals was 2.8e-12): a length (slot 335) is satisfied if L > |V − v|. An area is satisfied
+    /// if L > |V − v|, or else if L > |√|V| − √|v||. The compares are `comisd` with `ja`, thus a NaN gives `false`.
     ///
     /// # Panics
     ///
@@ -461,7 +462,7 @@ impl<F: Application> System<F> {
             );
         }
         let value = self.calculate_current_value_of_loop(hub);
-        let lg = self.globals.linear_accuracy;
+        let lg = self.globals.resolutions.linear;
         if lg > (target - value).abs() {
             return true;
         }

@@ -103,6 +103,7 @@ impl<F: Application> System<F> {
     ) -> (EvaluationType, DraggingResult) {
         self.assert_no_frustum_reads();
         self.pgm_solve_test(crate::pgm::Solve::DynamicEvaluate);
+        self.set_manager_entry_name("DCM2 DYNAMIC_EVALUATE");
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_internal(drags, option, mode as i32);
         // `output_signatures_and_checksums_drag` (0x698a90): the fill of the transformation achieved signature.
@@ -130,6 +131,7 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
         self.assert_no_frustum_reads();
+        self.set_manager_entry_name("DCM2 DYNAMIC_EVALUATE_PARTITIONS");
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_listed(Some(partitions), drags, option, mode as i32);
         // `output_signatures_and_checksums_drag` (0x698a90): the fill of the transformation achieved signature.

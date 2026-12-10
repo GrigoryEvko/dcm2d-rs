@@ -337,7 +337,11 @@ impl<F: Application> System<F> {
     ///
     /// For a node with the move transform of slot 92 (`apply_move_transforms`, the bit 26 of +488). After such a move,
     /// the statuses of the next undo (the pgm seeds 567 and 2743) and of slot 83 (the seed 2968) differ from the
-    /// original: the port gives a `g_status` of a node that the move did not touch. The cause is not measured.
+    /// original: the port gives a `g_status` of a node that the move did not touch. The cause is not measured. Task
+    /// C.1ou measured the group with no stop: 8 differences of 346 sessions and no agreement. In the seed 567 the
+    /// `DCM_undo_evaluation(DCM_UNDO_TO_INITIAL)` after slot 72 sends `g_status(11, 0)` for each geometry, where the
+    /// original sends only the statuses of the loop d nodes: the initial status slot of the port is 0, that of the
+    /// original 11. The tail of 0x819890 with no drag positions cache changes no status.
     pub fn pgm_internal_move_and_evaluate(&mut self, iteration: i32) -> i32 {
         if self
             .g_nodes

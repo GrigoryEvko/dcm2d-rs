@@ -1240,6 +1240,42 @@ impl PortPlay {
             | 114
             | 118
             | 120 => self.pgm_script_step(slot, index, args),
+            214..=221 => {
+                // The solve statuses, the entry function, and the signatures: no node argument. Slot 218 gets the
+                // label of the mock (`Param::Label`).
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let result = self.guarded(|s| match index {
+                    214 => {
+                        s.pgm_unlock_dcm_solve_statuses();
+                        None
+                    }
+                    215 => {
+                        s.pgm_unlock_idim_sys_solve_statuses();
+                        None
+                    }
+                    216 => {
+                        s.pgm_lock_idim_sys_solve_statuses();
+                        None
+                    }
+                    217 => {
+                        s.pgm_lock_dcm_solve_statuses();
+                        None
+                    }
+                    218 => {
+                        s.pgm_set_entry_function(pgm::LABEL.as_bytes());
+                        None
+                    }
+                    219 => Some(Value::Text(s.pgm_entry_function().to_owned())),
+                    220 => byte(s.pgm_printf_signatures().into()),
+                    _ => {
+                        s.pgm_output_signatures_and_checksums();
+                        None
+                    }
+                })?;
+                self.pgm_return(slot, Vec::new(), result);
+                Ok(())
+            }
             24 | 25 | 116 | 117 | 134..=137 | 139 => self.pgm_d_query(slot, index, args),
             140..=150 => self.pgm_g_query(slot, index, args),
             17 => {

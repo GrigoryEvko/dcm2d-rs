@@ -149,10 +149,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_origins::get_d` (0x279600): the d nodes of the application list of `g` (slot 3 `a_d_node` is
-    /// false for an r node, measured with the oracle). Each d node of the application has no PGM, thus the filter of
-    /// the PGM loop d nodes keeps each one. O(k) in the list.
+    /// false for an r node, measured with the oracle). A d node whose dimension data has the flag 0x20 (the PGM
+    /// frustum, a d node of slot 8 of the PGM interface) is passed, unless slot 121 (`a_pgm_loop_d_node`) is true,
+    /// which only a loop d node gives: the pgm seed 1482 gives no entry for such a d node. O(k) in the list.
     fn origins_d(&self, g: Id<GNode>) -> impl Iterator<Item = (Walked, AppPtr)> + '_ {
-        (self.g_nodes[g].app_d_nodes.iter()).map(|&d| (Walked::D(d), self.d_nodes[d].app))
+        (self.g_nodes[g].app_d_nodes.iter())
+            .filter(|&&d| self.d_nodes[d].data.flags & crate::model::dimension::flags::VALUE_ARGUMENT == 0)
+            .map(|&d| (Walked::D(d), self.d_nodes[d].app))
     }
 
     /// Slot 157 of a g node (`get_d`): `DCM2_variable_g_node::get_d` (0x28b1c0) for a public variable, else
