@@ -93,6 +93,23 @@ pub fn submatrix(src: &Matrix, rows: usize, cols: usize) -> Matrix {
     dst
 }
 
+/// The matrix of `m − 1` rows of `ensure_non_singular` (0x52a790) without the row `r` of `src`: each column keeps
+/// the rows before `r`, and the rows after `r` (up to `m` and the rows of `src`) move up by one. O(m·n).
+#[must_use]
+pub fn without_row(src: &Matrix, r: usize, m: usize) -> Matrix {
+    let rows = m.saturating_sub(1);
+    let mut dst = Matrix::zeros(rows, src.cols());
+    for j in 0..src.cols() {
+        for i in 0..rows {
+            let from = if i < r { i } else { i + 1 };
+            if let (Some(value), Some(slot)) = (src.get(from, j), dst.get_mut(i, j)) {
+                *slot = value;
+            }
+        }
+    }
+    dst
+}
+
 /// The index of a matrix row or column from an `int` of the original.
 ///
 /// # Panics
@@ -357,6 +374,137 @@ impl<F: Application> System<F> {
         Some(k)
     }
 
+    /// `DCM2_foa_data::ensure_non_singular(A1, A2)` (0x52a790): the rows of A1 (m × n) that depend on the other rows
+    /// go, with their rows of A2. The result is the new row count, or −1. O(m·n³) in the decompositions.
+    ///
+    /// 1. An insufficient largest value of A1 gives 0 if the largest value of A2 is also insufficient, else −1.
+    /// 2. The decomposition of the square copy of A1 (the side max(m, n)) with U and V. A failure gives −1. With r
+    ///    singular values that are not zero: r = m gives m, r = 0 gives the result of step 1 for A2, and r > m gives
+    ///    r.
+    /// 3. Else the first column j of U with a zero singular value whose row is removable: if the column has no
+    ///    dependence on A2 (each product with a column of A2 is insufficient), the row i < m with the largest |U(i,
+    ///    j)| more than 1e-8 that is not insufficient. Else the same search over the removable rows of A2 only
+    ///    ([`Self::foa_removable_a2_row`]). The search stops at the last row of the square copy, and a row found
+    ///    there is the row at once. No column gives −1.
+    /// 4. The row goes from A1 and A2. If the rows are then r, the result is r. Else the new square copy gets its
+    ///    decomposition (with U, its result is not read, and r stays), and step 3 starts again.
+    ///
+    /// Each product sums from the first row from 0.0, as the paired sum of the original does.
+    pub(super) fn foa_ensure_non_singular(&self, pr: &FoaProcessor, a1: &mut Matrix, a2: &mut Matrix) -> i32 {
+        let angular = self.globals.resolutions.angular;
+        let insufficient_a2 = |a2: &Matrix| i32::from(insufficient_dependence(angular, a2.max_absolute_value())) - 1;
+        if insufficient_dependence(angular, a1.max_absolute_value()) {
+            return insufficient_a2(a2);
+        }
+        let n = a1.cols();
+        let mut m = a1.rows();
+        let mut side = m.max(n);
+        if side == 0 {
+            return -1;
+        }
+        let mut u = submatrix(a1, side, side);
+        let Some((mut w, _)) = self.foa_svd(&mut u, true) else {
+            return -1;
+        };
+        let rank = w.iter().take(side).filter(|&&x| !zero_singular_value(x)).count();
+        let count = |k: usize| i32::try_from(k).unwrap_or(i32::MAX);
+        if rank == m {
+            return count(m);
+        }
+        if rank == 0 {
+            return insufficient_a2(a2);
+        }
+        if m <= rank {
+            return count(rank);
+        }
+        loop {
+            let Some(row) = (0..side).find_map(|j| self.foa_dependent_row(pr, a1, a2, &u, &w, j, side)) else {
+                return -1;
+            };
+            *a1 = without_row(a1, row, m);
+            *a2 = without_row(a2, row, m);
+            m -= 1;
+            if rank == m {
+                return count(m);
+            }
+            side = m.max(n);
+            u = submatrix(a1, side, side);
+            w.resize(side, 0.0);
+            if let Some((values, _)) = self.foa_svd(&mut u, true) {
+                w = values;
+            }
+            if side == 0 {
+                return -1;
+            }
+        }
+    }
+
+    /// The row search of step 3 of [`Self::foa_ensure_non_singular`] in the column `j` of U, or `None`. O(m·s) in
+    /// the rows and the columns of A2.
+    #[allow(clippy::too_many_arguments)]
+    fn foa_dependent_row(
+        &self,
+        pr: &FoaProcessor,
+        a1: &Matrix,
+        a2: &Matrix,
+        u: &Matrix,
+        w: &[f64],
+        j: usize,
+        side: usize,
+    ) -> Option<usize> {
+        let angular = self.globals.resolutions.angular;
+        if !zero_singular_value(w[j]) {
+            return None;
+        }
+        let at = |i: usize| u.get(i, j).expect("the element is in U");
+        // `zero_null_space_dependence` (0x5373a0) is `A > |x|`, the test of `insufficient_dependence`.
+        let dependent = (0..a2.cols()).any(|c| {
+            let mut sum = 0.0;
+            for i in 0..a2.rows() {
+                sum += at(i) * a2.get(i, c).expect("the element is in A2");
+            }
+            !insufficient_dependence(angular, sum)
+        });
+        let mut best: Option<usize> = None;
+        let mut largest = 0.000_000_01;
+        for k in 1..=side {
+            let i = k - 1;
+            let value = at(i).abs();
+            if insufficient_dependence(angular, value) {
+                continue;
+            }
+            if i >= a1.rows() {
+                break;
+            }
+            // `comisd` with `jbe` in the two searches: a NaN is no candidate.
+            let larger = !crate::branch::jbe(value, largest);
+            let candidate = if dependent {
+                self.foa_removable_a2_row(pr, a2, i) && larger
+            } else {
+                larger
+            };
+            if candidate {
+                if side <= k {
+                    return Some(i);
+                }
+                best = Some(i);
+                largest = value;
+            }
+        }
+        best
+    }
+
+    /// `DCM2_foa_g_data::ensure_non_singular_removable_A2_row(A2, i)` (slot 1, 0x51a480): `false` if a local support
+    /// (+248) that is a system variable (slot 30) has a sufficient value in the row i of A2. O(s).
+    fn foa_removable_a2_row(&self, pr: &FoaProcessor, a2: &Matrix, i: usize) -> bool {
+        let angular = self.globals.resolutions.angular;
+        let row = i32::try_from(i).unwrap_or(i32::MAX);
+        pr.list_nodes(pr.named.local_supports).into_iter().all(|f| {
+            !self.foa_constraint_a_system_variable(pr, f)
+                || insufficient_dependence(angular, get_at(a2, row, pr.freedoms[f].column))
+        })
+    }
+
     /// `DCM2_foa_data::count_system_supports()` (0x525d80): the freedoms of the local supports (+248) with the status
     /// 2, and the dependee freedoms of each local support with the status 1, once each. O(n) in the supports and
     /// their records.
@@ -547,6 +695,15 @@ mod tests {
         let c = product(&a, &b);
         assert_eq!((c.rows(), c.cols()), (2, 1));
         assert_eq!(c.to_row_major(), vec![((1.0 + 1.0) + 0.75), ((4.0 + 2.5) + 1.5)]);
+    }
+
+    #[test]
+    fn without_row_moves_the_later_rows_up() {
+        // `ensure_non_singular` (0x52a790): the row 1 of a 3 × 2 matrix goes, the row 2 becomes the row 1.
+        let a = Matrix::from_row_major(3, 2, &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(without_row(&a, 1, 3).to_row_major(), vec![1.0, 2.0, 5.0, 6.0]);
+        assert_eq!(without_row(&a, 2, 3).to_row_major(), vec![1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(without_row(&a, 0, 3).to_row_major(), vec![3.0, 4.0, 5.0, 6.0]);
     }
 
     #[test]

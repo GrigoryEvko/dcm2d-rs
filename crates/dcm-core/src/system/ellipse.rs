@@ -828,24 +828,99 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_imply_ellipse_cardinal_points(system)` (0x455580) of the partition `p`, at the decompiled line 587 of
-    /// `prune_overconstrained` (0x644410). O(1) in the port.
+    /// `prune_overconstrained` (0x644410). O(c·b) in the classes of the ellipses and their bond items.
     ///
     /// The original acts only with the type classes ([`Self::use_type_classes`]) and if [`Self::use_t_nodes`] is
-    /// `true`. Then it walks the bond items of the classes of the ellipses, and for each active TANGENT (the type 7)
-    /// to a line whose bond has a t node (+80), it makes a t node at a cardinal point (the parameter 0, π/2, π, or
-    /// 3π/2). The result is `true` if it made one. Else the result is `false`, and the prune continues with
-    /// `DCM2_prune_reflexive`. Thus with no t node in the partition (the counts +148 and +152 are 0), no bond has a
-    /// t node, and the result is `false`.
+    /// `true`. Then, for each class E of the types table of the ellipses (the index 4, the mask 519) of the active tt,
+    /// from the head, that is not empty and not contradicted (the state 5):
+    ///
+    /// 1. D is the direction class of the first member of E (`DCM2_type_class::type_class(1)`, 0xb33f30), and R its
+    ///    perpendicular class (slot 30). D or R must have more than one member.
+    /// 2. Each bond item of E from the head that is active (+52 is 0) and whose d node is a TANGENT (7): the class L
+    ///    of its partner item (+80) must be a line class (the mask 1025) that is not contradicted, and the direction
+    ///    class of L must be D or R. The bond of the item must have a t node (+80) whose class is not contradicted and
+    ///    has a state other than 2, 3, and 4.
+    /// 3. Then a new `DCM2_t_node` at a cardinal point of the ellipse (0 or π for R, π/2 or 3π/2 for D, with
+    ///    `DCM2_map_into_range` of the value of the t node), its `initialise_internal`, and `make_equal_to` of the t
+    ///    value g node of the t node of the bond (`verify_t_value_g_node`, 0xb04590). The result is `true`, and the
+    ///    prune starts again.
+    ///
+    /// Else the result is `false`, and the prune continues with `DCM2_prune_reflexive`. The port has no t value g
+    /// node, thus it stops at step 3.
     ///
     /// The four ellipse scenarios (`b3_` and `e2_`) give `false` (measured with `gdb`): option 10510 is 1, but the
     /// byte +16 and the t node counts are 0.
     ///
     /// # Panics
     ///
-    /// If the walk can find a bond with a t node: a t node is in the partition (refer to [`super::t_nodes`]).
+    /// At step 3 (the t value g nodes, task C.1ml). Also for an ellipse class with no direction class, and for a t
+    /// node of step 2 with no class: the original reads a null class there.
     pub(crate) fn imply_ellipse_cardinal_points(&self, p: Id<Partition>) {
-        if self.use_type_classes() && self.use_t_nodes(p) && self.partitions[p].global_data.t_nodes > 0 {
-            super::t_nodes::t_node_stop("DCM2_imply_ellipse_cardinal_points", 0x45_5580);
+        use super::type_classes::{FcState, GComp, TypeClass};
+        if !self.use_type_classes() || !self.use_t_nodes(p) {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let tc = &self.type_classes;
+        let Some(tables) = tc.tables.get(&(p, tt)) else {
+            return;
+        };
+        let index = GComp::ELLIPSE.index().expect("the ellipses have a types table");
+        // `DCM2_type_class::type_class(comp)` (0xb33f30): the class of the first member for a sub component.
+        let sub = |c: Id<TypeClass>, comp: GComp| {
+            let class = tc.class(c);
+            let &first = class.members.first()?;
+            if !class.kind().has_sub_component(comp) {
+                return None;
+            }
+            tc.type_class_unchecked(first, comp, class.tt)
+        };
+        let many = |c: Id<TypeClass>| tc.class(c).members.len() > 1;
+        for &e in &tables.classes[index] {
+            let class = tc.class(e);
+            if class.members.is_empty() || class.includes_contradiction() {
+                continue;
+            }
+            let dir = sub(e, GComp::DIRECTION).expect("an ellipse class has a direction class");
+            let perpendicular = tc.class(dir).perpendicular;
+            if !many(dir) && !perpendicular.is_some_and(many) {
+                continue;
+            }
+            for &i in &class.items {
+                let Some(item) = tc.item(i) else {
+                    continue;
+                };
+                if item.passive || self.d_nodes[self.bonds[item.bond].d_node].kind.0 != 7 {
+                    continue;
+                }
+                let Some(line) = item.partner.and_then(|x| tc.item(x)).map(|x| x.class) else {
+                    continue;
+                };
+                if tc.class(line).kind() != GComp::LINE || tc.class(line).includes_contradiction() {
+                    continue;
+                }
+                let line_dir = sub(line, GComp::DIRECTION);
+                if line_dir != Some(dir) && line_dir != perpendicular {
+                    continue;
+                }
+                let Some(t) = self.bonds[item.bond].t_node else {
+                    continue;
+                };
+                let t_class = tc.class(
+                    self.own_type_class(t)
+                        .expect("a t node of a class item has a type class"),
+                );
+                if t_class.includes_contradiction()
+                    || matches!(t_class.state, FcState::Defined | FcState::Fixed | FcState::Frozen)
+                {
+                    continue;
+                }
+                super::t_nodes::t_node_stop(
+                    "the t node at a cardinal point and its t value g node (verify_t_value_g_node, 0xb04590) of \
+                     DCM2_imply_ellipse_cardinal_points",
+                    0x45_5580,
+                );
+            }
         }
     }
 }
@@ -1149,10 +1224,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_imply_ellipse_cardinal_points (0x455580) with t nodes")]
-    fn the_cardinal_points_stop_with_a_t_node() {
+    fn the_cardinal_points_walk_no_class_with_no_types_tables() {
         let (mut s, p) = system_with_partition();
         s.partitions[p].global_data.t_nodes = 1;
+        assert!(s.use_type_classes() && s.use_t_nodes(p));
         s.imply_ellipse_cardinal_points(p);
     }
 
@@ -1161,10 +1236,11 @@ mod tests {
         let (mut s, p) = system_with_partition();
         s.partitions[p].global_data.t_nodes = 1;
         let _ = s.globals.options.set_key(EQUIVALENCE_PROCESSING, 0, || false);
+        assert!(!s.use_type_classes());
         s.imply_ellipse_cardinal_points(p);
         let _ = s.globals.options.set_key(X2D_BEHAVIOUR, 1, || false);
-        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.imply_ellipse_cardinal_points(p)));
-        assert!(stopped.is_err(), "option 1038100 alone lets the function act");
+        assert!(s.use_type_classes(), "option 1038100 alone lets the function act");
+        s.imply_ellipse_cardinal_points(p);
     }
 
     #[test]
