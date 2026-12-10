@@ -3,14 +3,32 @@
 //! rule that can act on a model of the port stops by name, with its address and the task C.1ew, where the action has
 //! no port.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
-use super::nodes::{FixedState, GNode};
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::offset_implied::is_circle;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
+
+/// The ends of a TANGENT in `prune_offset_bonds_case_3` (0xa00980) and `prune_offset_bonds_case_5` (0xa112f0).
+#[derive(Clone, Copy, Debug)]
+struct OffsetCircleEnds {
+    /// The end in the offset tree (case 3) or the end with offsets (case 5)
+    curve: Id<GNode>,
+    /// The other end, a circle of the type 2 or 12
+    circle: Id<GNode>,
+    /// The root of the offset tree of `curve` (case 3), or `curve` (case 5)
+    root: Id<GNode>,
+    /// The concentric point of `circle`
+    centre: Id<GNode>,
+    /// The first bond of the TANGENT (case 3), or the bond of the TANGENT on `curve` (case 5)
+    bond: Id<Bond>,
+}
 
 impl<F: Application> System<F> {
     /// `DCM2_process_offset_angle_constraints(unknown_list, global_data)` (0xa36b40, decompiled line 660 of
@@ -171,8 +189,9 @@ impl<F: Application> System<F> {
     /// - `prune_offset_bonds_case_3` and `_5` (0xa00980, 0xa112f0): a TANGENT, active at its first bond, with an end in
     ///   an offset tree whose root has offsets.
     ///
-    /// The port has these tests. A model with one of these shapes stops by name: the prunes and the status changes of
-    /// the cases have no port.
+    /// The port has these tests. A model with one of these shapes stops by name. The cases 3 and 5 have a port
+    /// ([`Self::prune_offset_bonds_case_3`], [`Self::prune_offset_bonds_case_5`]) that stays behind its stop. The
+    /// prunes and the status changes of the other cases have no port.
     ///
     /// # Panics
     ///
@@ -229,16 +248,283 @@ impl<F: Application> System<F> {
                 if i == 0 && self.an_internal_equal_distance(d) && r1 == r2 {
                     stop("prune_offset_bonds_case_2 (0xa00dc0)");
                 }
-                // The first tests of the two cases need a circle with a concentric point at the other end. A port of
-                // the two cases (task C.1oo) lets the matrix model of the seed 2397 past the stop (`gdb`: no prune of
-                // the two cases), and that model then differs at the entry 394 in the first `re_evaluate`: the
-                // original resolves the internal point before the offset curve 0xdc00170 (the type 21), and gives the
-                // spline 0xdc00120 the resolvable code 23 (`DCM2_local_subdiagram::mark_resolved`, then
-                // `estimate_size` with `DCM2_lines_intersect`). The port resolves the offset curve first and gives
-                // the spline the code 4. Thus each TANGENT with an end in a tree with offsets stops here.
+                if self.d_nodes[d].kind != ConstraintKind::TANGENT {
+                    continue;
+                }
+                // The stop of the two cases (refer to `prune_offset_bonds_case_3`): the matrix model of the seed 2397
+                // passes the cases with no prune and then differs in the resolve (task C.1ow).
                 let in_tree = |r: Id<GNode>| !self.g_nodes[r].offsets.is_empty();
-                if self.d_nodes[d].kind == ConstraintKind::TANGENT && (in_tree(r1) || in_tree(r2)) {
+                if in_tree(r1) || in_tree(r2) {
                     stop("prune_offset_bonds_case_3 or _5 (0xa00980, 0xa112f0)");
+                }
+                self.prune_offset_bonds_case_3(p, d);
+                if i == 1 {
+                    self.prune_offset_bonds_case_5(p, d);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_h_node::has_parameter()` (0x859d40) of the bond `h`: with t nodes (`use_t_nodes`), `true` if `h` has a
+    /// t node (+80). Else `DCM2_g_node::parameter_node(h)` of the g node of `h` is not null. O(1).
+    fn bond_has_parameter(&self, p: Id<Partition>, h: Id<Bond>) -> bool {
+        if self.use_t_nodes(p) {
+            self.bonds[h].t_node.is_some()
+        } else {
+            self.has_parameter(h)
+        }
+    }
+
+    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. O(1).
+    ///
+    /// - With a t node T (+80): `true` if T is not free (`DCM2_g_node::free`, 0x5e5510: the fixed state +140 is 1 or
+    ///   less as an unsigned value). Else `true` if the type class of T (`DCM2_g_node::type_class`, 0xb39120) exists
+    ///   and has the state 3 (`fc_state`, 0xb327a0).
+    /// - Else the p node of `h` (+88) has the fixed state 0 ([`Self::has_fixed_parameter`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::node_type_class`].
+    fn bond_has_fixed_parameter(&self, h: Id<Bond>) -> bool {
+        let Some(t) = self.bonds[h].t_node else {
+            return self.has_fixed_parameter(h);
+        };
+        if (0..=1).contains(&self.g_nodes[t].fixed.0) {
+            return true;
+        }
+        self.node_type_class(t)
+            .is_some_and(|c| self.type_classes.classes[c].state == super::type_classes::FcState::Fixed)
+    }
+
+    /// The steps 1 and 2 of [`Self::prune_offset_bonds_case_3`] for the TANGENT `d`: the ends, or `None` where the
+    /// case ends. O(n + b) for the concentric point.
+    fn offset_bonds_case_3_ends(&self, d: Id<DNode>) -> Option<OffsetCircleEnds> {
+        let h0 = self.d_nodes[d].bonds[0];
+        let (mut curve, mut circle) = (self.bonds[h0].g_node, self.other_node(h0));
+        let mut root = self.offset_root(curve);
+        if self.g_nodes[root].offsets.is_empty() {
+            root = self.offset_root(circle);
+            if self.g_nodes[root].offsets.is_empty() {
+                return None;
+            }
+            std::mem::swap(&mut curve, &mut circle);
+        }
+        if !is_circle(self.geometry(circle).kind) {
+            return None;
+        }
+        let centre = self.concentric_point(circle, false)?;
+        Some(OffsetCircleEnds {
+            curve,
+            circle,
+            root,
+            centre,
+            bond: h0,
+        })
+    }
+
+    /// The steps 1 and 2 of [`Self::prune_offset_bonds_case_5`] for the TANGENT `d`: the ends, with the bond h in
+    /// `bond`, or `None` where the case ends. O(n + b) for the concentric point.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::bond_has_fixed_parameter`].
+    fn offset_bonds_case_5_ends(&self, p: Id<Partition>, d: Id<DNode>) -> Option<OffsetCircleEnds> {
+        let h0 = self.d_nodes[d].bonds[0];
+        let pair0 = self.bonds[h0].pair.expect("a bond of a d node has a pair (+64)");
+        if !self.bond_has_fixed_parameter(h0) && !self.bond_has_fixed_parameter(pair0) {
+            return None;
+        }
+        let (mut h, mut curve, mut circle) = (h0, self.bonds[h0].g_node, self.bonds[pair0].g_node);
+        if self.g_nodes[curve].offsets.is_empty() {
+            if self.g_nodes[circle].offsets.is_empty() {
+                return None;
+            }
+            h = pair0;
+            std::mem::swap(&mut curve, &mut circle);
+        }
+        if !is_circle(self.geometry(circle).kind) {
+            return None;
+        }
+        let centre = self.concentric_point(circle, false)?;
+        self.bond_has_parameter(p, h).then_some(OffsetCircleEnds {
+            curve,
+            circle,
+            root: curve,
+            centre,
+            bond: h,
+        })
+    }
+
+    /// `prune_offset_bonds_case_3(d)` (0xa00980, static) of the TANGENT `d`, called by
+    /// [`Self::prune_bonds_between_offsets`] for each TANGENT of the two d node lists that is active at its first bond
+    /// (+120). O(c²) in the COINCIDENT bonds of the curve and of the centre.
+    ///
+    /// 1. The ends of `d`: A is the g node of the first bond (+120), B the g node of its pair (+64). R is the root of
+    ///    the offset tree of A (slot 13 of the node data). If R has no offset, R becomes the root of B, and A and B
+    ///    swap. If that root also has no offset, the case does nothing.
+    /// 2. B must be a circle (the types 2 and 12) with a concentric point C (`concentric_point(false)`, 0x5ff0e0).
+    /// 3. S1 is `store_all_bonds(6)` (0x5ecc80, also the passive bonds) of C. With S1 empty, the case does nothing.
+    /// 4. The dependees of R get a flag F, with no identicals (`set_flag_on_dependees(F, false)`).
+    /// 5. Each bond h of `store_all_bonds(6)` of A, from the top, to a point P (the type 0): the d node of h must be
+    ///    active at its first bond, or have the bit 1 of +296, or P must have F. Then h must have a parameter
+    ///    (`DCM2_h_node::has_parameter`), and P must be `coincident_to` B.
+    /// 6. Each bond k of S1, from the top, to a node X that is not A and whose root is R: the same activity test on
+    ///    the d node of k (with F on C), a parameter on the pair of k, and `DCM2_h_node::equal_parameter(h, pair of
+    ///    k)`. The first such k gives `prune_with_t_nodes(5, PRUNED)` (0x407d90) on `d`, and the case ends.
+    ///
+    /// The call site keeps the case behind a named stop for each TANGENT with an end in a tree with offsets. Matrix
+    /// seed 2397 (the size 40) has the shape of step 2. `gdb` measured no prune of the two cases. The model then
+    /// differs at the entry 394 in the first `re_evaluate`. The original resolves the internal point before the offset
+    /// curve 0xdc00170 (the type 21), and gives the spline 0xdc00120 the resolvable code 23
+    /// (`DCM2_local_subdiagram::mark_resolved`, then `estimate_size` with `DCM2_lines_intersect`). The port resolves
+    /// the offset curve first and gives the spline the code 4. The api seeds 587, 1730, 400, and 1274 show the same
+    /// sequence (an offset ellipse that the original resolves before a circle). The cause is in the resolve (task
+    /// C.1ow), not in this case.
+    ///
+    /// Measured on 2026-12-10 (task C.1ov): with the stop only at the shape of step 2 of case 3 or of case 5, the
+    /// matrix profile moves 86 of the 87 models of the stop to later stops, and seed 2397 to a difference (no TANGENT
+    /// of that model has the shape of step 2). Thus the stop holds for each TANGENT with an end in a tree with
+    /// offsets. When the resolve of task C.1ow agrees, remove the stop.
+    fn prune_offset_bonds_case_3(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let Some(OffsetCircleEnds {
+            curve,
+            circle,
+            root,
+            centre,
+            ..
+        }) = self.offset_bonds_case_3_ends(d)
+        else {
+            return;
+        };
+        let mut centre_bonds = Vec::new();
+        self.store_all_bonds_of_kind(centre, ConstraintKind::COINCIDENT, None, &mut centre_bonds);
+        if centre_bonds.is_empty() {
+            return;
+        }
+        let mut flag = HashSet::new();
+        self.flag_dependees(root, false, &mut flag);
+        let mut curve_bonds = Vec::new();
+        self.store_all_bonds_of_kind(curve, ConstraintKind::COINCIDENT, None, &mut curve_bonds);
+        let active = |s: &Self, x: Id<DNode>, g: Id<GNode>| {
+            !s.bonds[s.d_nodes[x].bonds[0]].passive || s.d_nodes[x].flags & 2 != 0 || flag.contains(&g)
+        };
+        for &h in curve_bonds.iter().rev() {
+            let point = self.other_node(h);
+            if self.geometry(point).kind != GeometryKind::POINT || !active(self, self.bonds[h].d_node, point) {
+                continue;
+            }
+            if !self.bond_has_parameter(p, h) || !self.coincident_to(point, circle) {
+                continue;
+            }
+            for &k in centre_bonds.iter().rev() {
+                let pair = self.bonds[k].pair.expect("a bond of a d node has a pair (+64)");
+                let other = self.bonds[pair].g_node;
+                if other == curve || self.offset_root(other) != root {
+                    continue;
+                }
+                if active(self, self.bonds[k].d_node, centre)
+                    && self.bond_has_parameter(p, pair)
+                    && self.h_node_equal_parameter(p, h, pair)
+                {
+                    self.prune_with_t_nodes(d, NodeStatus::Pruned);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// `prune_offset_bonds_case_5(d)` (0xa112f0, static) of the TANGENT `d` of the dimension list, called after
+    /// [`Self::prune_offset_bonds_case_3`]. O(c³) in the COINCIDENT bonds of the walks.
+    ///
+    /// 1. The first bond h (+120) of `d` or its pair must have a fixed parameter (`has_fixed_parameter`).
+    /// 2. A is the g node of h, B the g node of the pair. If A has no offset (`n_offsets`), B must have one: then h
+    ///    becomes the pair, and A and B swap. B must be a circle (the types 12 and 2) with a concentric point C
+    ///    (`concentric_point(false)`), and h must have a parameter.
+    /// 3. The dependees of A get a flag F, with identicals (`set_flag_on_dependees(F, true)`).
+    /// 4. Each bond k of `store_all_bonds(6)` of A, from the top, to a point P (the type 0) whose identity class
+    ///    (+144) is 0 or less or is not the class of C: k must be active (+52 is not 1) or P must have F, and
+    ///    `equal_parameter(h, k)` must hold. Then `line_through_points(P, C, &hp, &hc, true)` (0x5f18d0) gives the line
+    ///    L, with hp the bond of P and hc the bond of C.
+    /// 5. Each bond m of `store_all_active(6)` of L, from the top, to a point Q whose class is 0 or less or is not the
+    ///    class of C or of P: the first bond n of `store_all_active(6)` of Q, from the top, whose other node has a
+    ///    root (slot 13) of the class of A (more than 0) and with `equal_parameter(h, pair of n)`. With no such n, the
+    ///    walk goes to the next m.
+    /// 6. The d node of m gets `prune(14)` (slot 58), then `DCM2_prune_repeated_constraint(d of m, S, true)`
+    ///    (0x8e72d0) with S the d nodes of n, hc, hp, and k.
+    /// 7. Each bond t of `store_all_active(7)` of B, from the top, to a line M that is `perpendicular` to L and
+    ///    `coincident_to` P: the d node of hp gets `prune(14)`, then `DCM2_prune_repeated_constraint(d of hp, S′,
+    ///    true)` with S′ the d nodes of k, hc, and n. The first such t ends the step.
+    ///
+    /// The call site keeps the case behind the named stop of [`Self::prune_offset_bonds_case_3`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::bond_has_fixed_parameter`], [`Self::h_node_equal_parameter`], and
+    /// [`Self::prune_repeated_constraint_of_stack`].
+    fn prune_offset_bonds_case_5(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let Some(OffsetCircleEnds {
+            curve: base,
+            circle,
+            centre,
+            bond: h,
+            ..
+        }) = self.offset_bonds_case_5_ends(p, d)
+        else {
+            return;
+        };
+        let mut flag = HashSet::new();
+        self.flag_dependees(base, true, &mut flag);
+        let mut base_bonds = Vec::new();
+        self.store_all_bonds_of_kind(base, ConstraintKind::COINCIDENT, None, &mut base_bonds);
+        let class_of = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        for &k in base_bonds.iter().rev() {
+            let point = self.other_node(k);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let class = class_of(self, point);
+            let other_class = class <= 0 || class_of(self, centre) != class;
+            if !other_class || (self.bonds[k].passive && !flag.contains(&point)) {
+                continue;
+            }
+            let x = self.bonds[k].d_node;
+            if !self.h_node_equal_parameter(p, h, k) {
+                continue;
+            }
+            let Some((line, hp, hc)) = self.line_through_points_bonds(point, centre) else {
+                continue;
+            };
+            for m in self.active_stack(line, ConstraintKind::COINCIDENT) {
+                let q = self.other_node(m);
+                if self.geometry(q).kind != GeometryKind::POINT {
+                    continue;
+                }
+                let c = class_of(self, q);
+                if c > 0 && (c == class_of(self, centre) || c == class_of(self, point)) {
+                    continue;
+                }
+                let found = self.active_stack(q, ConstraintKind::COINCIDENT).into_iter().find(|&n| {
+                    let r = class_of(self, self.offset_root(self.other_node(n)));
+                    let pair = self.bonds[n].pair.expect("a bond of a d node has a pair (+64)");
+                    r > 0 && r == class_of(self, base) && self.h_node_equal_parameter(p, h, pair)
+                });
+                let Some(n) = found else {
+                    continue;
+                };
+                let (dn, dm) = (self.bonds[n].d_node, self.bonds[m].d_node);
+                let (dp, dc) = (self.bonds[hp].d_node, self.bonds[hc].d_node);
+                let _ = self.prune_d_node(dm, NodeStatus::Pruned);
+                self.prune_repeated_constraint_of_stack(dm, &[dn, dc, dp, x], true);
+                for t in self.active_stack(circle, ConstraintKind::TANGENT) {
+                    let l = self.other_node(t);
+                    if self.geometry(l).kind == GeometryKind::LINE
+                        && self.perpendicular(l, line)
+                        && self.coincident_to(l, point)
+                    {
+                        let _ = self.prune_d_node(dp, NodeStatus::Pruned);
+                        self.prune_repeated_constraint_of_stack(dp, &[x, dc, dn], true);
+                        break;
+                    }
                 }
             }
         }
@@ -426,5 +712,68 @@ impl<F: Application> System<F> {
     /// For a base with a COINCIDENT bond: the case has no port (task C.1ew).
     pub(crate) fn prune_offsets_case_4(&mut self, g: Id<GNode>) -> bool {
         self.prune_offsets_case_3(g)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::{DNode, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A system with the shapes 1, 2, ... in this sequence. Each g node gets its own identity class, from 1.
+    fn system(shapes: &[Shape]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, &shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
+        let g: Vec<_> = (1..=shapes.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).unwrap())
+            .collect();
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        (s, g)
+    }
+
+    /// The active d node `a` of the type `kind` between `x` and `y`.
+    fn constraint(s: &mut System<TestApp>, a: usize, kind: DType, x: Id<GNode>, y: Id<GNode>) -> Id<DNode> {
+        s.app.dimensions.insert(a, (kind, 0.0));
+        let d = s.add_d(AppPtr::from_addr(a), x, y).expect("a d node");
+        s.activate(d);
+        d
+    }
+
+    /// The points 1 and 2 are COINCIDENT to the line 3. `line_through_points(2, &a2, &a3, true)` (0x5f18d0) of the
+    /// point 1 gives the line, the bond of the point 1 to the line in `a2`, and the bond of the point 2 in `a3`. The
+    /// circle 4 at the end of a TANGENT has no offset, thus `prune_offset_bonds_case_3` and `_5` do nothing.
+    #[test]
+    fn the_line_through_two_points_gives_the_two_bonds_and_a_tangent_with_no_offset_stays() {
+        let (mut s, g) = system(&[
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Circle([0.5, 1.0], 1.0),
+        ]);
+        let d1 = constraint(&mut s, 11, DType::Coincident, g[0], g[2]);
+        let d2 = constraint(&mut s, 12, DType::Coincident, g[1], g[2]);
+        let (line, hp, hq) = s
+            .line_through_points_bonds(g[0], g[1])
+            .expect("a line through the points");
+        assert_eq!(line, g[2]);
+        assert_eq!((s.bonds[hp].g_node, s.bonds[hp].d_node), (g[0], d1));
+        assert_eq!((s.bonds[hq].g_node, s.bonds[hq].d_node), (g[1], d2));
+        assert_eq!(s.line_through_points(g[0], g[1]), Some(g[2]));
+        assert_eq!(s.line_through_points_bonds(g[0], g[3]), None);
+
+        let t = constraint(&mut s, 13, DType::Tangent, g[2], g[3]);
+        let p = s.partition_of_d(t);
+        s.prune_offset_bonds_case_3(p, t);
+        s.prune_offset_bonds_case_5(p, t);
+        assert!(!s.bonds[s.d_nodes[t].bonds[0]].passive, "the TANGENT stays active");
     }
 }
