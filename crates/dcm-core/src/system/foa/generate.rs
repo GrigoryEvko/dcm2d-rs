@@ -24,7 +24,7 @@ use crate::measure::parametric::ParametricDerivatives;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
 
 /// The set type bits of a geometry (+28).
@@ -1032,20 +1032,22 @@ impl<F: Application> System<F> {
         if records.is_empty() {
             return;
         }
-        let (mut tangents, mut incidences) = (0, 0);
+        let mut tangents = 0;
+        let mut incident = Vec::new();
         for &c in &records {
             if self.foa_tangent(pr, c) {
                 tangents += 1;
             } else if self.foa_incidence(pr, c) {
-                incidences += 1;
+                incident.push(c);
             }
         }
+        let incidences = incident.len();
         // `rearrange_g_gtang_singular_tangent` (0x5303d0) and `rearrange_gtang_g_singular_tangent` (0x530610) take a
         // pair only if the identity class (+144) of the node is more than 0. Else they give 0 and change nothing.
         let classed = self.g_nodes[pr.data[data].g].identity_class > 0;
-        if incidences > 1 && classed {
+        if incidences > 1 && classed && self.foa_g_gtang_pair(pr, &incident) {
             not_ported(
-                "DCM2_foa_g_data::rearrange_g_gtang_singular_tangent of a node with an identity class",
+                "DCM2_foa_g_gtang_singular_tangent of rearrange_g_gtang_singular_tangent",
                 0x53_03d0,
             );
         }
@@ -1061,6 +1063,71 @@ impl<F: Application> System<F> {
         if incidences == 1 && records.len() == 1 {
             self.foa_replace_unsatisfied_identity(pr, data);
         }
+    }
+
+    /// The pair test of `DCM2_foa_g_data::rearrange_g_gtang_singular_tangent(stack)` (0x5303d0) on the incidence
+    /// records `incident` (in the order of the constraint list) of a node with an identity class: `true` if the
+    /// original makes a `DCM2_foa_g_gtang_singular_tangent`. O(r²·b) in the records and the bonds.
+    ///
+    /// The stack grows downward, thus the walk reads the last record first. For each pair (A, B) of the walk, with
+    /// the other ends P of A and Q of B (the pairs of the bonds +104): a TANGENT bond of P (`store_all_bonds`) whose
+    /// other node has the identity class of Q (more than 0, `constrained_at_compute_time`) makes the data. Else the
+    /// data needs two ends that are not alias parametrics, not points, not two lines, and not ellipses, whose
+    /// geometries are tangent (`DCM2_geometries_tangent` with L).
+    ///
+    /// # Panics
+    ///
+    /// For two ends in one set: `constrained_at_compute_time` then measures them (`DCM2_geometries_tangent`), and the
+    /// port does not record those reads.
+    fn foa_g_gtang_pair(&self, pr: &FoaProcessor, incident: &[Id<CData>]) -> bool {
+        let other = |c: Id<CData>| {
+            let apply = pr.c_data[c]
+                .apply
+                .expect("an incidence record has the bond of its node (+104)");
+            let pair = self.bonds[apply].pair.expect("a bond of a d node has a pair");
+            self.bonds[pair].g_node
+        };
+        let walk: Vec<Id<GNode>> = incident.iter().rev().map(|&c| other(c)).collect();
+        let globals = self.bond_globals();
+        let linear = self.globals.resolutions.linear;
+        for (i, &p) in walk.iter().enumerate() {
+            for &q in &walk[i + 1..] {
+                let class = self.g_nodes[q].identity_class;
+                let mut bonds = Vec::new();
+                self.store_all_bonds_of_kind(p, ConstraintKind::TANGENT, None, &mut bonds);
+                let tangent = bonds.iter().any(|&h| {
+                    let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                    let c = self.g_nodes[self.bonds[pair].g_node].identity_class;
+                    c > 0 && c == class
+                });
+                if tangent {
+                    return true;
+                }
+                if self.my_set(p).is_some() && self.my_set(p) == self.my_set(q) {
+                    not_ported(
+                        "constrained_at_compute_time of two ends in one set in rearrange_g_gtang_singular_tangent",
+                        0x51_b210,
+                    );
+                }
+                let (kp, kq) = (self.geometry(p).kind.0, self.geometry(q).kind.0);
+                if self.an_alias_parametric(p) || self.an_alias_parametric(q) || kp == 0 || kq == 0 {
+                    continue;
+                }
+                if kp == 1 && kq == 1 {
+                    continue;
+                }
+                let near = crate::system::partition::measures::geometries_tangent(
+                    &self.bond_geometry(p),
+                    &self.bond_geometry(q),
+                    linear,
+                    &globals,
+                );
+                if near && kp != 3 && kq != 3 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `DCM2_foa_d_node_data::tangent()` (slot 38, 0x502080): the d node has the type 7 (TANGENT). O(1).
@@ -1559,8 +1626,65 @@ impl<F: Application> System<F> {
                 4..=6 => push(2),
                 _ => {}
             },
-            40 | 41 | 42 | 47 | 48 | 62 | 64 | 65 | 73 | 74 | 75 => {
-                not_ported("stack_unfixed_freedoms of the d node type", 0x50_cc10);
+            40 | 41 | 42 | 47 | 48 | 62 | 64 | 65 => {
+                // Slot 304 (`rigid_copy_base`) of a copy node selects the switch of the types 0 and 6. Slot 303
+                // (`copy_parent`, 0x31d7d0) gives a node pointer, whose low byte is never 1, thus v15 is set: no
+                // angle of a line and no component 2 of an ellipse.
+                if self.g_nodes[g].copy_of.is_some() {
+                    not_ported("stack_unfixed_freedoms of a copy node for the d node type", 0x50_cc10);
+                }
+                let radius = kind == 62;
+                match gtype {
+                    0 | 12 | 16 => {
+                        push(0);
+                        push(1);
+                    }
+                    2 => {
+                        push(0);
+                        push(1);
+                        if radius && !self.to_circle_centre(h) {
+                            push(2);
+                        }
+                    }
+                    3 => {
+                        if radius {
+                            push(3);
+                            push(4);
+                        }
+                    }
+                    4 | 5 | 6 | 10 | 17 | 26 => {
+                        push(0);
+                        push(1);
+                        push(2);
+                    }
+                    7 | 25 => {
+                        push(0);
+                        push(1);
+                        push(2);
+                        push(3);
+                    }
+                    11 | 13 => push(0),
+                    14 | 18..=21 | 27 => {
+                        not_ported(
+                            "stack_unfixed_freedoms of all the freedoms of the geometry type for the d node type",
+                            0x50_cc10,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            73..=75 => {
+                let geometry_bits = self.geometry(g).type_bit & 0xF_047F != 0;
+                match (kind, gtype) {
+                    (75, 2 | 12) => push(2),
+                    (75, 1) => {}
+                    _ if !geometry_bits => push(0),
+                    (73 | 74, 1) => push(1),
+                    _ => not_ported(
+                        "stack_unfixed_freedoms of the freedoms of the data for the d node types 73 thru 75",
+                        0x50_cc10,
+                    ),
+                }
             }
             _ => {}
         }
@@ -1740,8 +1864,11 @@ impl<F: Application> System<F> {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 0..=6 | 12) {
             not_ported(
-                "DCM2_foa_d_node_data::write_derivatives with an end of a type other than a point, a line, a circle, \
-                 or a curve",
+                &format!(
+                    "DCM2_foa_d_node_data::write_derivatives with an end of the type {} (not a point, a line, a \
+                     circle, or a curve)",
+                    kind.0
+                ),
                 0x50_aec0,
             );
         }
