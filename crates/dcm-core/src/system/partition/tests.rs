@@ -701,6 +701,47 @@ fn a_fixed_circle_far_from_a_fixed_ellipse_is_not_tangent() {
 }
 
 #[test]
+fn with_t_nodes_a_fixed_line_on_a_fixed_ellipse_gets_no_tangent() {
+    // The feat session of the seed 3005: the line y = 22 touches the ellipse with the centre (146, 21) and the minor
+    // radius 1. Without t nodes, `DCM2_geometries_tangent` accepts the pair. With the byte +16, `add_tangents`
+    // (0x261000) sends the pair to the type class path, which `partition()` (the byte +32) skips.
+    // The free point 3 on the line gives the line a bond, thus the pair is not two nodes with only between-fixed
+    // bonds.
+    let tangents = |t_nodes: bool| {
+        let mut app = TestApp::default();
+        app.shapes
+            .insert(1, Shape::Ellipse([146.0, 21.0], [1.0, 0.0], 2.0, 1.0));
+        app.shapes.insert(2, Shape::Line([132.0, 22.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([140.0, 22.0]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        s.globals.backdoor.create_t_nodes = t_nodes;
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        s.add_d(AppPtr::from_addr(10), g[2], g[1]).expect("a coincident");
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let main = s.main;
+        let list = s.temporary_d_list(main);
+        let b = BetweenFixed {
+            system: main,
+            list,
+            in_partition: true,
+        };
+        s.add_simple_constraints(b);
+        let made: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .filter(|&d| s.d_nodes[d].kind == ConstraintKind::TANGENT)
+            .map(|d| s.d_nodes[d].bonds.map(|h| s.geometry(s.bonds[h].g_node).app.addr()))
+            .collect();
+        s.erase_d_list(list);
+        s.drop_d_list(list);
+        made
+    };
+    assert_eq!(tangents(false), [[1, 2]]);
+    assert!(tangents(true).is_empty());
+}
+
+#[test]
 fn add_symmetries_adds_nothing_without_the_byte_19() {
     let mut app = TestApp::default();
     app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));

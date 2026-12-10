@@ -216,7 +216,16 @@ impl<F: Application> System<F> {
             self.erase_p_nodes_of_bonds(d);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
-            self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
+            // `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0): the flag 0x20 of the data goes to slot 25 of the
+            // profile manager, if there is one.
+            if node.data.flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+                if let Some(manager) = self.pgm.shared_manager() {
+                    self.app.send_frustum_reads();
+                    manager.pgm_erased_node(1, d_handle(d), node.app);
+                }
+            } else {
+                self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
+            }
         }
         if let Some(radii) = self.partitions[main].radii {
             while let Some(r) = self.r_lists[radii].head() {
@@ -262,6 +271,21 @@ impl<F: Application> System<F> {
     ///    (slot 67 of its node data, [`Self::offset_on_erase_g_node`]). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
     ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
     pub(crate) fn erase_all_g_node(&mut self, g: Id<GNode>) {
+        self.erase_all_g_node_with(g, false);
+    }
+
+    /// Slot 21 of a dormant g node in the destructor of a partition that `merge_all` or `merge` deletes (the dormant
+    /// list +96, which `move_nodes` does not move). The d nodes of the node went to the target partition and are
+    /// alive: `DCM2_g_node::erase` (0x5fb5b0) erases the d node of each bond (+168, from the head) after the origins
+    /// step, then the d nodes of the hx list (+432) and the r nodes of the radius bonds (+176) after the offsets.
+    /// Measured in the API model of the seed 1140: `erased_node(1)` of the two d nodes of the dormant node, then its
+    /// `erased_node(0)`, then the main partition. O(k) as [`Self::erase_all_g_node`], plus the erases of the d nodes.
+    pub(crate) fn erase_dormant_g_node(&mut self, g: Id<GNode>) {
+        self.erase_all_g_node_with(g, true);
+    }
+
+    /// [`Self::erase_all_g_node`], with the erase of the relations of the node for `relations`. O(k).
+    fn erase_all_g_node_with(&mut self, g: Id<GNode>, relations: bool) {
         if self.g_nodes[g].t_node.is_some() || !self.g_nodes[g].llt_nodes.is_empty() {
             // Slot 21 of an llt node (0xb02530) takes the node from its t d node and from the llt list of its curve,
             // and an external t node sends `erased_node` with the node type 5.
@@ -283,11 +307,37 @@ impl<F: Application> System<F> {
         self.offset_on_erase_g_node(g);
         while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
             self.g_nodes[g].app_g_nodes.remove(0);
-            self.on_erase_g(i, g);
+            self.on_erase_g(i, g, relations);
+        }
+        // The bond list (+168): slot 21 of the d node of each bond, from the head. Only a dormant node of a deleted
+        // partition has live relations here (refer to [`Self::erase_dormant_g_node`]).
+        if relations {
+            let bonds = self.g_nodes[g].bonds;
+            while let Some(h) = self.bond_lists[bonds].head() {
+                self.erase_d_node(self.bonds[h].d_node);
+            }
         }
         // The offset list (+192), after the bonds: slot 21 of each offset, from the head (the newest offset).
         while let Some(o) = self.newest_offset(g) {
-            self.erase_all_g_node(o);
+            self.erase_all_g_node_with(o, relations);
+        }
+        // The hx list (+432) and the radius bonds (+176), as in `erase_g_node`.
+        if relations {
+            let thirds: Vec<_> = self.g_nodes[g]
+                .app_d_nodes
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&d| self.d_nodes[d].extra.contains(&Some(g)))
+                .collect();
+            for d in thirds {
+                self.erase_d_node(d);
+            }
+            if let Some(list) = self.g_nodes[g].radius_bonds {
+                while let Some(h) = self.radius_bond_lists[list].head() {
+                    self.erase_r_node(self.radius_bonds[h].r_node);
+                }
+            }
         }
         // `DCM2_set_g_node::erase` (0x961d90) of a set: the passive members come back (`restore_passive_set_members`
         // with no counts, the module `passive_in_set`), `remove_members_from_set` (0x72db10, `remove_set` of each
@@ -334,10 +384,13 @@ impl<F: Application> System<F> {
     /// - `DCM2_spline_g_node_data::on_erase` (0x98cd00): if `g` is a control point or the g node of a condition of
     ///   the spline `i`, `clear_arrays(g)` and then slot 21 erase `i`.
     /// - The base function (0x277140) of each other node does nothing more.
-    fn on_erase_g(&mut self, i: Id<GNode>, g: Id<GNode>) {
+    ///
+    /// `relations` is the flag of [`Self::erase_all_g_node_with`] of `g`: the erase of `i` also erases the relations
+    /// of `i` when the d nodes are alive.
+    fn on_erase_g(&mut self, i: Id<GNode>, g: Id<GNode>, relations: bool) {
         super::erase::remove_first(&mut self.g_nodes[i].app_g_nodes, &g);
         if self.g_nodes[i].pattern.as_ref().is_some_and(|data| data.reference == g) {
-            self.erase_all_g_node(i);
+            self.erase_all_g_node_with(i, relations);
             return;
         }
         if let Some(data) = self.g_nodes[i].pattern_2d.as_deref_mut() {
@@ -347,7 +400,7 @@ impl<F: Application> System<F> {
                 }
             }
             if data.references.contains(&g) {
-                self.erase_all_g_node(i);
+                self.erase_all_g_node_with(i, relations);
             }
             return;
         }
@@ -357,19 +410,19 @@ impl<F: Application> System<F> {
             let condition = self.spline(i).conditions.iter().any(|c| c.g_node == Some(g));
             if control || condition {
                 self.clear_spline_arrays(i, Some(g));
-                self.erase_all_g_node(i);
+                self.erase_all_g_node_with(i, relations);
             }
             return;
         }
         // `DCM2_conic_g_node_data::on_erase` (0x30ebb0): a control point of a conic erases the conic.
         if self.geometry(i).conic.is_some() && self.conic_has_control_point(i, g) {
             self.clear_conic_arrays(i, Some(g));
-            self.erase_all_g_node(i);
+            self.erase_all_g_node_with(i, relations);
             return;
         }
         // `DCM2_copy_g_node::on_erase` (0x31dc20): a copy of `g` (slot 302 gives `g`) gets slot 21.
         if self.g_nodes[i].copy_of == Some(g) {
-            self.erase_all_g_node(i);
+            self.erase_all_g_node_with(i, relations);
         }
     }
 

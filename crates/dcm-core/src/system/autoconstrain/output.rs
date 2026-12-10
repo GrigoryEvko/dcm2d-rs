@@ -8,8 +8,8 @@ use dcm_types::{AppPtr, ffi};
 
 use super::super::System;
 use super::super::nodes::GNode;
+use super::AUTOCON_MAX_CONSTRAINTS;
 use super::frame::AutoconRun;
-use super::{AUTOCON_MAX_CONSTRAINTS, not_ported};
 use crate::model::arena::Id;
 
 /// The key of option 10320 (`FVER_AUTOCON_EQUIV_CLASS`).
@@ -28,9 +28,9 @@ impl<F: Application + Automatic> System<F> {
     ///    number 0.
     /// 5. The order list: the stack +3072 from the bottom, or the third list (+2984).
     /// 6. Each class with two members or more gets `DCM2_auto_equivalence_class::sort` with the order list. Then with
-    ///    option 10320 not 1 or option 10100 at 1: `DCM2_autocon_output_equiv_class`. Else `output_segments` (0x290600,
-    ///    task C.1fl).
-    pub(super) fn output_equivalence_classes(&mut self, run: &mut AutoconRun, t: i32) {
+    ///    option 10320 not 1 or option 10100 at 1: `DCM2_autocon_output_equiv_class`. Else `output_segments` (0x290600)
+    ///    with the linear and the angular tolerance of the call.
+    pub(super) fn output_equivalence_classes(&mut self, run: &mut AutoconRun, t: i32, tolerances: [f64; 2]) {
         let p = run.p;
         let list = self.partitions[p].auto_dimensions;
         if self.d_lists[list].head().is_none() {
@@ -87,14 +87,14 @@ impl<F: Application + Automatic> System<F> {
             if direct {
                 self.autocon_output_class(t, members);
             } else {
-                not_ported("DCM2_auto_equivalence_class::output_segments", 0x29_0600);
+                self.output_segments(p, t, members, tolerances);
             }
         }
     }
 
     /// `DCM2_autocon_output_equiv_class(n, members, globals, T)` (0x298ee0): the application pointers of the members,
     /// IDENTICAL as COINCIDENT, and the callback `automatic_class(T, n, members, pointers)`. O(n).
-    fn autocon_output_class(&mut self, t: i32, members: &[Id<GNode>]) {
+    pub(super) fn autocon_output_class(&mut self, t: i32, members: &[Id<GNode>]) {
         let t = if t == 8 { 6 } else { t };
         let d_type = DType::try_from(ffi::DCM_d_type(t)).expect("a class has a public type");
         let apps: Vec<AppPtr> = members.iter().map(|&g| self.geometry(g).app).collect();

@@ -84,6 +84,21 @@ pub struct GeometryEntry {
     pub value: Position,
     /// The bit 2 of the circle word +264: the circle was inverted at the time of the store
     pub inverted: bool,
+    /// The current position of a point entry that `store_current_geometry_position` (slot 5, 0x574da0) keeps: the
+    /// value with no transform (+216), the transform slot 1 (+56), and the slot of the state with its transform
+    /// (+112). `None` for the values of the constructor (0x583b20): (0, 0) and two identities.
+    pub current: Option<PointCurrent>,
+}
+
+/// The current position of a point entry (refer to [`GeometryEntry::current`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PointCurrent {
+    /// The value of the point with no transform (+216)
+    pub value: Vec2,
+    /// The transform slot 1 (+56)
+    pub slot_1: Transform2d,
+    /// The transform of the slot of the state at the time of the store (+112)
+    pub state: Transform2d,
 }
 
 /// The position of a help object in an entry of the help point positions cache.
@@ -351,7 +366,7 @@ impl<F: Application> System<F> {
     /// For a set (the members and `DCM2_set_position_cache`), a variable g node (0x825020), a copy geometry
     /// (`DCM2_copy_geometry_position_cache`), a geometry with no cache of its own (a part child), and for the other
     /// types (the conic, the parametric, the patterns, and the offsets).
-    fn cache_geometry_position(&mut self, g: Id<GNode>, caches: &mut Caches) {
+    pub(crate) fn cache_geometry_position(&mut self, g: Id<GNode>, caches: &mut Caches) {
         if self.g_nodes[g].app_set.is_some() {
             not_ported(
                 "the cache of a set in cache_geometry_positions (DCM2_set_position_cache)",
@@ -473,6 +488,7 @@ impl<F: Application> System<F> {
             initial_position: Position::Spline(k),
             value: Position::Spline(k),
             inverted: false,
+            current: None,
         });
         self.geometry_mut(g).position_cache = Some(n);
         self.set_current_control_point_positions(g, &spline.initial);
@@ -615,7 +631,82 @@ impl<F: Application> System<F> {
             initial_position: position,
             value,
             inverted,
+            current: None,
         }
+    }
+
+    /// `DCM2_point_position_cache::store_current_geometry_position(mg, g2)` (slot 5, 0x574da0) of the entry `n` of
+    /// the point `g`: the value of the point with no transform (geometry slot 50 with `false`), the transform slot 1,
+    /// and the slot of the state ([`current_slot`] of an entry that is not a set). The result is `true`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an entry that is not a point entry (the other classes keep other values) and for a point with no cache.
+    pub(crate) fn store_current_point_position(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let Some(GeometryValue::Point { position }) = self.cached_value(g) else {
+            not_ported(
+                "store_current_geometry_position of an entry that is not a point entry",
+                0x57_4da0,
+            );
+        };
+        let k = current_slot(self.globals.apply_state, false);
+        let slots = self.geometry(g).slots;
+        let current = PointCurrent {
+            value: position,
+            slot_1: slots.slots[1],
+            state: slots.slots[k],
+        };
+        let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(n as usize)) else {
+            not_ported("store_current_geometry_position with no entry", 0x57_4da0);
+        };
+        if !matches!(entry.position, Position::Point(_)) {
+            not_ported(
+                "store_current_geometry_position of an entry that is not a point entry",
+                0x57_4da0,
+            );
+        }
+        entry.current = Some(current);
+        true
+    }
+
+    /// `DCM2_point_position_cache::place_geometry_in_current_position(g2)` (slot 8, 0x5765e0) of the entry `n` of the
+    /// point `g`: `delete_rigid` (geometry slot 25) and `initialise_for_resolve` (slot 24, 0x5b1bb0: the five transform
+    /// slots become the identity), then the cached position gets the current value (slot 205), the slot 1 gets the
+    /// transform +56, and the slot of the present state ([`current_slot`]) gets the transform +112. The result is
+    /// `true`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an entry that is not a point entry.
+    pub(crate) fn place_point_in_current_position(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let entry = self
+            .pgm
+            .positions
+            .as_ref()
+            .and_then(|c| c.geometry.get(n as usize))
+            .copied();
+        let Some(entry) = entry.filter(|e| matches!(e.position, Position::Point(_))) else {
+            not_ported(
+                "place_geometry_in_current_position of an entry that is not a point entry",
+                0x57_65e0,
+            );
+        };
+        let current = entry.current.unwrap_or(PointCurrent {
+            value: Vec2::ZERO,
+            slot_1: Transform2d::IDENTITY,
+            state: Transform2d::IDENTITY,
+        });
+        let k = current_slot(self.globals.apply_state, false);
+        let geometry = self.geometry_mut(g);
+        geometry.slots.rigid = None;
+        geometry.slots.rigid_copy = None;
+        geometry.slots.slots = [Transform2d::IDENTITY; 5];
+        geometry.cached = Some(GeometryValue::Point {
+            position: current.value,
+        });
+        geometry.slots.slots[1] = current.slot_1;
+        geometry.slots.slots[k] = current.state;
+        true
     }
 
     /// Write a position into the cached value of the geometry of `g`: `initialise_point` (0x5b0770),

@@ -626,9 +626,8 @@ impl<F: Application> System<F> {
         self.prune_reflexive(p);
         self.aborts(1)?;
         if !flags.simple_constraints {
-            // `mark_defined_t_nodes` (0x25cab0, line 599) acts only on the d nodes with a t node at a bond, and the
-            // port makes no t node (refer to the module `t_nodes`).
             self.add_simple_constraints(fixed_ne);
+            self.mark_defined_t_nodes(p);
         }
         // `DCM2_make_t_node_implications(1)` (line 601, module `t_nodes`): it gives `false` or stops. After a start
         // again, `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its

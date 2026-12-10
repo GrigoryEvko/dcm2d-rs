@@ -34,6 +34,7 @@
 pub mod edit;
 mod erase;
 pub mod evaluate;
+pub mod frustum;
 pub mod hub;
 pub mod hub_aniso;
 pub mod hub_aniso_compute;
@@ -44,11 +45,13 @@ pub mod interface;
 pub mod loop_row;
 pub mod loops;
 pub mod manager;
+mod nodes;
 pub mod positions;
 mod queries;
 mod slots;
 mod tail;
 
+pub use frustum::PgmFrustum;
 pub use interface::Interface;
 pub use manager::ProfileManager;
 

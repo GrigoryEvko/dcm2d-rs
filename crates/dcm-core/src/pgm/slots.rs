@@ -210,52 +210,123 @@ impl<F: Application> System<F> {
     /// On each partition of the list, with its g2 globals: each d node of the dimension list (+104), of the list +136
     /// (null in the port), and of the system dimension list (+144), from the head, that has dimension data (slot 40,
     /// each d node of the port). With the type 2, `is_pgm_d_node` (0x8156e0) does not change the walk, and it has no
-    /// effect. `special_case_pp_on_l_row_d_node` (0x81d730) gives null, then slot 60 (`set_root_number(1)`,
-    /// [`Self::set_root_number_ref`]) and, with no bit 0x40 (`ALIGNMENT_SPECIFIED`) in the flag word of the data,
-    /// `set_circle_root` ([`Self::set_circle_root`]).
-    ///
-    /// # Panics
-    ///
-    /// For a DISTANCE between two points with a numerical g node in the resolved list (+72): the special case of a
-    /// row of `special_case_pp_on_l_row_d_node` and `set_root_number_for_pp_on_l_row_d_node` (0x81d7f0) have no port.
+    /// effect. Then the steps of [`Self::set_d_root_number_step`] on each node.
     pub(crate) fn set_all_bond_roots(&mut self) -> bool {
         for p in self.partition_list.clone() {
             self.use_g2(p);
-            let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
-                .into_iter()
-                .any(|g| self.g_nodes[g].subdiagram.is_some());
             let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
             for list in lists {
                 for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                    let [h1, h2] = self.d_nodes[d].bonds;
-                    let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
-                    if numerical
-                        && self.d_nodes[d].kind == ConstraintKind::DISTANCE
-                        && point(self, h1)
-                        && point(self, h2)
-                    {
-                        not_ported(
-                            "special_case_pp_on_l_row_d_node of a DISTANCE between two points in a subdiagram \
-                             (set_d_root_numbers)",
-                            0x81_d730,
-                        );
-                    }
-                    self.set_root_number_ref(d, 1);
-                    if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
-                        self.set_circle_root(d);
-                    }
+                    self.set_d_root_number_step(p, d);
                 }
             }
         }
         true
     }
 
+    /// The steps of `set_d_root_numbers` (0x81e100) and `set_d_root_number` (0x81d950) on one d node `d` of the
+    /// partition `p`: with the common line of `special_case_pp_on_l_row_d_node` (0x81d730),
+    /// `set_root_number_for_pp_on_l_row_d_node` (0x81daf0), else slot 60 (`set_root_number(1)`). Then, with no bit 0x40
+    /// (`ALIGNMENT_SPECIFIED`) in the flag word of the data, `set_circle_root`. O(n) in the resolved g nodes and the v
+    /// records of their subdiagrams, plus the root measures.
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE between two points with a numerical g node in the resolved list and no common line (refer to
+    /// the comment in the body), and for the panics of [`Self::special_case_pp_on_l_row_d_node`].
+    fn set_d_root_number_step(&mut self, p: Id<Partition>, d: Id<crate::system::nodes::DNode>) {
+        match self.special_case_pp_on_l_row_d_node(p, d) {
+            Some(line) => self.set_root_number_for_pp_on_l_row_d_node(d, line),
+            None => {
+                // The pgm seed 3754: a DISTANCE between two points with a numerical g node in the resolved list and no
+                // subdiagram that holds the three nodes. The internal evaluate after slot 114 calls slot 96 of the
+                // profile manager where the original gives `DCM_FULLY_INCREMENTAL_EVAL` with no call. The cause is not
+                // measured, thus this case stops as before.
+                let [h1, h2] = self.d_nodes[d].bonds;
+                let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
+                let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
+                    .into_iter()
+                    .any(|g| self.g_nodes[g].subdiagram.is_some());
+                if numerical && self.d_nodes[d].kind == ConstraintKind::DISTANCE && point(self, h1) && point(self, h2) {
+                    not_ported(
+                        "special_case_pp_on_l_row_d_node of a DISTANCE between two points in no subdiagram with a \
+                         numerical g node in the resolved list (set_d_root_numbers)",
+                        0x81_d730,
+                    );
+                }
+                self.set_root_number_ref(d, 1);
+            }
+        }
+        if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
+            self.set_circle_root(d);
+        }
+    }
+
+    /// `DCM2_idimension_system::special_case_pp_on_l_row_d_node(d)` (0x81d730): for a DISTANCE between two points,
+    /// the first g node of the resolved list (+72), from the head, that is numerical (slot 124) and whose subdiagram
+    /// contains `d` (`DCM2_subdiagram::contains`, 0xab0370) and the two points (`contains(g, true, true)`, 0xaafea0).
+    /// The result is the common line (+80) of the v record of `d` in that subdiagram, or `None`. O(n) in the resolved
+    /// g nodes and their records.
+    ///
+    /// # Panics
+    ///
+    /// If the subdiagram has no v record of `d` itself (only of an internal d node of an equal derivative): the
+    /// original calls `BUG()`.
+    fn special_case_pp_on_l_row_d_node(
+        &self,
+        p: Id<Partition>,
+        d: Id<crate::system::nodes::DNode>,
+    ) -> Option<Id<GNode>> {
+        use crate::system::equal_distance::EqualLink;
+        use crate::system::nodes::VNode;
+        if self.d_nodes[d].kind != ConstraintKind::DISTANCE {
+            return None;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if self.geometry(g1).kind != GeometryKind::POINT || self.geometry(g2).kind != GeometryKind::POINT {
+            return None;
+        }
+        let contains_d = |s: &crate::numeric::subdiagram::Subdiagram| {
+            s.v.iter().any(|v| match v.node {
+                VNode::D(x) if x == d => true,
+                VNode::D(x) => {
+                    matches!(self.d_nodes[x].equal, Some(EqualLink::Derivative { origin, .. }) if origin == d)
+                }
+                VNode::R(_) => false,
+            })
+        };
+        let contains_g =
+            |s: &crate::numeric::subdiagram::Subdiagram, g: Id<GNode>| s.g.iter().chain(&s.fixed).any(|r| r.node == g);
+        let subdiagram = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
+            .into_iter()
+            .filter_map(|g| self.g_nodes[g].subdiagram.as_deref())
+            .find(|s| contains_d(s) && contains_g(s, g1) && contains_g(s, g2))?;
+        let Some(record) = subdiagram.v.iter().find(|v| v.node == VNode::D(d)) else {
+            not_ported(
+                "special_case_pp_on_l_row_d_node with no v record of the d node (BUG() in the original)",
+                0x81_d730,
+            );
+        };
+        record.common_line
+    }
+
+    /// `DCM2_idimension_system::set_root_number_for_pp_on_l_row_d_node(d, line)` (0x81daf0) of a DISTANCE between two
+    /// points: `DCM2_r_p_pl(g1, g2, line, data)` (0xb23bc0), then `set_root(root(1), g2 +138, 0)`. O(1).
+    fn set_root_number_for_pp_on_l_row_d_node(&mut self, d: Id<crate::system::nodes::DNode>, line: Id<GNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.r_p_pl(d, g1, g2, line);
+        let root = self.d_nodes[d].data.root(1);
+        let root_writes = self.globals.root_writes;
+        self.d_nodes[d].data.set_root(root, root_writes, 0);
+    }
+
     /// `DCM2_idim_sys_manager::set_d_root_number(d, all)` (0x81d950) of slot 113 (`set_bond_root`, 0x8115e0). The
     /// result is `true`, thus the status of the slot is 0. O(b) in the bonds of the g nodes, plus the root measures.
     ///
     /// The steps on the d node `d` in the g2 globals of its partition are the steps of one d node of slot 114
-    /// (`set_all_bond_roots`): `special_case_pp_on_l_row_d_node` (0x81d730) gives null, then slot 60
-    /// (`set_root_number(1)`) and, with no bit 0x40 in the flag word of the data, `set_circle_root`. With `all`, each
+    /// (`set_all_bond_roots`, `set_d_root_number_step`). With `all`, each
     /// of these g nodes with a root number other than −1 gets `DCM2_g_node::calculate_roots(null, 4, 0, false)`
     /// (0x902f60, the state 0 of its `DCM2_apply_transforms`): the g node of the first bond (+120), the g node of the
     /// second bond, and the node of slot 281 (`star_third_node`), or of slot 287 (`symmetry_axis`) if slot 281 gives
@@ -264,27 +335,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a DISTANCE between two points with a numerical g node in the resolved list of the partition (as slot
-    /// 114), and for the panics of the root measures.
+    /// For a DISTANCE between two points with a numerical g node and no common line (`set_d_root_number_step`), and
+    /// for the panics of the root measures.
     pub fn pgm_set_bond_root(&mut self, d: Id<crate::system::nodes::DNode>, all: bool) -> bool {
         let p = self.partition_of_d(d);
         self.use_g2(p);
-        let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
-            .into_iter()
-            .any(|g| self.g_nodes[g].subdiagram.is_some());
+        self.set_d_root_number_step(p, d);
         let [h1, h2] = self.d_nodes[d].bonds;
-        let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
-        if numerical && self.d_nodes[d].kind == ConstraintKind::DISTANCE && point(self, h1) && point(self, h2) {
-            not_ported(
-                "special_case_pp_on_l_row_d_node of a DISTANCE between two points in a subdiagram \
-                 (set_d_root_number)",
-                0x81_d730,
-            );
-        }
-        self.set_root_number_ref(d, 1);
-        if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
-            self.set_circle_root(d);
-        }
         if !all {
             return true;
         }

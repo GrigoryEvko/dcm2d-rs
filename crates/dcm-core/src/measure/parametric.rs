@@ -1887,4 +1887,168 @@ mod tests {
         };
         assert_eq!(parameter_range(5, limits), 2.0);
     }
+
+    /// The two ellipses of the api session 49 (size 30) at the first call of `dm_parametric_derivatives` (0x3e3cc0)
+    /// with two parametric ends, and of `parametric_derivative` (0x777ff0) with a parametric second end. The inputs
+    /// are those of the port in that call. The session agrees.
+    fn api_49_ellipses() -> [(ParametricEnd, CurveData); 2] {
+        let e1 = GeometryValue::Ellipse {
+            centre: Vec2::new(1.017_207_888_838_202_1, 0.217_692_304_129_632_75),
+            direction: Vec2::new(-0.698_425_942_470_090_8, -0.715_682_333_779_984_5),
+            major_radius: 1.5,
+            minor_radius: 0.5,
+        };
+        let e2 = GeometryValue::Ellipse {
+            centre: Vec2::new(-0.295_391_751_630_392_8, 0.559_228_576_077_582_4),
+            direction: Vec2::new(-0.718_689_167_194_999_6, -0.695_331_489_979_102),
+            major_radius: 1.566_544_656_346_868_6,
+            minor_radius: 0.969_261_882_991_886_1,
+        };
+        let end = |value: GeometryValue, reference: Vec2, angle_scale: f64| ParametricEnd {
+            kind: 3,
+            value,
+            base: value,
+            reference,
+            angle_scale,
+            parameter_scale: 0.694_329_297_511_502_3,
+            accuracy: 4.843_458_568_069_664e-14,
+            offset: false,
+            reversed: false,
+            range: TAU,
+        };
+        let c1 = CurveData {
+            t: 4.992_478_178_945_669,
+            point: Vec2::new(0.383_700_772_785_5, 0.256_530_410_002_284_27),
+            first: Vec2::new(-0.907_891_143_332_204_7, -1.128_226_044_417_409_7),
+            second: Vec2::new(0.633_507_116_052_702_2, -0.038_838_105_872_651_52),
+        };
+        let c2 = CurveData {
+            t: 1.770_071_687_647_729,
+            point: Vec2::new(0.588_103_066_176_121_6, 0.092_046_499_384_919_16),
+            first: Vec2::new(0.970_162_081_498_588_7, 1.205_609_434_227_518_3),
+            second: Vec2::new(-0.883_494_817_806_514_4, 0.467_182_076_692_663_2),
+        };
+        [
+            (end(e1, Vec2::ZERO, 0.477_464_829_275_686), c1),
+            (
+                end(
+                    e2,
+                    Vec2::new(-0.295_391_751_630_392_8, 0.559_228_576_077_582_4),
+                    0.493_380_323_584_875_6,
+                ),
+                c2,
+            ),
+        ]
+    }
+
+    /// The context of the solver in the api session 49.
+    const API_49_CTX: ParametricContext = ParametricContext {
+        linear: 1e-8,
+        angular: 1.000_000_000_000_000_1e-11,
+        zero: 2.220_446_049_250_313e-15,
+        angle_scale: 0.694_329_297_511_502_3,
+    };
+
+    /// The bits of +24, +32, and the five components +88 of the two numeric geometries.
+    fn bits(d: &ParametricDerivatives) -> [u64; 7] {
+        let v = d.end.values;
+        [d.parameter, d.parameter_limit, v[0], v[1], v[2], v[3], v[4]].map(f64::to_bits)
+    }
+
+    /// `dm_parametric_derivatives` of two ellipses (the case `two_parametric` with no locked parameter): the bits of
+    /// the original, measured with `gdb` at the return of 0x3e3cc0 (0x3e3f23) in the api session 49 (task C.1ol).
+    #[test]
+    fn the_two_parametric_derivatives_have_the_bits_of_the_original() {
+        let [(e1, c1), (e2, c2)] = api_49_ellipses();
+        let [d1, d2] = dm_parametric_derivatives(input(&e1, &c1), input(&e2, &c2), CircleRoot(0), 1, &API_49_CTX);
+        assert_eq!(
+            bits(&d1),
+            [
+                0xbc9c_0000_0000_0000,
+                0x3fe9_58f5_f01f_8fe8,
+                0xbfe8_ee32_9696_1db0,
+                0x3fe4_0fcc_33d2_9223,
+                0xbfed_843c_9d71_d587,
+                0x3f9b_04b8_4b7b_9fa3,
+                0x3fee_9cd2_6fef_5203,
+            ]
+        );
+        assert_eq!(
+            bits(&d2),
+            [
+                0xbcb8_0000_0000_0000,
+                0x3fe1_3399_2203_1839,
+                0x3fe8_ee32_9696_1db0,
+                0xbfe4_0fcc_33d2_9223,
+                0x3fd8_a2b4_b365_705f,
+                0x3f99_225d_0f5b_4040,
+                0x3fef_1feb_34af_f1f2,
+            ]
+        );
+    }
+
+    /// `parametric_derivative` of an ellipse with a second ellipse (`foot_on_parametric`): the bits of the original,
+    /// measured with `gdb` at the return of 0x777ff0 (0x778307) in the api session 49 (task C.1ol). The first call has
+    /// a5 = 0 (step 3 of `foot_on_parametric`), the second a5 = 1 with the ends in the other order (step 2, the
+    /// derivatives scaled by the angle scale).
+    #[test]
+    fn the_foot_on_a_parametric_end_has_the_bits_of_the_original() {
+        let [(e1, c1), (e2, c2)] = api_49_ellipses();
+        let flags = |both: bool| FootFlags {
+            both,
+            locked_other: false,
+            locked: false,
+            data_flags: 0x3000_0005,
+        };
+        let [d1, d2] = parametric_derivative(input(&e1, &c1), input(&e2, &c2), flags(false), &API_49_CTX);
+        assert_eq!(
+            bits(&d1),
+            [
+                0xbff5_ab54_e20c_8f0c,
+                0x3fe9_58f5_f01f_8fe7,
+                0x3fe4_0fcc_33d2_9223,
+                0x3fe8_ee32_9696_1db0,
+                0xbfea_d6fe_5ca9_b20c,
+                0xbfd2_accf_80c8_16f6,
+                0x3fc2_1f54_011a_7b27,
+            ]
+        );
+        assert_eq!(
+            bits(&d2),
+            [
+                0xbff8_c27f_34f4_d402,
+                0x3fe1_3399_2203_1839,
+                0xbfe4_0fcc_33d2_9223,
+                0xbfe8_ee32_9696_1db0,
+                0x3fff_d1d6_34a0_f575,
+                0xbfc9_24aa_dca3_18a7,
+                0x3fbf_1d11_17cd_b9cc,
+            ]
+        );
+        let [d1, d2] = parametric_derivative(input(&e2, &c2), input(&e1, &c1), flags(true), &API_49_CTX);
+        assert_eq!(
+            bits(&d1),
+            [
+                0x3fdc_2d03_2874_1132,
+                0x3fe1_3399_2203_1839,
+                0,
+                0,
+                0xbff6_8442_bc55_709a,
+                0xbfab_eb92_9349_e667,
+                0x3fb6_900a_5806_53a3,
+            ]
+        );
+        assert_eq!(
+            bits(&d2),
+            [
+                0xbfcf_c8a3_9d09_389e,
+                0x3fe9_58f5_f01f_8fe7,
+                0,
+                0,
+                0x3ff7_4467_17f1_e34a,
+                0x3fa6_8466_7493_6ad7,
+                0xbfc0_e34c_d76e_9027,
+            ]
+        );
+    }
 }

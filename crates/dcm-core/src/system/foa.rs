@@ -73,13 +73,15 @@
 //! matrices of its constraints and of its radius constraints (`DCM2_foa_r_node_data`, also in a
 //! `DCM2_foa_g_node_if_data`), the generalised freedoms of the singular value decomposition, and the dependence on the
 //! freedoms of the supports. The module [`parameters`] has the help parameters of the alias parametric ends, their
-//! parameter equations, and the p node data. The other classes of FOA data and the singular tangent cases stop with
+//! parameter equations, and the p node data. The module [`numerical`] has the data of a numerical g node, with
+//! `DCM2_subdiagram::process_for_foa`. The other classes of FOA data and the singular tangent cases stop with
 //! a named stop that gives the function of the original.
 
 pub mod enode;
 pub mod generate;
 pub mod linear;
 pub mod model;
+pub mod numerical;
 pub mod parameters;
 pub mod regenerating;
 pub mod resolved;
