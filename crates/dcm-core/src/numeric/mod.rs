@@ -75,6 +75,7 @@ pub mod cache;
 pub mod children;
 pub mod components;
 pub mod compute;
+mod curve_length_relax;
 pub mod curve_length_row;
 mod dependence_derivative;
 pub mod dependence_row;

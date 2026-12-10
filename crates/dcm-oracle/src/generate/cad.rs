@@ -431,6 +431,7 @@ impl Sketch {
                 control_nodes: Vec::new(),
                 weights: Vec::new(),
                 interpolation,
+                period_end: None,
             };
             (3, Vec::new(), spec)
         } else {
@@ -448,6 +449,7 @@ impl Sketch {
                 control_nodes: nodes.clone(),
                 weights,
                 interpolation: Vec::new(),
+                period_end: None,
             };
             (degree, knots, spec)
         };

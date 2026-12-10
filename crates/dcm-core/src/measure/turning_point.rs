@@ -7,9 +7,16 @@
 //! circle and a point, a line, or a circle are `help_turning_point` of the module `help_root` (`circle_turning_point`,
 //! 0x5ce3b0). The curves stop at the entry of their functions. The functions are internal to the crate.
 
+use d3u::geom::Vec2;
+
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse::{ellipse_parameter, ellipse_point};
+use crate::construct::ellipse_near::ellipse_ellipse_ntp;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::dimension_points::{HelpVector, line_near_point};
 use crate::measure::help_root::help_turning_point;
+use crate::model::geometry::GeometryValue;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 use crate::system::compute::ln_projected_point;
 
@@ -41,6 +48,8 @@ pub(crate) struct TurningGlobals<'a> {
     pub linear: f64,
     /// Option 17401
     pub flip: bool,
+    /// The globals of the bonds, which the solve of two circles reads (the angular resolution and E)
+    pub bond: Option<&'a BondGlobals>,
 }
 
 /// `DCM2_gm_turning_point(g1, h1, g2, h2, out1, out2, null)` (0x5cf0e0): the switch on the type of g1. O(1).
@@ -187,12 +196,12 @@ pub(crate) fn gm_normal_tp(
 /// - A line g2 with the direction d (slot 52 with `true` and `true`): s = d·r + c.
 /// - Then m = 2c − s, and `out1` gets m if |s − h| > |m − h| (`comisd` with `ja`: a NaN gives s), else s. For the
 ///   line, `out2` gets the projection of `out1.vector(true)` onto the line (`DCM2_ln_projected_point`).
+/// - Two circles: [`circle_circle_normal_tp`].
 /// - A type that is not a point, a line, or a circle: `DCM2_gm_normal_tp(g2, h2, circle, hc, out2, out1)`.
 ///
 /// # Panics
 ///
-/// For two circles: the ellipses of the two circles (`DCM2_ellipse::DCM2_ellipse` and `DCM2_ellipse_parameter`,
-/// 0x5cfd87), task B.3.
+/// For two circles with no bond globals in `globals`.
 fn circle_normal_tp(
     circle: &BondGeometry,
     g2: &BondGeometry,
@@ -228,9 +237,113 @@ fn circle_normal_tp(
             hp.out2.new_vector(ln_projected_point(p, g2, view));
             true
         }
-        2 | 12 => not_ported("the two circles of circle_normal_tp", 0x5c_fd87, "B.3"),
+        2 | 12 => circle_circle_normal_tp(circle, g2, hp, globals),
         _ => gm_normal_tp(g2, circle, hp.swapped(), globals),
     }
+}
+
+/// The case of two circles of `circle_normal_tp` (0x5cf9d0, the decompiled lines 120 thru 167 and the case 3). O(k) in
+/// the iterations of the solve, a maximum of 40.
+///
+/// The function reads the centre c1 of the first circle (slot 53, at the start of `circle_normal_tp`), then c1 again,
+/// the centre c2, and the radii r1 and r2 (slot 54). E1 and E2 are the ellipses `DCM2_ellipse(null, c, (1, 0), r, r)`
+/// of the two circles, with the help parameters `DCM2_help_point(E, false)`: t1 = `DCM2_ellipse_parameter(E1,
+/// h1.vector(true) − c1)` and t2 the same for E2 (slot 8, `new_parameter`). The switch on the type of E1 (3) goes to
+/// `DCM2_ellipse_normal_tp(E1, p1, E2, p2, p1, p2)` (0x4485a0), whose case 3 is [`ellipse_ellipse_ntp`] from
+/// (`p1.parameter(true)`, `p2.parameter(true)`): p1 and p2 get the results o1 and o2. Then `out1` gets
+/// `DCM2_ellipse_point(E1, p1.parameter(true))` and `out2` the point of E2 (slot 7). The result is the success of the
+/// solve.
+///
+/// # Panics
+///
+/// With no bond globals in `globals`, and for the panics of the solve.
+fn circle_circle_normal_tp(
+    c1: &BondGeometry,
+    c2: &BondGeometry,
+    hp: TurningPoints<'_>,
+    globals: TurningGlobals<'_>,
+) -> bool {
+    let view = globals.view;
+    let bond = globals
+        .bond
+        .expect("the turning point of two circles reads the globals of the bonds");
+    let _ = c1.value(view);
+    let (p1, p2) = (c1.value(view), c2.value(view));
+    let (r1, r2) = (c1.radius(view), c2.radius(view));
+    let (e1, e2) = (circle_ellipse(p1, r1), circle_ellipse(p2, r2));
+    let t1 = ellipse_parameter(&e1, hp.h1.vector(view.state, true) - p1, bond);
+    let t2 = ellipse_parameter(&e2, hp.h2.vector(view.state, true) - p2, bond);
+    circle_ellipses_normal_tp((&e1, &e2), (t1, t2), hp.out1, hp.out2, view, bond)
+}
+
+/// `DCM2_ellipse(null, c, (1, 0), r, r)` (0x43e5c0): the ellipse of a circle with the centre `c` and the radius `r`.
+/// O(1).
+fn circle_ellipse(centre: Vec2, r: f64) -> BondGeometry<'static> {
+    BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre,
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: r,
+            minor_radius: r,
+        },
+    )
+}
+
+/// The common end of the two circles of `circle_normal_tp` (0x5cf9d0) and of `circle_normal_np` (0x5d0970): the help
+/// parameters of the two ellipses get the parameters t1 and t2 (slot 8), the case 3 of `DCM2_ellipse_normal_tp`
+/// (0x4485a0) solves [`ellipse_ellipse_ntp`] from them and writes the results o1 and o2, and `out1` and `out2` get the
+/// points of the ellipses at the parameters (`DCM2_ellipse_point`, slot 7). The result is the success of the solve.
+/// O(k) in the iterations of the solve.
+fn circle_ellipses_normal_tp(
+    (e1, e2): (&BondGeometry, &BondGeometry),
+    (t1, t2): (f64, f64),
+    out1: &mut HelpVector,
+    out2: &mut HelpVector,
+    view: &ViewContext,
+    bond: &BondGlobals,
+) -> bool {
+    let (mut q1, mut q2) = (HelpParameter::new(false), HelpParameter::new(false));
+    q1.new_parameter(t1, ParametricLimits::ELLIPSE, bond.epsilon);
+    q2.new_parameter(t2, ParametricLimits::ELLIPSE, bond.epsilon);
+    let (ok, o1, o2) = ellipse_ellipse_ntp(
+        e1,
+        e2,
+        q1.parameter(view.state, true),
+        q2.parameter(view.state, true),
+        bond,
+    );
+    q1.new_parameter(o1, ParametricLimits::ELLIPSE, bond.epsilon);
+    q2.new_parameter(o2, ParametricLimits::ELLIPSE, bond.epsilon);
+    out1.new_vector(ellipse_point(e1, q1.parameter(view.state, true), view));
+    out2.new_vector(ellipse_point(e2, q2.parameter(view.state, true), view));
+    ok
+}
+
+/// The case of two circles of `circle_normal_np(c1, c2, h1, h2)` (0x5d0970), which `DCM2_gm_normal_np` (0x5d1650)
+/// calls for a circle first. O(k) in the iterations of the solve.
+///
+/// The function reads the centre c1 (slot 53, at its start), then c1 again, the centre c2, the radii r1 and r2 (slot
+/// 54), and r2 again. With u = `!D3U_normalise(c2 − c1)` = (y, −x) and p = c2 + r2·u, the ellipses of the circles get
+/// the parameters t1 = `DCM2_ellipse_parameter(E1, p − c1)` and t2 = `DCM2_ellipse_parameter(E2, p − c2)`. Then the
+/// steps of the two circles of `circle_normal_tp` ([`circle_ellipses_normal_tp`]) write `h1` and `h2`.
+pub(crate) fn circle_circle_normal_np(
+    c1: &BondGeometry,
+    c2: &BondGeometry,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    bond: &BondGlobals,
+) -> bool {
+    let view = &bond.view;
+    let _ = c1.value(view);
+    let (p1, p2) = (c1.value(view), c2.value(view));
+    let (r1, r2) = (c1.radius(view), c2.radius(view));
+    let (e1, e2) = (circle_ellipse(p1, r1), circle_ellipse(p2, r2));
+    let w = (p2 - p1).normalised();
+    let p = p2 + Vec2::new(w.y, -w.x) * c2.radius(view);
+    let t1 = ellipse_parameter(&e1, p - p1, bond);
+    let t2 = ellipse_parameter(&e2, p - p2, bond);
+    circle_ellipses_normal_tp((&e1, &e2), (t1, t2), h1, h2, view, bond)
 }
 
 #[cfg(test)]
@@ -249,6 +362,7 @@ mod tests {
             view: &view,
             linear: 1.0e-8,
             flip: true,
+            bond: None,
         };
         let hp = TurningPoints {
             h1: &h2,
@@ -273,6 +387,7 @@ mod tests {
             view: &view,
             linear: 1.0e-8,
             flip: true,
+            bond: None,
         };
         let hp = TurningPoints {
             h1: &h2,

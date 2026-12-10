@@ -12,14 +12,14 @@
 //!    alignment (`do_free_bonds`, 0x85d6f0). Then `set_roots` (0x85c890) writes the circle root of each such d node
 //!    from the rotations of its two ends, and sets the root lock (dimension flag 0x00800000).
 //!
-//! The handler keeps a `DCM2_flagged_nodes` list (+16) of the d nodes that contradict their classes. The original
-//! makes them not resolvable at the end of `free_stage`. Measured with `gdb` in the scenarios `p4_*`, `lk_vertical`,
-//! `vt_rectangle_sides`, and `x2_comsol_*`: no push occurs at the three push sites (0x85c1d3, 0x85c6ea, and 0x85d34b),
-//! `invade` (0x85c1f0) gets no call, and `set_not_resolvable` gets no call. Thus the port has no list, and each push
-//! is a named panic. The merge of two classes in `set_end_classes` (with `invade`) has a port: the generated models
-//! with linear patterns get it. `add_one` (0x85d390), `add_constraint` (0x85d5b0), `do_aligned_bonds` (0x85c560), and
-//! `process_OD` (0x85cbf0) get no call. `process_new_constraint` (0x85d640) gets calls from `DCM2_d_node::initialise`
-//! (return address 0x414844) during the prune, but none reaches `set_end_classes` or a push.
+//! The handler keeps a `DCM2_flagged_nodes` list (+16) of the d nodes that contradict their classes
+//! (the field `flagged` of the handler). The pushes are in `propagate` (0x85c1d3), `set_end_classes` (0x85c6ea),
+//! `add_one` (0x85d4f9), `add_constraint` (0x85d5b0), and `flag_OD_loops` (0x85d34b). `free_stage` makes each flagged
+//! d node not resolvable at its end. The generated `matrix` models reach the pushes of `propagate` and `add_one`
+//! (task C.1og). The merge of two classes in `set_end_classes` (with `invade`) has a port: the generated models with
+//! linear patterns get it. `do_aligned_bonds` (0x85c560) and `process_OD` (0x85cbf0) get no call.
+//! `process_new_constraint` (0x85d640) gets calls from `DCM2_d_node::initialise` (return address 0x414844) during the
+//! prune, but none reaches `set_end_classes` or a push.
 //!
 //! The measured runs of the bodies (after the test of the pp counter, global data +172): 2 in `p4_linear_pattern`, 1 in
 //! `x2_comsol_params`, 4 in `points`, 9 in `mirror`, 13 in `circles`, and 10 in `pattern`, for each of the two stages.
@@ -53,16 +53,35 @@ const D_BETWEEN_FIXED: u32 = 2;
 const SPECIFIED_AND_LOCKED: u32 = flags::ALIGNMENT_SPECIFIED | flags::ALIGNMENT_LOCKED;
 /// The type bits of a set geometry (0x4000380): a node with a member list (slot 26).
 const SET_TYPE_BITS: u32 = 0x400_0380;
+/// The bit 0x8000 of the g node flags (+488): the node is pre-resolved (`set_not_resolvable` reads it)
+const PRE_RESOLVED: u32 = 0x8000;
+/// The status 2 (`NOT_RESOLVABLE`) of slot 29
+const NOT_RESOLVABLE: i32 = 2;
 /// The maximum count of d nodes that `do_free_bonds` orders with the insertion sort (0x118 bytes, at 0x85d8a2).
 const INSERTION_SORT_LIMIT: usize = 35;
 
 /// The handler of the prune: the fields of `DCM2_pp_alignment_handler` that the port keeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PpAlignmentHandler {
     /// The byte +0: `alignment_specified_stage` writes 1. `process_new_constraint` acts only with it.
     pub(crate) specified_stage: bool,
     /// The class counter (+4): each new class gets the counter plus 4
     pub(crate) counter: i32,
+    /// The `DCM2_flagged_nodes` list (+16): the d nodes in the sequence of their pushes. The stack of the list has
+    /// its top at the last push, and the readers (`free_stage`) read it from the top.
+    pub(crate) flagged: Vec<Id<DNode>>,
+}
+
+impl PpAlignmentHandler {
+    /// `DCM2_flagged_nodes_base::push(d)` (0x500660) of the list +16: the d node goes onto the list if it has no flag
+    /// of the list. The result is `true` for a new item. O(n) in the list.
+    pub(crate) fn push(&mut self, d: Id<DNode>) -> bool {
+        if self.flagged.contains(&d) {
+            return false;
+        }
+        self.flagged.push(d);
+        true
+    }
 }
 
 /// Panic for a branch of the handler that no recorded scenario reaches (task B.5, part v).
@@ -91,6 +110,26 @@ const fn rotation_root(r1: i32, r2: i32) -> i32 {
 }
 
 impl<F: Application> System<F> {
+    /// Run `f` with the pp alignment handler of the running prune of the partition `p` (+2544, [`Partition::pp_handler`]).
+    /// O(1) plus `f`.
+    ///
+    /// # Panics
+    ///
+    /// Outside `prune_overconstrained` (the partition has no handler), and if `f` asks for the handler again.
+    pub(crate) fn with_pp_handler<R>(
+        &mut self,
+        p: Id<Partition>,
+        f: impl FnOnce(&mut Self, &mut PpAlignmentHandler) -> R,
+    ) -> R {
+        let mut handler = self.partitions[p]
+            .pp_handler
+            .take()
+            .expect("the running prune_overconstrained has its pp alignment handler (partition +2544)");
+        let result = f(self, &mut handler);
+        self.partitions[p].pp_handler = Some(handler);
+        result
+    }
+
     /// The g nodes of the two ends of a d node. O(1).
     fn pp_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
@@ -193,7 +232,8 @@ impl<F: Application> System<F> {
                 let g1 = self.pp_ends(d)[0];
                 if self.g_nodes[g1].pp_class == 0 {
                     handler.counter += 4;
-                    self.pp_propagate(g1, None, handler.counter);
+                    let class = handler.counter;
+                    self.pp_propagate(g1, None, class, handler);
                 }
             }
         }
@@ -201,13 +241,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_pp_alignment_handler::propagate(g, from, class)` (0x85c0c0): `g` gets `class`, and the class goes
     /// through each bond of `g` except `from`, to the other end of each specified d node with `pp_alignment_type`.
+    /// An other end that has the class with a different rotation puts the d node onto the flagged list (0x85c1d3).
     /// O(c·b) for c g nodes of the class with b bonds each.
-    ///
-    /// # Panics
-    ///
-    /// For an end that has the class with a different rotation: the push of the d node (0x85c1d3). Measured, no
-    /// recorded scenario has one.
-    fn pp_propagate(&mut self, g: Id<GNode>, from: Option<Id<Bond>>, class: i32) {
+    fn pp_propagate(&mut self, g: Id<GNode>, from: Option<Id<Bond>>, class: i32, handler: &mut PpAlignmentHandler) {
         self.g_nodes[g].pp_class = class;
         let base = class & !3;
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -224,9 +260,9 @@ impl<F: Application> System<F> {
             let rotation = self.rotated_by_d_node(class & 3, d, second);
             let other_class = self.g_nodes[other].pp_class;
             if base != other_class & !3 {
-                self.pp_propagate(other, Some(pair), rotation + base);
+                self.pp_propagate(other, Some(pair), rotation + base, handler);
             } else if rotation != other_class & 3 {
-                not_measured("the push of a contradiction in propagate", 0x85_c1d3);
+                handler.push(d);
             }
         }
     }
@@ -235,9 +271,10 @@ impl<F: Application> System<F> {
     /// for d d nodes and b bonds of an end.
     ///
     /// If the pp counter (global data +172) is not 0: `do_free_bonds` ([`Self::do_free_bonds`]) on the four stage
-    /// lists, then `set_roots` ([`Self::set_roots`]) on the four lists. Then `flag_OD_loops` (0x85cea0) and the loop of
-    /// `set_not_resolvable` over the flagged d nodes. With no flagged d node (each push is a named panic),
-    /// `flag_OD_loops` finds no component with a flagged node and pushes nothing, and the loop has no d node.
+    /// lists, then `set_roots` ([`Self::set_roots`]) on the four lists. Then `flag_OD_loops` ([`Self::flag_od_loops`])
+    /// and the loop of the flagged d nodes, from the top of the list (the last push first): each flagged d node D gets
+    /// `DCM2_d_node_util::set_not_resolvable` ([`Self::d_set_not_resolvable`]), and then each DISTANCE (the type 0) of
+    /// the bond list of the first end of D, from the head, gets it too.
     pub(crate) fn free_stage(&mut self, p: Id<Partition>, handler: &mut PpAlignmentHandler) {
         let q = &self.partitions[p];
         if q.global_data.alignments.pp == 0 {
@@ -248,7 +285,141 @@ impl<F: Application> System<F> {
             self.do_free_bonds(list, handler);
         }
         for list in lists {
-            self.set_roots(list);
+            self.set_roots(list, handler);
+        }
+        self.flag_od_loops(p, handler);
+        for d in handler.flagged.clone().into_iter().rev() {
+            self.d_set_not_resolvable(d);
+            let g1 = self.pp_ends(d)[0];
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
+                let e = self.bonds[h].d_node;
+                if self.d_nodes[e].kind.0 == 0 {
+                    self.d_set_not_resolvable(e);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_pp_alignment_handler::flag_OD_loops()` (0x85cea0). O(d·(n + b)) for d d nodes and the walks of the
+    /// components.
+    ///
+    /// The d nodes of the dimension list (+104) and then of the system dimension list (+144) go onto a stack, and the
+    /// function reads them from the top. Each d node D with no flag of a local `DCM2_flagged_nodes` list L gets the
+    /// flag of L. If D has `pp_alignment_type`, `DCM2_find_one_point_components(first end of D, 3, lists,
+    /// DCM2_d_node_condition_pp_aligned)` (0x76be10) gives the components of the bonds with the property bit 3 whose d
+    /// nodes count as alignment specified and have `pp_alignment_type`. For each list and each component (from the
+    /// head), the d nodes of the component (from the top of its stack) go onto L. If one of them is on the flagged list
+    /// of the handler, each d node of the component goes onto the flagged list (0x85d34b), from the top.
+    pub(crate) fn flag_od_loops(&mut self, p: Id<Partition>, handler: &mut PpAlignmentHandler) {
+        let q = &self.partitions[p];
+        let mut stack = nodes_of(&self.d_nodes, &self.d_lists, q.dimensions);
+        stack.extend(nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions));
+        let mut local: Vec<Id<DNode>> = Vec::new();
+        while let Some(d) = stack.pop() {
+            if local.contains(&d) {
+                continue;
+            }
+            local.push(d);
+            if !self.pp_alignment_type(d) {
+                continue;
+            }
+            let g1 = self.pp_ends(d)[0];
+            let condition = |s: &Self, e: Id<DNode>| s.count_as_alignment_specified(e) && s.pp_alignment_type(e);
+            for list in self.find_one_point_components_with(g1, 3, Some(&condition)) {
+                for component in list.components {
+                    let mut flagged = false;
+                    for &e in component.d_nodes.iter().rev() {
+                        if handler.flagged.contains(&e) {
+                            flagged = true;
+                        }
+                        if !local.contains(&e) {
+                            local.push(e);
+                        }
+                    }
+                    if flagged {
+                        for &e in component.d_nodes.iter().rev() {
+                            handler.push(e);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// `DCM2_pp_alignment_handler::add_constraint(d)` (0x85d5b0). The result is `true` if the d node goes onto the
+    /// flagged list or gets [`Self::set_end_classes`]. O(c·b) in the classes of the ends.
+    ///
+    /// With two ends in one class (the class without the two low bits, not 0): if the rotation of the second end is
+    /// not [`Self::rotated_by_d_node`] of the rotation of the first end, the d node goes onto the flagged list, and the
+    /// result is `true`. Else the result is `false`. With other classes, `set_end_classes(d)`, and the result is `true`.
+    pub(crate) fn pp_add_constraint(&mut self, d: Id<DNode>, handler: &mut PpAlignmentHandler) -> bool {
+        let [g1, g2] = self.pp_ends(d);
+        let (c1, c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
+        if c1 & !3 != 0 && c1 & !3 == c2 & !3 {
+            if self.rotated_by_d_node(c1 & 3, d, false) != c2 & 3 {
+                handler.push(d);
+                return true;
+            }
+            return false;
+        }
+        self.set_end_classes(d, handler);
+        true
+    }
+
+    /// `DCM2_pp_alignment_handler::process_new_constraint(d)` (0x85d640) of the new d node `d`, from
+    /// `DCM2_d_node::initialise` (0x414740, after slot 258) when the partition holds the handler of a running prune
+    /// (+2544). With the stage byte (+0), a d node that counts as alignment specified and has `pp_alignment_type` gets
+    /// the steps of [`Self::pp_add_constraint`]. O(c·b) in the classes of the ends.
+    pub(crate) fn pp_process_new_constraint(&mut self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        let staged = self.partitions[p]
+            .pp_handler
+            .as_ref()
+            .is_some_and(|h| h.specified_stage);
+        if !staged || !self.count_as_alignment_specified(d) || !self.pp_alignment_type(d) {
+            return;
+        }
+        self.with_pp_handler(p, |s, handler| {
+            let _ = s.pp_add_constraint(d, handler);
+        });
+    }
+
+    /// `DCM2_d_node_util::set_not_resolvable(d)` (0x417490). O(1).
+    ///
+    /// If the two ends have the same bit 0x8000 of +488 (pre-resolved), slot 203 of `d` (`unprune`,
+    /// [`Self::unprune_d_node_any`]). Then `d` and its two ends get the status 2 (slot 29, `NOT_RESOLVABLE`). If the
+    /// two ends are in one set (`my_set(false)`), the set gets the status 2 too.
+    pub(crate) fn d_set_not_resolvable(&mut self, d: Id<DNode>) {
+        let [g1, g2] = self.pp_ends(d);
+        let pre_resolved = |s: &Self, g: Id<GNode>| s.g_nodes[g].flags & PRE_RESOLVED != 0;
+        if pre_resolved(self, g1) == pre_resolved(self, g2) {
+            self.unprune_d_node_any(d);
+        }
+        self.set_d_status(d, NOT_RESOLVABLE);
+        self.set_node_status(g1, NOT_RESOLVABLE);
+        self.set_node_status(g2, NOT_RESOLVABLE);
+        if let Some(set) = self.my_set(g1)
+            && self.my_set(g2) == Some(set)
+        {
+            self.set_node_status(set, NOT_RESOLVABLE);
+        }
+    }
+
+    /// `DCM2_d_node_util::set_symmetry_not_resolvable(S)` (0x418c00) of the SYMMETRIC d node `s`: its two ends and
+    /// the three star d nodes of its star (+528, +536, +544) get the status 2 (slot 29). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a SYMMETRIC d node with no star (the original reads null).
+    pub(crate) fn set_symmetry_not_resolvable(&mut self, s: Id<DNode>) {
+        let [g1, g2] = self.pp_ends(s);
+        self.set_node_status(g1, NOT_RESOLVABLE);
+        self.set_node_status(g2, NOT_RESOLVABLE);
+        let star = self.d_nodes[s]
+            .star
+            .expect("set_symmetry_not_resolvable (0x418c00) reads the star of the SYMMETRIC d node (+320)");
+        for d in self.star_d_nodes(star) {
+            self.set_d_status(d, NOT_RESOLVABLE);
         }
     }
 
@@ -362,13 +533,10 @@ impl<F: Application> System<F> {
     ///
     /// - An end with the class 0 gets the class of the other end, with the rotation of [`Self::rotated_by_d_node`].
     /// - Two ends with the class 0 get a new class: the counter plus 4.
-    /// - Two ends in the same class: with the flags 0x40 and 0x80, a rotation that does not agree pushes the d node.
+    /// - Two ends in the same class: with the flags 0x40 and 0x80, a rotation that does not agree pushes the d node
+    ///   onto the flagged list (0x85c6ea).
     /// - Two ends in different classes: the class of the second end goes into the class of the first end
     ///   ([`Self::pp_invade`]).
-    ///
-    /// # Panics
-    ///
-    /// For the push (0x85c6ea). Measured, no recorded scenario has it.
     pub(crate) fn set_end_classes(&mut self, d: Id<DNode>, handler: &mut PpAlignmentHandler) {
         let [g1, g2] = self.pp_ends(d);
         let (c1, c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
@@ -388,7 +556,7 @@ impl<F: Application> System<F> {
                     1
                 };
                 if c2 & 3 != (c1 + step) & 3 {
-                    not_measured("the push of set_end_classes", 0x85_c6ea);
+                    handler.push(d);
                 }
             }
             (true, true) => {
@@ -468,26 +636,50 @@ impl<F: Application> System<F> {
     ///
     /// Each of these d nodes then gets the root lock (0x85c9b4), also a specified d node with no flag 0x80.
     ///
-    /// # Panics
-    ///
-    /// For the type 9 and a circular pattern with the flags 0x40 and 0x80 (`set_root` at 0x85ca2d), and for an
-    /// identity of an ellipse with a class (0x85cab8). Measured, no recorded scenario has them.
-    fn set_roots(&mut self, list: Id<NodeList<DNode>>) {
+    /// A d node on the flagged list of the handler does not change. A SYMMETRIC (the type 9) or a circular pattern
+    /// (slot 5 of the dimension data) with the flags 0x40 and 0x80 gets `DCM2_dimension_data::set_root(r, true, 0)`
+    /// and the root lock of its dimension data: for the type 9, r is 1 with the measured side (0x10), else 2. For a
+    /// circular pattern, the root 1 with the measured side loses 1 if the root − 1 is odd, and without it gains 1 if
+    /// the root − 1 is even. An identity of an ellipse with a class gets the root 2 for the rotation 2, else 1, in its
+    /// dimension data (0x85cab8), and the root lock.
+    fn set_roots(&mut self, list: Id<NodeList<DNode>>, handler: &PpAlignmentHandler) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            if handler.flagged.contains(&d) {
+                continue;
+            }
             let data_flags = self.d_nodes[d].data.flags;
             let circular = self.patterned_d(d).is_some_and(|data| data.circular);
             if self.d_nodes[d].kind.0 == 9 || circular {
-                if data_flags & SPECIFIED_AND_LOCKED == SPECIFIED_AND_LOCKED {
-                    not_measured("set_roots of the type 9 or of a circular pattern", 0x85_ca2d);
+                if data_flags & SPECIFIED_AND_LOCKED != SPECIFIED_AND_LOCKED {
+                    continue;
                 }
+                let root = if self.d_nodes[d].kind.0 == 9 {
+                    if data_flags & flags::MEASURED_SIDE != 0 { 1 } else { 2 }
+                } else {
+                    let r = self.d_nodes[d].data.root(1);
+                    let odd = (r - 1) & 1 != 0;
+                    if data_flags & flags::MEASURED_SIDE != 0 {
+                        r - i32::from(odd)
+                    } else {
+                        r + i32::from(!odd)
+                    }
+                };
+                let data = &mut self.d_nodes[d].data;
+                data.set_root(root, true, 0);
+                data.flags |= flags::ROOT_LOCK;
                 continue;
             }
             let [g1, g2] = self.pp_ends(d);
             let (mut c1, mut c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
             if self.ellipse_ellipse_coi(d) {
-                if c1 | c2 != 0 {
-                    not_measured("set_roots of an identity of an ellipse", 0x85_cab8);
+                if c1 | c2 == 0 {
+                    continue;
                 }
+                // 0x85cab8: the root 2 for the rotation 2, else 1, into the dimension data, and the root lock.
+                let root = if rotation_root(c1, c2) == 2 { 2 } else { 1 };
+                let data = &mut self.d_nodes[d].data;
+                data.set_root(root, true, 0);
+                data.flags |= flags::ROOT_LOCK;
                 continue;
             }
             if !self.pp_alignment_type(d) || c1 | c2 == 0 {
@@ -639,11 +831,11 @@ mod tests {
         s.d_nodes[perpendicular].data.flags |= SPECIFIED_AND_LOCKED | flags::MEASURED_SIDE;
         s.d_nodes[perpendicular].circle_roots = [3, 3];
         let dimensions = s.partitions[p].dimensions;
-        s.set_roots(dimensions);
+        s.set_roots(dimensions, &handler);
         assert_eq!(s.d_nodes[perpendicular].circle_roots, [1, 1]);
         assert!(s.d_nodes[perpendicular].data.root_locked());
         s.d_nodes[perpendicular].data.flags &= !(flags::MEASURED_SIDE | flags::ROOT_LOCK);
-        s.set_roots(dimensions);
+        s.set_roots(dimensions, &handler);
         assert_eq!(s.d_nodes[perpendicular].circle_roots, [3, 3]);
     }
 

@@ -124,8 +124,10 @@ impl<F: Application> System<F> {
     /// (+216). A node with a fixed state that is not 0 and with no term (the list +136) then returns. `gdb` measured
     /// these two writes for the free p node of `e2_p_node_term`. For a fixed node, the steps are:
     ///
-    /// 1. The dimension data of the d node is not single-geometry data (slot 48), thus `lock_help_points(d, g)`
-    ///    (0x856560): the help object of the end of the parametric g node gets 1 at +28, if `help_point_available`.
+    /// 1. Dimension data that is not single-geometry data (slot 48) gets `lock_help_points(d, g)` (0x856560): the help
+    ///    object of the end of the parametric g node gets 1 at +28, if `help_point_available`. Single-geometry data
+    ///    (a curve length) gives the help object of the active end of the bond of `p` (`active_end`, 0x61dc60) 1 at
+    ///    +28: the two ends are on the same g node.
     /// 2. `DCM2_d_node::directed_distance(null, null)` (0x408630) gives 0 for a type other than 0 and 38.
     /// 3. Slot 135 (`dormant`, 0x3fe510) is false: the port has no dormant list. Slot 106 is the base function
     ///    `DCM2_d_node::passive`, thus the function does not call it.
@@ -148,7 +150,15 @@ impl<F: Application> System<F> {
         if !fixed && !terms {
             return;
         }
-        if fixed {
+        if fixed && self.d_nodes[d].data.single_geometry {
+            // Single-geometry data (slot 48): the help object of the active end of the bond (`active_end`, 0x61dc60:
+            // the end 0 for the first bond of the d node, else the end 1) gets 1 at +28.
+            let h = self.p_nodes.nodes[p].bond;
+            let end = usize::from(self.d_nodes[d].bonds[0] != h);
+            if let Some(e) = self.d_nodes[d].data.parameters[end].as_mut() {
+                e.help.dword_28 = 1;
+            }
+        } else if fixed {
             self.lock_help_point(d, self.parametric(p));
         }
         if matches!(self.d_nodes[d].kind.0, 0 | 38) {

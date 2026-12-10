@@ -8,9 +8,12 @@
 //! one result byte, which selects only the gotos of the original: the sequence of the calls does not change with it.
 //! The caller ignores the result.
 //!
-//! The acts of the ported sub-rules are slot 268 (`DCM2_rigid_star_d_node::prune_angle_component`, 0x9cb610) of a
-//! star d node. The sub-rules that can act through `intersects` (0xa92d70) or through slot 58 (`prune(14)`, 0x4145f0)
-//! stop with a named panic at that call.
+//! The acts of the ported sub-rules are slot 268 (`DCM2_rigid_star_d_node::prune_angle_component`, 0x9cb610) and slot
+//! 267 (`prune_centre_component`, 0x9cb710) of a star d node, and the prunes of `intersects` (0xa92d70). The
+//! sub-rules `prune_symmetry_triangles_1` and `prune_double_symmetry_intersects` call `intersects`. The other
+//! sub-rules that can act through `intersects` or through slot 58 (`prune(14)`, 0x4145f0) stop with a named panic at
+//! that call. Measured on the `matrix` profile (task C.1oc): the 33 sessions of the old stop of
+//! `prune_symmetry_triangles_1` go to later stops.
 //!
 //! Measured with `gdb` on the 183 CAD models of the baseline at the old stop of this function: refer to
 //! [`System::prune_part_symmetries`].
@@ -22,6 +25,7 @@ use dcm_frustum::app::Application;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
@@ -39,6 +43,47 @@ pub(super) struct Midway {
     line: Id<GNode>,
     /// The d node of the symmetry bond of the axis of the pair (the out argument a6)
     axis_d: Id<DNode>,
+}
+
+/// `DCM2_loop_stopper_three` (0x687c50) of the walk of `intersects`: the triples of the calls with their states.
+///
+/// `add` (0x687d20) pushes a triple with the state 0. `set_last` (0x688090) replaces the state at the top of the
+/// state stack, thus the state of the last pushed triple, which can be the triple of a nested call. `find`
+/// (0x6881b0) reads the triples from the top (the last push first) and compares the three nodes (`equals`, 0x687c40:
+/// the same node).
+#[derive(Default)]
+struct LoopStopperThree {
+    /// The triples and their states, in the order of the pushes
+    entries: Vec<([Id<GNode>; 3], u8)>,
+}
+
+impl LoopStopperThree {
+    /// `find(a, b, c, &state)` (0x6881b0): the state of the newest triple (a, b, c). O(n) in the triples.
+    fn find(&self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>) -> Option<u8> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|(t, _)| *t == [a, b, c])
+            .map(|&(_, s)| s)
+    }
+
+    /// `add(a, b, c)` (0x687d20). O(1).
+    fn add(&mut self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>) {
+        self.entries.push(([a, b, c], 0));
+    }
+
+    /// `set_last(state)` (0x688090). O(1).
+    fn set_last(&mut self, state: u8) {
+        if let Some(last) = self.entries.last_mut() {
+            last.1 = state;
+        }
+    }
+
+    /// The test of the callers of a recursive `intersects`: no triple, or a triple with a state that is not 0
+    /// (`!find(..) || state`). O(n) in the triples.
+    fn may_enter(&self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>) -> bool {
+        self.find(a, b, c).is_none_or(|s| s != 0)
+    }
 }
 
 impl<F: Application> System<F> {
@@ -86,8 +131,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the calls of `intersects` (0xa92d70) and at the `prune(14)` (slot 58) of the sub-rules, with a named panic
-    /// (task B.4). Also for the panics of [`Self::prune_fixed_p_node_symmetries`], of
+    /// At the call of `intersects` (0xa92d70) of `prune_2_double_symmetry_intersects` and at the `prune(14)` (slot 58)
+    /// of the sub-rules, with a named panic (task B.4). Also as `intersects` (the slot 261 of a conic, for example). Also for the panics of [`Self::prune_fixed_p_node_symmetries`], of
     /// `prune_centre_part_symmetry_list`, and of [`Self::prune_rigid_star_angle_component`].
     pub fn prune_part_symmetries(&mut self, p: Id<Partition>) -> bool {
         let list = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
@@ -676,60 +721,307 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The static `prune_double_symmetry_intersects(d1)` (0xa97890) of the first star d node `d1`. The result is 0 in
-    /// each path of the port. O(b).
+    /// The static `prune_double_symmetry_intersects(d1)` (0xa97890) of the first star d node `d1`. The result is 1
+    /// after a slot 267. O(b) times the work of `intersects`.
     ///
     /// For a line G with the partner P and the axis A: each active SYMMETRY bond of G with an active centre component
-    /// whose star partner has the class of P and whose axis does not have the class of A goes to `intersects`
-    /// (0xa92d70).
+    /// (from the top) whose star partner has the class of P and whose axis Y does not have the class of A goes to
+    /// [`Self::intersects`]`(G, A, Y)`, and with `false` to `intersects(P, A, Y)`, each with a new loop stopper, no
+    /// prune, and the mask 251. The flag of the function stays for all calls. A result `true` gives slot 267 of the
+    /// d node of the bond, and the result 1.
     ///
     /// # Panics
     ///
-    /// At the call of `intersects`: task B.4.
-    fn prune_double_symmetry_intersects(&self, d1: Id<DNode>) -> bool {
+    /// As [`Self::intersects`].
+    fn prune_double_symmetry_intersects(&mut self, d1: Id<DNode>) -> bool {
         let Some((g, partner, axis)) = self.line_end_partner_axis(d1) else {
             return false;
         };
-        let found = self
-            .keep_active_centres(self.active_of_kind(g, ConstraintKind::SYMMETRY))
-            .into_iter()
-            .any(|h| {
-                self.same_class(self.star_partner(h), partner)
-                    && !self.same_class(self.star_axis(self.bonds[h].d_node), axis)
-            });
-        assert!(
-            !found,
-            "intersects (0xa92d70) of prune_double_symmetry_intersects (0xa97890) comes with task B.4"
-        );
-        false
+        let mut flagged = HashSet::new();
+        let mut result = false;
+        for h in self.keep_active_centres(self.active_of_kind(g, ConstraintKind::SYMMETRY)) {
+            let d = self.bonds[h].d_node;
+            let y = self.star_axis(d);
+            if !self.same_class(self.star_partner(h), partner) || self.same_class(y, axis) {
+                continue;
+            }
+            let mut stopper = LoopStopperThree::default();
+            let mut ignored = false;
+            if self.intersects(g, axis, y, &mut stopper, &mut flagged, false, &mut ignored, 251)
+                || self.intersects(partner, axis, y, &mut stopper, &mut flagged, false, &mut ignored, 251)
+            {
+                self.prune_star_centre_component(d);
+                result = true;
+            }
+        }
+        result
     }
 
-    /// The static `prune_symmetry_triangles_1(a1, a2, a3)` (0xa96d20). The result is 0 in each path of the port.
-    /// O(b²).
+    /// The static `prune_symmetry_triangles_1(a1, a2, a3)` (0xa96d20). The result is 1 after a slot 267 of the rule.
+    /// O(b²) times the work of `intersects`.
     ///
-    /// For each active SYMMETRY bond of `a1` with an active centre component, with the star partner P whose class is
-    /// not the class of `a2`: each active SYMMETRY bond of P with an active centre component, from the top, whose
-    /// partner has the class of `a2` goes to `intersects` (0xa92d70).
+    /// For each active SYMMETRY bond h of `a1` with an active centre component (from the top), with the axis X and
+    /// the star partner P whose class is not the class of `a2`: each active SYMMETRY bond k of P with an active
+    /// centre component, from the top, whose partner has the class of `a2`, with the axis Y, goes to
+    /// [`Self::intersects`]`(Y, a3, X)` with a new loop stopper and a new flag, `prune` = `a1` is not a line, and the
+    /// mask 255. A result `true` stops the walk of P. With a line `a1`, the d node of k then gets slot 267
+    /// (`prune_centre_component`), and the result is 1. Else `intersects` has pruned.
     ///
     /// # Panics
     ///
-    /// At the call of `intersects`: task B.4.
-    fn prune_symmetry_triangles_1(&self, a1: Id<GNode>, a2: Id<GNode>, _a3: Id<GNode>) -> bool {
+    /// As [`Self::intersects`].
+    fn prune_symmetry_triangles_1(&mut self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>) -> bool {
+        let line = self.geometry(a1).kind == GeometryKind::LINE;
+        let mut result = false;
         for h in self.keep_active_centres(self.active_of_kind(a1, ConstraintKind::SYMMETRY)) {
+            let x = self.star_axis(self.bonds[h].d_node);
             let partner = self.star_partner(h);
             if self.same_class(partner, a2) {
                 continue;
             }
-            let found = self
-                .keep_active_centres(self.active_of_kind(partner, ConstraintKind::SYMMETRY))
-                .into_iter()
-                .any(|k| self.same_class(self.star_partner(k), a2));
-            assert!(
-                !found,
-                "intersects (0xa92d70) of prune_symmetry_triangles_1 (0xa96d20) comes with task B.4"
-            );
+            for k in self.keep_active_centres(self.active_of_kind(partner, ConstraintKind::SYMMETRY)) {
+                if !self.same_class(self.star_partner(k), a2) {
+                    continue;
+                }
+                let dk = self.bonds[k].d_node;
+                let y = self.star_axis(dk);
+                let mut stopper = LoopStopperThree::default();
+                let mut flagged = HashSet::new();
+                let mut out = false;
+                if !self.intersects(y, a3, x, &mut stopper, &mut flagged, !line, &mut out, 255) {
+                    continue;
+                }
+                if line {
+                    self.prune_star_centre_component(dk);
+                    result = true;
+                }
+                break;
+            }
         }
+        result
+    }
+
+    /// Slot 267 of the star d node `d` (`DCM2_rigid_star_d_node::prune_centre_component`, 0x9cb710): the prune of the
+    /// centre component of its star ([`Self::prune_rigid_star_centre_component`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node, and as [`Self::prune_rigid_star_centre_component`].
+    fn prune_star_centre_component(&mut self, d: Id<DNode>) -> bool {
+        let star = self.star_of_d(d).expect("slot 267 of a star d node (slot 279)");
+        self.prune_rigid_star_centre_component(star)
+    }
+
+    /// Slot 58 (`prune(14)`) of the d node `d` in `intersects`: a symmetry star d node (`DCM2_star_d_node::prune`,
+    /// 0x9caf90) prunes its whole star (slot 367) with the result 1. Each other d node uses
+    /// [`Self::prune_d_node`]. O(1) plus the prunes.
+    fn intersects_prune(&mut self, d: Id<DNode>) -> bool {
+        if let Some(star) = self.symmetry_star_of_d(d) {
+            self.prune_star_whole(star, NodeStatus::Pruned);
+            return true;
+        }
+        self.prune_d_node(d, NodeStatus::Pruned)
+    }
+
+    /// The static `intersects(a1, a2, a3, stopper, flag, prune, &out, mask)` (0xa92d70): `true` if the graph implies
+    /// that `a1`, `a2`, and `a3` meet in one point. The function walks the COINCIDENT, AXIS_SYMMETRY, and SYMMETRY
+    /// bonds of `a1` and calls itself. O(b³·n) in the bonds of the walks.
+    ///
+    /// `flagged` is the auto flag of the caller (`DCM2_auto_flag`) on the g nodes. Each stack is read from the top
+    /// (the last push first). "The class" is the identity class (+144), more than 0. The steps:
+    ///
+    /// 1. A triple in `stopper` gives `state == 2`. Else `add`. Two parallel nodes of the three
+    ///    (`DCM2_g_node::parallel`) give `set_last(1)` and `false`.
+    /// 2. For each active COINCIDENT bond h of `a1` to X, the active COINCIDENT bonds of X: a bond to the class of `a2`
+    ///    after a bond to the class of `a3` (or the opposite) gives the act of h. After the walk, with one of the two
+    ///    classes only, `DCM2_g_node::symmetric(a2, a3, a1)` gives the act of h. Else each active SYMMETRY bond s of
+    ///    `a2` whose star partner has the class of `a3`, whose axis Y is perpendicular to `a1`, and for which X is
+    ///    self symmetric about Y (slot 261) gives the act of s.
+    /// 3. Each active AXIS_SYMMETRY bond of `a1` whose ends (slots 282 and 283) have the classes of `a2` and `a3`, in
+    ///    one of the two sequences, gives the act of its d node.
+    /// 4. With the bit 2 of `mask`: two active SYMMETRY bonds i and j of `a1` (i ≠ j), the axis of i in the class of
+    ///    `a2`, the axis of j in the class of `a3`, and the star partner of j in the class of the star partner of i,
+    ///    give the act of the d node of j.
+    /// 5. Each active SYMMETRY bond of `a1` with the axis Y, whose star partner has the class of `a2` or of `a3`, and
+    ///    for which `intersects(Y, a2, a3, false, 255)` is `true`, gives the act of its d node. The call does not
+    ///    occur for a triple of the state 0 in `stopper`.
+    /// 6. If `a1` has the flag, the result is `false`. Else `a1` gets the flag, and each active SYMMETRY bond of `a1`
+    ///    whose star partner P and whose axis Y are both outside the classes of `a2` and `a3`, with
+    ///    `intersects(a2, P, Y)` and `intersects(a3, P, Y)`, gives the act of its d node. With no act, `set_last(1)`
+    ///    and `false`. The flag of `a1` goes in both cases.
+    ///
+    /// The act is `set_last(2)` and the result `true`. With `prune`, the act of step 2 first gives slot 58 (`prune(14)`)
+    /// to the d node, and the acts of steps 3 to 6 need slot 304 of the d node (else the walk goes on) and call slot
+    /// 267 (`prune_centre_component`). The result of slot 58 or of slot 267 goes into `out`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::self_symmetric`], [`Self::g_symmetric`], and the prunes.
+    #[allow(clippy::too_many_arguments)]
+    fn intersects(
+        &mut self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        a3: Id<GNode>,
+        stopper: &mut LoopStopperThree,
+        flagged: &mut HashSet<Id<GNode>>,
+        prune: bool,
+        out: &mut bool,
+        mask: i32,
+    ) -> bool {
+        *out = false;
+        if let Some(state) = stopper.find(a1, a2, a3) {
+            return state == 2;
+        }
+        stopper.add(a1, a2, a3);
+        if self.g_parallel(a1, a2) || self.g_parallel(a1, a3) || self.g_parallel(a2, a3) {
+            stopper.set_last(1);
+            return false;
+        }
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        let (c2, c3) = (class(self, a2), class(self, a3));
+        let in_class = |c: i32, wanted: i32| c > 0 && c == wanted;
+        // Step 2.
+        for h in self.active_of_kind(a1, ConstraintKind::COINCIDENT) {
+            let x = self.other_node(h);
+            let (mut seen2, mut seen3, mut act) = (false, false, false);
+            for k in self.active_of_kind(x, ConstraintKind::COINCIDENT) {
+                let c = class(self, self.other_node(k));
+                if in_class(c, c2) {
+                    act = seen3;
+                    seen2 = true;
+                } else if in_class(c, c3) {
+                    act = seen2;
+                    seen3 = true;
+                } else {
+                    act = seen2 && seen3;
+                }
+                if act {
+                    break;
+                }
+            }
+            let target = if act {
+                Some(h)
+            } else if seen2 != seen3 {
+                if self.g_symmetric(a2, a3, a1) {
+                    Some(h)
+                } else {
+                    self.active_of_kind(a2, ConstraintKind::SYMMETRY)
+                        .into_iter()
+                        .find(|&s| {
+                            if !in_class(class(self, self.star_partner(s)), c3) {
+                                return false;
+                            }
+                            let axis = self.star_axis(self.bonds[s].d_node);
+                            self.perpendicular(axis, a1) && self.self_symmetric(x, axis)
+                        })
+                }
+            } else {
+                None
+            };
+            if let Some(t) = target {
+                if prune {
+                    *out = self.intersects_prune(self.bonds[t].d_node);
+                }
+                stopper.set_last(2);
+                return true;
+            }
+        }
+        // Step 3.
+        for h in self.active_of_kind(a1, ConstraintKind::AXIS_SYMMETRY) {
+            let d = self.bonds[h].d_node;
+            let (gact, goth, _) = self.symmetry_star_nodes(d);
+            let (g1, g2) = (class(self, gact), class(self, goth));
+            if !((in_class(g1, c2) && in_class(g2, c3)) || (in_class(g1, c3) && in_class(g2, c2))) {
+                continue;
+            }
+            if self.intersects_act(d, prune, out, stopper) {
+                return true;
+            }
+        }
+        let symmetries = self.active_of_kind(a1, ConstraintKind::SYMMETRY);
+        // Step 4.
+        if mask & 4 != 0 {
+            for (i, &hi) in symmetries.iter().enumerate() {
+                if !in_class(class(self, self.star_axis(self.bonds[hi].d_node)), c2) {
+                    continue;
+                }
+                let partner = class(self, self.star_partner(hi));
+                for (j, &hj) in symmetries.iter().enumerate() {
+                    let dj = self.bonds[hj].d_node;
+                    if i == j
+                        || !in_class(class(self, self.star_axis(dj)), c3)
+                        || !in_class(class(self, self.star_partner(hj)), partner)
+                    {
+                        continue;
+                    }
+                    if self.intersects_act(dj, prune, out, stopper) {
+                        return true;
+                    }
+                }
+            }
+        }
+        // Step 5.
+        for &h in &symmetries {
+            let d = self.bonds[h].d_node;
+            let axis = self.star_axis(d);
+            let partner = class(self, self.star_partner(h));
+            if !(in_class(partner, c2) || in_class(partner, c3)) || !stopper.may_enter(axis, a2, a3) {
+                continue;
+            }
+            let mut ignored = false;
+            if self.intersects(axis, a2, a3, stopper, flagged, false, &mut ignored, 255)
+                && self.intersects_act(d, prune, out, stopper)
+            {
+                return true;
+            }
+        }
+        // Step 6.
+        if !flagged.insert(a1) {
+            return false;
+        }
+        for &h in &symmetries {
+            let d = self.bonds[h].d_node;
+            let p = self.star_partner(h);
+            let cp = class(self, p);
+            if in_class(cp, c2) || in_class(cp, c3) {
+                continue;
+            }
+            let axis = self.star_axis(d);
+            let ca = class(self, axis);
+            if in_class(ca, c2)
+                || in_class(ca, c3)
+                || !stopper.may_enter(a2, p, axis)
+                || !stopper.may_enter(a3, p, axis)
+            {
+                continue;
+            }
+            let mut ignored = false;
+            if self.intersects(a2, p, axis, stopper, flagged, false, &mut ignored, 255)
+                && self.intersects(a3, p, axis, stopper, flagged, false, &mut ignored, 255)
+                && self.intersects_act(d, prune, out, stopper)
+            {
+                flagged.remove(&a1);
+                return true;
+            }
+        }
+        stopper.set_last(1);
+        flagged.remove(&a1);
         false
+    }
+
+    /// The act of the steps 3 to 6 of [`Self::intersects`] on the star d node `d`. Without `prune`: `set_last(2)` and
+    /// `true`. With `prune` and slot 304 of `d`: slot 267 into `out`, `set_last(2)`, and `true`. Else `false`, and the
+    /// walk goes on. O(1).
+    fn intersects_act(&mut self, d: Id<DNode>, prune: bool, out: &mut bool, stopper: &mut LoopStopperThree) -> bool {
+        if prune {
+            if !self.active_centre_component(d) {
+                return false;
+            }
+            *out = self.prune_star_centre_component(d);
+        }
+        stopper.set_last(2);
+        true
     }
 
     /// The static `prune_symmetry_triangles_2_(a1, a2, a3)` (0xa91c50). The result is 0 in each path of the port.
@@ -985,6 +1277,33 @@ mod tests {
         let list = s.partitions[p].system_dimensions;
         move_to_list(&mut s.d_nodes, &mut s.d_lists, d3, Some(list), None);
         (s, g, d3)
+    }
+
+    /// `set_last` of `DCM2_loop_stopper_three` writes the state of the last pushed triple, and `find` gives the state
+    /// of the newest equal triple.
+    #[test]
+    fn the_loop_stopper_writes_the_state_of_the_last_triple() {
+        let (_, g, _) = star([Shape::Point([1.0, 1.0]), Shape::Point([1.0, -1.0])], [0, 0, 1]);
+        let mut stopper = super::LoopStopperThree::default();
+        assert_eq!(stopper.find(g[0], g[1], g[2]), None);
+        assert!(stopper.may_enter(g[0], g[1], g[2]));
+        stopper.add(g[0], g[1], g[2]);
+        assert_eq!(stopper.find(g[0], g[1], g[2]), Some(0));
+        assert!(
+            !stopper.may_enter(g[0], g[1], g[2]),
+            "a call of the state 0 is in progress"
+        );
+        assert_eq!(stopper.find(g[1], g[0], g[2]), None, "the sequence of the nodes counts");
+        stopper.add(g[1], g[0], g[2]);
+        stopper.set_last(2);
+        assert_eq!(stopper.find(g[1], g[0], g[2]), Some(2));
+        assert_eq!(
+            stopper.find(g[0], g[1], g[2]),
+            Some(0),
+            "only the last triple gets the state"
+        );
+        stopper.set_last(1);
+        assert_eq!(stopper.find(g[1], g[0], g[2]), Some(1));
     }
 
     #[test]

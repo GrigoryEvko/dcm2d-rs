@@ -44,6 +44,9 @@ pub struct ComponentList {
     pub components: Vec<Component>,
 }
 
+/// A `DCM2_d_node_condition` of `DCM2_find_one_point_components` (0x76be10): `None` is the null condition.
+pub(crate) type DNodeCondition<'a, S> = Option<&'a dyn Fn(&S, Id<DNode>) -> bool>;
+
 /// The state of one walk of `DCM2_find_one_point_components` (0x76be10).
 struct OnePointWalk {
     /// The bond type: a bit of the property bits (+284) of a d node
@@ -66,16 +69,28 @@ impl<F: Application> System<F> {
     ///    to `find_one_point_splits` in the source code.
     /// 2. Each g node of the stack gets 0 in its int +48 ([`GNode::number`]).
     ///
-    /// The other caller, `DCM2_pp_alignment_handler::flag_OD_loops` (0x85cea0), gives a d node condition. The port
-    /// has no condition argument.
+    /// The other caller, `DCM2_pp_alignment_handler::flag_OD_loops` (0x85cea0), gives a d node condition: refer to
+    /// `find_one_point_components_with`.
     pub fn find_one_point_components(&mut self, g: Id<GNode>, bond_type: u32) -> Vec<ComponentList> {
+        self.find_one_point_components_with(g, bond_type, None)
+    }
+
+    /// `DCM2_find_one_point_components(g, bond_type, lists, condition)` (0x76be10): [`Self::find_one_point_components`]
+    /// with a `DCM2_d_node_condition`. `store_bonds_on_family` pushes only the bonds whose d node gives `true` for
+    /// `condition` (slot 0 of the condition, before the test of the bond type). O(n + b), plus the conditions.
+    pub(crate) fn find_one_point_components_with(
+        &mut self,
+        g: Id<GNode>,
+        bond_type: u32,
+        condition: DNodeCondition<'_, Self>,
+    ) -> Vec<ComponentList> {
         let mut walk = OnePointWalk {
             bond_type,
             leveled: Vec::new(),
             components: Vec::new(),
             lists: Vec::new(),
         };
-        self.find_one_point_splits(&mut walk, g, 1, None, None);
+        self.find_one_point_splits(&mut walk, g, 1, None, None, condition);
         for &x in walk.leveled.iter().rev() {
             self.g_nodes[x].number = 0;
         }
@@ -97,7 +112,7 @@ impl<F: Application> System<F> {
     /// one level of [`Self::find_one_point_components`]. O(n + b) in the part of the graph from `g`.
     ///
     /// 1. A new list for the level at the tail of the list of lists, with `g` at +72.
-    /// 2. [`Self::store_bonds_on_family`] with a new flag. Each node of the family, from the top of the g stack, loses
+    /// 2. [`Self::store_bonds_on_family_with`] with a new flag and the condition. Each node of the family, from the top of the g stack, loses
     ///    the flag and gets `level` in its int +48. It also goes on the stack of the walk.
     /// 3. For each bond from the top of the h stack: the d node of the tree edge (`tree`) and a renormalised d node
     ///    (slot 82, [`Self::d_directed`]) go to the next bond. A partner g node with the level 0 gets a new component (the
@@ -120,12 +135,14 @@ impl<F: Application> System<F> {
         level: i32,
         parent: Option<usize>,
         tree: Option<Id<DNode>>,
+        condition: DNodeCondition<'_, Self>,
     ) {
         let list = walk.lists.len();
         walk.lists.push(Some((g, Vec::new())));
         let mut family = Vec::new();
         let mut bonds = Vec::new();
-        self.store_bonds_on_family(g, walk.bond_type, &mut BTreeSet::new(), &mut family, &mut bonds);
+        let mut flagged = BTreeSet::new();
+        self.store_bonds_on_family_with(g, walk.bond_type, &mut flagged, &mut family, &mut bonds, condition);
         for &x in family.iter().rev() {
             self.g_nodes[x].number = level;
             walk.leveled.push(x);
@@ -161,7 +178,7 @@ impl<F: Application> System<F> {
             if let Some((_, members)) = walk.lists[list].as_mut() {
                 members.insert(0, c);
             }
-            self.find_one_point_splits(walk, partner, level + 1, Some(c), Some(d));
+            self.find_one_point_splits(walk, partner, level + 1, Some(c), Some(d), condition);
         }
         // The walk of the circular list from the head visits each member one time, also when an include removes it.
         let members = walk.lists[list].as_ref().map_or_else(Vec::new, |(_, m)| m.clone());
@@ -214,6 +231,7 @@ impl<F: Application> System<F> {
     /// (`DCM2_split_parent_data::parent`, 0x9b05f0) gives null, and the child data (0x5991b0) gives its +24. The port
     /// keeps them in [`crate::system::split_off::SplitNodes`]. The radius child of [`GNode::original`] has
     /// parent data, thus no parent. The port makes no `DCM2_clone_g_node`, whose slot 48 (0x2f5fc0) gives +528.
+    #[cfg(test)]
     fn store_bonds_on_family(
         &self,
         g: Id<GNode>,
@@ -222,23 +240,42 @@ impl<F: Application> System<F> {
         family: &mut Vec<Id<GNode>>,
         bonds: &mut Vec<Id<Bond>>,
     ) {
+        self.store_bonds_on_family_with(g, bond_type, flagged, family, bonds, None);
+    }
+
+    /// `store_bonds_on_family(g, bond_type, h_stack, g_stack, flag, condition)` (0x76afb0): refer to
+    /// `store_bonds_on_family`. With a condition, a bond goes on the h stack only if its d node gives `true` for the
+    /// condition. O(b) in the bonds of the family, plus the conditions.
+    fn store_bonds_on_family_with(
+        &self,
+        g: Id<GNode>,
+        bond_type: u32,
+        flagged: &mut BTreeSet<Id<GNode>>,
+        family: &mut Vec<Id<GNode>>,
+        bonds: &mut Vec<Id<Bond>>,
+        condition: DNodeCondition<'_, Self>,
+    ) {
         if !flagged.insert(g) {
             return;
         }
         family.push(g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-            let properties = self.d_nodes[self.bonds[h].d_node].properties;
+            let d = self.bonds[h].d_node;
+            if condition.is_some_and(|c| !c(self, d)) {
+                continue;
+            }
+            let properties = self.d_nodes[d].properties;
             if (properties >> bond_type) & 1 != 0 {
                 bonds.push(h);
             }
         }
         if let Some(parent) = self.split_parent(g) {
-            self.store_bonds_on_family(parent, bond_type, flagged, family, bonds);
+            self.store_bonds_on_family_with(parent, bond_type, flagged, family, bonds, condition);
         }
         // `DCM2_g_node::child(g, i)` for i = 0, 1, ... until null.
         let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for child in children {
-            self.store_bonds_on_family(child, bond_type, flagged, family, bonds);
+            self.store_bonds_on_family_with(child, bond_type, flagged, family, bonds, condition);
         }
     }
 }
