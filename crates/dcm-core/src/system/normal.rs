@@ -362,7 +362,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. `relax_help_points(false, h1, h2)` (0x740240) gives the help points of the two ends. With `false`, it writes
     ///    nothing into the dimension data, and the two help points are local. A line and a circle do not read them,
-    ///    thus the port computes them only for a line and a parametric curve
+    ///    thus the port computes them only for a line and a parametric curve, and for two circles
     ///    ([`Self::normal_local_help_points`]).
     /// 2. The geometric test of the two ends g1 (the bond +120) and g2 (its pair):
     ///    - A line and a circle (2 or 12): the distance of the centre of the circle (slot 53) from the line
@@ -370,6 +370,8 @@ impl<F: Application> System<F> {
     ///    - A line and a parametric curve (the types 3 thru 6 and 18 thru 21), in each sequence:
     ///      `l_pa_normal_satisfied` ([`Self::l_pa_normal_satisfied`]) with the help point of the curve end and the
     ///      discontinuity side of the curve end (slot 10 of the data, `pn_discon_side(g)`).
+    ///    - Two circles: the intersection and the normal turning point of the two circles
+    ///      ([`Self::circle_circle_normal_satisfied`]).
     ///    - Other pairs of a line or a circle with a type that has no case go to step 3.
     /// 3. With the normal alignment `DCM_NORM_ALIGN_FREE` (data +84 is 3), or with no support array (+312, also
     ///    through +320), the result is `true`. Else each support d node that is not null must be satisfied (slot
@@ -377,7 +379,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the pairs of two circles, of a circle and a curve, and of two curves (task S.3), and for a
+    /// For the pairs of a circle and a curve, and of two curves (task S.3), and for a
     /// support array (the support d nodes of `prepare_for_resolve` come with task B.4).
     pub(crate) fn normal_satisfied(&self, d: Id<DNode>, option: i32) -> bool {
         self.assert_no_satisfied_reads(d);
@@ -407,7 +409,7 @@ impl<F: Application> System<F> {
                 self.l_pa_normal_satisfied(g1, g2, h2, side(1))
             }
             2 | 12 if k2 == GeometryKind::LINE => line_and_circle(g2, g1),
-            2 | 12 if circle(k2) => help_points("two circles"),
+            2 | 12 if circle(k2) => self.circle_circle_normal_satisfied(d),
             2 | 12 if is_parametric(k2) => help_points("c_pa_normal_satisfied (0x740810)"),
             _ if is_parametric(k1) && k2 == GeometryKind::LINE => {
                 let [h1, _] = self.normal_local_help_points(d);

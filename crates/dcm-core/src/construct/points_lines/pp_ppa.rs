@@ -497,6 +497,9 @@ fn restart_from_point(first: &PpPpaData, t0: f64) -> Option<(f64, bool)> {
     let mut y = x + step;
     let (upper, lower) = match curve_limits(&curve) {
         Nr1Limits::Curve { lo, hi } => (f64::from_bits(hi), f64::from_bits(lo)),
+        // `BH_current_bounds` (slot 8, the base 0x2b9bb0) of `DCM2_period_limits`: the upper limit (hi) and the
+        // lower limit (lo).
+        Nr1Limits::Period(p) => (p.hi(), p.lo()),
         other => stop(
             &format!("the bound handler {other:?} of the start at the point (the byte +113)"),
             0x78_e431,

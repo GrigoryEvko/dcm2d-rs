@@ -523,7 +523,17 @@ impl<F: Application> System<F> {
                 "the measure of compute_size (0x4803e0) of a d node of an offset tree (measure_offset_dimension of slot \
                  93, 0x415ac0) comes with task B.4"
             );
-            self.measure_undirected_distance(d)
+            // The decompiled lines 79 thru 97: a3 is 1 if the circle root +244 is not 0 or the data has a help point,
+            // and the two ends are not two lines.
+            let node = &self.d_nodes[d];
+            let lines = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::LINE);
+            let signed = (node.circle_roots[1] != 0 || node.data.help_points.contains(&true)) && !lines;
+            if signed {
+                let (ok, m) = self.internal_distance_signed_measure_flag(d, false);
+                ok.then_some(m)
+            } else {
+                self.measure_undirected_distance(d)
+            }
         };
         let size = measured.unwrap_or(0.0);
         let state = self.globals.apply_state;
@@ -595,6 +605,17 @@ impl<F: Application> System<F> {
     /// For the stops of the delta and of slot 259.
     #[must_use]
     pub fn equal_distance_satisfied(&self, d: Id<DNode>) -> bool {
+        self.equal_distance_satisfied_option(d, 0)
+    }
+
+    /// [`Self::equal_distance_satisfied`] with the option of slot 107: the delta gets `option != 1` (0x462f2b) as
+    /// its argument `correct`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::equal_distance_satisfied`].
+    #[must_use]
+    pub fn equal_distance_satisfied_option(&self, d: Id<DNode>, option: i32) -> bool {
         if !matches!(
             self.d_nodes[d].equal,
             Some(super::equal_distance::EqualLink::Owner { .. })
@@ -603,36 +624,163 @@ impl<F: Application> System<F> {
             return status > 2 && status != 5;
         }
         // `comisd L, |delta|` with `setnbe` (0x462f39): a NaN gives false, as `>` in Rust.
-        self.globals.resolutions.linear > self.equal_distance_delta(d)
+        self.globals.resolutions.linear > self.equal_distance_delta_with(d, option != 1)
     }
 
-    /// `DCM2_equal_dimension_d_node::distance_delta(a1)` (0x462a70) for two internal distances of points with no
-    /// half space: slot 93 of the two internal distances gives m1 and m2. All ends are points, thus the two
-    /// measures lose their signs, and the result is `| |m1| − |m2| |`. O(1).
-    ///
-    /// The port measures with [`dm_measured_value`] of the ends in the present view.
+    /// `DCM2_equal_dimension_d_node::distance_delta(true)` (0x462a70): refer to [`Self::equal_distance_delta_with`].
     ///
     /// # Panics
     ///
-    /// For an EQUAL_DISTANCE d node before slot 89, for an end that is not a point, and for a half space (task B.4).
+    /// As [`Self::equal_distance_delta_with`].
     #[must_use]
     pub fn equal_distance_delta(&self, d: Id<DNode>) -> f64 {
+        self.equal_distance_delta_with(d, true)
+    }
+
+    /// `DCM2_equal_dimension_d_node::distance_delta(correct)` (0x462a70) of the two internal distances d1 (+344) and
+    /// d2 (+352) of the EQUAL_DISTANCE `d`. O(1).
+    ///
+    /// 1. m1 and m2 are slot 93 of d1 and d2 (`measure_dimension(&m, correct, true, false, null, null)`,
+    ///    [`Self::internal_distance_signed_measure`]).
+    /// 2. If d1 or d2 is between two points (two ends of the type 0), m1 and m2 lose their signs (the mask
+    ///    `xmmword_B872C0`).
+    /// 3. If d1 or d2 is passive (slot 106), m1 and m2 lose their signs.
+    /// 4. Unless d1 and d2 both have a half space (`DCM2_d_node::half_space_set`, 0x40e730): if d1 or d2 is between a
+    ///    circle (the type 2 or 12) and a point, m1 and m2 lose their signs.
+    /// 5. The flag 0x20 of the data of `d` and slot 21 of the manager (`configuring_state`) give the first test: if d1
+    ///    or d2 has a half space, m1 and m2 keep their signs. Else, if the d node of the defining hes node
+    ///    (`DCM2_equal_size::defining`, 0x487770) is d1 or d2, they lose their signs.
+    /// 6. The result is |m1 − m2|.
+    ///
+    /// For two internal distances of points, the result is `| |m1| − |m2| |`: the port measures each pair of points
+    /// with [`dm_measured_value`] of the ends in the present view.
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_DISTANCE d node before slot 89 (task B.4), and for the panics of
+    /// [`Self::internal_distance_signed_measure`].
+    #[must_use]
+    pub fn equal_distance_delta_with(&self, d: Id<DNode>, correct: bool) -> f64 {
         let Some(super::equal_distance::EqualLink::Owner { internal, .. }) = self.d_nodes[d].equal else {
             panic!("satisfied (0x462f00) of an EQUAL_DISTANCE d node before slot 89 (slot 259) comes with task B.4");
         };
         let angular = self.globals.resolutions.angular;
-        let [m1, m2] = internal.map(|x| {
+        let kinds = internal.map(|x| self.equal_ends_of(x).map(|e| self.geometry(e).kind.0));
+        let [mut m1, mut m2] = internal.map(|x| {
             let ends = self.equal_ends_of(x);
-            assert!(
-                ends.iter().all(|&e| self.geometry(e).kind == GeometryKind::POINT)
-                    && self.d_nodes[x].data.half_spaces == [0, 0],
-                "distance_delta (0x462a70) of an internal distance that is not between two points with no half \
-                 space comes with task B.4"
-            );
-            let values = ends.map(|e| self.view_value(e));
-            dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular).unwrap_or(0.0)
+            if ends.iter().all(|&e| self.geometry(e).kind == GeometryKind::POINT) {
+                let values = ends.map(|e| self.view_value(e));
+                dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular).unwrap_or(0.0)
+            } else {
+                self.internal_distance_signed_measure(x, correct)
+            }
         });
-        (m1.abs() - m2.abs()).abs()
+        let unsign = |m1: &mut f64, m2: &mut f64| {
+            *m1 = m1.abs();
+            *m2 = m2.abs();
+        };
+        if kinds.iter().any(|k| k[0] == 0 && k[1] == 0) {
+            unsign(&mut m1, &mut m2);
+        }
+        if internal.iter().any(|&x| self.d_passive(x)) {
+            unsign(&mut m1, &mut m2);
+        }
+        let half_space = internal.map(|x| self.d_nodes[x].data.half_spaces != [0, 0]);
+        let circle = |k: i32| matches!(k, 2 | 12);
+        let circle_point = |k: [i32; 2]| (circle(k[0]) && k[1] == 0) || (k[0] == 0 && circle(k[1]));
+        if !(half_space[0] && half_space[1]) && kinds.iter().any(|&k| circle_point(k)) {
+            unsign(&mut m1, &mut m2);
+        }
+        if !(half_space[0] || half_space[1]) {
+            let size = self.equal_size_of_d(internal[0]);
+            let defining = size.and_then(|s| self.equal_size(s).defining.as_ref().and_then(|v| v.first().copied()));
+            if defining.is_some_and(|x| internal.contains(&x)) {
+                unsign(&mut m1, &mut m2);
+            }
+        }
+        (m1 - m2).abs()
+    }
+
+    /// Slot 93 of an internal distance `x` with the sign of `measure_undirected_distance(&m, correct, true, false,
+    /// null, null)` (0x40a310). O(1).
+    ///
+    /// 1. With `correct`, slot 95 (`solved_value`) is called, and its result is not used.
+    /// 2. m is `DCM2_dm_distance(&m, g1, g2, data, circle_root(1), correct, 0.0)` of the bond geometries, with the data
+    ///    of slot 170. A flag `false` keeps the measure of the call.
+    /// 3. With a circle end (the type 2 or 12): a minimum-distance root r (+244) gives |m|. If r is a minimum-distance
+    ///    root that is not 0 and not the measured root r0 (`DCM2_dimension_data::dm_circle_root(0)`), with the circle
+    ///    signs (s1, s2) of r and (t1, t2) of r0: if each circle end k has sk + tk = 0, m changes its sign.
+    /// 4. With no circle end: |m|. Two lines take the root test of slot 60 (task B.4). Else, if
+    ///    `DCM2_dimension_root_changed(g1, g2, data, 1)` (0x2b8580, [`super::dynamic_root::dimension_root_changed`]),
+    ///    m changes its sign.
+    /// 5. If `DCM2_dm_factorisable_chirality` (0x38d890) is false (two points) and the data has the flag 0x10000, m
+    ///    changes its sign.
+    ///
+    /// # Panics
+    ///
+    /// For two lines (`set_root_number(1)` of slot 60 with `DCM2_preserve_full_root_information`, task B.4), and for
+    /// the panics of the measure and of the root test.
+    #[must_use]
+    pub fn internal_distance_signed_measure(&self, x: Id<DNode>, correct: bool) -> f64 {
+        self.internal_distance_signed_measure_flag(x, correct).1
+    }
+
+    /// [`Self::internal_distance_signed_measure`] with the flag of `DCM2_dm_distance`, the result of slot 93. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::internal_distance_signed_measure`].
+    #[must_use]
+    pub fn internal_distance_signed_measure_flag(&self, x: Id<DNode>, correct: bool) -> (bool, f64) {
+        if correct {
+            let _ = self.solved_value(x);
+        }
+        let node = &self.d_nodes[x];
+        let [e1, e2] = self.equal_ends_of(x);
+        let (b1, b2) = (self.bond_geometry(e1), self.bond_geometry(e2));
+        let globals = self.bond_globals();
+        let root = node.circle_roots[1];
+        let (measured, mut m) = crate::measure::correct_points::dm_distance_with_globals(
+            &b1,
+            &b2,
+            &node.data,
+            root,
+            correct,
+            0.0,
+            &globals,
+            self.point_tolerances(),
+        );
+        let [k1, k2] = [e1, e2].map(|e| self.geometry(e).kind.0);
+        let circle = [k1, k2].map(|k| matches!(k, 2 | 12));
+        let r = crate::measure::roots::CircleRoot(root);
+        if circle[0] || circle[1] {
+            if r.is_minimum_distance() {
+                m = m.abs();
+            }
+            let r0 = self.dm_circle_root(x, false);
+            if r.is_minimum_distance() && r0.0 != root && root != 0 {
+                let [s1, s2, _] = r.signs();
+                let [t1, t2, _] = r0.signs();
+                if (!circle[0] || s1 + t1 == 0) && (!circle[1] || s2 + t2 == 0) {
+                    m = -m;
+                }
+            }
+        } else {
+            m = m.abs();
+            assert!(
+                !(k1 == 1 && k2 == 1),
+                "the root test of two lines in measure_undirected_distance (0x40a310) of an internal distance comes \
+                 with task B.4"
+            );
+            if super::dynamic_root::dimension_root_changed(&b1, &b2, &node.data, 1, globals) {
+                m = -m;
+            }
+        }
+        let points = k1 == 0 && k2 == 0;
+        if points && node.data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0 {
+            m = -m;
+        }
+        (measured, m)
     }
 
     /// The part of `DCM2_equal_dimension_d_node::erase` (slot 21, 0x465530) before the base `DCM2_d_node::erase`.
