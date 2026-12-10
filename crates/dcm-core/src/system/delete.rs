@@ -216,7 +216,16 @@ impl<F: Application> System<F> {
             self.erase_p_nodes_of_bonds(d);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
-            self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
+            // `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0): the flag 0x20 of the data goes to slot 25 of the
+            // profile manager, if there is one.
+            if node.data.flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+                if let Some(manager) = self.pgm.shared_manager() {
+                    self.app.send_frustum_reads();
+                    manager.pgm_erased_node(1, d_handle(d), node.app);
+                }
+            } else {
+                self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
+            }
         }
         if let Some(radii) = self.partitions[main].radii {
             while let Some(r) = self.r_lists[radii].head() {

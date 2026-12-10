@@ -48,6 +48,10 @@ pub struct Geometry {
     pub app: AppPtr,
     /// `true` for an internal geometry (+32 is `!internal`). The frustum gate reads +32 bit 0.
     pub internal: bool,
+    /// The bits 1 and 2 of +32 and the PGM frustum pointer +48: a geometry of slot 27 of the PGM interface asks the
+    /// profile manager in place of the application (refer to [`crate::pgm::frustum`]). The test
+    /// `DCM2_geometry_freedom::internal` (`+32 == 0`) is [`Self::internal_word`].
+    pub pgm: crate::pgm::frustum::PgmBits,
     /// The five transform slots (+56 to +280) and the rigid concatenation (+336)
     pub slots: TransformSlots,
     /// The cached value that the last cache refresh read from the application (point +392, line base point
@@ -119,6 +123,20 @@ pub struct Geometry {
 }
 
 impl Geometry {
+    /// `DCM2_geometry_freedom::internal` (0x5b06f0 for the base class): the frustum word +32 is 0. A geometry of the
+    /// PGM interface has a clear bit 0 ([`Self::internal`]) but the bit 1 or 2, thus it is not internal here. O(1).
+    #[must_use]
+    pub const fn internal_word(&self) -> bool {
+        self.internal && self.pgm.is_clear()
+    }
+
+    /// Return `true` if a reader of the geometry asks the PGM frustum: the bit 0 of +32 is clear and the bit 1 is
+    /// set (for example `DCM2_point::update_cached_value`, 0x5b8040). O(1).
+    #[must_use]
+    pub const fn reads_pgm_frustum(&self) -> bool {
+        self.internal && self.pgm.frustum
+    }
+
     /// Make the geometry of `make_geometry_data` (0x5e4750) for an application node of `add_g`.
     ///
     /// The point, the line, and the circle get their classes when `caching` (option 10000) is on: the cached
@@ -154,6 +172,7 @@ impl Geometry {
             creation_number: 0,
             app,
             internal: false,
+            pgm: crate::pgm::frustum::PgmBits::default(),
             slots: TransformSlots::default(),
             cached,
             flags_372: 1,
@@ -190,6 +209,7 @@ impl Geometry {
             creation_number: 0,
             app: parent.app,
             internal: parent.internal,
+            pgm: parent.pgm,
             slots: TransformSlots {
                 slots: parent.slots.slots,
                 rigid: None,
@@ -237,6 +257,12 @@ impl Geometry {
             creation_number: 0,
             app: parent.app,
             internal: true,
+            // `base_copy` copies +48, and the constructor clears the word +32.
+            pgm: crate::pgm::frustum::PgmBits {
+                pointer: parent.pgm.pointer,
+                frustum: false,
+                managed: false,
+            },
             slots: TransformSlots {
                 slots: parent.slots.slots,
                 rigid: None,

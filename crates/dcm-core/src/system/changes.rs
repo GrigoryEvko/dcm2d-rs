@@ -301,8 +301,8 @@ impl<F: Application> System<F> {
         }
         let node = &mut self.d_nodes[d];
         node.changed = longevity;
-        let (status, app) = (node.status, node.app);
-        self.unknown_status_callback(status, app);
+        let (status, app, data_flags) = (node.status, node.app, node.data.flags);
+        self.unknown_status_callback(status, app, data_flags);
         let node = &mut self.d_nodes[d];
         (node.status, node.previous_status) = (0, [0, 0]);
         if let Some(v) = self.v_variable_g(super::nodes::VNode::D(d)) {
@@ -382,8 +382,8 @@ impl<F: Application> System<F> {
         }
         let node = &mut self.r_nodes[r];
         node.changed = longevity;
-        let (status, app) = (node.status, node.app);
-        self.unknown_status_callback(status, app);
+        let (status, app, data_flags) = (node.status, node.app, node.data.flags);
+        self.unknown_status_callback(status, app, data_flags);
         let node = &mut self.r_nodes[r];
         (node.status, node.previous_status) = (0, [0, 0]);
         if let Some(v) = self.v_variable_g(super::nodes::VNode::R(r)) {
@@ -394,8 +394,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_dimension_data::status(status, D_UNKNOWN, version)` (0x3846d0) of a d node or an r node: with an
     /// application pointer and a status that is not `D_UNKNOWN` (0), the callback `d_status(status, D_UNKNOWN)` with
-    /// the conversions of the version (option 10060). O(1).
-    fn unknown_status_callback(&mut self, status: i32, app: dcm_types::AppPtr) {
+    /// the conversions of the version (option 10060). The wrapper (0x5602c0) calls slot 50 of the profile manager in
+    /// place of the application for the flag 0x20 of the data flags `data_flags` (+120). O(1).
+    fn unknown_status_callback(&mut self, status: i32, app: dcm_types::AppPtr, data_flags: u32) {
         if status == 0 || app.is_null() {
             return;
         }
@@ -406,7 +407,12 @@ impl<F: Application> System<F> {
             dcm_types::enums::DNodeStatus::try_from(dcm_types::ffi::d_node_status(v))
                 .expect("the status maps give the values 0 to 11 only")
         };
-        self.app.d_status(convert(status), convert(0), app);
+        if data_flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+            self.pgm_frustum_manager(0x56_02c0)
+                .d_status(convert(status) as i32, convert(0) as i32, app);
+        } else {
+            self.app.d_status(convert(status), convert(0), app);
+        }
     }
 
     /// `DCM2_idimension_system::reset_incremental_things(a)` (0x65a470). O(n) in the nodes.
