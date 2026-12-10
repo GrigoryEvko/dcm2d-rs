@@ -1,0 +1,752 @@
+//! The entry layer of `DCM2_idimension_system::process_defined_classes(timing, flagged)` (0x4bb430): the analysis
+//! of the classes that the fixed geometries define, with option 1038100 (task K.5).
+//!
+//! # What the port has
+//!
+//! - The entry with the constructor and the destructor of the object ([`System::process_defined_classes`]).
+//! - `determine_defined_classes` (0x4ba860), the inner `process_defined_classes` (0x4b9d10), `solve_stack`
+//!   (0x4b9520), `add_two_aways` (0x49b790) with `stack_two_aways` (0x4997b0), `initialise_internal_freedoms`
+//!   (0x4a40e0), `detect_contradictions` (0x4b7110), and `set_partially_excited_by_line_intersections` (0x4a54c0).
+//!
+//! Each callee that the port does not have is a named stop at its entry: `stack_one_aways` (0x4b8800),
+//! `propagate_fully_defining` (0x4b4510), `class_defined` (0x4b7e30), `propagate_from_internal_freedom`
+//! (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two `propagate_partially_excited` functions (0x49c330
+//! and 0x4a3b30), `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
+//! `DCM2_internal_freedom::current_state` (0x65f5e0), `exciting_value` (0x4a41e0), `stack_constraints_to_excited`
+//! (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0), `process_redundant_constraints` (0x4b6870), the circle
+//! test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90, the timing 3 only).
+//!
+//! # The measure
+//!
+//! Measured with `gdb` on the original in the `feat` model of the seed 1699 (size 12, a breakpoint on each function
+//! of the entry layer): in the first and the fifth of the 47 entries, the two `determine_defined_classes` find no
+//! class and no internal freedom. Thus each stack is empty, and the entry runs `initialise_internal_freedoms`, the two
+//! inner `process_defined_classes` with `add_two_aways` each, `solve_stack` with an empty stack,
+//! `set_partially_excited_by_line_intersections`, and `detect_contradictions`, with no other call. The second entry
+//! puts one point class (the state 3) onto the stack of the classes, and `stack_one_aways`,
+//! `propagate_fully_defining`, and `class_defined` follow. The fourth entry calls
+//! `equal_dist_class_defined_by_distances` of a scalar class, and no other leaf.
+//!
+//! In the `feat` profile (the 421 models that stopped at the call), 344 models run the first entry to its end and
+//! stop after `prune_overconstrained` at the model box of option 1038100 (`plan.rs`). The other 77 stop in the
+//! first entry: 45 at `current_state` of an internal freedom, 16 at `stack_one_aways` of a direction class, 6 at
+//! `stack_one_aways` of a point class, and 9 at `equal_dist_class_defined_by_distances`.
+
+use dcm_frustum::app::Application;
+
+use super::{Excited, Flagged};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+use crate::system::type_classes::{FcState, GComp, InternalFreedom, TABLE_COUNT, TcItem, TypeClass};
+use crate::system::{Partition, System};
+
+/// The constraint type DISTANCE: `stack_two_aways` and `set_partially_excited_by_line_intersections` read the
+/// distance bonds of a point class
+const DISTANCE: i32 = 6;
+/// The constraint type TANGENT: `stack_two_aways` reads the tangent bonds of a circle class
+const TANGENT: i32 = 7;
+/// The table index of the relative transform classes (0x8000), the types table +128
+const RELATIVE_TRANSFORM_TABLE: usize = 14;
+/// The timing 3 of `process_defined_classes` (decompiled line 2266 of `prune_overconstrained`)
+const TIMING_REDUNDANT: i32 = 3;
+
+/// Panic at the entry of a callee of `process_defined_classes` that the port does not have.
+fn core_stop(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) of DCM2_idimension_system::process_defined_classes comes with task K.5")
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_idimension_system::process_defined_classes(timing, flagged)` (0x4bb430). O(n) in the classes, plus the
+    /// analysis.
+    ///
+    /// The function acts if the object +3280 is null (always in the port) or has the status 1:
+    ///
+    /// 1. The constructor (0x49aed0) makes the object with the mode `timing` (+40). It writes 0 into the integer +48
+    ///    of the d nodes of the dimension list (+104), of the system dimension list (+144), and of the e nodes of the
+    ///    list +184 (`DCM2_v_node_list::reset_int`, 0x72dc50, writes 0 for each argument).
+    /// 2. With the object +3280, `mark_bond_used` of its bond: not in the port.
+    /// 3. `determine_defined_classes(true, flagged)`, then `determine_defined_classes(false, flagged)`
+    ///    ([`Self::determine_defined_classes`]). If both give `true`: the timing 3 calls
+    ///    `process_redundant_constraints` (0x4b6870), then `detect_contradictions`
+    ///    ([`Self::excited_detect_contradictions`]). Else the byte +12 of the active types tables becomes 1.
+    /// 4. The destructor (0x49b3f0): the used bond records (+5488) and the equation records (+6544) write 0 into the
+    ///    integer +48 of their nodes, the nodes of the stack +8624 get 0, each `DCM2_cte_constraint` of the list
+    ///    +13984 gets slot 21, and the dimension list and the system dimension list get `reset_int`. The functions
+    ///    that fill the records, the stack, and the list are not in the port, thus only the `reset_int` acts.
+    ///
+    /// # Panics
+    ///
+    /// At the callees that the port does not have (task K.5), and if the type classes are not complete.
+    pub(in crate::system) fn process_defined_classes(
+        &mut self,
+        p: Id<Partition>,
+        timing: i32,
+        flagged: Option<&Flagged<TypeClass>>,
+    ) {
+        let mut x = Excited::new(timing);
+        self.reset_excited_ints(p, true);
+        let defined = self.determine_defined_classes(p, &mut x, true, flagged)
+            && self.determine_defined_classes(p, &mut x, false, flagged);
+        if defined {
+            if timing == TIMING_REDUNDANT {
+                core_stop("process_redundant_constraints", 0x4b_6870);
+            }
+            self.excited_detect_contradictions(&x);
+        } else {
+            let tt = self.active_tt(p);
+            self.type_classes.tables.entry((p, tt)).or_default().contradicted = true;
+        }
+        self.reset_excited_ints(p, false);
+    }
+
+    /// The `reset_int` calls of the constructor (`with_equations`) and of the destructor: the integer +48 of each d
+    /// node of the dimension list (+104) and of the system dimension list (+144) becomes 0, and with
+    /// `with_equations` also of each e node of the list +184. O(n) in the nodes.
+    fn reset_excited_ints(&mut self, p: Id<Partition>, with_equations: bool) {
+        let partition = &self.partitions[p];
+        let (dimensions, system, equations) = (partition.dimensions, partition.system_dimensions, partition.equations);
+        for list in [dimensions, system] {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                self.d_nodes[d].number = 0;
+            }
+        }
+        if let (true, Some(list)) = (with_equations, equations) {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                self.e_nodes[e].number = 0;
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::determine_defined_classes(direction_only, flagged)` (0x4ba860). The result is
+    /// the result of the inner `process_defined_classes`. O(n) in the classes, plus the analysis.
+    ///
+    /// The byte +14008 gets `direction_only`. The local stack S gets the classes of the stack +48, which no function
+    /// of the port fills (only the constructor and this function read +1072 and +1080). Then:
+    ///
+    /// - Without `direction_only`: each class with members of the 20 types tables of the active tt, from the table 0
+    ///   and from the head of each table. The kind 0x40000 calls `equal_dist_class_defined_by_distances` and the kind
+    ///   9 `linear_pattern_value_defined`. A class with a contradiction is skipped. A class in the state 3 goes to the
+    ///   flagged nodes +2200 and onto S, but not in the mode 3 with no fixed member, and not if +2200 has it. A class
+    ///   in the state 2 goes to +1104 and onto S, in the mode 3 only with the flag of `flagged`.
+    /// - With `direction_only`: the sub class 1 (`DCM2_type_class::type_class(1)`, 0xb33f30) of each class with
+    ///   members of the table 0, with the same tests of the states (no test of +2200), then the sub class 0x8000 of
+    ///   each class with members of the table 14 (the state 3 only). Then `initialise_internal_freedoms` of the
+    ///   internal freedom list of the active tt ([`Self::initialise_internal_freedoms`]).
+    ///
+    /// Then the inner `process_defined_classes(S, F)` with a new flagged set F
+    /// ([`Self::excited_process_defined_classes`]). With the result `true`, without `direction_only`, and in the
+    /// modes 0, 1, 2, 4, and 5: `stack_one_aways` of each class of +1104 (from the newest), then for each class of
+    /// +2200 (from the newest) and each bond item of the class (from the head) with a d node whose two bonds are
+    /// active: `exciting_value` of the d node. Then `solve_stack(F, true)` ([`Self::excited_solve_stack`]) and
+    /// [`Self::set_partially_excited_by_line_intersections`].
+    ///
+    /// # Panics
+    ///
+    /// At the callees that the port does not have (task K.5), for a class of the table 0 or 14 with no sub class, and
+    /// if the type classes are not complete.
+    fn determine_defined_classes(
+        &mut self,
+        p: Id<Partition>,
+        x: &mut Excited,
+        direction_only: bool,
+        flagged: Option<&Flagged<TypeClass>>,
+    ) -> bool {
+        x.direction_only = direction_only;
+        let tt = self.active_tt(p);
+        let mut s: Vec<Id<TypeClass>> = Vec::new();
+        let flagged_has = |c: Id<TypeClass>| flagged.is_some_and(|f| f.contains(c));
+        if direction_only {
+            for c in self.type_classes.classes_of(p, tt, 0) {
+                if self.type_classes.classes[c].members.is_empty() {
+                    continue;
+                }
+                let c1 = self
+                    .sub_class_of(c, GComp::DIRECTION)
+                    .expect("determine_defined_classes (0x4ba860) reads the direction class of a class of the table 0");
+                let class = &self.type_classes.classes[c1];
+                if class.includes_contradiction() {
+                    continue;
+                }
+                match class.state {
+                    FcState::Fixed => {
+                        if x.mode != TIMING_REDUNDANT || self.excited_has_fixed_member(c1) {
+                            x.fixed.push(c1);
+                            s.push(c1);
+                        }
+                    }
+                    FcState::Defined => {
+                        if x.mode != TIMING_REDUNDANT || flagged_has(c1) {
+                            x.defined.push(c1);
+                            s.push(c1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for c in self.type_classes.classes_of(p, tt, RELATIVE_TRANSFORM_TABLE) {
+                if self.type_classes.classes[c].members.is_empty() {
+                    continue;
+                }
+                let c1 = self.sub_class_of(c, GComp::RELATIVE_TRANSFORM).expect(
+                    "determine_defined_classes (0x4ba860) reads the relative transform class of a class of the table 14",
+                );
+                let class = &self.type_classes.classes[c1];
+                if !class.includes_contradiction()
+                    && class.state == FcState::Fixed
+                    && (x.mode != TIMING_REDUNDANT || self.excited_has_fixed_member(c1))
+                {
+                    x.fixed.push(c1);
+                    s.push(c1);
+                }
+            }
+            self.initialise_internal_freedoms(p, x);
+        } else {
+            for index in 0..TABLE_COUNT {
+                for c in self.type_classes.classes_of(p, tt, index) {
+                    if self.type_classes.classes[c].members.is_empty() {
+                        continue;
+                    }
+                    match self.type_classes.classes[c].kind() {
+                        GComp::SCALAR => core_stop("equal_dist_class_defined_by_distances", 0x4a_bf80),
+                        GComp::LINEAR_PATTERN => core_stop("linear_pattern_value_defined", 0x4a_b420),
+                        _ => {}
+                    }
+                    let class = &self.type_classes.classes[c];
+                    if class.includes_contradiction() {
+                        continue;
+                    }
+                    match class.state {
+                        FcState::Fixed => {
+                            if (x.mode == TIMING_REDUNDANT && !self.excited_has_fixed_member(c)) || x.fixed.contains(c)
+                            {
+                                continue;
+                            }
+                            x.fixed.push(c);
+                            s.push(c);
+                        }
+                        FcState::Defined => {
+                            if x.mode != TIMING_REDUNDANT || flagged_has(c) {
+                                x.defined.push(c);
+                                s.push(c);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        let mut f = Flagged::default();
+        let result = self.excited_process_defined_classes(x, &mut s, &mut f);
+        if result && !direction_only && matches!(x.mode, 0 | 1 | 2 | 4 | 5) {
+            let defined: Vec<Id<TypeClass>> = x.defined.newest_first().collect();
+            for c in defined {
+                self.excited_stack_one_aways(x, c, &mut f);
+            }
+            let fixed: Vec<Id<TypeClass>> = x.fixed.newest_first().collect();
+            for c in fixed {
+                for &item in &self.type_classes.classes[c].items {
+                    let h = self.type_classes.items[item].bond;
+                    let d = self.bonds[h].d_node;
+                    let [h1, h2] = self.d_nodes[d].bonds;
+                    if !self.bonds[h1].passive && !self.bonds[h2].passive {
+                        core_stop("exciting_value", 0x4a_41e0);
+                    }
+                }
+            }
+            self.excited_solve_stack(x, &mut f, true);
+            self.set_partially_excited_by_line_intersections(x);
+        }
+        result
+    }
+
+    /// `DCM2_type_class::has_fixed_member()` (0xb33d90) in the mode 3. The timing 3 is not in the port.
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_has_fixed_member(&self, c: Id<TypeClass>) -> bool {
+        let kind = self.type_classes.classes[c].kind().0;
+        core_stop(
+            &format!("has_fixed_member of a class of the kind {kind} in the timing 3"),
+            0xb3_3d90,
+        )
+    }
+
+    /// `DCM2_constrained_to_excited::initialise_internal_freedoms(list)` (0x4a40e0): each internal freedom of the
+    /// list of the active tt, from the head, that is not in the flagged nodes +3296 or +4392 gets `current_state`
+    /// (0x65f5e0), and the states 2 and 3 give `class_now_defined(f)` (0x4a3ed0). O(f) in the internal freedoms.
+    ///
+    /// # Panics
+    ///
+    /// For an internal freedom that is not flagged: `DCM2_internal_freedom::current_state` is not in the port (task
+    /// K.5).
+    fn initialise_internal_freedoms(&self, p: Id<Partition>, x: &Excited) {
+        let tt = self.active_tt(p);
+        let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
+            return;
+        };
+        for &f in &list.freedoms {
+            if x.intf_defined.contains(f) || x.intf_fixed.contains(f) {
+                continue;
+            }
+            self.internal_freedom_current_state(f);
+        }
+    }
+
+    /// `DCM2_internal_freedom::current_state()` (0x65f5e0).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn internal_freedom_current_state(&self, f: Id<InternalFreedom>) -> FcState {
+        let number = self.type_classes.freedoms[f].number;
+        core_stop(
+            &format!(
+                "DCM2_internal_freedom::current_state of the internal freedom {number} in initialise_internal_freedoms"
+            ),
+            0x65_f5e0,
+        )
+    }
+
+    /// The inner `DCM2_constrained_to_excited::process_defined_classes(S, F)` (0x4b9d10). The result is `false` if a
+    /// propagation gives 1 or a stop byte (+13976 thru +13979) is set, else `true`. O(n) in the classes, plus the
+    /// analysis.
+    ///
+    /// The local stack L, the stacks A (classes) and B (internal freedoms) of the propagations, and the local flagged
+    /// set T. The stacks pop their newest item. Until S and F are empty:
+    ///
+    /// 1. Each class c that S pops goes onto L and gets `stack_one_aways(c, F)` and `propagate_fully_defining(c, A,
+    ///    B, true)`. The result 1 gives `false`. The result 3 moves each class of A onto S and L (with
+    ///    `stack_one_aways`), and gives each internal freedom of B `propagate_from_internal_freedom(f, F)`.
+    /// 2. Each class that F pops and that +1104, +2200, and +12880 do not have goes to T. With `class_defined(c,
+    ///    true)`, a stop byte gives `false`, else c goes onto S with `stack_one_aways`.
+    /// 3. With S empty: each class that L pops gets `propagate_fully_defining(c, A, B, false)`, with the results as
+    ///    in step 1. A class of A that goes onto S ends this step. Else `add_two_aways(T)`
+    ///    ([`Self::excited_add_two_aways`]), and the first class that T pops, that the three flagged nodes do not
+    ///    have, and that `class_defined(c, false)` defines goes onto S and L with `stack_one_aways` (a stop byte gives
+    ///    `false`).
+    ///
+    /// # Panics
+    ///
+    /// At the callees that the port does not have (task K.5).
+    fn excited_process_defined_classes(
+        &mut self,
+        x: &mut Excited,
+        s: &mut Vec<Id<TypeClass>>,
+        f: &mut Flagged<TypeClass>,
+    ) -> bool {
+        let mut l: Vec<Id<TypeClass>> = Vec::new();
+        let mut a: Vec<Id<TypeClass>> = Vec::new();
+        let mut b: Vec<Id<InternalFreedom>> = Vec::new();
+        let mut t: Flagged<TypeClass> = Flagged::default();
+        loop {
+            while let Some(c) = s.pop() {
+                l.push(c);
+                self.excited_stack_one_aways(x, c, f);
+                match self.excited_propagate_fully_defining(x, c, &mut a, &mut b, true) {
+                    1 => return false,
+                    3 => {
+                        while let Some(n) = a.pop() {
+                            s.push(n);
+                            l.push(n);
+                            self.excited_stack_one_aways(x, n, f);
+                        }
+                        while let Some(i) = b.pop() {
+                            self.excited_propagate_from_internal_freedom(x, i, f);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            while let Some(c) = f.pop() {
+                if x.known(c) {
+                    continue;
+                }
+                t.push(c);
+                if self.excited_class_defined(x, c, true) {
+                    if x.stopped() {
+                        return false;
+                    }
+                    s.push(c);
+                    self.excited_stack_one_aways(x, c, f);
+                }
+            }
+            if !s.is_empty() {
+                continue;
+            }
+            let mut changed = false;
+            while let Some(c) = l.pop() {
+                match self.excited_propagate_fully_defining(x, c, &mut a, &mut b, false) {
+                    1 => return false,
+                    3 => {
+                        changed = false;
+                        while let Some(n) = a.pop() {
+                            s.push(n);
+                            l.push(n);
+                            changed = true;
+                            self.excited_stack_one_aways(x, n, f);
+                        }
+                        while let Some(i) = b.pop() {
+                            self.excited_propagate_from_internal_freedom(x, i, f);
+                        }
+                        if changed {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !changed {
+                self.excited_add_two_aways(x, &mut t);
+                while let Some(c) = t.pop() {
+                    if !x.known(c) && self.excited_class_defined(x, c, false) {
+                        if x.stopped() {
+                            return false;
+                        }
+                        s.push(c);
+                        l.push(c);
+                        self.excited_stack_one_aways(x, c, f);
+                        break;
+                    }
+                }
+            }
+            if s.is_empty() && f.is_empty() {
+                return true;
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::add_two_aways(F)` (0x49b790). O(n) in the classes of F.
+    ///
+    /// Each class that F pops goes onto a local stack L and to a local flagged set T. Then each circle class (the
+    /// kind 514) of L, from the first pop, gets `stack_two_aways(c, T)` ([`Self::excited_stack_two_aways`]). Then
+    /// each class that T pops goes to F. Thus F keeps the sequence of its classes, with the two-away classes below
+    /// them.
+    fn excited_add_two_aways(&self, x: &Excited, f: &mut Flagged<TypeClass>) {
+        let mut popped = Vec::new();
+        let mut t: Flagged<TypeClass> = Flagged::default();
+        while let Some(c) = f.pop() {
+            popped.push(c);
+            t.push(c);
+        }
+        for c in popped {
+            if self.type_classes.classes[c].kind() == GComp::CIRCLE {
+                self.excited_stack_two_aways(x, c, &mut t);
+            }
+        }
+        while let Some(c) = t.pop() {
+            f.push(c);
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::stack_two_aways(c, F)` (0x4a4b70 and its part 0x4997b0) of a circle class `c`.
+    /// O(b) in the bond items.
+    ///
+    /// 1. Each bond item of the position class of `c` (`type_class(512)`), from the head, whose d node is a DISTANCE
+    ///    and whose partner class is a line class (the kind 1025) that +1104 and +2200 do not have: the partner class
+    ///    goes to F.
+    /// 2. The same for each bond item of `c` whose d node is a TANGENT.
+    ///
+    /// # Panics
+    ///
+    /// For a circle class with no position class.
+    fn excited_stack_two_aways(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
+        let position = self
+            .sub_class_of(c, GComp::POSITION)
+            .expect("stack_two_aways (0x4997b0) reads the position class of a circle class");
+        for (class, kind) in [(position, DISTANCE), (c, TANGENT)] {
+            for &item in &self.type_classes.classes[class].items {
+                let it = &self.type_classes.items[item];
+                if self.d_nodes[self.bonds[it.bond].d_node].kind.0 != kind {
+                    continue;
+                }
+                let partner = self.excited_partner_class(item);
+                if self.type_classes.classes[partner].kind() == GComp::LINE && !x.flagged(Some(partner)) {
+                    f.push(partner);
+                }
+            }
+        }
+    }
+
+    /// The class of the partner item (+80 → +8 → +24) of the bond item `item`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a bond item with no partner.
+    fn excited_partner_class(&self, item: Id<TcItem>) -> Id<TypeClass> {
+        let partner = self.type_classes.items[item]
+            .partner
+            .expect("a bond item of DCM2_constrained_to_excited has a partner item (+80)");
+        self.type_classes.items[partner].class
+    }
+
+    /// `DCM2_constrained_to_excited::solve_stack(F, b)` (0x4b9520). The result is `false` at a stop byte, else
+    /// `true`. O(n) in the classes, plus the analysis.
+    ///
+    /// The byte +14009 gets `b`. Without `b`, `add_two_aways(F)` comes first. Then, while a class was defined in the
+    /// last pass: each class c that F pops and that +1104, +2200, and +12880 do not have gets `class_defined(c,
+    /// false)`. A defined class of +1104 or +2200 gets `propagate_all_fully_defining(c, F)`, and a defined class of
+    /// +12880 the two `propagate_partially_excited` functions. A stop byte (+13976 thru +13979) then gives `false`. A
+    /// class that is not defined goes to a local flagged set T. At the end,
+    /// each class that T pops and that +1104 and +2200 do not have goes back to F, and the byte +14009 gets 0.
+    ///
+    /// # Panics
+    ///
+    /// At the callees that the port does not have (task K.5).
+    fn excited_solve_stack(&mut self, x: &mut Excited, f: &mut Flagged<TypeClass>, b: bool) -> bool {
+        x.solving_stack = b;
+        let mut t: Flagged<TypeClass> = Flagged::default();
+        if !x.solving_stack {
+            self.excited_add_two_aways(x, f);
+        }
+        loop {
+            let mut again = false;
+            while let Some(c) = f.pop() {
+                if x.known(c) {
+                    continue;
+                }
+                if !self.excited_class_defined(x, c, false) {
+                    t.push(c);
+                    continue;
+                }
+                if x.defined.contains(c) || x.fixed.contains(c) {
+                    self.excited_propagate_all_fully_defining(x, c, f);
+                } else if x.partial.contains(c) {
+                    core_stop("propagate_partially_excited_to_super_classes", 0x49_c330);
+                }
+                // The byte +13976 and the byte +13978 give 0 through `LABEL_19`, and the bytes +13977 and +13979 give
+                // the value of the byte before them, which is 0 there.
+                if x.stopped() {
+                    return false;
+                }
+                again = true;
+            }
+            if !again {
+                break;
+            }
+        }
+        while let Some(c) = t.pop() {
+            if !x.flagged(Some(c)) {
+                f.push(c);
+            }
+        }
+        x.solving_stack = false;
+        true
+    }
+
+    /// `DCM2_constrained_to_excited::detect_contradictions()` (0x4b7110). O(n) in the classes.
+    ///
+    /// For each class of +1104 (from the newest): `stack_constraints_to_excited` and `stack_constraints_to_fixed`,
+    /// and `unsatisfied` of each constraint whose support class is flagged. Then for each class of +2200:
+    /// `stack_constraints_to_fixed`. A violated constraint gives `force_contradicted` to its classes and sets the byte
+    /// +13976. With no class in the two flagged nodes, the function does nothing.
+    ///
+    /// # Panics
+    ///
+    /// For a class of +1104 or +2200: the stack functions are not in the port (task K.5).
+    fn excited_detect_contradictions(&self, x: &Excited) {
+        if let Some(c) = x.defined.newest_first().next() {
+            let kind = self.type_classes.classes[c].kind().0;
+            core_stop(
+                &format!("stack_constraints_to_excited of a class of the kind {kind} in detect_contradictions"),
+                0x4b_5330,
+            );
+        }
+        if let Some(c) = x.fixed.newest_first().next() {
+            let kind = self.type_classes.classes[c].kind().0;
+            core_stop(
+                &format!("stack_constraints_to_fixed of a class of the kind {kind} in detect_contradictions"),
+                0x4b_60d0,
+            );
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::set_partially_excited_by_line_intersections()` (0x4a54c0). O(b²) in the bond
+    /// items.
+    ///
+    /// For each line class (the kind 1025) of +1104, from the newest, and each bond item of it from the head: a
+    /// partner point class (the kind 512) that is not in the states 2 thru 4, with a DISTANCE d node whose two bonds
+    /// are active. Then for each bond item of that point class: a partner circle class (the kind 514) in the state 0
+    /// that +1104 and +2200 do not have gets slot 43 of the class, the test of its DISTANCE, and the distances of the
+    /// two rays of the constrained geometry of the line class to the circle. A circle that a ray does not reach gets
+    /// `set_partially_excited` (0xb32880).
+    ///
+    /// # Panics
+    ///
+    /// At slot 43 of such a circle class (task K.5).
+    fn set_partially_excited_by_line_intersections(&self, x: &Excited) {
+        let defined: Vec<Id<TypeClass>> = x.defined.newest_first().collect();
+        for line in defined {
+            if self.type_classes.classes[line].kind() != GComp::LINE {
+                continue;
+            }
+            for &item in &self.type_classes.classes[line].items {
+                let point = self.excited_partner_class(item);
+                let class = &self.type_classes.classes[point];
+                if class.kind() != GComp::POSITION
+                    || matches!(class.state, FcState::Defined | FcState::Fixed | FcState::Frozen)
+                {
+                    continue;
+                }
+                let d = self.bonds[self.type_classes.items[item].bond].d_node;
+                let [h1, h2] = self.d_nodes[d].bonds;
+                if self.bonds[h1].passive || self.bonds[h2].passive || self.d_nodes[d].kind.0 != DISTANCE {
+                    continue;
+                }
+                for &other in &self.type_classes.classes[point].items {
+                    let circle = self.excited_partner_class(other);
+                    let class = &self.type_classes.classes[circle];
+                    if class.kind() == GComp::CIRCLE && class.state == FcState::Free && !x.flagged(Some(circle)) {
+                        core_stop(
+                            "slot 43 of a circle class in set_partially_excited_by_line_intersections",
+                            0x4a_54c0,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::stack_one_aways(c, F)` (0x4b8800).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_stack_one_aways(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
+        let _ = f;
+        let kind = self.type_classes.classes[c].kind().0;
+        let pass = if x.direction_only {
+            "the direction classes"
+        } else {
+            "all classes"
+        };
+        core_stop(
+            &format!("stack_one_aways of a class of the kind {kind} ({pass})"),
+            0x4b_8800,
+        )
+    }
+
+    /// `DCM2_constrained_to_excited::propagate_fully_defining(c, A, B, first)` (0x4b4510).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_propagate_fully_defining(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        a: &mut Vec<Id<TypeClass>>,
+        b: &mut Vec<Id<InternalFreedom>>,
+        first: bool,
+    ) -> i32 {
+        let _ = (x, a, b);
+        let kind = self.type_classes.classes[c].kind().0;
+        core_stop(
+            &format!("propagate_fully_defining({first}) of a class of the kind {kind}"),
+            0x4b_4510,
+        )
+    }
+
+    /// `DCM2_constrained_to_excited::propagate_from_internal_freedom(f, F)` (0x4b8e70).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_propagate_from_internal_freedom(&self, x: &Excited, i: Id<InternalFreedom>, f: &mut Flagged<TypeClass>) {
+        let _ = (x, f);
+        let number = self.type_classes.freedoms[i].number;
+        core_stop(
+            &format!("propagate_from_internal_freedom of the internal freedom {number}"),
+            0x4b_8e70,
+        )
+    }
+
+    /// `DCM2_constrained_to_excited::class_defined(c, first)` (0x4b7e30).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_class_defined(&self, x: &Excited, c: Id<TypeClass>, first: bool) -> bool {
+        let _ = x;
+        let kind = self.type_classes.classes[c].kind().0;
+        core_stop(
+            &format!("class_defined({first}) of a class of the kind {kind}"),
+            0x4b_7e30,
+        )
+    }
+
+    /// `DCM2_constrained_to_excited::propagate_all_fully_defining(c, F)` (0x4b9190).
+    ///
+    /// # Panics
+    ///
+    /// Always (task K.5).
+    fn excited_propagate_all_fully_defining(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
+        let _ = (x, f);
+        let kind = self.type_classes.classes[c].kind().0;
+        core_stop(
+            &format!("propagate_all_fully_defining of a class of the kind {kind}"),
+            0x4b_9190,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Flagged;
+    use crate::model::arena::Arena;
+    use crate::model::list::nodes_of;
+    use crate::system::type_classes::FcState;
+
+    /// A push of a flagged node does nothing, a pop takes the newest node and removes its flag, and the read from the
+    /// index 0 of the data gives the newest node first (the push of `DCM2_flagged_nodes_base`, 0x500660, writes at
+    /// `data − 8`).
+    #[test]
+    fn the_flagged_classes_keep_each_class_one_time_and_read_from_the_top() {
+        let mut arena: Arena<u8> = Arena::new();
+        let ids: Vec<_> = (0..3).map(|i| arena.insert(i)).collect();
+        let mut f: Flagged<u8> = Flagged::default();
+        assert!(f.push(ids[0]));
+        assert!(f.push(ids[1]));
+        assert!(!f.push(ids[0]));
+        assert!(f.push(ids[2]));
+        assert_eq!(f.newest_first().collect::<Vec<_>>(), [ids[2], ids[1], ids[0]]);
+        assert_eq!(f.pop(), Some(ids[2]));
+        assert!(!f.contains(ids[2]));
+        assert!(f.push(ids[2]), "a popped class loses its flag");
+        while f.pop().is_some() {}
+        assert!(f.is_empty());
+    }
+
+    /// The model of `p4_relative_transform` with its classes: the five fixed points have point classes in the state
+    /// 3. The pass of all classes puts them onto the stack of the classes, and the inner `process_defined_classes`
+    /// calls `stack_one_aways` of the newest one first.
+    #[test]
+    #[should_panic(expected = "stack_one_aways of a class of the kind 512 (all classes) (0x4b8800)")]
+    fn a_fixed_point_class_goes_to_stack_one_aways() {
+        let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
+        let main = s.main;
+        s.process_defined_classes(main, 0, None);
+    }
+
+    /// With no class in the states 2 and 3 and no internal freedom, the two `determine_defined_classes` find no class,
+    /// and the entry runs to its end with no leaf, as the first entry of the `feat` model 1699 in the original. The
+    /// constructor and the destructor write 0 into the integer +48 of each d node of the dimension list.
+    #[test]
+    fn with_no_defined_class_the_entry_runs_to_its_end() {
+        let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
+        let main = s.main;
+        let ids: Vec<_> = s.type_classes.classes.iter().map(|(c, _)| c).collect();
+        for c in ids {
+            s.type_classes.classes[c].state = FcState::Free;
+        }
+        let dimensions = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].dimensions);
+        assert!(!dimensions.is_empty());
+        for &d in &dimensions {
+            s.d_nodes[d].number = 7;
+        }
+        s.process_defined_classes(main, 0, None);
+        assert!(dimensions.iter().all(|&d| s.d_nodes[d].number == 0));
+        let tt = s.active_tt(main);
+        assert!(!s.type_classes.tables[&(main, tt)].contradicted);
+    }
+}

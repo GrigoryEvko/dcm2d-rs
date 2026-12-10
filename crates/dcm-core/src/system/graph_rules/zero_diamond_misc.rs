@@ -17,7 +17,6 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::e_node::EType;
 use crate::system::nodes::{Bond, DNode, GNode};
 
 /// `DCM_ZD_DEFAULT`: the library decides
@@ -348,41 +347,36 @@ impl<F: Application> System<F> {
     /// (manager globals +88), the active cf nodes of the cf list (+344) of the variable V, from the head:
     ///
     /// - A cf node whose node is not an e node (slot 4, `an_e_node`: the cf node of the d node) is skipped.
-    /// - The e node gives `inequality` (slot 160) 0, thus a node that is not a linear expression (slot 155) gives
-    ///   `false`, and an e node with no rigid flag (+232 bit 0) gives `false`.
+    /// - An inequality e node (slot 160) is skipped.
+    /// - An e node that is not a linear expression (slot 155, [`Self::e_linear_expression`]) gives `false`, and an e
+    ///   node with no rigid flag (+232 bit 0, `i_am_rigid`, [`Self::e_i_am_rigid`]) gives `false`.
     /// - A rigid e node gives `false` if |r| is more than L (`comisd` with `ja`), with r the required value of V
     ///   (slot 94, 0.0 before the call, and the result of the call is not read).
     ///
-    /// With a rigid e node and no `false`, the result is `true`. With no e node,
-    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) gives the bounds: a lower bound more than L gives `false` (`jbe`,
-    /// thus a NaN continues), then no upper bound gives `true`, and an upper bound u gives −L ≤ u (`setbe`, thus a NaN
-    /// gives `true`).
-    ///
-    /// The port has no inequality e node (`add_e` stops at the types 2 and 4), thus `inequality_variable` (0xb7e380)
-    /// is `false` and the bounds have no lower bound and no upper bound. The rigid flag of an e node is
-    /// `i_am_rigid` (0x45a820) of `DCM2_e_node::initialise` and `update_cache`: the port has no rigid e node (the type
-    /// 3 stops in `add_e`), but a `DCM_RIGID_LINEAR_EQUATION` gets the flag here, as in
-    /// [`Self::rigid_equation_variable`]. The variable of a chain has no term of an e node.
+    /// With a rigid e node and no `false`, the result is `true`. With no such e node,
+    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0, [`Self::variable_bounds_data`]) gives the bounds of the inequality
+    /// e nodes: a lower bound more than L gives `false` (`jbe`, thus a NaN continues), then no upper bound gives
+    /// `true`, and an upper bound u gives −L ≤ u (`setbe`, thus a NaN gives `true`). The variable of a chain has no cf
+    /// node of an e node and no bound.
     fn distance_value_can_be_zero(&self, d: Id<DNode>) -> bool {
         let Some(v) = self.v_variable_g(crate::system::nodes::VNode::D(d)) else {
             return false;
         };
         let linear = self.globals.resolutions.linear;
-        let cfs = if self.is_public_variable(v) {
-            self.active_cfs(v)
-        } else {
-            Vec::new()
-        };
+        let public = self.is_public_variable(v);
+        let cfs = if public { self.active_cfs(v) } else { Vec::new() };
         let mut rigid = false;
         for cf in cfs {
             let crate::system::variable_solve::Cf::Equation(e) = cf else {
                 continue;
             };
-            let kind = self.e_nodes[e].equation.kind;
-            if kind == EType::NON_LINEAR {
+            if self.e_nodes[e].class.inequality() {
+                continue;
+            }
+            if !self.e_linear_expression(e) {
                 return false;
             }
-            rigid = kind == EType::RIGID_LINEAR;
+            rigid = self.e_i_am_rigid(e);
             if !rigid {
                 return false;
             }
@@ -394,8 +388,12 @@ impl<F: Application> System<F> {
         if rigid {
             return true;
         }
-        // `bounds()` (0xb7e4e0) reads only the inequality e nodes of the variable: the port has none.
-        let (lower, upper): (Option<f64>, Option<f64>) = (None, None);
+        let (lower, upper) = if public {
+            let bounds = self.variable_bounds_data(v);
+            (bounds.minimum, bounds.maximum)
+        } else {
+            (None, None)
+        };
         if lower.is_some_and(|l| !jbe(l, linear)) {
             return false;
         }
