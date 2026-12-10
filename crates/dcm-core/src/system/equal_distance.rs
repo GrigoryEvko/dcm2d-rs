@@ -1459,6 +1459,29 @@ impl<F: Application> System<F> {
     /// `DCM2_equal_distance_handler::effective_value` (0x46ef08), `distance_delta` (0x462a70) of an end that is not a
     /// point, and the radii of `write_residual` (0x719da0).
     ///
+    /// Task C.1os fixed 575 and 3903 (`DCM2_g_node::clean_up`, 0x5fb440, deletes the drag data, thus the partition
+    /// after an erase does not see the last drag) and 2121 (`reset_during_steps` also walks the member lists of the
+    /// sets), and ported the three stops of the circle ends. On main 7e12693e, 958 sessions stop here. With the full
+    /// slot 107 they give 17 agreements (192, 232, 320, 562, 893, 1052, 1963, 2422, 3004, 3888, 3940, 3989, 4185,
+    /// 4208, 4233, 4737, and 4895), 24 differences, and +141667 agreed entries. The differences, by their first
+    /// callback:
+    ///
+    /// - `transform` against `g_status` (1229, 4182, 4350, 4453, 4796, 4875): `post_solve_satisfied` finds the
+    ///   EQUAL_DISTANCE not satisfied in the port. Measured with `gdb` in 4350 (a point 1 and a circle 2 of an internal
+    ///   distance with the circle root 6, and two points): the original moves the circle 2 (its `transform`), and the
+    ///   two measures of `distance_delta` are 2.5950881036793274. The port does not move the circle, and the measure
+    ///   of the point and the circle is 2.411557916547879. The target of the internal distance is r − v < 0 (a centre
+    ///   distance with a sign), thus the compute of the circle from that target is the first place to examine.
+    /// - The sequence of `circle_allow_zero_radius` (1340, 1343, 2080, 3363, 3570, 491): the original calls
+    ///   `variable_restriction` of one more record pair in a numeric solve.
+    /// - The second count of `DCM_constraint_balance` (2865: 29 against 30, 4850: 52 against 53). Measured with `gdb`
+    ///   in 2865: the main partition of the original has 39 constraints, 36 rows, 2 internal constraints, and +2452
+    ///   38 at the end of `count_constraints` (0x64ce10).
+    /// - 3600: the original computes the first evaluate with one compute of the circle 9 (no uncomputed node, then
+    ///   `compute_jiggled_from_solved`), and the port computes it again and again.
+    /// - Single cases: 71 (`d_status` 9 against 8), 1164, 2946, 331, 4307 (`g_status`), 3898 and 911 (the reads of a
+    ///   line), 1484, and 4137 (the last bits of a `transform`).
+    ///
     /// # Panics
     ///
     /// For an end that is not a point (task B.4), and for the panics of `dm_distance_with_globals`.
@@ -1573,8 +1596,11 @@ impl<F: Application> System<F> {
     /// 3. If `DCM2_dm_factorisable_chirality` (0x38d890) of the two ends is false (two points) and the data has the
     ///    flag 0x10000, the value changes its sign (0x46eef0).
     /// 4. `DCM2_dimension_data::set_value` (0x3849a0, the call at 0x46ee9c) writes the value into the data of `d`.
-    /// 5. An end with a radius (the type bits 0x404) that is not concentric changes the value with the circle signs
-    ///    (0x46ef08).
+    /// 5. An end with a radius (the type bits 0x404), with ends that are not concentric (`DCM2_g_node::concentric`,
+    ///    0x48d0f0), changes the value with the circle signs (0x46ef08): r1 and r2 are slot 54 (`radius(true)`) of g1
+    ///    and g2 (0.0 for an end with no radius), (s1, s2, s3) are `DCM2_dm_circle_signs` of the circle root +244, and
+    ///    the value becomes `((v − s1·r1) + s2·r2)·s3` ([`crate::measure::residual::equal_distance_target`]). The
+    ///    data keeps the value of step 4.
     /// 6. The result is slot 379 of the equal size (`DCM2_equal_scalar::historical_size_return`, 0x47fd70): `true` if
     ///    the s status is 11, 12, or 13. A size of the application overrides slot 379
     ///    (`DCM2_external_equal_dist::historical_size_return`, 0x4bfa50), and the result is always `true`.
@@ -1593,7 +1619,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps 3 and 5 (task B.4), and if `d` has no equal size.
+    /// For step 3 (task B.4), and if `d` has no equal size.
     pub fn equal_distance_effective_value(&mut self, d: Id<DNode>) -> (bool, f64) {
         let size = self
             .equal_size_of_d(d)
@@ -1606,16 +1632,21 @@ impl<F: Application> System<F> {
             "the negative size of DCM2_equal_distance_handler::effective_value (0x46eef0) comes with task B.4"
         );
         self.d_nodes[d].data.set_value(v);
-        let radius = (self.geometry(g1).type_bit | self.geometry(g2).type_bit) & RADIUS_BITS != 0;
-        assert!(
-            !radius || self.concentric(g1, g2),
-            "the circle signs of DCM2_equal_distance_handler::effective_value (0x46ef08) come with task B.4"
-        );
+        let radii = [g1, g2].map(|g| self.geometry(g).type_bit & RADIUS_BITS != 0);
+        let mut value = v;
+        if (radii[0] || radii[1]) && !self.concentric(g1, g2) {
+            // 0x46ef08: slot 54 (`radius(true)`) of each end with a radius, g1 first, and 0.0 for the other end.
+            let view = self.bond_globals().view;
+            let radius = |g: Id<GNode>, has: bool| if has { self.bond_geometry(g).radius(&view) } else { 0.0 };
+            let (r1, r2) = (radius(g1, radii[0]), radius(g2, radii[1]));
+            let root = crate::measure::roots::CircleRoot(self.d_nodes[d].circle_roots[1]);
+            value = crate::measure::residual::equal_distance_target(v, false, root, Some((r1, r2)));
+        }
         if self.equal_size(size).kind == EqualSizeKind::External {
-            return (true, v);
+            return (true, value);
         }
         let status = self.s_status(size);
-        (status > 10 && status <= 13, v)
+        (status > 10 && status <= 13, value)
     }
 
     /// The equal sizes of `unknown_list`, from the head. O(n) in the g nodes.

@@ -372,7 +372,7 @@ impl<F: Application> System<F> {
             13 | 46 => {
                 self.assert_no_satisfied_reads(d);
                 return match node.kind.0 {
-                    13 => self.equal_distance_satisfied(d),
+                    13 => self.equal_distance_satisfied_option(d, option),
                     _ => self.parameter_value_satisfied(d),
                 };
             }
