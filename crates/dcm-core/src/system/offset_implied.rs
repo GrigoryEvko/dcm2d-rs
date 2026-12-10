@@ -48,7 +48,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::gather_offset_tree(stack, true, false)` (0x76aa90) of `g`: the trees of the offsets of the list
     /// +192 from its head (the newest offset first), then `g`. The result holds the pushes in their sequence, thus the
     /// top of the stack is the last item. O(n) in the tree.
-    fn gather_offset_tree_with_root(&self, g: Id<GNode>, tree: &mut Vec<Id<GNode>>) {
+    pub(super) fn gather_offset_tree_with_root(&self, g: Id<GNode>, tree: &mut Vec<Id<GNode>>) {
         for &o in self.g_nodes[g].offsets.iter().rev() {
             self.gather_offset_tree_with_root(o, tree);
         }
