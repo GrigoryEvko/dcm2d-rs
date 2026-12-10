@@ -36,7 +36,7 @@ impl<F: Application> System<F> {
     /// type. The switch compares the type as an unsigned value with 71: the other types give 0. O(b) in the bonds of
     /// the equivalence walks.
     ///
-    /// - DISTANCE: `analyse_rigid_distance` for a rigid d node (with the manager globals byte +235), else
+    /// - DISTANCE: [`Self::ctf_analyse_rigid_distance`] for a rigid d node (with the manager globals byte +235), else
     ///   [`Self::ctf_analyse_equal_distance`].
     /// - CONCENTRIC, PARALLEL, PERPENDICULAR, EQUAL_RADIUS, and the equal ellipse radii: 0 if g has a component of
     ///   the mask (3, 5, 5, 9, 0x11, 0x21) or o has none. Else the transform that moves g onto o
@@ -52,7 +52,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the entry of the analyses that the port does not have: `analyse_rigid_distance`, `analyse_angle`,
+    /// At the entry of the analyses that the port does not have: `analyse_angle`,
     /// `analyse_t_value`, and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3), and for
     /// the panics of the analyses.
     pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
@@ -64,7 +64,7 @@ impl<F: Application> System<F> {
         let root = node.circle_roots[1];
         let first = node.bonds[0] == h;
         match u32::try_from(node.kind.0).unwrap_or(u32::MAX) {
-            0 if RIGID_DIMENSIONS && node.rigid => not_ported("analyse_rigid_distance", 0x4e_fc9b),
+            0 if RIGID_DIMENSIONS && node.rigid => self.ctf_analyse_rigid_distance(g, h, o, identicals),
             0 => self.ctf_analyse_equal_distance(g, h, o, identicals),
             1 => not_ported("analyse_angle", 0x4e_fcb8),
             2 if nothing(3) => BondResult::Nothing,
@@ -600,6 +600,70 @@ impl<F: Application> System<F> {
             t
         };
         self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_rigid_distance(g, h, o, identicals)` (0x4dd630): a rigid DISTANCE (the
+    /// rigidity bit 0 of +232, with the manager globals byte +235). O(n + b) for the transform of the identicals and
+    /// the equivalence walk.
+    ///
+    /// 1. An o that is not fixed ([`Self::ctf_all_components_fixed`]) gives 0, and a fixed g gives 2 if
+    ///    `satisfied_with_parameter_constraints(d)`, else 5.
+    /// 2. Two lines, with a bit of the mask 5 in the number of g (+48): `DCM2_t_l_l_d` (0xb24a00) with the bond data
+    ///    (g, o, end of h, root of chirality 1, the value of the dimension). On a success, `transform_stack`, the
+    ///    equivalences of g move with g (`solve_equivalences_matching` with IDENTICAL, `make_identical`, and the
+    ///    component 0x40), the d node gets its used mark, and the result is 1. A failure gives 5.
+    /// 3. A g of the type 2 or 12 with an o of the type 2 or 12, and a bit of the mask 3 in the number of g:
+    ///    `DCM2_t_c_cp_1d(o, bond data, T)` (0x2e4090), the centre of o with its radius. On a success,
+    ///    `transform_stack`, `solve_equivalences_matching` with RADII, `make_radii_equal`, and the component 8, the
+    ///    used mark, and the result 1. A failure gives 5.
+    /// 4. Each other case gives 6 (simultaneous). The circle path of a g of the type 2 or 12 with an o of another
+    ///    type gives 6 too.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `DCM2_t_l_l_d`, of `DCM2_t_c_cp_1d`, and of the satisfied test.
+    fn ctf_analyse_rigid_distance(
+        &mut self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        identicals: &[Id<GNode>],
+    ) -> BondResult {
+        let d = self.bonds[h].d_node;
+        if !self.ctf_all_components_fixed(o) {
+            return BondResult::Nothing;
+        }
+        if self.ctf_all_components_fixed(g) {
+            return self.ctf_satisfied_result(d);
+        }
+        let number = self.g_nodes[g].number;
+        let (gk, ok) = (self.geometry(g).kind.0, self.geometry(o).kind.0);
+        let lines = gk == 1 && ok == 1 && number & 5 != 0;
+        let circles = matches!(gk, 2 | 12) && matches!(ok, 2 | 12) && number & 3 != 0;
+        if !lines && !circles {
+            return BondResult::Simultaneous;
+        }
+        let node = &self.d_nodes[d];
+        let b = BondData::with_root(
+            Some(self.bond_geometry(g)),
+            Some(self.bond_geometry(o)),
+            Some(node.data),
+            node.bonds[0] == h,
+            node.circle_roots[1],
+            node.data.value(),
+            self.bond_globals(),
+        );
+        let mut t = Transform2d::IDENTITY;
+        if lines {
+            if t_l_l_d(&b, &mut t) == TStatus::Failed {
+                return BondResult::Inconsistent;
+            }
+            return self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d));
+        }
+        if t_c_cp_1d(&self.bond_geometry(o), true, &b, &mut t) == TStatus::Failed {
+            return BondResult::Inconsistent;
+        }
+        self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
     }
 
     /// `DCM2_constrained_to_fixed::analyse_parameter_value(g, h, o)` (0x4d7e50): a PARAMETER_VALUE (46) between a

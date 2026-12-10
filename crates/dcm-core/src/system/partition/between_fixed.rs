@@ -1215,7 +1215,7 @@ impl<F: Application> System<F> {
         }
         self.bulk(temp, unknown);
         for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
-            self.take_fixed_members_for_equivalents(set, fixed);
+            self.take_fixed_members_for_equivalents(set, fixed, trans_only);
         }
         let mut flagged = HashSet::new();
         while let Some(g) = self.g_lists[fixed].head() {
@@ -1251,26 +1251,55 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 510). O(m).
+    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 520). O(m).
+    ///
+    /// Each member goes from the head of the member list:
+    ///
+    /// 1. A fixed member (+140 is 0) gets the number −n of the set (+48), and goes to "g_fixed" (`LABEL_49`).
+    /// 2. A free member of a free set goes to "gt" (`LABEL_48`).
+    /// 3. A free member of a fixed set: if the set is not dragged directly (`being_dragged_directly(false)`), as step 1.
+    ///    A dragged set with the drag type 1 (a translation) gives the number −n and "g_trans_only_fixed". A dragged
+    ///    set with another drag type gives "gt".
+    ///
+    /// Then the members of "gt" go back to the member list.
     ///
     /// # Panics
     ///
-    /// For a free member of a fixed set: task C.1gm.
-    fn take_fixed_members_for_equivalents(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
+    /// For a free member of a fixed set (the step 3): the path is ported, but a later step gives a difference in the
+    /// matrix session 4481 (task C.1gm).
+    fn take_fixed_members_for_equivalents(
+        &mut self,
+        set: Id<GNode>,
+        fixed: Id<NodeList<GNode>>,
+        trans_only: Id<NodeList<GNode>>,
+    ) {
         let members = self.set_members_list(set);
         let gt = self.temporary_list();
         let number = self.g_nodes[set].number;
+        let set_fixed = self.g_nodes[set].fixed == FixedState::FIXED;
+        let dragged = set_fixed && self.being_dragged_directly(set, false);
+        let translation = dragged && self.g_nodes[set].drag.map_or(7, |d| d.kind) == 1;
         while let Some(m) = self.g_lists[members].head() {
-            if self.g_nodes[m].fixed == FixedState::FIXED {
-                self.g_nodes[m].number = number.wrapping_neg();
-                self.ph(m, fixed);
-                continue;
-            }
+            // Measured in the matrix session 4481: with the steps 3 the walk goes on, and the first difference is a
+            // read in `prune_ellipse_rigid_distances` (0xa2aa60). Slot 107 of a line-line DISTANCE passes two help
+            // points to `DCM2_dm_distance` (0x395570), which calls `DCM2_dm_best_dimension_points` (0x390540) after
+            // `DCM2_m_1d`: the original reads the base point of the line 11 there, and the port reads its direction.
+            // The other 74 sessions of this stop go to later stops, and none agrees.
             assert!(
-                self.g_nodes[set].fixed != FixedState::FIXED,
-                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930) comes with task C.1gm"
+                self.g_nodes[m].fixed == FixedState::FIXED || !set_fixed,
+                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930): the port gives a \
+                 difference in the help points of the satisfied test of a line-line DISTANCE (0x390540), task C.1gm"
             );
-            self.ph(m, gt);
+            let target = if self.g_nodes[m].fixed == FixedState::FIXED || (set_fixed && !dragged) {
+                fixed
+            } else if translation {
+                trans_only
+            } else {
+                self.ph(m, gt);
+                continue;
+            };
+            self.g_nodes[m].number = number.wrapping_neg();
+            self.ph(m, target);
         }
         self.bulk(gt, members);
         self.drop_list(gt);

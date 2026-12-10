@@ -895,6 +895,13 @@ impl<F: Application> System<F> {
         let (_, side) = self.equal_derivative_end_parameter(d, i);
         let globals = self.bond_globals();
         let other_parametric = self.alias_is_parametric(ends[1 - i]);
+        // `dm_help_point` of the other end follows the help point of the curve. An end with no help parameter reads
+        // `value(true)` (slot 169) of its geometry, or the help vector of the end: for a line with no cache, the
+        // callback `line_point` (measured with `gdb` in the matrix session 4459: `DCM2_dim_end::dm_help_point` from
+        // `DCM2_dm_relax_derivative_parameter` in the satisfied test of `passify_unusable_dimensions`).
+        if !other_parametric && node.data.parameters[1 - i].is_none() {
+            let _ = crate::construct::ellipse::dim_end_help_point(&node.data, i == 1, &other, &globals);
+        }
         match node.kind.0 {
             19 => match other.kind {
                 GeometryKind::LINE => {
