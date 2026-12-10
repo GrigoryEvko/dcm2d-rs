@@ -999,6 +999,14 @@ impl<F: Application> System<F> {
             self.size_all_connected(g, caller, walk, next);
             return;
         }
+        if let Some(d) = self.curve_length_solve_d_node(g) {
+            // `DCM2_curve_length_solve_object::all_connected` (0x2694e0): the flag of the walk, then the curve (the g
+            // node of the first bond of the d node) goes to slot 2 of the search with the caller of the solve object.
+            walk.marked.insert(g);
+            let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            next.push((WalkNode::G(curve), caller));
+            return;
+        }
         assert!(
             !self.geometry(g).is_not_geometry() || self.plain_walk_node(g) || self.is_variable_g(g),
             "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry comes with task B.5"
@@ -1405,11 +1413,8 @@ impl<F: Application> System<F> {
     /// The loop goes through all the bonds of the list (+168), also the passive bonds, and skips the caller bond and
     /// the bonds of [`Self::all_con_hn_skips`]. Then `d_hit` makes the decision. With `true`, the partner goes into
     /// `next` with the other bond of the d node as its caller bond. A d node with its two ends on `g` gives no
-    /// partner. Then the variable, or else the equal size of an internal equal dimension, goes into `next`.
-    ///
-    /// # Panics
-    ///
-    /// For a d node of the type 25 with its two ends on `g` (task B.3): the original reads its solve object.
+    /// partner, but a curve length (the type 25, with no t nodes) gives its solve object with no caller. Then the
+    /// variable, or else the equal size of an internal equal dimension, goes into `next`.
     fn all_con_hn(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
         let caller = Caller::bond(caller);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
@@ -1428,11 +1433,9 @@ impl<F: Application> System<F> {
             let partner = self.bonds[pair].g_node;
             if partner != g {
                 next.push((WalkNode::G(partner), Some(Caller::Bond(pair))));
-            } else {
-                assert!(
-                    self.d_nodes[d].kind.0 != CURVE_LENGTH,
-                    "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
-                );
+            } else if self.d_nodes[d].kind.0 == CURVE_LENGTH && !self.use_t_nodes(self.partition_of(g)) {
+                // Slot 305 (`solve_object`) of the curve length d node goes to slot 2 of the search with no caller.
+                next.push((WalkNode::G(self.curve_length_solve_object(d)), None));
             }
             // The cf node (+128) of a d node with a variable: slot 7 (`variable_v_hit`) of the data, then the
             // variable g node (slot 309 of the g node of the cf node) with no caller node. Else an internal equal

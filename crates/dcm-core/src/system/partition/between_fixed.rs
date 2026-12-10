@@ -1802,9 +1802,9 @@ impl<F: Application> System<F> {
     /// data +172) does not change between two fixed geometries, because slot 276 gives 1 or 3.
     ///
     /// The function has no call of `DCM2_pp_alignment_handler::add_constraint`, as 0x5f0ff0 has. The initialise calls
-    /// `process_new_constraint` (0x85d640) if the partition +2544 holds a handler. That function does nothing while
-    /// the byte +0 of the handler is 0: `prune_overconstrained` sets it in `alignment_specified_stage` (0x85cca0),
-    /// after the between-fixed steps (measured in `c8_fillet`).
+    /// `process_new_constraint` (0x85d640, [`Self::pp_process_new_constraint`]) if the partition +2544 holds a handler
+    /// of a running prune. That function does nothing while the byte +0 of the handler is 0: `prune_overconstrained`
+    /// sets it in `alignment_specified_stage` (0x85cca0), after the between-fixed steps (measured in `c8_fillet`).
     pub(crate) fn make_aligned_constraint(
         &mut self,
         g1: Id<GNode>,
@@ -1818,6 +1818,7 @@ impl<F: Application> System<F> {
         self.just_constructed(d);
         self.initialise_new_d_node(d);
         self.set_alignment(d);
+        self.pp_process_new_constraint(d);
         d
     }
 

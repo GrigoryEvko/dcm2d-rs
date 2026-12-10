@@ -828,7 +828,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a pattern that is not linear, and for ends that are not points, lines, or circles (task S.3).
+    /// For a pattern that is not linear or circular (the type 26 of a 2D pattern), and for ends that are not points,
+    /// lines, or circles (task S.3).
     pub(crate) fn geometries_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> (bool, bool) {
         let (ga, gb) = (self.geometry(a), self.geometry(b));
         let circles = ga.type_bit & CIRCLE_BITS != 0 && gb.type_bit & CIRCLE_BITS != 0;
@@ -842,7 +843,11 @@ impl<F: Application> System<F> {
             )
         });
         assert!(
-            plain && self.geometry(p).kind == GeometryKind::LINEAR_PATTERN,
+            plain
+                && matches!(
+                    self.geometry(p).kind,
+                    GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
+                ),
             "DCM2_geometries_patterned (0x5c1c20) of the geometry types {} and {} and the pattern type {} comes with \
              task S.3",
             ga.kind.0,

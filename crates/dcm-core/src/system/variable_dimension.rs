@@ -18,6 +18,7 @@ use super::nodes::{DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::NodeList;
 use crate::model::status::NodeStatus;
 
@@ -159,7 +160,12 @@ impl<F: Application> System<F> {
             !self.use_t_nodes(p),
             "the t node branch of make_readout (0x413620) comes with task K.6c"
         );
+        let curve_length = self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH;
         match self.d_nodes[d].equal {
+            // Slot 58 of a curve length d node is its own prune (0x2f4570).
+            _ if curve_length => {
+                self.curve_length_prune(d, NodeStatus::Resolved);
+            }
             None => {
                 self.prune_without_t_nodes(d, NodeStatus::Resolved);
             }
@@ -173,12 +179,33 @@ impl<F: Application> System<F> {
             ),
         }
         self.d_nodes[d].data.flags |= READOUT;
+        if curve_length {
+            // `DCM2_curve_length_d_node::make_readout` (0x2f5000) after the base function: the solve object gets the
+            // root number −1 and `resolve_common` with the resolved list (+72) of its partition.
+            let g = self.curve_length_solve_object(d);
+            self.set_root_number_all(g, -1);
+            let q = self.partition_of(g);
+            self.chain_resolve_common(q, g);
+        }
     }
 
     /// `DCM2_d_node::move_supports(U)` (slot 85, 0x3fe8d0): slot 177 (`move_now_resolvable_to_unknown_list`,
     /// 0x909200) of the g node of the first bond (+120), then of the g node of its pair bond (+64). O(b) in the bonds
     /// of the two g nodes.
+    ///
+    /// A curve length d node has its own slot (0x2f42d0): slot 177 of its solve object if the solve object is not
+    /// resolved (the statuses 6 thru 15), then slot 177 of the curve. The d node is not replaced (`replaced_by` gives
+    /// the d node: the port makes no directed d node of a curve length).
     pub fn d_move_supports(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
+        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH {
+            let g = self.curve_length_solve_object(d);
+            if !self.g_resolved(g) {
+                self.move_now_resolvable_to_unknown_list(p, g, unknown);
+            }
+            let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            self.move_now_resolvable_to_unknown_list(p, curve, unknown);
+            return;
+        }
         let h1 = self.d_nodes[d].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
         for h in [h1, h2] {

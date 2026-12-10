@@ -2124,6 +2124,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_compute(g, args);
         }
+        if self.curve_length_solve_d_node(g).is_some() {
+            // Slot 185 of a curve length solve object (0x2f3b80).
+            return self.curve_length_solve_compute(g, args);
+        }
         if self.g_nodes[g].variable.is_some() {
             return self.variable_compute(g);
         }
