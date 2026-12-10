@@ -22,16 +22,21 @@ impl<F: Application> System<F> {
     /// `DCM2_prune_equal_distance_case_6(line)` (0x874570). The result is the count of the prunes. O(b·L) in the
     /// equal distances of the line and the length L of the ladders.
     ///
-    /// The walk reads the stack of `store_all_active_equal_dist` of the line, from the bottom (the first push). Each
-    /// bond h that is not passive (+52 is not 1), to a node G of a different identity class (+144, or with a class of 0
-    /// or less), calls [`Self::case_6_prune_symmetric`] two times with the class number of the d node of h
+    /// The walk reads the stack of `store_all_active_equal_dist` of the line from index 0 of its top pointer, thus from
+    /// the last push (each push writes below the top pointer). Each bond h that is not passive (+52 is not 1), to a
+    /// node G of a different identity class (+144, or with a class of 0 or less), calls
+    /// [`Self::case_6_prune_symmetric`] two times with the class number of the d node of h
     /// (`DCM2_d_node::class_number`): first (line, G), then (G, line).
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 579 (the first `re_evaluate`): the line 12 has the
+    /// internal distances to the points 4 and 9, and `case_6_prune_symmetric` prunes the internal distance to the
+    /// point 9 (`DCM2_h_node::passify` from `DCM2_equal_dimension_handler::prune`).
     pub(crate) fn ed_case_6(&mut self, line: Id<GNode>) -> i32 {
         let mut stack = Vec::new();
         self.store_all_active_equal_dist(line, None, &mut stack);
         let class = self.g_nodes[line].identity_class;
         let mut count = 0;
-        for h in stack {
+        for h in stack.into_iter().rev() {
             if self.bonds[h].passive {
                 continue;
             }
@@ -52,8 +57,9 @@ impl<F: Application> System<F> {
     /// equal distance `d` of the nodes `a1` and `a2`. The result is the count of the prunes. O(L·b) for a ladder of
     /// the length L.
     ///
-    /// The walk reads the active SYMMETRY bonds (the type 40) of `a1` (`store_all_active(40)`), from the bottom. For
-    /// each bond h whose star partner P (`DCM2_h_node::star_partner`) is not in the identity class of `a2`:
+    /// The walk reads the active SYMMETRY bonds (the type 40) of `a1` (`store_all_active(40)`) from the top pointer of
+    /// the stack, thus from the last push. For each bond h whose star partner P (`DCM2_h_node::star_partner`) is not
+    /// in the identity class of `a2`:
     ///
     /// 1. Q is the node symmetric to `a2` about the axis of the d node of h (slot 287): `symmetric_to(axis, true,
     ///    null, false, false)` (0xae0730).
@@ -68,7 +74,7 @@ impl<F: Application> System<F> {
         self.store_active_bonds_of_kind(a1, ConstraintKind::SYMMETRY, None, &mut stack);
         let wanted = self.g_nodes[a2].identity_class;
         let mut count = 0;
-        for h in stack {
+        for h in stack.into_iter().rev() {
             let partner = self.star_partner(h);
             let partner_class = self.g_nodes[partner].identity_class;
             if partner_class > 0 && partner_class == wanted {
@@ -103,7 +109,7 @@ impl<F: Application> System<F> {
     ///
     /// C is the concentric point of the circle (`concentric_point(circle, false)`), and E the first equal distance of
     /// C to the class of the circle (`any_equal_distances(C, circle)`). With no C or no E, the result is 0. Else, if
-    /// `store_all_active_equal_dist` of C has two bonds or more: each bond h, from the bottom, to a point X that is
+    /// `store_all_active_equal_dist` of C has two bonds or more: each bond h, from the last push, to a point X that is
     /// not in the identity class of C and that is coincident to the circle (`coincident_to(X, circle, null, null)`),
     /// whose d node has the equal size of the identity class (+144, more than 0) of the equal size of E (slot 77), gets
     /// slot 58 (`prune(14)`) of its d node. A prune with the result `true` adds 1.
@@ -121,7 +127,7 @@ impl<F: Application> System<F> {
         }
         let centre_class = self.g_nodes[centre].identity_class;
         let mut count = 0;
-        for h in stack {
+        for h in stack.into_iter().rev() {
             let x = self.other_node(h);
             if self.geometry(x).kind != GeometryKind::POINT {
                 continue;
@@ -147,13 +153,13 @@ impl<F: Application> System<F> {
     /// C is the concentric point of the circle and E the first equal distance of C to the class of the circle, as in
     /// [`Self::ed_case_94`]. With no C or no E, the result is 0. "Of the size of E" means that the equal size of a d
     /// node (slot 76) has the identity class (+144, more than 0) of the equal size of E. For each active TANGENT bond
-    /// of the circle (`store_all_active(7)`, from the bottom) to a line L with an internal equal distance
+    /// of the circle (`store_all_active(7)`, from the last push) to a line L with an internal equal distance
     /// (`any_equal_distances()`):
     ///
     /// 1. If the first equal distance F of C to the class of L is of the size of E: if E does not define the equal
     ///    distance (`DCM2_d_node::defines_equal_distance`, [`Self::defines_equal_distance`]), E gets slot 58
     ///    (`prune(14)`) and the rule stops with the count 1 more. Else, if F does not define it, F gets slot 58.
-    /// 2. For each active COINCIDENT bond of C (`store_all_active(6)`, from the bottom) to a line M: if the first equal
+    /// 2. For each active COINCIDENT bond of C (`store_all_active(6)`, from the last push) to a line M: if the first equal
     ///    distance G of L to the class of M is of the size of E, then if E does not define the equal distance, E gets
     ///    slot 58 and the rule stops. Else, if G does not define it, G gets slot 58.
     ///
@@ -168,7 +174,7 @@ impl<F: Application> System<F> {
         let mut tangents = Vec::new();
         self.store_active_bonds_of_kind(circle, ConstraintKind::TANGENT, None, &mut tangents);
         let mut count = 0;
-        for h in tangents {
+        for h in tangents.into_iter().rev() {
             let line = self.other_node(h);
             if self.geometry(line).kind != GeometryKind::LINE || !self.any_equal_distances(line) {
                 continue;
@@ -187,7 +193,7 @@ impl<F: Application> System<F> {
             }
             let mut coincident = Vec::new();
             self.store_active_bonds_of_kind(centre, ConstraintKind::COINCIDENT, None, &mut coincident);
-            for k in coincident {
+            for k in coincident.into_iter().rev() {
                 let m = self.other_node(k);
                 if self.geometry(m).kind != GeometryKind::LINE {
                     continue;

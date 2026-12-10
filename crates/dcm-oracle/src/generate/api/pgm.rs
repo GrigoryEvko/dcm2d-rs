@@ -448,6 +448,7 @@ impl Pgm {
             control_nodes: Vec::new(),
             weights: Vec::new(),
             interpolation: Vec::new(),
+            period_end: None,
         }));
         self.by_type[4].push(spline);
         self.dim("DCM_COINCIDENT", 0.0, vec![line, pa]);

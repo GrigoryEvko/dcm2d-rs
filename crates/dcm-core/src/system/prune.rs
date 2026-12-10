@@ -327,12 +327,26 @@ impl<F: Application> System<F> {
     /// of slot 253 and its abort test (step 3) do not occur, and `add_simple_constraints` and `add_equivalents` (steps
     /// 1 and 2) do not occur.
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed, moved: bool) -> bool {
+        // The handler of the constructor at 0x644664, which the prune writes into the partition +2544 (0x644670). The
+        // handler is on the stack of the prune, thus the port takes it away at the end of the prune.
+        self.partitions[p].pp_handler = Some(PpAlignmentHandler::default());
+        let result = self.prune_rules_with_handler(p, fixed_eq, fixed_ne, moved);
+        self.partitions[p].pp_handler = None;
+        result
+    }
+
+    /// The steps of [`Self::prune_rules`] while the partition holds the pp alignment handler.
+    fn prune_rules_with_handler(
+        &mut self,
+        p: Id<Partition>,
+        fixed_eq: BetweenFixed,
+        fixed_ne: BetweenFixed,
+        moved: bool,
+    ) -> bool {
         let best = self.globals.use_best_code;
         let mut flags = RuleFlags::default();
-        // The handler of the constructor at 0x644664, which the prune writes into the partition +2544 (0x644670).
-        let mut handler = PpAlignmentHandler::default();
         let counts = loop {
-            match self.rule_pass(p, fixed_eq, fixed_ne, &mut flags, &mut handler) {
+            match self.rule_pass(p, fixed_eq, fixed_ne, &mut flags) {
                 Ok(counts) => break counts,
                 Err(PassStop::Abort) => return false,
                 Err(PassStop::Again) => flags.start_again(),
@@ -370,7 +384,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        self.free_stage(p, &mut handler);
+        self.with_pp_handler(p, |s, handler| s.free_stage(p, handler));
         if self.abort_tests(4) {
             return false;
         }
@@ -566,15 +580,14 @@ impl<F: Application> System<F> {
     /// `prune_equivalent` of the pass. O(n + b) for n nodes and b bonds, plus the rules.
     ///
     /// The pass reads and writes `flags` as the original does. A rule that gives `true` stops the pass with
-    /// [`PassStop::Again`], and an abort stops it with [`PassStop::Abort`]. `handler` is the pp alignment handler of
-    /// the prune, which all passes share.
+    /// [`PassStop::Again`], and an abort stops it with [`PassStop::Abort`]. The pp alignment handler of the prune
+    /// ([`Partition::pp_handler`]), which all passes share, must be in the partition.
     pub(crate) fn rule_pass(
         &mut self,
         p: Id<Partition>,
         fixed_eq: BetweenFixed,
         fixed_ne: BetweenFixed,
         flags: &mut RuleFlags,
-        handler: &mut PpAlignmentHandler,
     ) -> Pass<EquivalenceCounts> {
         let best = self.globals.use_best_code;
         flags.late_rules = false;
@@ -645,7 +658,7 @@ impl<F: Application> System<F> {
         // children at the lines 787 and 918. The loop of slot 253 and its test occur only without r14.
         self.aborts(1)?;
         if !flags.alignments {
-            self.alignment_specified_stage(p, handler);
+            self.with_pp_handler(p, |s, handler| s.alignment_specified_stage(p, handler));
         }
         // `DCM2_prune_identical_equal_distances(unknown_list, global data)` (line 684, 0x644cd8). The call site writes
         // the result into `[rbp−0x1AD0]`: the result `false` keeps the value `false` of the line 601.
@@ -655,7 +668,9 @@ impl<F: Application> System<F> {
         // `DCM2_align_imply::imply_parallels_from_symmetries` (line 691, the module `graph_rules::align_imply`) and
         // `DCM2_process_rigid_inequalities` (line 694). A result `true` goes to the same label (LABEL_313) as the line
         // 684.
-        if self.imply_parallels_from_symmetries(p, handler) || self.process_rigid_inequalities(p) {
+        if self.with_pp_handler(p, |s, handler| s.imply_parallels_from_symmetries(p, handler))
+            || self.process_rigid_inequalities(p)
+        {
             return Err(PassStop::AgainAfterEqualDistances);
         }
         self.guard_occ_circle_radius_distances(p, true);
@@ -737,8 +752,8 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         self.constraints_implied_by_symmetry(p)?;
         self.aborts(1)?;
-        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035): the guard stops where its q classes act.
-        self.guard_imply_alignments_from_symmetry_q_classes(p);
+        // `DCM2_imply_alignments_from_symmetry_q_classes` (line 1035, the module `graph_rules::symmetry_q_classes`).
+        again(self.imply_alignments_from_symmetry_q_classes(p))?;
         again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
@@ -2100,8 +2115,8 @@ mod tests {
     fn a_pass_after_a_start_again_has_no_test_of_the_loop_of_slot_253() {
         let (mut s, p, eq, ne) = before_the_rules();
         let mut flags = RuleFlags::default();
-        let mut handler = PpAlignmentHandler::default();
-        assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
+        s.partitions[p].pp_handler = Some(PpAlignmentHandler::default());
+        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
         let first = abort_count(&mut s);
         let late = RuleFlags {
             late_rules: true,
@@ -2112,8 +2127,9 @@ mod tests {
         let staged = PpAlignmentHandler {
             specified_stage: true,
             counter: 0,
+            flagged: Vec::new(),
         };
-        assert_eq!(handler, staged);
+        assert_eq!(s.partitions[p].pp_handler, Some(staged));
         flags.start_again();
         // A start again after the abort tests before the line 909 also sets `[rbp−0x1AE8]`.
         let all = RuleFlags {
@@ -2125,11 +2141,11 @@ mod tests {
             late_rules: false,
         };
         assert_eq!(flags, all);
-        handler = PpAlignmentHandler::default();
-        assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
+        s.partitions[p].pp_handler = Some(PpAlignmentHandler::default());
+        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
         assert_eq!(
-            handler,
-            PpAlignmentHandler::default(),
+            s.partitions[p].pp_handler,
+            Some(PpAlignmentHandler::default()),
             "a pass after a start again has no stage"
         );
         assert_eq!(abort_count(&mut s), first - 1);
@@ -2143,7 +2159,7 @@ mod tests {
         };
         assert_eq!(flags, after);
         s.app.abort_answer = true;
-        assert_eq!(s.rule_pass(p, eq, ne, &mut flags, &mut handler), Err(PassStop::Abort));
+        assert_eq!(s.rule_pass(p, eq, ne, &mut flags), Err(PassStop::Abort));
         assert_eq!(abort_count(&mut s), 1, "an abort stops the pass at its first test");
     }
 

@@ -98,9 +98,8 @@ fn gl_calculate(order: usize, accuracy: f64, a: f64, b: f64, f: &mut impl FnMut(
 /// the sum of the two.
 fn recursive_length(
     whole: f64,
-    a: f64,
-    b: f64,
-    accuracy: f64,
+    (a, b): (f64, f64),
+    (order, accuracy): (usize, f64),
     tol: f64,
     f: &mut impl FnMut(f64) -> f64,
     ok: &mut bool,
@@ -109,19 +108,89 @@ fn recursive_length(
         return whole;
     }
     let middle = (a + b) * 0.5;
-    let Some(left) = gl_calculate(GL_ORDER, accuracy, a, middle, f) else {
+    let Some(left) = gl_calculate(order, accuracy, a, middle, f) else {
         *ok = false;
         return whole;
     };
-    let Some(right) = gl_calculate(GL_ORDER, accuracy, middle, b, f) else {
+    let Some(right) = gl_calculate(order, accuracy, middle, b, f) else {
         *ok = false;
         return whole;
     };
     let sum = right + left;
     if tol <= (right + left - whole).abs() {
-        let first = recursive_length(left, a, middle, accuracy, tol, f, ok);
-        let second = recursive_length(right, middle, b, accuracy, tol, f, ok);
+        let first = recursive_length(left, (a, middle), (order, accuracy), tol, f, ok);
+        let second = recursive_length(right, (middle, b), (order, accuracy), tol, f, ok);
         return first + second;
+    }
+    sum
+}
+
+/// `DCM2_spline::curve_length(a, b, &l, true, transformed)` (slot 82, 0x32df80) of a spline with no extension. O(n +
+/// 2^d) in the knots and the depth of the halves.
+///
+/// 1. The order of the Gauss-Legendre rule is 2·order − 1 of the spline, five times that for a rational spline. The
+///    parametric accuracy a is slot 187.
+/// 2. Each pair of next knots (k, k′) of the n + order knots gives the span [lo, hi] with lo = k if k ≥ a1 − a, else
+///    a1, and hi = k′ if a2 + a ≥ k′, else a2. A span with hi − a > lo counts. With no span, the length is 0.0.
+/// 3. A spline of the order 2: the sum of the distances of the points (slot 61 with `true` and the side 2) at the
+///    lower end of the first span and at the upper end of each span.
+/// 4. Else (option 10410 gives the same sums with the task manager): for each span, the rule on the span with the
+///    integrand |P′(t)| of the curve of the spline with no transform (`DCM2_spline_curve_length_integral::integrand`,
+///    0x32b920, `DCM2_bs2_curve::evaluate` with one derivative), then [`recursive_length`] with Lg (g2 +88). The length
+///    is the sum of the lengths of the spans, from 0.0.
+///
+/// # Panics
+///
+/// For a periodic spline (the `map_to_period` of the integrand) and a span whose rule fails (the original reads an
+/// unset length): task C.1nd.
+fn spline_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a1: f64, a2: f64) -> f64 {
+    let spline = b.spline_curve();
+    let curve = spline.curve;
+    assert!(
+        spline.limits.limited,
+        "the period of DCM2_spline_curve_length_integral::integrand (0x32b920) comes with task C.1nd"
+    );
+    let order = curve.degree + 1;
+    let rule = (2 * order - 1) * if curve.rational { 5 } else { 1 };
+    let accuracy = parametric_accuracy(b, globals);
+    let knots = &curve.knots;
+    let spans: Vec<(f64, f64)> = knots
+        .windows(2)
+        .filter_map(|k| {
+            let lo = if k[0] >= a1 - accuracy { k[0] } else { a1 };
+            let hi = if a2 + accuracy >= k[1] { k[1] } else { a2 };
+            (hi - accuracy > lo).then_some((lo, hi))
+        })
+        .collect();
+    let Some(&(first_lo, _)) = spans.first() else {
+        return 0.0;
+    };
+    let view = globals.view;
+    if order == 2 {
+        let point = |t: f64| b.spline_evaluator(&view, t, true, PN_DEFAULT).point;
+        let mut previous = point(first_lo);
+        let mut sum = 0.0;
+        for &(_, hi) in &spans {
+            let p = point(hi);
+            // The original adds the length to the sum: the addition commutes, thus the bits are the same.
+            sum += (p - previous).length();
+            previous = p;
+        }
+        return sum;
+    }
+    let mut f = |t: f64| {
+        let s = curve.span_index(t, crate::model::spline::Side::Lower);
+        let pairs = curve.evaluate(s, t, 1);
+        let d = pairs.get(1).copied().unwrap_or([0.0, 0.0]);
+        Vec2::new(d[0], d[1]).length()
+    };
+    let mut sum = 0.0;
+    for &(lo, hi) in &spans {
+        let whole = gl_calculate(rule, accuracy, lo, hi, &mut f).unwrap_or_else(|| {
+            panic!("the unset length of a failed span of DCM2_spline::curve_length (0x32df80) comes with task C.1nd")
+        });
+        let mut ok = true;
+        sum += recursive_length(whole, (lo, hi), (rule, accuracy), globals.accuracy, &mut f, &mut ok);
     }
     sum
 }
@@ -132,7 +201,7 @@ fn recursive_length(
 /// # Panics
 ///
 /// For a copy, an offset curve, and the other types (task C.1nd), and for the panics of the evaluators.
-fn first_derivative(b: &BondGeometry<'_>, view: &ViewContext, t: f64, transformed: bool) -> Vec2 {
+pub(super) fn first_derivative(b: &BondGeometry<'_>, view: &ViewContext, t: f64, transformed: bool) -> Vec2 {
     assert!(
         !b.copy,
         "the curve length of a copy geometry (DCM2_copy_geometry::curve_length, 0x32ba10) comes with task C.1nd"
@@ -154,7 +223,7 @@ fn first_derivative(b: &BondGeometry<'_>, view: &ViewContext, t: f64, transforme
 
 /// Slot 66 (`parametric_limits`) of a curve of the curve length: the period [0, 2π) of an ellipse (`false`), else the
 /// limits of [`BondGeometry::spline_limits`]. O(1).
-fn curve_limits(b: &BondGeometry<'_>) -> ParametricLimits {
+pub(super) fn curve_limits(b: &BondGeometry<'_>) -> ParametricLimits {
     if b.kind == GeometryKind::ELLIPSE {
         ParametricLimits::ELLIPSE
     } else {
@@ -164,7 +233,7 @@ fn curve_limits(b: &BondGeometry<'_>) -> ParametricLimits {
 
 /// `DCM2_parametric::parametric_accuracy` (slot 187, 0x76d350): the accuracy +440 of the curve. A parametric curve
 /// of the application keeps it, and each other curve has `calc_par_acc` of its limits. O(1).
-fn parametric_accuracy(b: &BondGeometry<'_>, globals: &BondGlobals) -> f64 {
+pub(super) fn parametric_accuracy(b: &BondGeometry<'_>, globals: &BondGlobals) -> f64 {
     if b.kind == GeometryKind::PARAMETRIC && b.copy_parametric.is_none() {
         return b.parametric_curve().curve.accuracy;
     }
@@ -181,13 +250,16 @@ fn parametric_accuracy(b: &BondGeometry<'_>, globals: &BondGlobals) -> f64 {
 ///
 /// # Panics
 ///
-/// For a parametric curve of the application with discontinuities (slot 73), and for a spline
-/// (`DCM2_spline::curve_length`, 0x32df80): task C.1nd. Also for the panics of [`first_derivative`].
+/// For a parametric curve of the application with discontinuities (slot 73): task C.1nd. Also for the panics of
+/// [`first_derivative`] and of [`spline_curve_length`].
+///
+/// A spline has its own slot 82 ([`spline_curve_length`]). Its slot 83 keeps a cache of the last lengths
+/// (`DCM2_spline::total_curve_length`, 0x32d920): a hit gives the length of the same parameters and the same curve,
+/// thus the port computes the length again with the same bits.
 fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, transformed: bool) -> Option<f64> {
-    assert!(
-        b.kind != GeometryKind::SPLINE,
-        "DCM2_spline::curve_length (0x32df80) and its length cache (0x32d920) come with task C.1nd"
-    );
+    if b.kind == GeometryKind::SPLINE {
+        return Some(spline_curve_length(b, globals, a, bb));
+    }
     if b.kind == GeometryKind::PARAMETRIC {
         assert!(
             b.parametric_curve().curve.n_discons() == 0,
@@ -203,7 +275,7 @@ fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, tr
     let mut f = |t: f64| first_derivative(b, &view, t, transformed).length();
     let whole = gl_calculate(GL_ORDER, accuracy, a, bb, &mut f)?;
     let mut ok = true;
-    let length = recursive_length(whole, a, bb, accuracy, globals.accuracy, &mut f, &mut ok);
+    let length = recursive_length(whole, (a, bb), (GL_ORDER, accuracy), globals.accuracy, &mut f, &mut ok);
     ok.then_some(length)
 }
 
@@ -578,13 +650,13 @@ mod tests {
         let mut f = |_: f64| 2.0;
         let whole = gl_calculate(GL_ORDER, 1.0e-12, 0.0, 1.0, &mut f).expect("a range");
         let mut ok = true;
-        let length = recursive_length(whole, 0.0, 1.0, 1.0e-12, 1.0e-9, &mut f, &mut ok);
+        let length = recursive_length(whole, (0.0, 1.0), (GL_ORDER, 1.0e-12), 1.0e-9, &mut f, &mut ok);
         assert!(ok);
         assert!((length - 2.0).abs() < 1.0e-14);
         // A failure before the start gives the whole.
         let mut failed = false;
         assert_eq!(
-            recursive_length(5.0, 0.0, 1.0, 1.0e-12, 1.0e-9, &mut f, &mut failed),
+            recursive_length(5.0, (0.0, 1.0), (GL_ORDER, 1.0e-12), 1.0e-9, &mut f, &mut failed),
             5.0
         );
     }

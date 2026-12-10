@@ -119,8 +119,9 @@ fn given_bits(data: &BsData) -> u32 {
 /// Read the data of a `DCM_bs_data` as a [`SplineInput`], and give it to `work` with the system. The slices live only
 /// during the call of `work`. O(n) in the control points and the interpolation conditions.
 ///
-/// A spline that is not periodic has `cp_n + degree + 1` knots. A periodic spline stops in the core (task B.3), thus
-/// it gets no slice of knots. Each control g node that is not null must be a node of the system.
+/// A spline has `cp_n + degree + 1` knots, also a periodic spline (`update_spline`, 0x99c9f0, copies this count). With
+/// PERIODICITY and a periodic spline, the conditions have `interp_n + 1` parameters (`get_interp_parameters`,
+/// 0x99af00). Each control g node that is not null must be a node of the system.
 ///
 /// # Safety
 ///
@@ -134,7 +135,7 @@ unsafe fn with_input<R>(
 ) -> R {
     let mask = data.mask;
     let n = data.cp_n;
-    let knot_count = if data.fields[1] == 1 || data.degree < 0 || n < 0 {
+    let knot_count = if data.degree < 0 || n < 0 {
         -1
     } else {
         n.saturating_add(data.degree).saturating_add(1)
@@ -153,8 +154,10 @@ unsafe fn with_input<R>(
         .map(|&p| (!p.is_null()).then(|| g_node(system, name, p)))
         .collect();
     let m = data.interp_n;
+    let periodic = mask & bits::PERIODICITY != 0 && data.fields[1] == 1;
+    let parameter_count = if periodic { m.saturating_add(1) } else { m };
     // SAFETY: the caller gives the interpolation arrays of the mask bits with `interp_n` values (two v nodes for each
-    // condition), and they live during the call.
+    // condition, and one more parameter for a periodic spline), and they live during the call.
     let (interp_pointers, v_pointers, vectors, parameters, types, weights, durations) = unsafe {
         (
             array(mask, bits::INTERP_G_NODES, data.interp[0].cast::<*mut ffi::g_node>(), m),
@@ -165,7 +168,12 @@ unsafe fn with_input<R>(
                 m.saturating_mul(2),
             ),
             array(mask, bits::INTERP_VECTORS, data.interp[2].cast::<[f64; 2]>(), m),
-            array(mask, bits::INTERP_PARAMETERS, data.interp[3].cast::<f64>(), m),
+            array(
+                mask,
+                bits::INTERP_PARAMETERS,
+                data.interp[3].cast::<f64>(),
+                parameter_count,
+            ),
             array(mask, bits::INTERP_TYPES, data.interp[4].cast::<c_int>(), m),
             array(mask, bits::INTERP_WEIGHTS, data.interp[5].cast::<f64>(), m),
             array(mask, bits::INTERP_DURATIONS, data.interp[6].cast::<c_int>(), m),
