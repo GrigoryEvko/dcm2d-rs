@@ -24,7 +24,7 @@ use crate::measure::parametric::ParametricDerivatives;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
 
 /// The set type bits of a geometry (+28).
@@ -219,9 +219,11 @@ impl<F: Application> System<F> {
             self.foa_variable_generate(g, pr);
             return;
         }
-        let class = if node.subdiagram.is_some() {
-            Some(("DCM2_numerical_g_node::generate_foa_data", 0x53_4810))
-        } else if node.equal_size.is_some() {
+        if node.subdiagram.is_some() {
+            self.foa_numerical_generate(g, pr);
+            return;
+        }
+        let class = if node.equal_size.is_some() {
             Some(("DCM2_equal_size::generate_foa_data", 0x53_4230))
         } else if node.symmetric_pair.is_some() {
             Some(("DCM2_symmetric_pair::generate_foa_data", 0x53_47d0))
@@ -370,11 +372,15 @@ impl<F: Application> System<F> {
     /// 4. The local supports get their step and order, each freedom of the status 2 its column, and each freedom goes
     ///    to the solving list. A1 (m × n) and A2 (m × s) get the derivatives (slot 13). A node with more than 96
     ///    freedoms more than its rows pushes the error 2.
-    /// 5. m > n: the error 0, or with no support, each freedom is fixed. m = n: with no support, each freedom is
-    ///    fixed. Else the inverse of A1 times A2·D gives the dependence on the system supports
+    /// 5. With m > n, and always for the subdiagram data, `ensure_non_singular` removes the dependent rows
+    ///    ([`Self::foa_ensure_non_singular`]).
+    /// 6. m > n or m = −1: the error 0, or with no support, each freedom is fixed. m = n: with no support, each
+    ///    freedom is fixed. Else the inverse of A1 times A2·D gives the dependence on the system supports
     ///    (`record_dependence_data`), or the error 1. m < n: the generalised freedoms, then the same with the
     ///    reformed matrices, or the error 1.
-    /// 6. The supports and the freedoms go back to the lists of their statuses, and the byte +144 is cleared.
+    /// 7. The supports and the freedoms go back to the lists of their statuses, and the byte +144 is cleared.
+    ///
+    /// After the step 3 with rows, slot 15 (`clean_up`) ends each path ([`Self::foa_clean_up`]).
     pub(super) fn foa_data_generate(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
         pr.step += 1;
         let step = pr.step;
@@ -414,13 +420,15 @@ impl<F: Application> System<F> {
             | DataKind::SubsequentCompute
             | DataKind::ResolvedSet
             | DataKind::Regenerating
-            | DataKind::Source => {}
+            | DataKind::Source
+            | DataKind::Numerical => {}
         }
-        let m = self.foa_collect_supports(pr, data);
+        let mut m = self.foa_collect_supports(pr, data);
         if m == 0 {
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         let mut order = pr.data[data].n_freedoms() + 10;
@@ -448,6 +456,7 @@ impl<F: Application> System<F> {
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         let supports = pr.list_nodes(pr.named.local_supports);
@@ -455,14 +464,14 @@ impl<F: Application> System<F> {
         for (i, &f) in supports.iter().enumerate() {
             pr.freedoms[f].column = i32::try_from(i).unwrap_or(i32::MAX);
         }
-        let rows = usize::try_from(m).unwrap_or(0);
-        let mut a1 = Matrix::zeros(rows, usize::try_from(n).unwrap_or(0));
-        let mut a2 = Matrix::zeros(rows, supports.len());
+        let mut a1 = Matrix::zeros(usize::try_from(m).unwrap_or(0), usize::try_from(n).unwrap_or(0));
+        let mut a2 = Matrix::zeros(usize::try_from(m).unwrap_or(0), supports.len());
         if n - m > 96 {
             pr.push_error(2);
             for f in pr.data[data].current().to_vec() {
                 pr.restore_list(f);
             }
+            self.foa_clean_up(pr, data);
             return;
         }
         self.foa_populate_derivative_matrices(pr, data, &mut a1, &mut a2);
@@ -471,12 +480,20 @@ impl<F: Application> System<F> {
         if pr.largest_generation < n {
             pr.largest_generation = n;
         }
-        if m > n {
-            not_ported(
-                "DCM2_foa_data::ensure_non_singular of an over-constrained node",
-                0x52_a790,
-            );
+        // Slot 0 (`call_ensure_non_singular(m, n)`): `m > n` (0x515440), and always `true` for the subdiagram data
+        // (0x51a2e0). A changed row count goes to slot 16 (`removed_rows`): the processor count +408 adds the removed
+        // rows of the subdiagram data (0x51a2f0), and the base function (0x519f10) is empty.
+        let numerical = pr.data[data].kind == DataKind::Numerical;
+        if numerical || m > n {
+            let kept = self.foa_ensure_non_singular(pr, &mut a1, &mut a2);
+            if kept != m {
+                if numerical {
+                    pr.count_408 += m - kept;
+                }
+                m = kept;
+            }
         }
+        let rows = usize::try_from(m).unwrap_or(0);
         if m > n || m == -1 || m == n {
             let over = m > n || m == -1;
             if s == 0 {
@@ -527,6 +544,15 @@ impl<F: Application> System<F> {
             }
         }
         self.foa_generation_tail(pr, data);
+        self.foa_clean_up(pr, data);
+    }
+
+    /// Slot 15 (`clean_up`) of a FOA data at the end of `generate` (0x52b230), after a generation with rows: empty
+    /// (0x519dc0) for each class but the subdiagram data ([`Self::foa_subdiagram_clean_up`]). O(1) plus the clean-up.
+    fn foa_clean_up(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) {
+        if pr.data[data].kind == DataKind::Numerical {
+            self.foa_subdiagram_clean_up(pr, data);
+        }
     }
 
     /// The branch of [`Self::foa_data_generate`] for a node with no support: `mark_dependent_on_fixed()` (0x51ff50),
@@ -577,7 +603,7 @@ impl<F: Application> System<F> {
     /// freedoms (component and kind i), the angular freedom (the component 1 for most types, 2 for a circle, kind 2),
     /// and the internal freedoms (the component k + c and the kind k + t by the type). A fixed-radius circle with no
     /// bit 2 of +492 has its internal freedom fixed. The result is `true`. O(n).
-    fn foa_initialise(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) -> bool {
+    pub(super) fn foa_initialise(&mut self, pr: &mut FoaProcessor, data: Id<FoaData>) -> bool {
         let g = pr.data[data].g;
         match pr.data[data].kind {
             DataKind::GNodeIf => return self.foa_if_initialise(pr, data),
@@ -585,6 +611,7 @@ impl<F: Application> System<F> {
             DataKind::SubsequentCompute | DataKind::ResolvedSet => return self.foa_indirect_initialise(pr, data),
             DataKind::Variable => return Self::foa_variable_initialise(pr, data),
             DataKind::Regenerating => return self.foa_regenerating_initialise(pr, data),
+            DataKind::Numerical => return self.foa_subdiagram_initialise(pr, data),
             _ => {}
         }
         let n = self.foa_n_dof(g);
@@ -703,7 +730,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_foa_g_node_data::n_dof()` (0x519f30): the positional, the angular, and the internal freedoms. O(1).
-    fn foa_n_dof(&self, g: Id<GNode>) -> i32 {
+    pub(super) fn foa_n_dof(&self, g: Id<GNode>) -> i32 {
         self.foa_n_positional_dof(g) + self.foa_n_angular_dof(g) + self.foa_n_internal_dof(g)
     }
 
@@ -772,8 +799,8 @@ impl<F: Application> System<F> {
                 let set = self.my_set(g).expect("an in-set data has the set of its member");
                 return self.g_nodes[set].fixed == super::super::nodes::FixedState::FIXED;
             }
-            // `DCM2_foa_subsequent_fix_data::fixed` (0x5321b0).
-            DataKind::SubsequentFix => return false,
+            // `DCM2_foa_subsequent_fix_data::fixed` (0x5321b0), and the null g node of the subdiagram data.
+            DataKind::SubsequentFix | DataKind::Numerical => return false,
             _ => {}
         }
         if self.g_nodes[g].flags_492 & 4 != 0 || !self.unmovable(g) {
@@ -1005,20 +1032,22 @@ impl<F: Application> System<F> {
         if records.is_empty() {
             return;
         }
-        let (mut tangents, mut incidences) = (0, 0);
+        let mut tangents = 0;
+        let mut incident = Vec::new();
         for &c in &records {
             if self.foa_tangent(pr, c) {
                 tangents += 1;
             } else if self.foa_incidence(pr, c) {
-                incidences += 1;
+                incident.push(c);
             }
         }
+        let incidences = incident.len();
         // `rearrange_g_gtang_singular_tangent` (0x5303d0) and `rearrange_gtang_g_singular_tangent` (0x530610) take a
         // pair only if the identity class (+144) of the node is more than 0. Else they give 0 and change nothing.
         let classed = self.g_nodes[pr.data[data].g].identity_class > 0;
-        if incidences > 1 && classed {
+        if incidences > 1 && classed && self.foa_g_gtang_pair(pr, &incident) {
             not_ported(
-                "DCM2_foa_g_data::rearrange_g_gtang_singular_tangent of a node with an identity class",
+                "DCM2_foa_g_gtang_singular_tangent of rearrange_g_gtang_singular_tangent",
                 0x53_03d0,
             );
         }
@@ -1034,6 +1063,71 @@ impl<F: Application> System<F> {
         if incidences == 1 && records.len() == 1 {
             self.foa_replace_unsatisfied_identity(pr, data);
         }
+    }
+
+    /// The pair test of `DCM2_foa_g_data::rearrange_g_gtang_singular_tangent(stack)` (0x5303d0) on the incidence
+    /// records `incident` (in the order of the constraint list) of a node with an identity class: `true` if the
+    /// original makes a `DCM2_foa_g_gtang_singular_tangent`. O(r²·b) in the records and the bonds.
+    ///
+    /// The stack grows downward, thus the walk reads the last record first. For each pair (A, B) of the walk, with
+    /// the other ends P of A and Q of B (the pairs of the bonds +104): a TANGENT bond of P (`store_all_bonds`) whose
+    /// other node has the identity class of Q (more than 0, `constrained_at_compute_time`) makes the data. Else the
+    /// data needs two ends that are not alias parametrics, not points, not two lines, and not ellipses, whose
+    /// geometries are tangent (`DCM2_geometries_tangent` with L).
+    ///
+    /// # Panics
+    ///
+    /// For two ends in one set: `constrained_at_compute_time` then measures them (`DCM2_geometries_tangent`), and the
+    /// port does not record those reads.
+    fn foa_g_gtang_pair(&self, pr: &FoaProcessor, incident: &[Id<CData>]) -> bool {
+        let other = |c: Id<CData>| {
+            let apply = pr.c_data[c]
+                .apply
+                .expect("an incidence record has the bond of its node (+104)");
+            let pair = self.bonds[apply].pair.expect("a bond of a d node has a pair");
+            self.bonds[pair].g_node
+        };
+        let walk: Vec<Id<GNode>> = incident.iter().rev().map(|&c| other(c)).collect();
+        let globals = self.bond_globals();
+        let linear = self.globals.resolutions.linear;
+        for (i, &p) in walk.iter().enumerate() {
+            for &q in &walk[i + 1..] {
+                let class = self.g_nodes[q].identity_class;
+                let mut bonds = Vec::new();
+                self.store_all_bonds_of_kind(p, ConstraintKind::TANGENT, None, &mut bonds);
+                let tangent = bonds.iter().any(|&h| {
+                    let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                    let c = self.g_nodes[self.bonds[pair].g_node].identity_class;
+                    c > 0 && c == class
+                });
+                if tangent {
+                    return true;
+                }
+                if self.my_set(p).is_some() && self.my_set(p) == self.my_set(q) {
+                    not_ported(
+                        "constrained_at_compute_time of two ends in one set in rearrange_g_gtang_singular_tangent",
+                        0x51_b210,
+                    );
+                }
+                let (kp, kq) = (self.geometry(p).kind.0, self.geometry(q).kind.0);
+                if self.an_alias_parametric(p) || self.an_alias_parametric(q) || kp == 0 || kq == 0 {
+                    continue;
+                }
+                if kp == 1 && kq == 1 {
+                    continue;
+                }
+                let near = crate::system::partition::measures::geometries_tangent(
+                    &self.bond_geometry(p),
+                    &self.bond_geometry(q),
+                    linear,
+                    &globals,
+                );
+                if near && kp != 3 && kq != 3 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `DCM2_foa_d_node_data::tangent()` (slot 38, 0x502080): the d node has the type 7 (TANGENT). O(1).
@@ -1320,6 +1414,7 @@ impl<F: Application> System<F> {
             DataKind::ResolvedSet => return self.foa_resolved_collect_supports(pr, data),
             // Slot 12 of the regenerating data is 0x519f20, which gives 0.
             DataKind::Regenerating => return 0,
+            DataKind::Numerical => return self.foa_subdiagram_collect_supports(pr, data),
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else {
@@ -1531,8 +1626,65 @@ impl<F: Application> System<F> {
                 4..=6 => push(2),
                 _ => {}
             },
-            40 | 41 | 42 | 47 | 48 | 62 | 64 | 65 | 73 | 74 | 75 => {
-                not_ported("stack_unfixed_freedoms of the d node type", 0x50_cc10);
+            40 | 41 | 42 | 47 | 48 | 62 | 64 | 65 => {
+                // Slot 304 (`rigid_copy_base`) of a copy node selects the switch of the types 0 and 6. Slot 303
+                // (`copy_parent`, 0x31d7d0) gives a node pointer, whose low byte is never 1, thus v15 is set: no
+                // angle of a line and no component 2 of an ellipse.
+                if self.g_nodes[g].copy_of.is_some() {
+                    not_ported("stack_unfixed_freedoms of a copy node for the d node type", 0x50_cc10);
+                }
+                let radius = kind == 62;
+                match gtype {
+                    0 | 12 | 16 => {
+                        push(0);
+                        push(1);
+                    }
+                    2 => {
+                        push(0);
+                        push(1);
+                        if radius && !self.to_circle_centre(h) {
+                            push(2);
+                        }
+                    }
+                    3 => {
+                        if radius {
+                            push(3);
+                            push(4);
+                        }
+                    }
+                    4 | 5 | 6 | 10 | 17 | 26 => {
+                        push(0);
+                        push(1);
+                        push(2);
+                    }
+                    7 | 25 => {
+                        push(0);
+                        push(1);
+                        push(2);
+                        push(3);
+                    }
+                    11 | 13 => push(0),
+                    14 | 18..=21 | 27 => {
+                        not_ported(
+                            "stack_unfixed_freedoms of all the freedoms of the geometry type for the d node type",
+                            0x50_cc10,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            73..=75 => {
+                let geometry_bits = self.geometry(g).type_bit & 0xF_047F != 0;
+                match (kind, gtype) {
+                    (75, 2 | 12) => push(2),
+                    (75, 1) => {}
+                    _ if !geometry_bits => push(0),
+                    (73 | 74, 1) => push(1),
+                    _ => not_ported(
+                        "stack_unfixed_freedoms of the freedoms of the data for the d node types 73 thru 75",
+                        0x50_cc10,
+                    ),
+                }
             }
             _ => {}
         }
@@ -1689,6 +1841,7 @@ impl<F: Application> System<F> {
                 return self.foa_indirect_populate(pr, data, a1, a2);
             }
             DataKind::Variable => return self.foa_variable_populate(pr, data, a1, a2),
+            DataKind::Numerical => return self.foa_subdiagram_populate(pr, data, a1, a2),
             _ => {}
         }
         let Some(list) = pr.data[data].constraints else { return };
@@ -1711,8 +1864,11 @@ impl<F: Application> System<F> {
         let kind = self.geometry(g).kind;
         if !matches!(kind.0, 0..=6 | 12) {
             not_ported(
-                "DCM2_foa_d_node_data::write_derivatives with an end of a type other than a point, a line, a circle, \
-                 or a curve",
+                &format!(
+                    "DCM2_foa_d_node_data::write_derivatives with an end of the type {} (not a point, a line, a \
+                     circle, or a curve)",
+                    kind.0
+                ),
                 0x50_aec0,
             );
         }
@@ -1721,31 +1877,15 @@ impl<F: Application> System<F> {
         // A spline, a conic, and a parametric curve keep no value in the numeric geometry: the parametric functions
         // read their curve data.
         let value = match kind.0 {
+            // An ellipse keeps its value in its cache: the slots 55 thru 58 with `true` read no callback.
+            3 => self.node_present_value(g),
             4 => GeometryValue::Parametric,
             5 => GeometryValue::Spline,
             6 => GeometryValue::Conic,
             _ => self.quiet_view_value(g),
         };
         let data = *pr.g_data.get(&g).expect("the end of a d node has its FOA data");
-        let reference = match pr.data[data].centre {
-            Some(centre) => centre,
-            None if (7..=10).contains(&kind.0) => Vec2::new(0.0, 0.0),
-            None if u32::try_from(kind.0).is_ok_and(|t| t < 32 && (VALUE_REFERENCE_TYPES >> t) & 1 != 0) => match value
-            {
-                GeometryValue::Point { position } => position,
-                GeometryValue::Line { point, .. } => {
-                    // `DCM2_line::value(true)` (slot 169): `line_base_point`.
-                    self.record_line_reads(g, &[crate::system::no_cache::LineRead::Point]);
-                    point
-                }
-                GeometryValue::Circle { centre, .. } => centre,
-                // `value(true)` of a curve: the centre of an ellipse (0x43eb00), the start of a spline (0x5dd270),
-                // the point at 0.5 of a conic (0x306080), and the point at the lower limit of a parametric curve
-                // (0x76d280). The curves have a cache, thus no read sends a callback.
-                _ => self.bond_geometry(g).value(&self.bond_globals().view),
-            },
-            None => Vec2::new(0.0, 0.0),
-        };
+        let reference = self.foa_reference(g, pr.data[data].centre, &value);
         let geometry = NumericGeometry {
             value,
             fixed_radius: kind == GeometryKind::FIXED_RADIUS_CIRCLE,
@@ -1775,6 +1915,33 @@ impl<F: Application> System<F> {
             g,
             geometry,
             derivatives,
+        }
+    }
+
+    /// The reference point of `init_for_foa(scales, centre)` (0x74eeb0) for the g node `g` with the value `value`:
+    /// the centre if it is valid, (0, 0) for the types 7 thru 10, and `value(true)` (slot 169) for the types of the
+    /// mask 0xF847F. O(1).
+    pub(super) fn foa_reference(&self, g: Id<GNode>, centre: Option<Vec2>, value: &GeometryValue) -> Vec2 {
+        let kind = self.geometry(g).kind;
+        match centre {
+            Some(centre) => centre,
+            None if (7..=10).contains(&kind.0) => Vec2::new(0.0, 0.0),
+            None if u32::try_from(kind.0).is_ok_and(|t| t < 32 && (VALUE_REFERENCE_TYPES >> t) & 1 != 0) => {
+                match *value {
+                    GeometryValue::Point { position } => position,
+                    GeometryValue::Line { point, .. } => {
+                        // `DCM2_line::value(true)` (slot 169): `line_base_point`.
+                        self.record_line_reads(g, &[crate::system::no_cache::LineRead::Point]);
+                        point
+                    }
+                    GeometryValue::Circle { centre, .. } => centre,
+                    // `value(true)` of a curve: the centre of an ellipse (0x43eb00), the start of a spline (0x5dd270),
+                    // the point at 0.5 of a conic (0x306080), and the point at the lower limit of a parametric curve
+                    // (0x76d280). The curves have a cache, thus no read sends a callback.
+                    _ => self.bond_geometry(g).value(&self.bond_globals().view),
+                }
+            }
+            None => Vec2::new(0.0, 0.0),
         }
     }
 
@@ -1846,7 +2013,7 @@ impl<F: Application> System<F> {
             }
         }
         if self.foa_regenerating(g1) || self.foa_regenerating(g2) {
-            not_ported("DCM2_foa_d_node_data::write_regenerating_derivatives", 0x50_ada0);
+            self.foa_write_regenerating_derivatives(pr, c, data, a1, a2, row);
         }
     }
 
@@ -2017,6 +2184,10 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::marker()` (slot 49) of the node: no marker, and the index has a meaning. One record gives
     /// `false`, three or more give `true`, and two records give the tests of their types. O(n).
     fn foa_meaningful(&self, pr: &FoaProcessor, data: Id<FoaData>) -> bool {
+        // The subdiagram data has no g node (slot 5 gives null): `meaningful_generation_index` (0x51b8a0) gives 1.
+        if pr.data[data].kind == DataKind::Numerical {
+            return true;
+        }
         let g = pr.data[data].g;
         if self.split_nodes.markers.contains_key(&g) {
             return false;

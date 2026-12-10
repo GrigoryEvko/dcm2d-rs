@@ -8,6 +8,8 @@
 //! type that is not a class type goes to the application (`output_constraint`). Then the candidates of the heap are
 //! tried one at a time.
 
+use std::collections::BTreeSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_frustum::automatic::Automatic;
@@ -67,7 +69,8 @@ impl<F: Application + Automatic> System<F> {
     ///    from the heap onto a stack. A candidate whose d node does not solve (`check_autodim`) goes to the heap of
     ///    the rejected candidates, and its d node goes. While a candidate went: `re_initialise`, `autocon_evaluate`,
     ///    and the test of the kept candidates again.
-    /// 5. The count of the over-defined constraints, or with `check` the movement test (task C.1fl), selects:
+    /// 5. The count of the over-defined constraints, or with `check` (the tolerances mL and mA of the movement check)
+    ///    the movement test of the kept candidates ([`Self::autocon_moved`]), selects:
     ///    more over-defined constraints send each kept candidate to the rejected heap. Else each kept candidate of a
     ///    type that is not a class type goes to `output_constraint`, and its d node goes.
     /// 6. Then `re_initialise` and `autocon_evaluate` if a candidate went, and `apply_individual_constraints`.
@@ -76,7 +79,7 @@ impl<F: Application + Automatic> System<F> {
         run: &mut AutoconRun,
         overdefined: i32,
         tolerances: [f64; 2],
-        check: bool,
+        check: Option<[f64; 2]>,
     ) -> bool {
         let p = run.p;
         if self.user_abort(false) {
@@ -136,7 +139,8 @@ impl<F: Application + Automatic> System<F> {
                 }
             }
         }
-        let moved = self.autocon_moved(p, overdefined, check);
+        let flagged: BTreeSet<Id<DNode>> = kept.iter().filter_map(|c| c.node).collect();
+        let moved = self.autocon_moved(p, overdefined, check, &flagged);
         if kept.is_empty() {
             run.current = None;
             return self.apply_individual_constraints(run, overdefined, check);
@@ -172,14 +176,21 @@ impl<F: Application + Automatic> System<F> {
     }
 
     /// The test of the over-defined constraints and of the movement in the apply loops: with no more over-defined
-    /// constraints than at the start and `check`, `autocon_moved_on_evaluate(mL, mA)` (0x29d2b0, task C.1fl). Else
-    /// `true` if the count increased. O(n).
-    fn autocon_moved(&self, p: Id<Partition>, overdefined: i32, check: bool) -> bool {
+    /// constraints than at the start and `check` (mL, mA), `autocon_moved_on_evaluate(mL, mA)` (0x29d2b0,
+    /// [`super::moved`]) with the candidate d nodes `flagged` (the bit 4 of +228). Else `true` if the count increased.
+    /// O(n).
+    fn autocon_moved(
+        &mut self,
+        p: Id<Partition>,
+        overdefined: i32,
+        check: Option<[f64; 2]>,
+        flagged: &BTreeSet<Id<DNode>>,
+    ) -> bool {
         let now = self.autocon_overdefined(p);
-        if overdefined >= now && check {
-            not_ported("autocon_moved_on_evaluate", 0x29_d2b0);
+        match check {
+            Some(movement) if overdefined >= now => self.autocon_moved_on_evaluate(p, movement, flagged),
+            _ => overdefined < now,
         }
-        overdefined < now
     }
 
     /// The heap of `cc_heap_sort_fn` (0x295e80) in `apply_all_constraints`: each candidate from the top of the stack
@@ -341,7 +352,12 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For EQUAL_DISTANCE and NORMAL (task C.1fl).
+    /// For EQUAL_DISTANCE and NORMAL (task C.1fl). The NORMAL d node (`DCM2_normal_d_node(dimension, g1, g2, list,
+    /// null, false)`, 0x73ea00: +312 null, +320 the node itself, and the alignment +84 of `norm_alignment`, 3) was
+    /// measured: the 33 api seeds of the stop went to later stops (`DCM2_normal_d_node::support`, the erase of a
+    /// NORMAL with its support d nodes, `DCM2_st_same_normal`), and the seeds 1490 and 3479 to the difference of
+    /// the residual of a non-linear equation row of `solve_constraints` (as the seeds 1274 and 1730). Thus the stop
+    /// stays until that row has a port.
     fn add_candidate_constraint(&mut self, c: &Candidate, list: Id<crate::model::list::NodeList<DNode>>) -> Id<DNode> {
         if matches!(c.kind, 13 | 18) {
             not_ported("add_constraint of an EQUAL_DISTANCE or a NORMAL candidate", 0x2a_29f0);
@@ -491,7 +507,12 @@ impl<F: Application + Automatic> System<F> {
     ///    class type keeps the d node. Then `autodim_terminate(true)` ends the loop (task C.1fl).
     ///
     /// Then the remaining candidates of the heap go, and the result is the abort test.
-    fn apply_individual_constraints(&mut self, run: &mut AutoconRun, overdefined: i32, check: bool) -> bool {
+    fn apply_individual_constraints(
+        &mut self,
+        run: &mut AutoconRun,
+        overdefined: i32,
+        check: Option<[f64; 2]>,
+    ) -> bool {
         let p = run.p;
         if self.user_abort(false) {
             return false;
@@ -527,7 +548,7 @@ impl<F: Application + Automatic> System<F> {
                 break;
             }
             let solved = self.check_autodim(d);
-            if !solved || self.autocon_moved(p, overdefined, check) {
+            if !solved || self.autocon_moved(p, overdefined, check, &BTreeSet::from([d])) {
                 self.re_initialise_partition(p);
                 self.erase_d_node(d);
                 run.current = None;

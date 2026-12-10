@@ -312,7 +312,14 @@ impl<F: Application> System<F> {
     /// Return `true` if a walk to g nodes keeps `g`: slot 55 (`system(false)`) is false, and the type bit of the
     /// geometry has no bit of 0xA703800. O(k) in the copies of the geometry.
     fn application_g(&self, g: Id<GNode>) -> bool {
-        !self.system_node(g) && self.geometry(g).type_bit & INTERNAL_TYPE_BITS == 0
+        // A geometry of slot 27 of the PGM interface (the bit 0 of +32 clear, the bit 1 or 2 set) is not a system node,
+        // but the walks leave it out: measured in the pgm seed 158, `list_g_nodes` (slot 57 of the g node in
+        // `collect_g_list`, 0x277980) does not count it.
+        let mut id = self.g_nodes[g].geometry;
+        while let Some(original) = self.geometries[id].original {
+            id = original;
+        }
+        !self.system_node(g) && !self.geometries[id].internal && self.geometry(g).type_bit & INTERNAL_TYPE_BITS == 0
     }
 
     /// Slot 307 of a d node (`get_g`) with no part parent: the g nodes of the d node, in the sequence that the

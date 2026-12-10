@@ -438,6 +438,23 @@ impl DimensionData {
         }
     }
 
+    /// Copy the pp alignment logicals of the flag word `other` (+120) of a second dimension data:
+    /// `DCM2_dimension_data::copy_pp_alignment_from(other)` (0x384c30).
+    ///
+    /// With no specified bit in `other`, the specified bit clears. Else the specified bit is set and the lock is the
+    /// lock of `other`. With the lock, the side is also the side of `other`. Other bits do not change.
+    pub fn copy_pp_alignment_from(&mut self, other: u32) {
+        use flags::{ALIGNMENT_LOCKED, ALIGNMENT_SPECIFIED, MEASURED_SIDE};
+        if other & ALIGNMENT_SPECIFIED == 0 {
+            self.flags &= !ALIGNMENT_SPECIFIED;
+        } else if other & ALIGNMENT_LOCKED == 0 {
+            self.flags = (self.flags & !ALIGNMENT_LOCKED) | ALIGNMENT_SPECIFIED;
+        } else {
+            let side = other & MEASURED_SIDE;
+            self.flags = (self.flags & !MEASURED_SIDE) | ALIGNMENT_SPECIFIED | ALIGNMENT_LOCKED | side;
+        }
+    }
+
     /// Write the alignment logicals of a `DCM_tan_alignment`: the tangent part of `DCM2_d_node::set_alignment(null)`
     /// (0x3ff7db to 0x3ff847). The result is `true` if the tangent counter (global data +176) must increase.
     ///
@@ -482,6 +499,26 @@ mod tests {
             None,
             Some((GeometryKind::POINT, GeometryKind::POINT)),
         )
+    }
+
+    /// `copy_pp_alignment_from` (0x384c30): the bits 0x40, 0x80, and 0x10 of the source in the low byte of +120, the
+    /// other bits of the target unchanged.
+    #[test]
+    fn copy_pp_alignment_from_takes_the_specified_bit_the_lock_and_the_side() {
+        let copied = |target: u32, source: u32| {
+            let mut d = distance(1.0);
+            d.flags = target;
+            d.copy_pp_alignment_from(source);
+            d.flags
+        };
+        // No specified bit in the source: only 0x40 of the target clears.
+        assert_eq!(copied(0x1D1, 0x90), 0x191);
+        // Specified, not locked: 0x40 set, 0x80 clear, the side of the target stays.
+        assert_eq!(copied(0x191, 0x40), 0x151);
+        assert_eq!(copied(0x101, 0x50), 0x141);
+        // Specified and locked: the side of the source.
+        assert_eq!(copied(0x111, 0xC0), 0x1C1);
+        assert_eq!(copied(0x101, 0xD0), 0x1D1);
     }
 
     #[test]

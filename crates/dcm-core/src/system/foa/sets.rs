@@ -169,7 +169,7 @@ impl<F: Application> System<F> {
     /// local type class of a set (refer to `activate_g_node` in the balance), thus the walk gives no node. Measured
     /// with `gdb` in the api session of the seed 1745: the bi-scalable set takes the position of its deduced centre,
     /// a member of the set.
-    pub(super) fn foa_set_centre(&self, set: Id<GNode>) -> Vec2 {
+    pub(crate) fn foa_set_centre(&self, set: Id<GNode>) -> Vec2 {
         let view = self.bond_globals().view;
         if self.geometry(set).kind.0 != 10
             && let Some(centre) = self.centre_g_node(set)
@@ -240,7 +240,7 @@ impl<F: Application> System<F> {
     /// Then each node of the dependence trees of the regenerating members ([`Self::foa_push_dependence_tree`]) gets a
     /// `DCM2_foa_regenerating_g_node_data` and its generation. O(m·b) in the members and the bonds, plus each
     /// generation.
-    fn foa_set_generate_members(&mut self, set: Id<GNode>, pr: &mut FoaProcessor) {
+    pub(super) fn foa_set_generate_members(&mut self, set: Id<GNode>, pr: &mut FoaProcessor) {
         let members = self.set_members(set);
         for &m in &members {
             if self.foa_regenerating(m) {
