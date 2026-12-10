@@ -373,7 +373,10 @@ impl<F: Application> System<F> {
     ///    at the head of `unknown_list`.
     /// 2. `DCM2_equal_size`: +544 = the class, the word +548 = 0, a new hes list at +528, and `set_status(1, 0)`.
     /// 3. +552 = 0, and the byte +560 = `in_x2d_workflow` or `a_localised_solving_mode` (the mode of the partition is
-    ///    4 or 5). `in_x2d_workflow` is false in the port (option 1038100 is off, and the object +3280 is null).
+    ///    4 or 5). `in_x2d_workflow` (0x63cba0) is the object +3280 (null in the port), option 1038100, or the
+    ///    two manager states `configuring_state` and `configured` (0 for the base manager). The port does not read
+    ///    option 1038100 here yet: the feat profile sets it, and its sessions stop before the equal sizes compute
+    ///    (open for the owner of the model box of option 1038100, task K.5).
     /// 4. `initialise`: slot 376 (`set_start_size(0.0)`), `set_value(0.0, 0)`, +552 = 0, +536 = 0, then
     ///    `DCM2_g_node::initialise` (0x5fa9b0). The types table has no type classes before `prune_overconstrained`,
     ///    thus `create_new_type_classes` does not run.
@@ -405,7 +408,8 @@ impl<F: Application> System<F> {
         let g = self.insert_g_node(geometry, bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(unknown), None);
-        // `a_localised_solving_mode` (0x635b20): the mode +608 is 4 or 5. `in_x2d_workflow` is false in the port.
+        // `a_localised_solving_mode` (0x635b20): the mode +608 is 4 or 5. Refer to the doc of `new_equal_dist` for
+        // `in_x2d_workflow`.
         let localised = matches!(self.partitions[p].mode, 4 | 5);
         self.g_nodes[g].equal_size = Some(Box::new(EqualSize {
             kind,

@@ -21,6 +21,7 @@ use dcm_frustum::app::Application;
 
 use super::e_node::{EClass, EType};
 use super::failure::{FlaggedNodes, SeekFixed};
+use super::model_box::ModelBox;
 use super::nodes::{FixedState, GNode, VNode};
 use super::prepare::maxsd;
 use super::variable_solve::Cf;
@@ -161,6 +162,8 @@ pub struct PerturbationGenerator {
     pub box_rule: bool,
     /// The byte +19: use the model box at g2 globals +72 in `minimum_distance`
     pub model_box_rule: bool,
+    /// The model box at g2 globals +72 (through +8): option 1038100 makes it (refer to [`super::model_box`])
+    pub model_box: Option<ModelBox>,
     /// The mode (+20): the turn of the translation vector
     pub mode: i32,
     /// The scale mode (+24): 1 adds a scale
@@ -184,6 +187,7 @@ impl PerturbationGenerator {
             rotate,
             box_rule: false,
             model_box_rule: false,
+            model_box: globals.x2d_model_box,
             mode: 0,
             scale_mode: 0,
             size,
@@ -211,22 +215,25 @@ impl PerturbationGenerator {
 
     /// `minimum_distance()` (0xb2a110): md = sqrt((Lg·L)/E). O(1).
     ///
-    /// The `sqrtsd` path and the `sqrt` call of a negative value give the same value.
+    /// With the byte +19 and a model box (g2 globals +72) of more than one point, md = sqrt(D·L) with D the diagonal
+    /// of the box (`mulsd` of D by L). The `sqrtsd` path and the `sqrt` call of a negative value give the same value.
     ///
     /// # Panics
     ///
-    /// For a mode more than 0, the byte +18, or the byte +19: the boxes at g2 globals +24 and +72. The callers of
-    /// the slice (`DCM2_gm_jiggle` and `jiggle_unresolved_list`) give the mode 0 and the byte +18 clear. The byte +19
-    /// needs the model box at g2 globals +72, which only option 1038100 makes (notes section 103.4). The other
-    /// callers come with task B.3.
+    /// For a mode more than 0 or the byte +18: the box at g2 globals +24. The callers of the port
+    /// (`DCM2_gm_jiggle` and `jiggle_unresolved_list`) give the mode 0 and the byte +18 clear. The other callers come
+    /// with task B.3.
     #[must_use]
     pub fn minimum_distance(&self) -> f64 {
         let md = maths::sqrt((self.linear_accuracy * self.linear) / self.epsilon);
         assert!(
-            self.mode <= 0 && !self.box_rule && !self.model_box_rule,
+            self.mode <= 0 && !self.box_rule,
             "the boxes of minimum_distance come with task B.3"
         );
-        md
+        match self.model_box {
+            Some(b) if self.model_box_rule && b.count > 1 => maths::sqrt(b.diagonal() * self.linear),
+            _ => md,
+        }
     }
 
     /// `jiggle_components(a, &vec, &angle, &scale)` (0xb2a250): the translation vector, the angle term, and the
@@ -383,13 +390,20 @@ impl<F: Application> System<F> {
     /// thru 21) gets the offset 1 `(d + o1) − d` in the same way, with d its distance (slot 129 with `true`). An ellipse
     /// gets its two offsets from `System::jiggle_ellipse_offsets`. The pattern types 16 and 17 get their offset from
     /// `System::jiggle_pattern_offset`, and the type 25 gets its two offsets from `System::jiggle_pattern_2d_offsets`.
-    /// The model box at g2 globals +72 is null in the slice, thus the byte +19 of the generator stays clear.
+    /// A model box at g2 globals +72 (option 1038100) with more than one point and a diagonal more than L (`comisd`
+    /// with `ja`) sets the byte +19 of the generator ([`PerturbationGenerator::minimum_distance`]).
     ///
     /// # Panics
     ///
     /// For an offset curve with no offset data, and for the panics of the offsets of the other types.
     pub fn gm_jiggle(&mut self, g: Id<GNode>, factor: f64, size: f64, rotate: bool, zero_offsets: bool) {
-        let generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        let mut generator = PerturbationGenerator::new(&self.globals, size, rotate);
+        if let Some(b) = generator.model_box
+            && b.count > 1
+            && b.diagonal() > generator.linear
+        {
+            generator.model_box_rule = true;
+        }
         let (t, mut offset_1, mut offset_2) = generator.make_transform4(factor);
         if zero_offsets {
             offset_1 = 0.0;
@@ -1694,6 +1708,7 @@ mod tests {
             rotate: true,
             box_rule: false,
             model_box_rule: false,
+            model_box: None,
             mode: 0,
             scale_mode: 0,
             size: 1.0,

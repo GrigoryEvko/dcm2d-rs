@@ -246,12 +246,20 @@ impl<F: Application> System<F> {
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         let kind = self.geometries[g.geometry].kind;
-        if self.geometries[g.geometry].internal
-            || self.geometries[g.geometry].is_not_geometry()
+        if self.geometries[g.geometry].is_not_geometry()
             || g.part_parent.is_some()
             || matches!(kind, GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN)
             || self.globals.options.flag(VTK_FRUSTUM_MODE)
         {
+            return;
+        }
+        // `DCM2_g_node_data::apply_transform` calls `DCM2_gm_apply_transform(geometry, a2, false)` for the bit 0 of
+        // the frustum word +32, then `(geometry, a2, true)` for the bit 1.
+        if self.geometries[g.geometry].pgm.frustum {
+            self.apply_pgm_transform_output(node);
+            return;
+        }
+        if self.geometries[g.geometry].internal {
             return;
         }
         let r = &self.globals.resolutions;
@@ -368,7 +376,9 @@ impl<F: Application> System<F> {
     fn g_list_output_status_with(&mut self, list: Id<crate::model::list::NodeList<GNode>>, sel: bool, a2: bool) {
         for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let g = &self.g_nodes[node];
-            if !self.geometries[g.geometry].internal && g.part_parent.is_none() {
+            // Slot 55 (`system(false)`) reads `DCM2_geometry_freedom::internal` (`+32 == 0`): a geometry of the PGM
+            // interface sends its statuses.
+            if !self.geometries[g.geometry].internal_word() && g.part_parent.is_none() {
                 if g.t_node.is_some() {
                     // Slot 208 of an external t node (a parameter node of the application) sends `p_status`.
                     super::t_nodes::t_node_stop(
@@ -381,7 +391,7 @@ impl<F: Application> System<F> {
             if let Some(members) = self.g_nodes[node].app_set.as_deref().map(|d| d.members) {
                 self.g_list_output_status_with(members, sel, false);
             }
-            if a2 && !self.geometries[self.g_nodes[node].geometry].internal {
+            if a2 && !self.geometries[self.g_nodes[node].geometry].internal_word() {
                 self.spline_output_status(node, sel);
             }
         }
@@ -450,22 +460,28 @@ impl<F: Application> System<F> {
             let v = convert_not_changed(version, convert_not_consistent(version, v));
             DNodeStatus::try_from(ffi::d_node_status(v)).expect("the status maps give the values 0 to 11 only")
         };
-        // `DCM2_dimension_data::status` (0x3846d0) calls the wrapper only with an application pointer.
-        let output = |previous: [i32; 2], status: i32, app: dcm_types::AppPtr| {
+        // `DCM2_dimension_data::status` (0x3846d0) calls the wrapper only with an application pointer. The wrapper
+        // (0x5602c0) calls slot 50 of the profile manager for the flag 0x20 of the data (+120).
+        let output = |previous: [i32; 2], status: i32, app: dcm_types::AppPtr, data_flags: u32| {
             let old = previous[usize::from(!sel)];
             if old != status && !app.is_null() {
-                self.app.d_status(convert(old), convert(status), app);
+                if data_flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+                    self.pgm_frustum_manager(0x56_02c0)
+                        .d_status(convert(old) as i32, convert(status) as i32, app);
+                } else {
+                    self.app.d_status(convert(old), convert(status), app);
+                }
             }
         };
         let list = self.partitions[p].dimensions;
         for node in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let d = &self.d_nodes[node];
-            output(d.previous_status, d.status, d.app);
+            output(d.previous_status, d.status, d.app, d.data.flags);
         }
         if let Some(list) = self.partitions[p].radii {
             for node in nodes_of(&self.r_nodes, &self.r_lists, list) {
                 let r = &self.r_nodes[node];
-                output(r.previous_status, r.status, r.app);
+                output(r.previous_status, r.status, r.app, r.data.flags);
             }
         }
     }

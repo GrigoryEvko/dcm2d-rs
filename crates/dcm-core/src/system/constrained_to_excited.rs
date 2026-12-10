@@ -307,6 +307,24 @@ impl Excited {
         }
     }
 
+    /// `class_now_defined(f)` (0x4a3ed0) of an internal freedom whose constrained value (+72) has the state `state`.
+    /// O(1).
+    ///
+    /// The state 3 pushes the internal freedom onto the flagged nodes +4392, the state 2 onto the flagged nodes +3296.
+    /// A push that gives `true` also pushes it onto the stack +11792 (the state 3) or +12848 (the state 2), which no
+    /// function reads except the constructor and the destructor. Thus the port keeps no stack.
+    fn freedom_now_defined(&mut self, f: Id<InternalFreedom>, state: FcState) {
+        match state {
+            FcState::Fixed => {
+                self.intf_fixed.push(f);
+            }
+            FcState::Defined => {
+                self.intf_defined.push(f);
+            }
+            _ => {}
+        }
+    }
+
     /// The test of the two masks (+2168 and +3264) on the flags (+32) of a class: `true` if one of the two flagged
     /// nodes has the class. A null class gives `false`. O(1).
     fn flagged(&self, class: Option<Id<TypeClass>>) -> bool {

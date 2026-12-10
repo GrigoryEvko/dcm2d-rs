@@ -291,6 +291,241 @@ impl ProfileManager for PortManager {
     }
 }
 
+impl PortManager {
+    /// Add the callback entry `pgm.N` with its arguments, its outputs, and its result.
+    fn record_out(&self, slot: usize, args: Vec<Value>, out: Vec<Value>, result: Option<Value>) {
+        self.state.borrow_mut().entries.push(Entry::Callback {
+            name: format!("pgm.{slot}"),
+            args,
+            out,
+            result,
+        });
+    }
+
+    /// Add the error entry of the slot `slot`, as the mock does for an answer that it cannot give.
+    fn record_error(&self, slot: usize, text: String) {
+        self.state.borrow_mut().entries.push(Entry::Error {
+            context: format!("pgm.{slot}"),
+            text,
+        });
+    }
+
+    /// Return the model id of the frustum pointer `frustum` and the shape of the model with that id, or the error text
+    /// of the mock (`app_of` and `Model::shape`).
+    fn shape_of(&self, frustum: AppPtr) -> Result<(u32, crate::scenario::Shape), String> {
+        let id = crate::model::app_id(frustum.as_raw())
+            .ok_or_else(|| format!("the pointer {:p} is not an application pointer", frustum.as_raw()))?;
+        let state = self.state.borrow();
+        Ok((id, state.model.shape(id)?.clone()))
+    }
+
+    /// The body of the slots 54 thru 57 of the mock (`vector_slot`): one vector of the geometry `frustum`, selected
+    /// by `select`. An error gives the error entry and the vector (0, 0) of the buffer of the library.
+    fn vector_slot(
+        &self,
+        slot: usize,
+        frustum: AppPtr,
+        select: fn(&crate::scenario::Shape) -> Option<[f64; 2]>,
+    ) -> [f64; 2] {
+        let answer = self.shape_of(frustum).and_then(|(id, shape)| {
+            select(&shape)
+                .map(|vector| (id, vector))
+                .ok_or_else(|| format!("app#{id} is a {shape:?}, and pgm.{slot} does not apply"))
+        });
+        match answer {
+            Ok((id, vector)) => {
+                self.record_out(slot, vec![Value::App(id)], vec![Value::doubles(&vector)], None);
+                vector
+            }
+            Err(text) => {
+                self.record_error(slot, text);
+                [0.0, 0.0]
+            }
+        }
+    }
+}
+
+impl dcm_core::pgm::PgmFrustum for PortManager {
+    /// Slot 53 of the mock (`slot53`): the `DCM_g_type` of the shape of the model.
+    fn pgm_g_identify(&self, frustum: AppPtr) -> i32 {
+        use crate::scenario::Shape;
+        let answer = self.shape_of(frustum).and_then(|(id, shape)| {
+            let kind = match shape {
+                Shape::Point(_) => 0,
+                Shape::Line { .. } => 1,
+                Shape::Circle { .. } => 2,
+                Shape::Ellipse { .. } => 3,
+                Shape::Parametric(_) => 4,
+                Shape::Spline(_) => 5,
+                other => return Err(format!("app#{id} is a {other:?}, which the PGM does not add")),
+            };
+            Ok((id, kind))
+        });
+        match answer {
+            Ok((id, kind)) => {
+                self.record(53, vec![Value::App(id)], Some(Value::Int(kind.into())));
+                kind
+            }
+            Err(text) => {
+                self.record_error(53, text);
+                0
+            }
+        }
+    }
+
+    fn pgm_point_point(&self, frustum: AppPtr) -> [f64; 2] {
+        self.vector_slot(54, frustum, |shape| match shape {
+            crate::scenario::Shape::Point(p) => Some(*p),
+            _ => None,
+        })
+    }
+
+    fn pgm_line_point(&self, frustum: AppPtr) -> [f64; 2] {
+        self.vector_slot(55, frustum, |shape| match shape {
+            crate::scenario::Shape::Line { point, .. } => Some(*point),
+            _ => None,
+        })
+    }
+
+    fn pgm_line_direction(&self, frustum: AppPtr) -> [f64; 2] {
+        self.vector_slot(56, frustum, |shape| match shape {
+            crate::scenario::Shape::Line { direction, .. } => Some(*direction),
+            _ => None,
+        })
+    }
+
+    fn pgm_circle_centre(&self, frustum: AppPtr) -> [f64; 2] {
+        self.vector_slot(57, frustum, |shape| match shape {
+            crate::scenario::Shape::Circle { center, .. } => Some(*center),
+            _ => None,
+        })
+    }
+
+    /// Slot 58 of the mock (`slot58`): the radius of a circle of the model.
+    fn pgm_circle_radius(&self, frustum: AppPtr) -> f64 {
+        let answer = self.shape_of(frustum).and_then(|(id, shape)| match shape {
+            crate::scenario::Shape::Circle { radius, .. } => Ok((id, radius)),
+            other => Err(format!("app#{id} is a {other:?}, not a circle")),
+        });
+        match answer {
+            Ok((id, radius)) => {
+                self.record(58, vec![Value::App(id)], Some(Value::F64(radius.into())));
+                radius
+            }
+            Err(text) => {
+                self.record_error(58, text);
+                0.0
+            }
+        }
+    }
+
+    /// Slot 31 of the mock (`slot31`): the entry records only the geometry.
+    fn pgm_transform(&self, _matrix: &[[f64; 3]; 3], frustum: AppPtr) {
+        let pointer = self.state.borrow_mut().pointer(frustum);
+        self.record(31, vec![pointer], None);
+    }
+
+    /// Slot 63 of the mock (`slot63`): the answer 0 (no bias).
+    fn pgm_g_transform_bias(&self, frustum: AppPtr) -> i32 {
+        let pointer = self.state.borrow_mut().pointer(frustum);
+        self.record(63, vec![pointer], Some(Value::Int(0)));
+        0
+    }
+
+    /// Slot 67 of the mock (`slot67`): the type of the dimension of the model.
+    fn pgm_dimension_type(&self, frustum: AppPtr) -> i32 {
+        let answer = crate::model::app_id(frustum.as_raw())
+            .ok_or_else(|| format!("the pointer {:p} is not an application pointer", frustum.as_raw()))
+            .and_then(|id| {
+                let state = self.state.borrow();
+                Ok((id, state.model.dimension(id)?.d_type))
+            });
+        match answer {
+            Ok((id, d_type)) => {
+                self.record(67, vec![Value::App(id)], Some(Value::Int(d_type.into())));
+                d_type
+            }
+            Err(text) => {
+                self.record_error(67, text);
+                0
+            }
+        }
+    }
+
+    /// Slot 69 of the mock (`slot69`): the value of the dimension of the model, and the status 0.
+    fn pgm_dimension_value(&self, frustum: AppPtr) -> (i32, f64) {
+        let answer = crate::model::app_id(frustum.as_raw())
+            .ok_or_else(|| format!("the pointer {:p} is not an application pointer", frustum.as_raw()))
+            .and_then(|id| {
+                let state = self.state.borrow();
+                Ok((id, state.model.dimension(id)?.value))
+            });
+        match answer {
+            Ok((id, value)) => {
+                self.record_out(
+                    69,
+                    vec![Value::App(id)],
+                    vec![Value::F64(value.into())],
+                    Some(Value::Int(0)),
+                );
+                (0, value)
+            }
+            Err(text) => {
+                self.record_error(69, text);
+                (1, 0.0)
+            }
+        }
+    }
+
+    /// Slot 70 of the mock (`slot70`): the entry, and no write.
+    fn pgm_dimension_rigid(&self, frustum: AppPtr) -> Option<i32> {
+        let pointer = self.state.borrow_mut().pointer(frustum);
+        self.record(70, vec![pointer], None);
+        None
+    }
+
+    /// Slot 83 of the mock (`alignment::<83, 3>`): `DCM_TAN_ALIGNMENT_FREE`.
+    fn pgm_tangent_alignment(&self, frustum: AppPtr) -> i32 {
+        let pointer = self.state.borrow_mut().pointer(frustum);
+        self.record(83, vec![pointer], Some(Value::Int(3)));
+        3
+    }
+
+    /// The slots 85 thru 87 of the mock (`alignment::<N, 0>`): `DCM_ALIGNMENT_NOT_SPECIFIED`.
+    fn pgm_dimension_alignment(&self, slot: usize, frustum: AppPtr) -> i32 {
+        let pointer = self.state.borrow_mut().pointer(frustum);
+        self.record(slot, vec![pointer], Some(Value::Int(0)));
+        0
+    }
+
+    /// The slots 88 and 89 of the mock (`half_space::<N>`): the entry, and no write.
+    fn pgm_dimension_half_space(
+        &self,
+        slot: usize,
+        frustum: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+    ) -> (Option<i32>, Option<i32>) {
+        let args = {
+            let mut state = self.state.borrow_mut();
+            vec![state.pointer(frustum), state.pointer(g1), state.pointer(g2)]
+        };
+        self.record(slot, args, None);
+        (None, None)
+    }
+
+    /// Slot 25 of the mock (`slot25`): the entry, and the log forgets the number of the node, as the frustum function
+    /// `erased_node` does.
+    fn pgm_erased_node(&self, kind: i32, node: dcm_types::handles::AnyNode, frustum: AppPtr) {
+        let (first, second) = {
+            let mut state = self.state.borrow_mut();
+            let first = state.erased(node);
+            (first, state.pointer(frustum))
+        };
+        self.record(25, vec![Value::Int(kind.into()), first, second], None);
+    }
+}
+
 /// Return the log value of a C++ `bool` or a status of a slot with the result [`Ret::Byte`].
 fn byte(value: u8) -> Option<Value> {
     Some(Value::Int(value.into()))
@@ -517,6 +752,10 @@ impl PortPlay {
                 self.pgm_call(slot, inputs);
                 self.guarded(|s| s.pgm_erase_d(d))?;
                 self.pgm_return(slot, Vec::new(), byte(0));
+                // The C runner forgets the node of the first argument of an erase slot.
+                if let Some(Arg::Node(id)) = args.first() {
+                    self.nodes.remove(id);
+                }
                 Ok(())
             }
             20 => {
@@ -1476,8 +1715,187 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), Some(Value::Int(value.into())));
                 Ok(())
             }
+            21 => {
+                // `DCM2_profile_itf_impl::add_e(app, &e)` (0x814840): a test of the old node for the label of the
+                // option 1000580, then `DCM2_idim_sys_manager::add_e(app, true)`. The status is 0.
+                let Some(Arg::App(id)) = args.first() else {
+                    return Err("the slot 21 has no application pointer".to_owned());
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let e = self.guarded(|s| s.pgm_add_e(app_ptr(*id)))?;
+                let out = self.system.app.number(PortPointer::E(e));
+                self.pgm_return(slot, vec![out], byte(0));
+                self.nodes.insert(*id, PortNode::E(Some(e)));
+                Ok(())
+            }
+            22 | 23 => {
+                // `DCM2_profile_itf_impl::add_g_to_e(e, g)` (0x80f330) and `erase(e)` (0x80f390) read the e node with
+                // no null test. The status is 0.
+                let (id, e) = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'e')? {
+                        PortPointer::E(e) => (*id, e),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not an e node"),
+                    },
+                    _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                };
+                let g = if index == 22 {
+                    match args.get(1) {
+                        Some(Arg::Node(g)) => match self.pgm_object(*g, 'g')? {
+                            PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                            _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                        },
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node"),
+                    }
+                } else {
+                    None
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                match g {
+                    Some(g) => {
+                        self.guarded(|s| s.add_v_to_e(AppPtr::NULL, e, g))?;
+                    }
+                    None => {
+                        self.guarded(|s| s.pgm_erase_e(e))?;
+                        self.nodes.remove(&id);
+                    }
+                }
+                self.pgm_return(slot, Vec::new(), byte(0));
+                Ok(())
+            }
+            27 => {
+                // `DCM2_profile_itf_impl::add_g(app, &g, a3)` (0x8148f0): the status is 0, also for a null node.
+                let Some(Arg::App(id)) = args.first() else {
+                    return Err("the slot 27 has no application pointer".to_owned());
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let g = self.guarded(|s| s.pgm_add_g(app_ptr(*id)))?;
+                let out = g.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
+                self.pgm_return(slot, vec![out], byte(0));
+                self.nodes.insert(*id, PortNode::G(g));
+                Ok(())
+            }
+            8 => {
+                // `DCM2_profile_itf_impl::add_d(app, g1, g2, &d)` (0x8149b0): the status is 0, also for a null node.
+                let Some(Arg::App(id)) = args.first() else {
+                    return Err("the slot 8 has no application pointer".to_owned());
+                };
+                let g = |i: usize| -> Result<Option<Id<GNode>>, String> {
+                    match args.get(i) {
+                        Some(Arg::Node(node)) => match self.pgm_object(*node, 'g')? {
+                            PortPointer::G(g) | PortPointer::V(g) => Ok(Some(g)),
+                            _ => Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                        },
+                        _ => Ok(None),
+                    }
+                };
+                let (g1, g2) = (g(1)?, g(2)?);
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let d = self.guarded(|s| s.pgm_add_d(app_ptr(*id), g1, g2))?;
+                let out = d.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+                self.pgm_return(slot, vec![out], byte(0));
+                self.nodes.insert(*id, PortNode::D(d));
+                Ok(())
+            }
+            28..=32 | 38 => self.pgm_g_edit(slot, index, args),
+            72 => {
+                // `DCM2_profile_itf_impl::internal_move_and_evaluate(mode, a2, &evaluation, a5, a6, iteration)`
+                // (0x810860): the evaluation type of the output, and the status 0.
+                let inputs = self.pgm_inputs(slot, args)?;
+                let iteration = match inputs.get(4) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
+                    other => return Err(format!("the slot 72 has no iteration: {other:?}")),
+                };
+                self.pgm_call(slot, inputs);
+                let evaluation = self.guarded(|s| s.pgm_internal_move_and_evaluate(iteration))?;
+                self.pgm_return(slot, vec![Value::Int(evaluation.into())], byte(0));
+                Ok(())
+            }
+            224 => {
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.pgm_reset_drag_and_move_arrays())?;
+                self.pgm_return(slot, Vec::new(), None);
+                Ok(())
+            }
+            129 => {
+                // `DCM2_profile_itf_impl::update_equivalent_bond_help_from_this(d)` (0x811b60): the status 2 for a
+                // null node.
+                let d = self.pgm_d_arg(index, args)?;
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_update_equivalent_bond_help(d))?;
+                self.pgm_return(slot, Vec::new(), status(ok));
+                Ok(())
+            }
             _ => Err(dcm_core::pgm::slot_stop_text(index)),
         }
+    }
+
+    /// A step of the g node slots 28 (`erase`), 29 (`frus_erased_node`), 30 (`set_application_pointer_g`), 31
+    /// (`register_geometry`), 32 (`set_point`), and 38 (`reset_position`). An erase forgets the node, as the C runner
+    /// does. O(n) in the nodes of the partition for an erase.
+    fn pgm_g_edit(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        let (id, g) = match args.first() {
+            Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                PortPointer::G(g) | PortPointer::V(g) => (*id, Some(g)),
+                _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+            },
+            _ => (0, None),
+        };
+        let app = match args.get(1) {
+            Some(Arg::App(app)) => Some(*app),
+            _ => None,
+        };
+        let inputs = self.pgm_inputs(slot, args)?;
+        let code = match index {
+            28 | 29 => {
+                // The erase slots read the node with no null test.
+                let g = g.ok_or_else(|| dcm_core::pgm::slot_stop_text(index) + " for a null node")?;
+                self.pgm_call(slot, inputs);
+                if index == 28 {
+                    self.guarded(|s| s.pgm_erase_g(g))?;
+                    self.nodes.remove(&id);
+                } else {
+                    let app = app.ok_or_else(|| "the slot 29 has no application pointer".to_owned())?;
+                    self.guarded(|s| s.pgm_frus_erased_node(g, app_ptr(app)))?;
+                    // The C runner forgets the node of the pointer of the `erased_node` callback.
+                    self.nodes.remove(&app);
+                }
+                0
+            }
+            30 | 31 => {
+                let app = app.map_or(AppPtr::NULL, app_ptr);
+                self.pgm_call(slot, inputs);
+                if index == 30 {
+                    self.guarded(|s| s.pgm_set_application_pointer_g(g, app))?;
+                    0
+                } else {
+                    let ok = self.guarded(|s| s.pgm_register_geometry(g, app))?;
+                    if ok { 0 } else { 2 }
+                }
+            }
+            32 => {
+                let Some(Arg::Doubles(v)) = args.get(1) else {
+                    return Err("the slot 32 has no vector".to_owned());
+                };
+                let v = [v.first().copied().unwrap_or(0.0), v.get(1).copied().unwrap_or(0.0)];
+                let a3 = matches!(args.get(2), Some(Arg::Int(value)) if *value != 0);
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_set_point(g, v, a3))?;
+                if ok { 0 } else { 2 }
+            }
+            _ => {
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_reset_position(g))?;
+                if ok { 0 } else { 2 }
+            }
+        };
+        self.pgm_return(slot, Vec::new(), byte(code));
+        Ok(())
     }
 
     /// Slot 18 (`update_loop_d_gnodes`): the node, the three flags, the senses, the start points, the end points, the

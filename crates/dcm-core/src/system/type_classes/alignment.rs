@@ -253,12 +253,12 @@ impl<F: Application> System<F> {
     /// of the two nodes. The alignment CURRENT gets the alignment of the present directions in the view model mode 0
     /// ([`Self::current_direction_alignment`]), and an alignment that stays CURRENT includes with the offset −1. With
     /// the alignment 0 (or a value that is not 1 to 5), the function does nothing if the object at the system +3280 is
-    /// null (always in the port) and option 1038100 is off.
+    /// null (always in the port) and option 1038100 is off. With the option, the alignment of the present directions
+    /// replaces it ([`Self::unspecified_direction_alignment`]).
     ///
     /// # Errors
     ///
-    /// For the alignments other than 1 to 5 with option 1038100 (slots 129, 107, and 126 of the d node), and for an
-    /// include that gives `false` (slot 29 of the d node, `set_status(2, 0)`).
+    /// For an include that gives `false` (slot 29 of the d node, `set_status(2, 0)`).
     pub(crate) fn update_direction_alignment(
         &mut self,
         p: Id<Partition>,
@@ -281,13 +281,10 @@ impl<F: Application> System<F> {
                 a1 = a;
             }
             2..=5 => {}
-            _ if self.globals.options.flag(X2D_BEHAVIOUR) => {
-                return Err(
-                    "DCM2_d_node::update_direction_alignment (0x27c5a0) of an alignment that is not specified, with \
-                     option 1038100 (task B.5, part u)"
-                        .to_owned(),
-                );
-            }
+            _ if self.globals.options.flag(X2D_BEHAVIOUR) => match self.unspecified_direction_alignment(p, tt, d) {
+                Some(a) => a1 = a,
+                None => return Ok(()),
+            },
             _ => return Ok(()),
         }
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -356,6 +353,58 @@ impl<F: Application> System<F> {
             tables.alignment_classes[i].not_resolvable = true;
         }
         Ok(())
+    }
+
+    /// The alignment of `d` in `update_direction_alignment` (0x27c5a0, decompiled lines 196 thru 245) for an alignment
+    /// that is not 1 to 5, with option 1038100. `None` is the return with no change. O(1).
+    ///
+    /// The d node acts if it is satisfied: slot 107 (`satisfied(1, 0, 0)`) for a system d node (slot 129), else slot
+    /// 126 (`satisfied_cached(false)`). Two geometries in one alignment class give `None`. Else the present
+    /// directions d1 and d2 of g1 (the node of the bond +120) and g2 (slot 172 with `(true, true)`, d2 first, with no
+    /// view model mode and no tolerance test) give the alignment: ANTI_ALIGN (3) if d1 · d2 is less than 0, else
+    /// ALIGN (2), for a PARALLEL (4), an identity (bit 0 of +296) whose g1 is a line or an ellipse, and a DISTANCE (0)
+    /// of two lines. Each other d node gives ANTICLOCKWISE (5) if d1 × d2 is not less than 0, else CLOCKWISE (4).
+    ///
+    /// # Panics
+    ///
+    /// For the direction of a geometry type with no port ([`crate::construct::geometry::BondGeometry::direction`]),
+    /// and for the panics of the satisfied tests.
+    fn unspecified_direction_alignment(&mut self, p: Id<Partition>, tt: u8, d: Id<DNode>) -> Option<i32> {
+        let satisfied = if self.d_system(d) {
+            self.d_node_satisfied_option(d, 1)
+        } else {
+            self.satisfied_cached(d)
+        };
+        if !satisfied {
+            return None;
+        }
+        let node = &self.d_nodes[d];
+        let h1 = node.bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let class = |g: Id<GNode>| self.alignment_node(p, tt, g).map(|n| n.class);
+        if class(g1) == class(g2) {
+            return None;
+        }
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        let kind = node.kind.0;
+        let parallel = kind == 4
+            || if node.flags & D_IDENTITY != 0 {
+                t1 & !2 == 1
+            } else {
+                kind == 0 && t1 == 1 && t2 == 1
+            };
+        let view = self.bond_globals().view;
+        let (d2, d1) = (
+            self.bond_geometry(g2).direction(&view),
+            self.bond_geometry(g1).direction(&view),
+        );
+        // `comisd` with `setnbe` for the dot product, and `ucomisd` with `setbe` (a NaN gives 5) for the cross product.
+        Some(if parallel {
+            i32::from(0.0 > d1.dot(d2)) + 2
+        } else {
+            i32::from(crate::branch::jbe(0.0, d1.cross(d2))) + 4
+        })
     }
 
     /// The alignment CURRENT of `d` in `update_direction_alignment` (0x27c5a0, `update` = `true`) and in
