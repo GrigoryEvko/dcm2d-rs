@@ -154,7 +154,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_normal_d_node::get_help_points(h1, h2, nr, relax)` (0x73fa20) of the NORMAL `d`: the help points of the
     /// two ends, in the sequence of the bonds. A line and a circle go to [`Self::normal_help_points`], and a line and
-    /// a parametric curve to [`Self::curve_normal_help_points`]. O(k) in the iterations of a solve.
+    /// a parametric curve to [`Self::curve_normal_help_points_with_result`]. O(k) in the iterations of a solve.
     ///
     /// # Panics
     ///
@@ -369,6 +369,69 @@ impl<F: Application> System<F> {
         ([o1.vector(view.state, true), o2.vector(view.state, true)], Some(result))
     }
 
+    /// The geometric test of `DCM2_normal_d_node::satisfied` (0x741280) for two circles C1 (the bond +120) and C2:
+    /// `false` if the NORMAL `d` is not satisfied. O(k) in the iterations of the solve.
+    ///
+    /// 1. The local help points of `relax_help_points(false, h1, h2)` ([`Self::normal_local_help_points`]), or null
+    ///    for an end with no help point (`help_point_available`).
+    /// 2. Two new help points of C1 and C2 get `new_vector` of the local help point (`vector(true)`), or of the
+    ///    position of the circle (slot 53) for a null help point, C1 first.
+    /// 3. `DCM2_gm_intersection_point(C1, h1′, C2, h2′, h1′, h2′, null)` (0x5c5c40): the case of two circles is
+    ///    `DCM2_circ_circ_intersection(C1, C2, h1′, h1′, h2′)` ([`circ_circ_intersection`]). No intersection gives
+    ///    `false`.
+    /// 4. `DCM2_gm_normal_tp(C1, h1′, C2, h2′, h1′, h2′, null)`: a result 0 gives `false`.
+    /// 5. With L the linear resolution, the result is L > |h1′ − h2′| (a NaN gives `false`).
+    ///
+    /// # Panics
+    ///
+    /// For a help parameter on a circle end, and for the panics of the help points and of the turning points.
+    pub(super) fn circle_circle_normal_satisfied(&self, d: Id<DNode>) -> bool {
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let local = self.normal_local_help_points(d);
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let (c1, c2) = (self.quiet_geometry(g1), self.quiet_geometry(g2));
+        let start = |help: Option<EndHelp>, circle: &crate::construct::geometry::BondGeometry| match help {
+            Some(EndHelp::Vector(v)) => v,
+            None => circle.value(view),
+            Some(EndHelp::Parameter(_)) => {
+                panic!(
+                    "DCM2_normal_d_node::satisfied (0x741280) of a help parameter on a circle end comes with task B.4"
+                )
+            }
+        };
+        let h1 = start(local[0], &c1);
+        // The intersection replaces h2′, thus only its reads remain.
+        start(local[1], &c2);
+        let (q1, q2) = (c1.value(view), c2.value(view));
+        let (r1, r2) = (c1.radius(view), c2.radius(view));
+        let Some(x) = circ_circ_intersection((q1, r1), (q2, r2), h1, globals.linear) else {
+            return false;
+        };
+        let turning = TurningGlobals {
+            view,
+            linear: globals.linear,
+            flip: globals.circle_help_points,
+            bond: Some(&globals),
+        };
+        let (mut p1, mut p2) = (HelpVector::default(), HelpVector::default());
+        p1.new_vector(x);
+        p2.new_vector(x);
+        let (mut o1, mut o2) = (p1, p2);
+        let points = TurningPoints {
+            h1: &p1,
+            h2: &p2,
+            out1: &mut o1,
+            out2: &mut o2,
+        };
+        if !gm_normal_tp(&c1, &c2, points, turning) {
+            return false;
+        }
+        let distance = (o1.vector(view.state, true) - o2.vector(view.state, true)).length();
+        // `comisd L, m` with `ja` (0x7419e0): a NaN gives `false`.
+        globals.linear > distance
+    }
+
     /// [`Self::normal_help_points`] of a line and a circle whose two ends have no help point (no help object at the
     /// dim end +24): the path of `get_help_points` (0x73fa20) to `LABEL_16`. O(1).
     ///
@@ -436,8 +499,8 @@ impl<F: Application> System<F> {
     /// line and a circle or a parametric curve, or of two circles. O(b) in the bonds of the two ends.
     ///
     /// 1. A new support array of 8 null entries (+312). The help points of [`Self::normal_help_points`] (a circle),
-    ///    of [`Self::circle_circle_normal_help_points`] (two circles), or of [`Self::curve_normal_help_points`] (a
-    ///    curve).
+    ///    of [`Self::circle_circle_normal_help_points`] (two circles), or of
+    ///    [`Self::curve_normal_help_points_with_result`] (a curve).
     /// 2. `construct_half` of the first end (with `a4` true), then of the second end ([`Self::construct_normal_half`]).
     /// 3. A PERPENDICULAR support d node of the two lines T1 and T2: slot 39, slot 51 (`initialise(0, 1, 0)`). With a
     ///    normal alignment that is not `DCM_NORM_ALIGN_FREE`, the pp alignment (+72) of the PERPENDICULAR is 5 for 1, 1
@@ -1152,7 +1215,7 @@ mod tests {
     #[test]
     fn the_help_points_of_a_line_and_an_ellipse_are_their_intersection() {
         let (s, d) = line_and_ellipse();
-        let [hl, he] = s.curve_normal_help_points(d, true);
+        let [hl, he] = s.curve_normal_help_points_with_result(d, true).0;
         let EndHelp::Vector(p) = hl else {
             panic!("the line has a help vector")
         };
@@ -1169,7 +1232,7 @@ mod tests {
     #[test]
     fn a_line_through_the_normal_point_of_the_ellipse_satisfies_the_normal() {
         let (s, d) = line_at_and_ellipse(0.0);
-        let [_, he] = s.curve_normal_help_points(d, false);
+        let [_, he] = s.curve_normal_help_points_with_result(d, false).0;
         let EndHelp::Parameter(t) = he else {
             panic!("the ellipse has a help parameter")
         };
@@ -1201,7 +1264,7 @@ mod tests {
     fn the_normal_test_needs_a_help_parameter_and_the_default_side() {
         let (s, d) = line_at_and_ellipse(0.5);
         let [line, ellipse] = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
-        let [_, he] = s.curve_normal_help_points(d, false);
+        let [_, he] = s.curve_normal_help_points_with_result(d, false).0;
         assert!(!s.l_pa_normal_satisfied(line, ellipse, Some(he), PN_DEFAULT));
         assert!(s.l_pa_normal_satisfied(line, ellipse, Some(he), 1));
         assert!(s.l_pa_normal_satisfied(line, ellipse, None, PN_DEFAULT));
