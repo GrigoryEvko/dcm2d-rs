@@ -2478,12 +2478,8 @@ impl<F: Application> System<F> {
             return self.chain_resolve(p, g, unknown);
         }
         if self.curve_length_solve_d_node(g).is_some() {
-            // Slot 174 of a curve length solve object is its own function: it resolves the node with the status 11
-            // and prunes the d node (slot 58, which makes the d node passive).
-            super::curve_length::not_ported(
-                "DCM2_curve_length_solve_object::resolve (0x2f38f0) with DCM2_curve_length_d_node::prune (0x2f4570)",
-                0x2f_38f0,
-            );
+            // Slot 174 of a curve length solve object is its own function (0x2f38f0).
+            return self.curve_length_solve_resolve(p, g, unknown);
         }
         if self.g_nodes[g].variable.is_some() {
             return self.variable_resolve(p, g, unknown);

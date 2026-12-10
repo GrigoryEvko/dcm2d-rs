@@ -379,9 +379,14 @@ impl Model {
     ///
     /// An interpolating spline must have no control points, no control nodes, no knots, and no weights. Each g node
     /// of its conditions must be a point that comes before the spline. Each type and duration must be a member of its
-    /// enum.
+    /// enum. Only a periodic interpolating spline can have an end of the period.
     fn check_spline(&self, id: u32, spline: &SplineSpec) -> Result<(), Error> {
         let point = |g: &u32| matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_))));
+        if spline.period_end.is_some() && (!spline.periodic || spline.interpolation.is_empty()) {
+            return Err(Error::new(format!(
+                "the spline {id} has an end of the period, but it is not a periodic interpolating spline"
+            )));
+        }
         if !spline.interpolation.is_empty() {
             if spline.control_count() > 0 || !spline.knots.is_empty() || !spline.weights.is_empty() {
                 return Err(Error::new(format!(
