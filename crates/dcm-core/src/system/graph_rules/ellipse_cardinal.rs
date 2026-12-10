@@ -541,7 +541,7 @@ impl<F: Application> System<F> {
     /// The second function gives `true` if the two p nodes have the same equal parameter class (`find_equal_para`
     /// on the two ends of the d node of each p node, with all the bonds). Else, if the two p nodes are fixed (+248 is
     /// 0), the result is slot 85 (`parameter_values_equal`) of the geometry of the first p node with the two values.
-    fn h_equal_parameter(&self, h: Id<Bond>, other: Id<Bond>) -> bool {
+    pub(crate) fn h_equal_parameter(&self, h: Id<Bond>, other: Id<Bond>) -> bool {
         let (Some(&a), Some(&b)) = (self.p_nodes.by_bond.get(&h), self.p_nodes.by_bond.get(&other)) else {
             return false;
         };

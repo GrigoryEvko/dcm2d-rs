@@ -165,6 +165,12 @@ pub(crate) enum PassStop {
     /// `DCM2_replace_midpoint_with_identities` (line 623) gave `true`: the rules start again at 0x6447d0, after
     /// [`RuleFlags::start_again_after_midpoints`]
     AgainAfterMidpoints,
+    /// `DCM2_process_offset_angle_constraints` (line 660) or `DCM2_process_scalable_sets` (line 666) gave `true`: the
+    /// call site writes the result into `[rbp−0x1AD0]` (0x644c2d, 0x644c71), and the site 0x64694b writes it into
+    /// `[rbp−0x1AE4]`, as after `DCM2_imply_equal_radii_from_rigid_radii`. The byte `[rbp−0x1AC0]` keeps its value,
+    /// thus the next pass calls `alignment_specified_stage` again (measured with `gdb` in the matrix model of the seed
+    /// 4046). The rules start again at 0x6447d0, after [`RuleFlags::start_again_after_equal_radii`]
+    AgainAfterEquivalents,
 }
 
 /// The result of a part of one pass of the rules.
@@ -351,7 +357,9 @@ impl<F: Application> System<F> {
                 Err(PassStop::Abort) => return false,
                 Err(PassStop::Again) => flags.start_again(),
                 Err(PassStop::AgainAfterEqualDistances) => flags.start_again_after_equal_distances(),
-                Err(PassStop::AgainAfterEqualRadii) => flags.start_again_after_equal_radii(),
+                Err(PassStop::AgainAfterEqualRadii | PassStop::AgainAfterEquivalents) => {
+                    flags.start_again_after_equal_radii();
+                }
                 Err(PassStop::AgainAfterMidpoints) => flags.start_again_after_midpoints(),
             }
         };
@@ -648,12 +656,17 @@ impl<F: Application> System<F> {
         flags.equivalents = false;
         let counts = self.prune_equivalent(p, self.partitions[p].autocon_prune);
         // `DCM2_process_offset_angle_constraints` (line 660). With `true`, the original does not write the class counts
-        // (line 665) and starts the rules again.
-        again(self.process_offset_angle_constraints(p))?;
+        // (line 665) and starts the rules again from 0x64694b.
+        if self.process_offset_angle_constraints(p) {
+            return Err(PassStop::AgainAfterEquivalents);
+        }
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        // `DCM2_process_scalable_sets(system, true)` (line 666) after the write of the class counts.
-        again(self.process_scalable_sets(p, true))?;
+        // `DCM2_process_scalable_sets(system, true)` (line 666) after the write of the class counts. The result `true`
+        // also goes to 0x64694b (the `jnz` at 0x644c79).
+        if self.process_scalable_sets(p, true) {
+            return Err(PassStop::AgainAfterEquivalents);
+        }
         // The 18 tests of the lines 679 to 939, with the rules of the lines 682 to 696, and the reads of the part
         // children at the lines 787 and 918. The loop of slot 253 and its test occur only without r14.
         self.aborts(1)?;

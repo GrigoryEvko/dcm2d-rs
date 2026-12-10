@@ -20,6 +20,7 @@ pub mod apply;
 pub mod candidates;
 pub mod classes;
 pub mod frame;
+pub mod moved;
 pub mod output;
 pub mod symmetric;
 
@@ -342,12 +343,17 @@ impl<F: Application + Automatic> System<F> {
             }
             run.identicals = None;
             let applied = self.init_for_autocon_apply_loop(&mut run)
-                && self.apply_all_constraints(&mut run, overdefined, tolerances, request.check_movement);
+                && self.apply_all_constraints(
+                    &mut run,
+                    overdefined,
+                    tolerances,
+                    request.check_movement.then_some(request.movement),
+                );
             if applied {
                 if class && d_type == 13 {
                     not_ported("output_equivalent_distances", 0x29_9ab0);
                 } else if !result {
-                    self.output_equivalence_classes(&mut run, d_type);
+                    self.output_equivalence_classes(&mut run, d_type, tolerances);
                     result = true;
                 }
             } else {
