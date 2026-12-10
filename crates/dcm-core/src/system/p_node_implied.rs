@@ -617,7 +617,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For two different classes: slot 368 of E1 (`DCM2_equal_size::make_equal`, the merge of the classes), task B.3.
-    fn make_equal_para(&mut self, p1: Id<PNode>, p2: Id<PNode>) -> bool {
+    pub(crate) fn make_equal_para(&mut self, p1: Id<PNode>, p2: Id<PNode>) -> bool {
         let e1 = self.equal_parameter_of_ends(p1);
         let e2 = self.equal_parameter_of_ends(p2);
         let p = self.partition_of_p(p1);

@@ -1468,10 +1468,12 @@ impl<F: Application> System<F> {
     ///
     /// - `transform` against `g_status` (1229, 4182, 4350, 4453, 4796, 4875): `post_solve_satisfied` finds the
     ///   EQUAL_DISTANCE not satisfied in the port. Measured with `gdb` in 4350 (a point 1 and a circle 2 of an internal
-    ///   distance with the circle root 6, and two points): the original moves the circle 2 (its `transform`), and the
-    ///   two measures of `distance_delta` are 2.5950881036793274. The port does not move the circle, and the measure
-    ///   of the point and the circle is 2.411557916547879. The target of the internal distance is r − v < 0 (a centre
-    ///   distance with a sign), thus the compute of the circle from that target is the first place to examine.
+    ///   distance with the circle root 6, and two points): `DCM2_t_p_p` (0xb21670) moves the point 1 with the same
+    ///   target in the two libraries (r − v = −0.09176509356572415, a centre distance with a sign: the point goes to
+    ///   the other side of the centre). After the solve, the two measures of `distance_delta` in the original are
+    ///   2.5950881036793274 (r + |t|, the far side of the circle). In the port, `dm_distance_with_globals` of the point
+    ///   and the circle with the root 6 and `correct` gives 2.411557916547879 (r − |t|, the near side). Thus the
+    ///   measure of `DCM2_dm_distance` (0x395570) with that root is the first place to examine.
     /// - The sequence of `circle_allow_zero_radius` (1340, 1343, 2080, 3363, 3570, 491): the original calls
     ///   `variable_restriction` of one more record pair in a numeric solve.
     /// - The second count of `DCM_constraint_balance` (2865: 29 against 30, 4850: 52 against 53). Measured with `gdb`

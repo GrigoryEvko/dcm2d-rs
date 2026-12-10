@@ -75,14 +75,18 @@ impl<F: Application> System<F> {
             let node = &self.e_nodes[e];
             let old = node.previous_status[usize::from(!sel)];
             if old != node.status && !node.app().is_null() {
-                self.e_status_callback(old, node.status, node.app());
+                self.e_status_callback(old, node.status, node.app(), node.equation.flags);
             }
         }
     }
 
     /// `DCM2_frustum_wrapper::e_status(old, new, equation, version)` (0x560500): the callback `e_status` with the two
-    /// conversions of the status version (option 10060). O(1).
-    pub(crate) fn e_status_callback(&self, old: i32, new: i32, ae: AppPtr) {
+    /// conversions of the status version (option 10060). An equation of the PGM (the bit 2 of the flag word `flags`,
+    /// slot 21 of the PGM interface) gets no callback. O(1).
+    pub(crate) fn e_status_callback(&self, old: i32, new: i32, ae: AppPtr, flags: u32) {
+        if flags & super::e_node::FLAG_PGM != 0 {
+            return;
+        }
         let version = self.globals.options.get(keys::VERSION_NUMBER);
         let convert = |v: i32| {
             let v = convert_not_changed(version, convert_not_consistent(version, v));
