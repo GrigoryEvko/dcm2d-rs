@@ -597,6 +597,11 @@ pub struct Subdiagram {
     /// The rows of the list +320 (the rows of the simple inequality variables), in the order of their entry: the head
     /// of the list is the last row. Refer to [`super::row_lists`].
     pub variable_rows: Vec<super::row_lists::VariableRow>,
+    /// The byte +368: `DCM2_subdiagram::process_for_foa` (0x53ad80) of the first-order analysis writes 1 (the word
+    /// +368 gets 1), and `tidy_up` (0x75bd90) writes 0. With it, the row loop is that of `process_for_foa`, the
+    /// rigid centre of a set is its FOA centre, `possible_end_tangent_row` (0x457bb0) gives 0, and `d_node_row`
+    /// (0xab1720) makes no `DCM2_fixed_parameter_row`.
+    pub foa: bool,
 }
 
 impl Subdiagram {
@@ -711,6 +716,7 @@ impl Subdiagram {
             set_members: Vec::new(),
             inequality_rows: Vec::new(),
             variable_rows: Vec::new(),
+            foa: false,
         }
     }
 

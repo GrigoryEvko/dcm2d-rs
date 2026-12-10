@@ -6,11 +6,12 @@
 //! solve, but `DCM2_idimension_system::empty` (0x63c270), `erase_all` (0x630fb0), and the list functions of the
 //! partition (`list_g_nodes`, 0x277c60) read the dormant list.
 //!
-//! The port has the dormant state only for an isolated g node (refer to `System::isolated`): a node with a bond, a
-//! radius bond, or an application link stays reachable through the bonds of its d nodes in the original, and the
-//! d nodes then point to a g node in no walk of the partition. The port stops with a named panic in that case, and when
-//! a dormant node gets a bond or a term. `move_nodes` (0x63c0d0) does not move the dormant list, thus `safe_delete`
-//! of a partition with a dormant node erases the node: the destructor of the partition runs `erase_all`.
+//! A dormant node keeps its bonds, its radius bonds, and its application links: the d nodes stay in the dimension
+//! list and point to a g node in no walk of the g lists. The port stops with a named panic when a dormant node gets a
+//! new bond or a term, and for a node with part children. `move_nodes` (0x63c0d0) does not move the dormant list, thus
+//! `safe_delete` of a partition with a dormant node erases the node: the destructor of the partition runs `erase_all`,
+//! and `DCM2_g_node::erase` (0x5fb5b0) of the dormant node first erases the d nodes of its bonds, which went to the
+//! target partition (`System::erase_dormant_g_node`).
 //!
 //! For a d node, an r node, or an e node, the state 0 changes nothing (the node is not dormant), and the state 1 calls
 //! `make_dormant` (slot 136), whose `DCM2_g_node::verify_dormant_data` (0x42a580) gives null in 78.3.0: the original
@@ -73,8 +74,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a set (the dormant list of the set, `verify_dormant_glist` 0x95ef60) and for a node that is not
-    /// isolated (refer to the module documentation).
+    /// For a member of a set (the dormant list of the set, `verify_dormant_glist` 0x95ef60) and for a node with part
+    /// children (refer to the module documentation).
     fn make_dormant(&mut self, g: Id<GNode>) {
         let list = self.g_nodes[g]
             .links
@@ -90,9 +91,8 @@ impl<F: Application> System<F> {
             return;
         }
         assert!(
-            self.isolated(g) && self.g_nodes[g].part_children.is_empty(),
-            "DCM2_g_node::make_dormant (0x5fb130) of a g node with relations: the walks of its d nodes to a dormant \
-             node have no port ({TASK})"
+            self.g_nodes[g].part_children.is_empty(),
+            "DCM2_g_node::make_dormant (0x5fb130) of a g node with part children has no port ({TASK})"
         );
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(dormant), None);
     }
@@ -129,7 +129,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node, an r node, or an e node with `on` not 0: the original stops (refer to the module documentation).
-    /// Also for the paths of `make_dormant` with no port: a member of a set, and a node that is not isolated.
+    /// Also for the paths of `make_dormant` with no port: a member of a set, and a node with part children.
     pub fn set_dormant_state(&mut self, node_type: i32, node: Walked, on: i32) {
         let handle = match node {
             Walked::G(g) => g_handle(g),
