@@ -352,7 +352,12 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For EQUAL_DISTANCE and NORMAL (task C.1fl).
+    /// For EQUAL_DISTANCE and NORMAL (task C.1fl). The NORMAL d node (`DCM2_normal_d_node(dimension, g1, g2, list,
+    /// null, false)`, 0x73ea00: +312 null, +320 the node itself, and the alignment +84 of `norm_alignment`, 3) was
+    /// measured: the 33 api seeds of the stop went to later stops (`DCM2_normal_d_node::support`, the erase of a
+    /// NORMAL with its support d nodes, `DCM2_st_same_normal`), and the seeds 1490 and 3479 to the difference of
+    /// the residual of a non-linear equation row of `solve_constraints` (as the seeds 1274 and 1730). Thus the stop
+    /// stays until that row has a port.
     fn add_candidate_constraint(&mut self, c: &Candidate, list: Id<crate::model::list::NodeList<DNode>>) -> Id<DNode> {
         if matches!(c.kind, 13 | 18) {
             not_ported("add_constraint of an EQUAL_DISTANCE or a NORMAL candidate", 0x2a_29f0);

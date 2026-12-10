@@ -358,11 +358,12 @@ impl<F: Application> System<F> {
             ConstraintKind::MIDPOINT => self.erase_midpoint_links(d),
             // `DCM2_symmetric_d_node::erase` (0x415110) writes null into +328 of the object at +344 before the base
             // erase. Only `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +344, and its port stops by name
-            // before it writes.
-            ConstraintKind::SYMMETRIC => assert!(
-                self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
-                "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) comes with task B.4"
-            ),
+            // before it writes. The star (+320) and the internal equal radius d nodes (+328, +336) stay: they are in
+            // the system lists, and `clean_up_nodes` erases them. The auto-constrain erases its SYMMETRIC candidates
+            // after the evaluate, before `re_initialise` (`apply_all_constraints`, 0x2a1430).
+            ConstraintKind::SYMMETRIC => {
+                self.symmetric_equal_radii.remove(&d);
+            }
             // `DCM2_normal_d_node::erase` (0x7403f0): slot 37 (`clean_up`), then the base erase. The reset before
             // cleaned up the node.
             ConstraintKind::NORMAL => assert!(
