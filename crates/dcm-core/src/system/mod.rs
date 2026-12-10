@@ -1080,14 +1080,15 @@ impl<F> System<F> {
     }
 
     /// Return the result of slot 6 of the geometry of a g node (`internal`). A `DCM2_copy_geometry` gives the
-    /// result of its original (0x5b06f0). A different geometry gives [`Geometry::internal`]. O(k) in the copies.
+    /// result of its original (0x5b06f0). A different geometry gives the test `+32 == 0`
+    /// ([`Geometry::internal_word`]), which is `false` for a geometry of the PGM interface. O(k) in the copies.
     #[must_use]
     pub fn geometry_internal(&self, g: Id<GNode>) -> bool {
         let mut id = self.g_nodes[g].geometry;
         while let Some(original) = self.geometries[id].original {
             id = original;
         }
-        self.geometries[id].internal
+        self.geometries[id].internal_word()
     }
 
     /// Return the result of `system(false)` (g node slot 55): `true` for a split child, because

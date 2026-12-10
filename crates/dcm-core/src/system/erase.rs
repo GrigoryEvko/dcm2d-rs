@@ -289,9 +289,18 @@ impl<F: Application> System<F> {
             }
             self.radius_bond_lists.remove(list);
         }
-        if !self.system_node(g) && self.g_nodes[g].part_parent.is_none() && !self.geometry(g).internal {
-            let ag = self.geometry(g).app;
-            self.app.erased_node(NodeType::GNode, g_handle(g), ag);
+        if !self.system_node(g) && self.g_nodes[g].part_parent.is_none() {
+            // `DCM2_g_node::erased_node` (0x5e5400): first the PGM frustum (+32 bit 1) through slot 25 of the profile
+            // manager with the PGM frustum pointer, if the manager globals byte +25 is 0 (only `erase_all` sets it,
+            // and it has its own path), then the application frustum (+32 bit 0).
+            let pgm = self.geometry(g).pgm;
+            if pgm.frustum {
+                self.pgm_erased_g_node(g, pgm.pointer);
+            }
+            if !self.geometry(g).internal {
+                let ag = self.geometry(g).app;
+                self.app.erased_node(NodeType::GNode, g_handle(g), ag);
+            }
         }
         self.rigidity_on_erase_g(g);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
@@ -343,13 +352,8 @@ impl<F: Application> System<F> {
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
-        if self.curve_length_solve.of_d.contains_key(&d) {
-            // Slot 21 of a curve length d node erases its solve object first (the g node erase of the type 23).
-            super::curve_length::not_ported(
-                "DCM2_curve_length_d_node::erase (0x2f4d20) of the solve object (0x2f4c30)",
-                0x2f_4d20,
-            );
-        }
+        // Slot 21 of a curve length d node (0x2f4d20) erases its solve object first.
+        self.erase_curve_length_solve_object(d);
         // `DCM2_equal_parameter_d_node::erase` (0x46a9b0) before the base erase.
         self.erase_equal_parameter_links(d);
         match kind {
@@ -397,7 +401,16 @@ impl<F: Application> System<F> {
         self.erase_variable_of_d_node(d, in_dimension_list);
         if in_dimension_list {
             let ad = self.d_nodes[d].app;
-            self.app.erased_node(NodeType::DNode, d_handle(d), ad);
+            // `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0): slot 25 of the profile manager (if there is one) for
+            // the flag 0x20 of the dimension data, else the application frustum.
+            if self.d_nodes[d].data.flags & crate::model::dimension::flags::VALUE_ARGUMENT != 0 {
+                if let Some(manager) = self.pgm.shared_manager() {
+                    self.app.send_frustum_reads();
+                    manager.pgm_erased_node(1, d_handle(d), ad);
+                }
+            } else {
+                self.app.erased_node(NodeType::DNode, d_handle(d), ad);
+            }
         }
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
         self.d_nodes.remove(d).expect("a live d node");

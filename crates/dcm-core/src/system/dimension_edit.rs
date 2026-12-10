@@ -132,14 +132,30 @@ impl<F: Application> System<F> {
     /// For each path that the slice does not reach, with the task that ports it: the replay commands, the types 19 to
     /// 22 and 36 with t nodes, the directed distances with a line, and the stops of [`Self::add_d_one`].
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
+        self.add_d_with(ad, g1, g2, false)
+    }
+
+    /// [`Self::add_d`] with the PGM flag `pgm` of the manager `add_d(ad, g1, g2, pgm)` (0x68e830): slot 8 of the PGM
+    /// interface gives `true` (refer to `pgm_add_d` in the module `pgm::nodes`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::add_d`], and with `pgm` for one geometry (the `add_d` of 0x631200 with the flag).
+    pub(crate) fn add_d_with(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>, pgm: bool) -> Option<Id<DNode>> {
         let [g1, g2] = self.part_replacements([g1, g2]);
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
         let target = self.merge(p1, p2);
         // The partition `add_d` (0x6506a0) goes to the `add_d` of one geometry (0x631200) for g1 = g2.
         let d = if g1 == g2 {
+            if pgm {
+                crate::pgm::not_ported(
+                    "the add of slot 8 with one geometry (add_d with the PGM flag)",
+                    0x63_1200,
+                );
+            }
             self.add_d_one(target, ad, g1)
         } else {
-            self.add_d_to_partition(target, ad, g1, g2)
+            self.add_d_to_partition(target, ad, g1, g2, pgm)
         };
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
@@ -149,12 +165,35 @@ impl<F: Application> System<F> {
         d
     }
 
-    /// The partition `add_d` (0x6506a0): the part of [`Self::add_d`] in the partition `p` of the two nodes.
-    fn add_d_to_partition(&mut self, p: Id<Partition>, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
+    /// The partition `add_d` (0x6506a0): the part of [`Self::add_d`] in the partition `p` of the two nodes. With
+    /// `pgm`, `DCM2_frustum_dimension_type` asks slot 67 of the profile manager, the dimension data gets the flag
+    /// 0x20 ([`flags::VALUE_ARGUMENT`]: its readers ask the PGM frustum), and the positioner of the manager globals
+    /// (+400) does not act.
+    ///
+    /// # Panics
+    ///
+    /// With `pgm`: for an equal derivative type with t nodes, for an end that is not a point (the help points of
+    /// `DCM2_encode_help_points` with the flag), and for a null profile manager.
+    fn add_d_to_partition(
+        &mut self,
+        p: Id<Partition>,
+        ad: AppPtr,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        pgm: bool,
+    ) -> Option<Id<DNode>> {
         if ad.is_null() {
             return None;
         }
-        let kind = ConstraintKind(self.app.dimension_type(ad) as i32);
+        let kind = if pgm {
+            let Some(manager) = self.pgm.shared_manager() else {
+                crate::pgm::not_ported("the PGM dimension_type with no profile manager", 0x55_e350);
+            };
+            self.app.send_frustum_reads();
+            ConstraintKind(manager.pgm_dimension_type(ad))
+        } else {
+            ConstraintKind(self.app.dimension_type(ad) as i32)
+        };
         let allowed = allowed_two(kind, &self.facts(g1), &self.facts(g2));
         if !allowed {
             return None;
@@ -164,6 +203,17 @@ impl<F: Application> System<F> {
             "the replay path of add_d comes with task K.4"
         );
         let equal_derivative = super::equal_derivative::is_equal_derivative_type(kind.0);
+        if pgm
+            && ((equal_derivative && self.use_t_nodes(p))
+                || self.geometry(g1).kind != GeometryKind::POINT
+                || self.geometry(g2).kind != GeometryKind::POINT)
+        {
+            crate::pgm::not_ported(
+                "the add of slot 8 with an end that is not a point, or with t nodes (the PGM frustum of the help \
+                 points)",
+                0x65_06a0,
+            );
+        }
         if equal_derivative && self.use_t_nodes(p) {
             // The t form (0x6506a0, decompiled line 179): no reset and no activate (slot 52).
             let d = self.make_t_equal_derivative_d_node(p, ad, g1, g2, kind);
@@ -181,6 +231,10 @@ impl<F: Application> System<F> {
             _ => self.reset(p, true),
         }
         let d = self.new_d_node(p, ad, g1, g2, kind);
+        if pgm {
+            // The constructor of the d node with the flag `true` (0x405980, `make_dimension_data`).
+            self.d_nodes[d].data.flags |= flags::VALUE_ARGUMENT;
+        }
         if kind == ConstraintKind::NORMAL {
             // The constructor of `DCM2_normal_d_node` (0x73ea00) after the base constructor: +312 is null, and +320 is
             // the node itself. With no `DCM2_dimension` argument, the data +84 does not change.
@@ -885,16 +939,20 @@ impl<F: Application> System<F> {
         if t == 9 {
             return self.symmetry_alignment_of(ad, f);
         }
+        let pgm = f & flags::VALUE_ARGUMENT != 0;
         if circular {
-            assert!(
-                f & flags::VALUE_ARGUMENT == 0,
-                "the alignment of a patterned dimension from the object at manager globals +344 (slot 87, 0x55d590) \
-                 comes with task B.4"
-            );
-            let a = self.app.circular_pattern_alignment(ad).0;
+            let a = if pgm {
+                self.pgm_frustum_manager(0x55_d590).pgm_dimension_alignment(87, ad)
+            } else {
+                self.app.circular_pattern_alignment(ad).0
+            };
             return if (1..=3).contains(&a) { a } else { 0 };
         }
-        let a = self.app.dimension_alignment(ad).0;
+        let a = if pgm {
+            self.pgm_frustum_manager(0x55_d590).pgm_dimension_alignment(85, ad)
+        } else {
+            self.app.dimension_alignment(ad).0
+        };
         match t {
             5 if matches!(a, 2 | 3) => 0,
             5 => a,
@@ -934,7 +992,14 @@ impl<F: Application> System<F> {
                 let filtered = self.frustum_pp_alignment(v, ad, t, f);
                 self.data_mut(v).alignments[0] = filtered;
             }
+            let pgm = f & flags::VALUE_ARGUMENT != 0;
             if f & flags::READ_ED_ALIGNMENT != 0 && !ad.is_null() {
+                if pgm {
+                    crate::pgm::not_ported(
+                        "the equal derivative alignment of a dimension of the PGM frustum (flag 0x20)",
+                        0x38_5740,
+                    );
+                }
                 // Slot 90 of the frustum (`equal_derivative_alignment`) with no filter of the answer.
                 self.data_mut(v).alignments[1] = self.app.equal_derivative_alignment(ad).0;
             } else if f & flags::READ_ED_ALIGNMENT != 0 && self.data(v).internal_source.is_some() {
@@ -942,7 +1007,12 @@ impl<F: Application> System<F> {
                 self.data_mut(v).alignments[1] = 2;
             }
             if f & flags::READ_TAN_ALIGNMENT != 0 && !ad.is_null() {
-                self.data_mut(v).alignments[2] = self.app.tangent_alignment(ad).0;
+                // `DCM2_frustum_wrapper::tangent_alignment` (0x55d400): slot 83 of the profile manager for the flag.
+                self.data_mut(v).alignments[2] = if pgm {
+                    self.pgm_frustum_manager(0x55_d400).pgm_tangent_alignment(ad)
+                } else {
+                    self.app.tangent_alignment(ad).0
+                };
             } else if f & flags::READ_TAN_ALIGNMENT != 0 && self.data(v).internal_source.is_some() {
                 // No application pointer: slot 25 of the internal dimension (+136), the base `tan_alignment`
                 // (0x388dd0), gives 3. With no internal dimension, the alignment does not change.
@@ -950,7 +1020,13 @@ impl<F: Application> System<F> {
             }
             // The original reads the rigidity only with an application pointer (0x385740, decompiled line 98).
             if f & flags::READ_RIGIDITY != 0 && !ad.is_null() {
-                self.data_mut(v).rigidity = self.app.dimension_rigid(ad).0;
+                // `DCM2_frustum_wrapper::dimension_rigid` (0x55e8a0): slot 70 of the profile manager for the flag, with
+                // a buffer that holds 0.
+                self.data_mut(v).rigidity = if pgm {
+                    self.pgm_frustum_manager(0x55_e8a0).pgm_dimension_rigid(ad).unwrap_or(0)
+                } else {
+                    self.app.dimension_rigid(ad).0
+                };
             }
             if let VNode::D(d) = v {
                 self.read_half_spaces(d, ad);
@@ -976,12 +1052,18 @@ impl<F: Application> System<F> {
             }
         }
         let option_10430 = self.globals.options.flag(10430);
+        // `DCM2_frustum_wrapper::dimension_value` (0x55e390): slot 69 of the profile manager for the flag 0x20. The
+        // status of the slot goes to an output that this caller does not give.
+        let manager = (self.data(v).flags & flags::VALUE_ARGUMENT != 0).then(|| self.pgm_frustum_manager(0x55_e390));
         let data = match v {
             VNode::D(d) => &mut self.d_nodes[d].data,
             VNode::R(r) => &mut self.r_nodes[r].data,
         };
         let app = &self.app;
-        data.update_cached_value(full, option_10430, |_| app.dimension_value(ad));
+        data.update_cached_value(full, option_10430, |pgm| match (&manager, pgm) {
+            (Some(manager), true) => manager.pgm_dimension_value(ad).1,
+            _ => app.dimension_value(ad),
+        });
     }
 
     /// `update_cached_dir_dist_data` (0x385520) and `update_cached_dd_alignment` (0x3856b0).
@@ -1069,6 +1151,29 @@ impl<F: Application> System<F> {
         let help = self.d_nodes[d].data.help_points;
         let want = self.half_space_rule(t, g1, g2, help);
         if !want.0 && !want.1 {
+            return;
+        }
+        if self.d_nodes[d].data.flags & flags::VALUE_ARGUMENT != 0 {
+            // The flag 0x20: slot 88 (the type 13) or 89 of the profile manager with the PGM frustum pointers (+48) of
+            // the two geometries. The buffers hold `DCM_HALF_SPACE_NOT_SPECIFIED`.
+            let (p1, p2) = (self.geometry(g1).pgm.pointer, self.geometry(g2).pgm.pointer);
+            let slot = if t == 13 { 88 } else { 89 };
+            let (r1, r2) = self
+                .pgm_frustum_manager(0x56_0f50)
+                .pgm_dimension_half_space(slot, ad, p1, p2);
+            if t == 13 && (r1.unwrap_or(0) != 0 || r2.unwrap_or(0) != 0) {
+                crate::pgm::not_ported(
+                    "a half space of an EQUAL_DISTANCE of the PGM frustum (DCM2_process_equal_distance_half_spaces)",
+                    0x46_5020,
+                );
+            }
+            let data = &mut self.d_nodes[d].data;
+            if want.0 {
+                data.half_spaces[0] = r1.unwrap_or(0);
+            }
+            if want.1 {
+                data.half_spaces[1] = r2.unwrap_or(0);
+            }
             return;
         }
         let (a1, a2) = (self.geometry(g1).app, self.geometry(g2).app);

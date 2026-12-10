@@ -260,8 +260,9 @@ pub struct SplineSpec {
     pub parameterisation: Option<EnumValue>,
     /// The degree
     pub degree: i32,
-    /// The knot vector: `cp_n + degree + 1` values for a spline of control points that is not periodic. An
-    /// interpolating spline can have no knots
+    /// The knot vector: `cp_n + degree + 1` values for a spline of control points. A periodic spline has the same
+    /// count, and its last `degree` control points repeat the first `degree`. An interpolating spline can have no
+    /// knots
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knots: Vec<f64>,
     /// The control points as vectors (CP_VECTORS). Give this field or `control_nodes`
@@ -277,6 +278,11 @@ pub struct SplineSpec {
     /// The interpolation conditions of an interpolating spline, in their sequence. `interp_n` is their number
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub interpolation: Vec<InterpolationSpec>,
+    /// The end of the period of a periodic interpolating spline: the last of the interp_n + 1 values of
+    /// INTERP_PARAMETERS. The original reads interp_n + 1 parameters for a periodic spline (`get_interp_parameters`,
+    /// 0x99af00, and `check_data`, 0x989e40). With no value, the runner gives interp_n parameters
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub period_end: Option<f64>,
 }
 
 /// The mask bits of an interpolating spline that COMSOL gives: INTERP_N, INTERP_G_NODES, INTERP_V_NODES,
@@ -288,6 +294,17 @@ impl SplineSpec {
     #[must_use]
     pub fn control_count(&self) -> usize {
         self.control_points.len().max(self.control_nodes.len())
+    }
+
+    /// Return the values of INTERP_PARAMETERS: the parameter of each condition, then [`Self::period_end`] if the
+    /// spline has it. O(n) in the conditions.
+    #[must_use]
+    pub fn interp_parameters(&self) -> Vec<f64> {
+        self.interpolation
+            .iter()
+            .map(|c| c.parameter)
+            .chain(self.period_end)
+            .collect()
     }
 
     /// Return the `DCM_bs_data_mask` of the data. Refer to [`SplineSpec`].
