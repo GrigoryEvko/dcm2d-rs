@@ -6,13 +6,15 @@
 //! - The entry with the constructor and the destructor of the object ([`System::process_defined_classes`]).
 //! - `determine_defined_classes` (0x4ba860), the inner `process_defined_classes` (0x4b9d10), `solve_stack`
 //!   (0x4b9520), `add_two_aways` (0x49b790) with `stack_two_aways` (0x4997b0), `initialise_internal_freedoms`
-//!   (0x4a40e0), `detect_contradictions` (0x4b7110), and `set_partially_excited_by_line_intersections` (0x4a54c0).
+//!   (0x4a40e0) with `DCM2_internal_freedom::current_state` (0x65f5e0) and `class_now_defined` (0x4a3ed0) of an
+//!   internal freedom, `detect_contradictions` (0x4b7110), and `set_partially_excited_by_line_intersections`
+//!   (0x4a54c0).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `stack_one_aways` (0x4b8800),
 //! `propagate_fully_defining` (0x4b4510), `class_defined` (0x4b7e30), `propagate_from_internal_freedom`
 //! (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two `propagate_partially_excited` functions (0x49c330
 //! and 0x4a3b30), `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
-//! `DCM2_internal_freedom::current_state` (0x65f5e0), `exciting_value` (0x4a41e0), `stack_constraints_to_excited`
+//! `exciting_value` (0x4a41e0), `stack_constraints_to_excited`
 //! (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0), `process_redundant_constraints` (0x4b6870), the circle
 //! test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90, the timing 3 only).
 //!
@@ -27,16 +29,18 @@
 //! `propagate_fully_defining`, and `class_defined` follow. The fourth entry calls
 //! `equal_dist_class_defined_by_distances` of a scalar class, and no other leaf.
 //!
-//! In the `feat` profile (the 421 models that stopped at the call), 344 models run the first entry to its end and
-//! stop after `prune_overconstrained` at the model box of option 1038100 (`plan.rs`). The other 77 stop in the
-//! first entry: 45 at `current_state` of an internal freedom, 16 at `stack_one_aways` of a direction class, 6 at
-//! `stack_one_aways` of a point class, and 9 at `equal_dist_class_defined_by_distances`.
+//! In the `feat` profile (the 421 models that stopped at the call), 344 models ran the first entry to its end and
+//! stopped after `prune_overconstrained` at the model box of option 1038100 (task C.1oj). With the model box
+//! (`super::super::model_box`), `current_state`, and the alignments of option 1038100 (task C.1oq), the core stops
+//! of the profile are `stack_one_aways` (164 direction classes, 54 point classes, 31 classes of the kind 196608,
+//! and 2 circle classes), `equal_dist_class_defined_by_distances` (23), and `linear_pattern_value_defined` (4).
 
 use dcm_frustum::app::Application;
 
 use super::{Excited, Flagged};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
+use crate::numeric::cache::a_dimension;
 use crate::system::type_classes::{FcState, GComp, InternalFreedom, TABLE_COUNT, TcItem, TypeClass};
 use crate::system::{Partition, System};
 
@@ -49,6 +53,8 @@ const TANGENT: i32 = 7;
 const RELATIVE_TRANSFORM_TABLE: usize = 14;
 /// The timing 3 of `process_defined_classes` (decompiled line 2266 of `prune_overconstrained`)
 const TIMING_REDUNDANT: i32 = 3;
+/// The value of `current_state` before its first member: the double at 0xb8d560
+const MEMBER_VALUE_START: f64 = -999.0;
 
 /// Panic at the entry of a callee of `process_defined_classes` that the port does not have.
 fn core_stop(function: &str, address: u32) -> ! {
@@ -274,13 +280,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_constrained_to_excited::initialise_internal_freedoms(list)` (0x4a40e0): each internal freedom of the
     /// list of the active tt, from the head, that is not in the flagged nodes +3296 or +4392 gets `current_state`
-    /// (0x65f5e0), and the states 2 and 3 give `class_now_defined(f)` (0x4a3ed0). O(f) in the internal freedoms.
+    /// ([`Self::internal_freedom_current_state`]), and the states 2 and 3 give `class_now_defined(f)`
+    /// ([`Excited::freedom_now_defined`]). O(f·m·r) for f internal freedoms with m members of r radius bonds.
     ///
     /// # Panics
     ///
-    /// For an internal freedom that is not flagged: `DCM2_internal_freedom::current_state` is not in the port (task
-    /// K.5).
-    fn initialise_internal_freedoms(&self, p: Id<Partition>, x: &Excited) {
+    /// For the panics of [`Self::internal_freedom_current_state`].
+    fn initialise_internal_freedoms(&self, p: Id<Partition>, x: &mut Excited) {
         let tt = self.active_tt(p);
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return;
@@ -289,23 +295,87 @@ impl<F: Application> System<F> {
             if x.intf_defined.contains(f) || x.intf_fixed.contains(f) {
                 continue;
             }
-            self.internal_freedom_current_state(f);
+            if matches!(
+                self.internal_freedom_current_state(f),
+                FcState::Defined | FcState::Fixed
+            ) {
+                x.freedom_now_defined(f, self.type_classes.freedoms[f].value.state);
+            }
         }
     }
 
-    /// `DCM2_internal_freedom::current_state()` (0x65f5e0).
+    /// `DCM2_internal_freedom::current_state()` (0x65f5e0): the state that the members of the internal freedom `f`
+    /// give, with no write. O(m·r) for m members with r radius bonds.
+    ///
+    /// The tolerance T is the linear resolution (manager globals +88), or the angular resolution (+96) for the scalar
+    /// type 1 (+208). The state s starts at 0 and the value v at −999.0 (the double at 0xb8d560). Each member (the list
+    /// +200 from the head) with the geometry g and the dimension type t (+68):
+    ///
+    /// 1. If g is unmovable (slot 94, `unmovable(false)`) or in a set (`my_set(true)`), x is the value of the internal
+    ///    freedom t of g (geometry slot 49, [`Self::present_internal_freedom`]). The state 2 gives 5. The state 3 gives
+    ///    5 if |x − v| > T (`comisd` with `ja`), else v becomes x. The state 0 writes x into v and 3 into s.
+    /// 2. Else each of the first (the active count +16) radius bonds of g (+176) from the head whose r node has the
+    ///    type t (+236) and no variable (+128): a rigid r node (+232 bit 0) reads x = slot 95 (`solved_value`). The
+    ///    state 3 then gives 5 if |x − v| > T, the state 2 gives 5, and the state 0 becomes 3 with no write of v. A
+    ///    r node that is not rigid and has a non-rigid value (slot 145, the base `DCM2_r_node::non_rigid_value` of each
+    ///    class: `a_dimension`, and no `hes_node`) gives 5 in the states 2 and 3, and the state 0 becomes 2.
+    ///
+    /// The result is s after the last member.
     ///
     /// # Panics
     ///
-    /// Always (task K.5).
+    /// For an internal freedom value with no port ([`Self::present_internal_freedom`]).
     fn internal_freedom_current_state(&self, f: Id<InternalFreedom>) -> FcState {
-        let number = self.type_classes.freedoms[f].number;
-        core_stop(
-            &format!(
-                "DCM2_internal_freedom::current_state of the internal freedom {number} in initialise_internal_freedoms"
-            ),
-            0x65_f5e0,
-        )
+        let freedom = &self.type_classes.freedoms[f];
+        let r = self.globals.resolutions;
+        let tolerance = if freedom.scalar != 0 { r.angular } else { r.linear };
+        let mut state = FcState::Free;
+        let mut v = MEMBER_VALUE_START;
+        let far = |x: f64, v: f64| (x - v).abs() > tolerance;
+        for m in &freedom.members {
+            if self.unmovable(m.g) || self.my_set(m.g).is_some() {
+                let x = self
+                    .present_internal_freedom(m.g, m.dim)
+                    .unwrap_or_else(|reason| panic!("{reason} in DCM2_internal_freedom::current_state (0x65f5e0)"));
+                match state {
+                    FcState::Defined => return FcState::Contradicted,
+                    FcState::Fixed if far(x, v) => return FcState::Contradicted,
+                    _ => {
+                        v = x;
+                        state = FcState::Fixed;
+                    }
+                }
+                continue;
+            }
+            let Some(list) = self.g_nodes[m.g].radius_bonds else {
+                continue;
+            };
+            let count = usize::try_from(self.g_nodes[m.g].radius_bond_counts.0[0]).unwrap_or(0);
+            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .take(count)
+            {
+                let rn = self.radius_bonds[h].r_node;
+                let node = &self.r_nodes[rn];
+                if node.kind.0 != m.dim || node.variable.is_some() {
+                    continue;
+                }
+                if node.rigid {
+                    let x = self.r_solved_value(rn);
+                    match state {
+                        FcState::Fixed if far(x, v) => return FcState::Contradicted,
+                        FcState::Free | FcState::Fixed => state = FcState::Fixed,
+                        _ => return FcState::Contradicted,
+                    }
+                } else if a_dimension(node.kind) {
+                    if state != FcState::Free {
+                        return FcState::Contradicted;
+                    }
+                    state = FcState::Defined;
+                }
+            }
+        }
+        state
     }
 
     /// The inner `DCM2_constrained_to_excited::process_defined_classes(S, F)` (0x4b9d10). The result is `false` if a
@@ -726,6 +796,30 @@ mod tests {
         let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
         let main = s.main;
         s.process_defined_classes(main, 0, None);
+    }
+
+    /// `current_state` of the radius freedom of a free circle: no r node gives 0, a rigid RADIUS gives 3, and a second
+    /// rigid RADIUS of the same value gives 5, because the first one does not write the value v (−999.0).
+    #[test]
+    fn current_state_reads_the_rigid_radii_of_the_members() {
+        use crate::model::kinds::GeometryKind;
+        use crate::system::type_classes::internal_freedom::RADIUS;
+        let (mut s, g, ..) = crate::system::pre_resolve_general::prg::tests::scenario();
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.pre_resolve(main);
+        s.geometry_mut(g[6]).kind = GeometryKind::CIRCLE;
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        let f = s
+            .internal_freedom_of(g[6], RADIUS, 0)
+            .expect("the radius freedom of the circle");
+        assert_eq!(s.internal_freedom_current_state(f), FcState::Free);
+        let list = s.system_radius_list(main);
+        s.new_rigid_radius(list, g[6], 2.0);
+        assert_eq!(s.internal_freedom_current_state(f), FcState::Fixed);
+        s.new_rigid_radius(list, g[6], 2.0);
+        assert_eq!(s.internal_freedom_current_state(f), FcState::Contradicted);
     }
 
     /// With no class in the states 2 and 3 and no internal freedom, the two `determine_defined_classes` find no class,

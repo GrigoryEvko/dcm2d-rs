@@ -30,10 +30,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use crate::construct::geometry::BondGeometry;
-use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
-use crate::measure::dimension_points::{
-    HelpVector, get_dimension_points_with_tolerances, gm_near_point, help_point_available,
-};
+use crate::measure::dimension_points::{HelpVector, help_point_available};
 use crate::model::NodeStatus;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
@@ -46,8 +43,6 @@ use crate::system::rigid_star::gm_reflect;
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
-/// The readout bit of the flag word of the dimension data (+120, the byte +122 bit 0x40)
-const DATA_READOUT: u32 = 0x40_0000;
 /// The budget step of `propagate_ladder` (0xa9e63d): 1200 for each level.
 const LEVEL_BUDGET: i32 = 1200;
 /// The budget of the system (+2672) at the entry of each measured call (`x2_comsol_mirror`, the calls 7 to 14 of
@@ -1078,75 +1073,20 @@ impl<F: Application> System<F> {
     /// geometry of the g node of `h` and of the other node, after `DCM2_dm_better_dimension_points(g1, g2, data, h1,
     /// h2, root, false, 0.0)` (0x38f8d0) of the d node D of `h`. g1 is the geometry of the first bond of D (+120) and
     /// g2 the other end, `data` the dimension data of D (slot 40), and `root` the circle root of the chirality 1
-    /// (`DCM2_d_node::circle_root`, 0x405ba0, +244). The result is in the sequence of the ends of `h`. O(1).
-    ///
-    /// `DCM2_dm_better_dimension_points` with the flag `a7` false:
-    ///
-    /// 1. With no help point for g1 and g2 (`DCM2_dimension_data::help_point_available`): `DCM2_gm_near_point(g2, g1)`
-    ///    gives the point on g1 to h1 and the point on g2 to h2 (`new_vector`).
-    /// 2. With the readout bit of the data (byte +122, bit 0x40): `DCM2_readout_dimension_points` (0x38f7e0). A result
-    ///    that is not 0 gives the points. The result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50).
-    /// 3. Else `DCM2_get_dimension_points` (0x38dea0).
+    /// (`DCM2_d_node::circle_root`, 0x405ba0, +244). The result is in the sequence of the ends of `h`
+    /// ([`Self::d_better_help_vectors`]). O(1).
     ///
     /// # Panics
     ///
-    /// - For an end with no help vector: a help parameter (the curves, task B.3), or a null help object of a type with
-    ///   no help point.
-    /// - For the result 0 of the readout: `DCM2_get_improved_dimension_points` comes with task G.7.
-    /// - As `gm_near_point`, `readout_dimension_points`, and `get_dimension_points_with_tolerances`.
+    /// As [`Self::d_better_help_vectors`].
     fn rung_help_points(&self, h: Id<Bond>) -> [Vec2; 2] {
         let d = self.bonds[h].d_node;
-        let first = self.d_nodes[d].bonds[0];
-        let (ga, go) = (
-            self.bond_geometry(self.bonds[h].g_node),
-            self.bond_geometry(self.other_node(h)),
-        );
-        let new = |g: &BondGeometry| {
-            HelpVector::new(g.kind).unwrap_or_else(|| {
-                panic!(
-                    "the null help point of the type {} in DCM2_symmetry_ladder::matching_rung_bond (0xa9e0b0) comes \
-                     with task B.4",
-                    g.kind.0
-                )
-            })
-        };
-        let (mut ha, mut ho) = (new(&ga), new(&go));
-        let (g1, g2) = (
-            self.bond_geometry(self.bonds[first].g_node),
-            self.bond_geometry(self.other_node(first)),
-        );
-        let globals = self.bond_globals();
-        let view = globals.view;
-        let tol = PointTolerances {
-            linear: self.globals.resolutions.linear,
-            accuracy: globals.accuracy,
-            prepare_undone: self.globals.prepare_undone,
-            circle_help_points: globals.circle_help_points,
-        };
-        let data = self.d_nodes[d].data;
-        let root = self.d_nodes[d].circle_roots[1];
-        let (h1, h2) = if h == first {
-            (&mut ha, &mut ho)
+        let [v1, v2] = self.d_better_help_vectors(d, "DCM2_symmetry_ladder::matching_rung_bond (0xa9e0b0)");
+        if h == self.d_nodes[d].bonds[0] {
+            [v1, v2]
         } else {
-            (&mut ho, &mut ha)
-        };
-        if !help_point_available(&data, g1.kind) && !help_point_available(&data, g2.kind) {
-            let (p, q, _) = gm_near_point(&g2, &g1, &view, tol.linear);
-            h1.new_vector(p);
-            h2.new_vector(q);
-        } else if data.flags & DATA_READOUT != 0 {
-            let Some((_, [p1, p2])) = readout_dimension_points(&g1, &g2, &data, root, &view, tol) else {
-                panic!(
-                    "DCM2_get_improved_dimension_points in DCM2_dm_better_dimension_points (0x38f8d0) comes with task \
-                     G.7"
-                )
-            };
-            h1.new_vector(p1);
-            h2.new_vector(p2);
-        } else {
-            get_dimension_points_with_tolerances(&g1, &g2, &data, root, h1, h2, &view, tol);
+            [v2, v1]
         }
-        [ha.vector(view.state, true), ho.vector(view.state, true)]
     }
 
     /// `DCM2_symmetry_ladder::find_rung_bonds(s1, s2, &stack)` (0xa994a0): `None` if `s1` has no type class, else the
