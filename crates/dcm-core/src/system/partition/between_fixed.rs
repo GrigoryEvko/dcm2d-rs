@@ -771,8 +771,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes (the bit of the parameter bond is not written then, task C.1gm). Also if the p node has no
-    /// parameter bond: the original then stops (`BUG`).
+    /// If the p node has no parameter bond: the original then stops (`BUG`). Also for the panics of
+    /// [`Self::make_fixed_t_parameter`].
     fn make_para_point_bond(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>, position: Vec2, t: f64) {
         let limits = self.bond_geometry(curve).spline_limits();
         let tol = self.globals.resolutions.relative;
@@ -805,11 +805,12 @@ impl<F: Application> System<F> {
             if !self.alias_is_parametric(g) {
                 continue;
             }
+            if self.use_t_nodes(b.system) {
+                // With t nodes, the t node of the bond and no bit of a parameter bond.
+                self.make_fixed_t_parameter(h, 0);
+                continue;
+            }
             let p = self.make_fixed_parameter(h, 0);
-            assert!(
-                !self.use_t_nodes(b.system),
-                "make_bond_with_help_points (0x25f4d0) of the members of a set with t nodes comes with task C.1gm"
-            );
             let Some(parameter) = self.p_nodes.nodes[p].parameter_bond else {
                 panic!(
                     "the p node of make_bond_with_help_points (0x25f4d0) has no parameter bond: the original stops (BUG)"
@@ -972,6 +973,11 @@ impl<F: Application> System<F> {
     /// test. Else the gate is open if a node of the stack of p has a bond that is not between fixed
     /// (`no_really_active`), and a closed gate skips each curve with only between-fixed bonds. A coincident opens
     /// the gate for the next curves of p (line 301).
+    ///
+    /// # Panics
+    ///
+    /// With t nodes, for a parametric curve in X (`make_para_point_coi`), and for a point on an ellipse: the original
+    /// makes a bond with help points there (the decompiled lines 305 thru 340, task C.1ml).
     fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
@@ -1008,7 +1014,15 @@ impl<F: Application> System<F> {
                 let on = if self.geometry(c).kind == GeometryKind::ELLIPSE {
                     self.assert_no_part_child([p, c], "DCM2_ellipse_coincident_to_point", 0x445eb0);
                     let globals = self.bond_globals();
-                    ellipse_coincident_to_point(position, &self.bond_geometry(c), linear, &globals)
+                    let on = ellipse_coincident_to_point(position, &self.bond_geometry(c), linear, &globals);
+                    if on && self.use_t_nodes(b.system) {
+                        crate::system::t_nodes::t_node_stop(
+                            "the bond with help points of a fixed point on a fixed ellipse (DCM2_ellipse_projected_point \
+                             and make_bond_with_help_points, 0x25f4d0) of add_point_curve_coincidents",
+                            0x26_1c70,
+                        );
+                    }
+                    on
                 } else {
                     point_on_curve(position, self.value(c), linear)
                 };

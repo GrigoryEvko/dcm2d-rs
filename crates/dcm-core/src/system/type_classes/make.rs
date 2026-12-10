@@ -301,7 +301,14 @@ impl<F: Application> System<F> {
             match sub_class(kind, i) {
                 // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40. A size of the
                 // application gets the same type class data (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0).
-                Some(comp) if self.is_variable_g(g) || self.is_external_equal_dist(g) || self.is_equal_dist(g) => {
+                // `DCM2_t_node::verify_g_type_class_data` (0x615960) makes the same type class data (the vtable
+                // 0xd961d8) with the scalar type 2.
+                Some(comp)
+                    if self.is_variable_g(g)
+                        || self.is_external_equal_dist(g)
+                        || self.is_equal_dist(g)
+                        || self.g_nodes[g].t_node.is_some() =>
+                {
                     self.make_new_scalar_type_class(p, g, comp, tt);
                 }
                 Some(comp) => self.make_new_type_class(p, g, comp, tt),
@@ -431,6 +438,10 @@ impl<F: Application> System<F> {
     pub fn set_scalar_excitation(&mut self, class: Id<TypeClass>, g: Id<GNode>, state: FcState) {
         let value = if self.is_variable_g(g) {
             self.variable_g_value_in(g, self.globals.apply_state)
+        } else if let Some(t) = self.g_nodes[g].t_node.as_deref() {
+            // `DCM2_t_node::scalar_value` (0x769250): slot 382, `DCM2_t_node::value` (0xafde80), the value of the
+            // scalar freedom in the apply state.
+            crate::model::scalar_freedom::value(t.start, &t.transforms, self.globals.apply_state)
         } else {
             self.equal_scalar_size(g)
         };
@@ -495,6 +506,10 @@ impl<F: Application> System<F> {
             return 0;
         }
         let node = &self.g_nodes[g];
+        if node.t_node.is_some() {
+            // `DCM2_t_node::scalar_type` (0xb049c0).
+            return 2;
+        }
         if let Some(rho) = node.rho_variable.as_deref() {
             // The constructor of a rho variable (0xb7da80 from 0x92cd90) writes 3.
             return rho.kind;
@@ -691,15 +706,28 @@ impl<F: Application> System<F> {
 
     /// Slot 210 (`update_type_classes(false, true)`) of a d node: [`Self::update_type_classes_of_rigid_star_d`] for a
     /// star d node of a rigid star (0x27d350), [`Self::update_type_classes_of_plain_d`] for the other d nodes
-    /// (0x2802a0), and [`Self::update_type_classes_of_star_d`] for a star d node of a midpoint (0x27d0c0).
+    /// (0x2802a0), and [`Self::update_type_classes_of_star_d`] for a star d node of a midpoint, of a t star, or of a
+    /// tcl star (0x27d0c0).
     /// O(b) for b bond items of a class.
     pub fn update_type_classes_of_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        // Slot 210 of `DCM2_application_equal_t_node` (0xaf7b40) and of `DCM2_t_equal_derivative_d_node` (0xaf74e0) is
+        // empty.
+        let node = &self.d_nodes[d];
+        if node.app_equal_t.is_some()
+            || node
+                .t_d
+                .is_some_and(|c| c.kind == crate::system::t_nodes::TDKind::EqualDerivative)
+        {
+            return;
+        }
         let Some(star) = self.star_of_d(d) else {
             self.update_type_classes_of_plain_d(p, d);
             return;
         };
         let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
-        if kind == Some(StarKind::Midpoint) {
+        // Slot 210 of `DCM2_t_star_d_node` (vtable 0xe2c678) and of `DCM2_tcl_star_d_node` (vtable 0xe21618) is also
+        // 0x27d0c0 (read with `gdb` on the file).
+        if matches!(kind, Some(StarKind::Midpoint | StarKind::T | StarKind::TCurveLength)) {
             self.update_type_classes_of_star_d(p, d, star);
             return;
         }
@@ -1249,8 +1277,8 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 /// class data is also a `DCM2_geometry_type_class_data`. Its type nodes (`DCM2_circular_pattern_type_nodes`) keep the
 /// two classes as the point class node and the circular pattern class node.
 ///
-/// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
-/// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
+/// The switch also gives 0x40000 for the types 11 and 27. A t node (the type 27) has the type class data of a variable
+/// g node with the scalar type 2 (`DCM2_t_node::verify_g_type_class_data`, 0x615960). The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
 /// `CSWTCH.1359` (0xbaa2e0, read with `gdb` on the file: 1, 512, 519), and a spline (the type 5) gives 1 and then
 /// 16385. Their type class data is a `DCM2_geometry_type_class_data` (vtable 0xd96138, constructor 0x6154e0 of
 /// `verify_g_type_class_data` 0x6157e0), whose slot 4 is 0x614a70 ([`System::make_new_type_class`]).
@@ -1277,7 +1305,7 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (21, 2) => Some(GComp::OFFSET_SPLINE),
         (5, 1) => Some(GComp::SPLINE),
         (6, 1) => Some(GComp::CONIC),
-        (11 | 13, 0) => Some(GComp::SCALAR),
+        (11 | 13 | 27, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         // The circular pattern: its centre (512, the point class node of `DCM2_circular_pattern_type_nodes`) and the
         // circular pattern class (520, `circular_pattern_class_node`).

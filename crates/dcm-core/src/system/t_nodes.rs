@@ -11,7 +11,7 @@
 //! The classes (0x268 bytes or more, all with the g node base):
 //!
 //! - `DCM2_t_node` (vtable 0xe288f0): the t node of a bond (+528, the `DCM2_h_node` on the curve, whose +80 holds
-//!   the t node). `+536` is the t star, `+544` the "value is set" byte, `+560` a counter, `+568` the start value
+//!   the t node). `+536` is the t star, `+544` the "value is set" byte, `+560` the parametric end, `+568` the start value
 //!   (−1.0 from the constructor), and `+600` the bond of a `DCM2_t_d_node` on the t node.
 //! - `DCM2_llt_node` (vtable 0xe29508): a long-lived t node with no bond. The g node of the curve keeps a list of its
 //!   long-lived t nodes (+400, `verify_llt_on_g_list`). `DCM2_make_t_curve_length_d_node` (0xaf2340) makes two of
@@ -106,6 +106,7 @@ use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
 
 mod create;
+mod fixed_parameter;
 mod lifecycle;
 
 /// The task of the t nodes, for the texts of the named stops.
@@ -142,6 +143,9 @@ pub struct TNodeData {
     /// The byte +544: the start value of the geometry is set (`initialise_value_from_td`, 0xaff200, writes 1).
     /// `DCM2_t_node::initialise` (0xb02580) writes 0.
     pub value_set: bool,
+    /// The parametric end (+560): `DCM2_t_node::set_parametric_end` (0xaff540) of `make_fixed_parameter` writes it.
+    /// The constructors write 0.
+    pub parametric_end: i32,
     /// The start value (+568): −1.0 from the constructors
     pub start_value: f64,
     /// The start value of the scalar freedom (+56 of the geometry). The constructor writes 0.
@@ -167,6 +171,7 @@ impl TNodeData {
             curve: None,
             t_d_bond: None,
             value_set: false,
+            parametric_end: 0,
             start_value: -1.0,
             start: 0.0,
             transforms: [0.0; 5],
