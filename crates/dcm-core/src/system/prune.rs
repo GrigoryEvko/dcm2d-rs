@@ -764,13 +764,15 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         again(self.rewrite_singular_cases_2(p))?;
         self.aborts(1)?;
-        // Decompiled lines 1107 thru 1126: with the object +3280 (null in the port) or option 1038100,
-        // `process_defined_classes(0, null)` (0x4bb430, "BEFORE_STRIPPING") reads the geometries of the defined
-        // classes with the callbacks of the application (measured with `gdb` in the `feat` session 2086).
-        assert!(
-            !self.globals.options.flag(X2D_BEHAVIOUR),
-            "DCM2_idimension_system::process_defined_classes(0) (0x4bb430) with option 1038100 comes with task K.5"
-        );
+        // Decompiled lines 1107 thru 1131: with the object +3280 (null in the port) or option 1038100,
+        // `process_defined_classes(0, null)` (0x4bb430) inside `DCM2_temp_all_move_transforms(system,
+        // "BEFORE_STRIPPING", false)`. The flag `v338` that the byte +12 of the types tables clears after the call is
+        // read only for the object +3280.
+        if self.globals.options.flag(X2D_BEHAVIOUR) {
+            let applied = self.temp_apply_move_transforms(p);
+            self.process_defined_classes(p, 0, None);
+            self.end_temp_move_transforms(p, applied);
+        }
         // The apply of the line 1139.
         self.apply_prune_move_transforms(p);
         if best {
@@ -876,6 +878,29 @@ impl<F: Application> System<F> {
         let q = &self.partitions[p];
         if matches!(q.last_command, 4 | 7) && !q.move_transforms_applied {
             self.apply_move_transforms(p);
+        }
+    }
+
+    /// The constructor of `DCM2_temp_all_move_transforms(system, name, false)` (0x702660): it keeps the byte +2537
+    /// and, if the byte is clear, calls `apply_move_transforms(null)` ([`Self::apply_move_transforms`], which acts only
+    /// for the last commands 4 and 7). The result is the kept byte. O(n·m) in the moves.
+    fn temp_apply_move_transforms(&mut self, p: Id<Partition>) -> bool {
+        let applied = self.partitions[p].move_transforms_applied;
+        if !applied {
+            self.apply_move_transforms(p);
+        }
+        applied
+    }
+
+    /// The destructor of `DCM2_temp_all_move_transforms` (0x7026b0) with the byte `applied` of its constructor: a
+    /// kept byte with the byte +2537 clear calls `apply_move_transforms(null)`, and a clear kept byte with the byte
+    /// +2537 set calls `reset_move_transforms(null)`. O(n·m) in the moves.
+    fn end_temp_move_transforms(&mut self, p: Id<Partition>, applied: bool) {
+        let now = self.partitions[p].move_transforms_applied;
+        if applied && !now {
+            self.apply_move_transforms(p);
+        } else if !applied && now {
+            self.reset_move_transforms(p);
         }
     }
 
