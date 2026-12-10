@@ -671,8 +671,10 @@ impl<F: Application> System<F> {
     /// With c the centre of the circle and t = `!D3U_normalise(h − c)` = (u.y, −u.x) the tangent (−t if the normal
     /// alignment is not `DCM_NORM_ALIGN_FREE`):
     ///
-    /// 1. `find_existing_point` (0x741a20) and `find_existing_fixed_point` (0x73ea70) give null (refer to the panics),
-    ///    and `refine_construction_data` (0x740c10) gives 0 for a circle.
+    /// 1. `find_existing_point` (0x741a20, [`Self::find_existing_normal_point`]). An existing point P is the point of
+    ///    the half: its COINCIDENT d node with `a1` is the support 0 (`a4`) or 1, and its COINCIDENT d node with `a2`
+    ///    the support 6, and the steps 2 and 3 do not occur. Else `find_existing_fixed_point` (0x73ea70) gives null
+    ///    for a circle with no p node, and `refine_construction_data` (0x740c10) gives 0 for a circle.
     /// 2. The new point P at h (`DCM2_point`, the g node constructor with a6 = 1 at the head of `U`, `initialise`, the
     ///    depth +272 of `a1`, the object `DCM2_ig_normal_point` {normal, a4} at +336, and the identity class +2508 + 1).
     /// 3. The COINCIDENT support of `a1` and P with the help point h on `a1`: slots 39 and 51. It is the support 0 (`a4`)
@@ -690,8 +692,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an end that is not a circle (tasks B.3 and B.4), for an existing point of `find_existing_point` (task
-    /// B.4), and for a p node of the end (task B.3).
+    /// For an end that is not a circle (tasks B.3 and B.4), for a p node of the end (task B.3), and as
+    /// [`Self::find_existing_normal_point`].
     #[allow(clippy::too_many_arguments)]
     fn construct_circle_half(
         &mut self,
@@ -721,9 +723,15 @@ impl<F: Application> System<F> {
         if alignment != NORM_ALIGN_FREE {
             tangent = Vec2::new(-tangent.x, -tangent.y);
         }
-        self.assert_no_existing_normal_point(a1, a2);
         let help = EndHelp::Vector(h);
-        let point = self.new_normal_foot(d, a1, h, first, (unknown, list), help);
+        let point = match self.find_existing_normal_point(d, a1, a2, h) {
+            Some((point, on_end, on_other)) => {
+                self.set_normal_support(d, usize::from(!first), on_end);
+                self.set_normal_support(d, 6, on_other);
+                point
+            }
+            None => self.new_normal_foot(d, a1, h, first, (unknown, list), help),
+        };
         let line = self.new_normal_line(d, a1, tangent, h, first, unknown);
         if self.geometry(a2).kind == GeometryKind::LINE {
             self.normal_line_biases(d, a1, a2, line);
@@ -1035,8 +1043,173 @@ impl<F: Application> System<F> {
         });
         assert!(
             !candidate,
-            "an existing point of DCM2_normal_d_node::find_existing_point (0x741a20) comes with task B.4"
+            "an existing point of DCM2_normal_d_node::find_existing_point (0x741a20) for a curve end comes with task B.4"
         );
+    }
+
+    /// `DCM2_normal_d_node::find_existing_point(a1, a2, h, &c1, &c2)` (0x741a20) of the NORMAL `d` for a circle end
+    /// `a1` with the help vector `h` and the other end `a2`: the existing point P with its COINCIDENT d node C1 with
+    /// `a1` and C2 with `a2`, or `None`. O(b) in the bonds of `a1` and of P, plus the turning points.
+    ///
+    /// The walk of the active COINCIDENT bonds of `a1` (`store_all_active(6)`, from the top of the stack): the d node
+    /// C1 (the type 6) to a point P (the type 0), with C2 = the d node of `DCM2_g_node::coincident_to(P, a2)`
+    /// ([`Self::coincident_d_node`]). For each such P:
+    ///
+    /// 1. h1 is a new help point of `a1`: the help point of the end of C1 on `a1` (slot 16 of the dimension data,
+    ///    `enquire_help_point`, [`Self::end_help_vector`]) with `new_value`, or else the near point of
+    ///    `DCM2_gm_near_point(P, a1)` on `a1` (`new_vector`). h2 is the same for C2 and `a2`, but its near point is the
+    ///    second result (the point on P). A failed near point gives the next bond. `h` is a local help point of
+    ///    `get_help_points`, thus not locked, and h1 and h2 are not locked.
+    /// 2. With `normal_rotation`: `DCM2_gm_intersection_point(a1, h1, a2, h2, &h1′, &h2′, nr)` (the intersection of
+    ///    two circles, or of the circle and a line, nearest h1), else `DCM2_gm_turning_point(a1, h1, a2, h2, &h1′,
+    ///    &h2′, nr)`. A circle has no limits, thus the tests of the `nr_info` do nothing. h1 and h2 get h1′ and h2′. A
+    ///    failed turning point gives `same_parametric_line_normal` (0x740990), which is 0 for a circle: the next bond.
+    /// 3. Without it: `DCM2_gm_normal_tp(a1, h1, a2, h2, h1, h2, null)`. A result 0 gives `same_parametric_line_normal`:
+    ///    the next bond.
+    /// 4. With L the linear resolution, L ≤ |h1 − h| (`comisd` with `jnb` at 0x741f90) gives the next bond. Else P.
+    ///
+    /// Measured with `gdb` in the matrix session 211: the third NORMAL (two circles) finds the application point of
+    /// the two COINCIDENT d nodes for each half, with two near points and the intersection of the two circles. In the
+    /// matrix session 2031, a circle and a line: the original finds the point in the same way (two near points and
+    /// the intersection), and so does the port. But the port then differs in the `DCM_re_evaluate` after it (the reads
+    /// of two part child lines), before the next call of this function. Thus a point found with a line end stays a
+    /// named stop.
+    ///
+    /// # Panics
+    ///
+    /// For a help parameter at an end, for an other end that is not a line or a circle with `normal_rotation` (the
+    /// intersection and the turning point of a curve, task B.3), for a found point with a line end (task B.4), and for
+    /// a part child at an end or at P (task K.3). Also as the turning points.
+    fn find_existing_normal_point(
+        &self,
+        d: Id<DNode>,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        h: Vec2,
+    ) -> Option<(Id<GNode>, Id<DNode>, Id<DNode>)> {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let globals = self.bond_globals();
+        let view = &globals.view;
+        let linear = globals.linear;
+        let (g1, g2) = (self.bond_geometry(a1), self.bond_geometry(a2));
+        let turning = TurningGlobals {
+            view,
+            linear,
+            flip: globals.circle_help_points,
+            bond: Some(&globals),
+        };
+        for b in bonds.into_iter().rev() {
+            let c1 = self.bonds[b].d_node;
+            let point = self.other_node(b);
+            if self.d_nodes[c1].kind != ConstraintKind::COINCIDENT || self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some(c2) = self.coincident_d_node(point, a2) else {
+                continue;
+            };
+            assert!(
+                ![a1, a2, point].iter().any(|&g| self.geometry(g).frustum_reads),
+                "the reads of a part child in the help points of DCM2_normal_d_node::find_existing_point (0x741a20) are \
+                 not measured: task K.3"
+            );
+            let gp = self.bond_geometry(point);
+            let h1 = match self.end_help_vector(c1, a1) {
+                Some(v) => v,
+                None => {
+                    let (p, _, failed) = gm_near_point_with_globals(&gp, &g1, linear, &globals);
+                    if failed {
+                        continue;
+                    }
+                    p
+                }
+            };
+            let h2 = match self.end_help_vector(c2, a2) {
+                Some(v) => v,
+                None => {
+                    let (_, q, failed) = gm_near_point_with_globals(&gp, &g2, linear, &globals);
+                    if failed {
+                        continue;
+                    }
+                    q
+                }
+            };
+            let (mut p1, mut p2) = (HelpVector::default(), HelpVector::default());
+            p1.new_vector(h1);
+            p2.new_vector(h2);
+            let found = if self.normal_rotation(d) {
+                let (q1, r1) = (g1.value(view), g1.radius(view));
+                let crossing = match g2.kind.0 {
+                    2 | 12 => circ_circ_intersection((q1, r1), (g2.value(view), g2.radius(view)), h1, linear),
+                    1 => {
+                        let (q, dir) = (g2.line_base_point(view), g2.line_direction(view, true, true));
+                        circ_line_intersection(q1, r1, q, dir, h1, linear)
+                    }
+                    kind => panic!(
+                        "DCM2_gm_intersection_point of a circle and the type {kind} in \
+                         DCM2_normal_d_node::find_existing_point (0x741a20) comes with task B.3"
+                    ),
+                };
+                if let Some(x) = crossing {
+                    Some(x)
+                } else {
+                    let (mut o1, mut o2) = (p1, p2);
+                    let points = TurningPoints {
+                        h1: &p1,
+                        h2: &p2,
+                        out1: &mut o1,
+                        out2: &mut o2,
+                    };
+                    gm_turning_point(&g1, &g2, points, turning).then(|| o1.vector(view.state, true))
+                }
+            } else {
+                let (mut o1, mut o2) = (p1, p2);
+                let points = TurningPoints {
+                    h1: &p1,
+                    h2: &p2,
+                    out1: &mut o1,
+                    out2: &mut o2,
+                };
+                gm_normal_tp(&g1, &g2, points, turning).then(|| o1.vector(view.state, true))
+            };
+            let Some(v) = found else {
+                continue;
+            };
+            if (v - h).length() >= linear {
+                continue;
+            }
+            assert!(
+                g2.kind != GeometryKind::LINE,
+                "an existing point of DCM2_normal_d_node::find_existing_point (0x741a20) with a line end comes with task \
+                 B.4"
+            );
+            return Some((point, c1, c2));
+        }
+        None
+    }
+
+    /// The help vector of the end of the d node `d` on the geometry `g`: slot 16 of the dimension data
+    /// (`DCM2_dimension_data::enquire_help_point`, 0x382d00), then `vector(true)`. `None` for a type out of the mask
+    /// 0x3C107C (a point or a line), and for an end with no help object. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help parameter (task B.3).
+    fn end_help_vector(&self, d: Id<DNode>, g: Id<GNode>) -> Option<Vec2> {
+        let kind = self.geometry(g).kind.0;
+        if !(0..=21).contains(&kind) || (0x3C_107C_u32 >> kind) & 1 == 0 {
+            return None;
+        }
+        let node = &self.d_nodes[d];
+        let end = usize::from(self.bonds[node.bonds[0]].g_node != g);
+        if !node.data.help_points[end] {
+            return None;
+        }
+        assert!(
+            node.data.parameters[end].is_none(),
+            "the help parameter of DCM2_normal_d_node::find_existing_point (0x741a20) comes with task B.3"
+        );
+        node.data.vectors[end].map(|v| v.vector(self.globals.apply_state, true))
     }
 
     /// The point P of `construct_half` (0x7426a0): `DCM2_point(h)`, the g node constructor (0x5e4ee0, a6 = 1) at the
