@@ -4266,6 +4266,33 @@ fn spline_data_token(
     l.token(")");
 }
 
+/// The mask bits of the pointer fields that `DCM2_journal_bs_data(j, data, false, ..)` (0x669930) writes as raw
+/// addresses, in the sequence of the writer: the knots (+40), the control g nodes (+56), the control vectors (+64), the
+/// weights (+72), the freedoms (+80), and the interpolation g nodes (+96), v nodes (+104), vectors (+112), parameters
+/// (+120), types (+128), weights (+136), durations (+144), statuses (+152), and d statuses (+168).
+const RAW_POINTER_BITS: [u32; 14] = [
+    0x80, 0x200, 0x400, 0x800, 0x1000, 0x4000, 0x8000, 0x1_0000, 0x2_0000, 0x4_0000, 0x8_0000, 0x10_0000, 0x20_0000,
+    0x80_0000,
+];
+
+/// `DCM2_journal_bs_data(j, data, false, false, info, tol)` (0x669930): the data of the first journal line of
+/// `DCM_enquire_spline` (0x39db60), before the library writes the fields. The tokens: `&(`, the names of the set bits 0
+/// thru 24 of the mask in `[ ]`, then for each bit of [`RAW_POINTER_BITS`] in the mask the raw address of its array
+/// (`address(bit)`, 0 for a null pointer, which writes `NULL`), and `)`. This branch writes no scalar field and does
+/// not read `info`. The addresses are the output arrays of the application, thus the normal form of the journal
+/// writes them as `%OUT` (refer to [`crate::journal`]). O(1).
+fn raw_spline_data_token(l: &mut d3u::journal::Line<'_>, mask: u32, address: impl Fn(u32) -> usize) {
+    /// The bits that the writer reads: 0 thru 24.
+    const MASK_BITS: u32 = 0x1FF_FFFF;
+    l.token("&(").bits(mask & MASK_BITS, dcm_types::texts::DCM_bs_data_mask);
+    for bit in RAW_POINTER_BITS {
+        if mask & bit != 0 {
+            l.pointer(address(bit));
+        }
+    }
+    l.token(")");
+}
+
 /// The number of control points of the conditions in `DCM2_journal_bs_data` (0x669930) with no spline info: for each
 /// group of the next conditions whose parameter is at most t + (|t| + 1) tol (the parameter t of the first condition
 /// of the group), the freedoms f of the group ([`dcm_core::system::spline_interp::n_dof`] of the types, or of `COI`

@@ -148,8 +148,10 @@ impl PortPlay {
         let pointer = self.system.app.number(PortPointer::G(g));
 
         // The first call: no array, thus the core gets no array bit.
-        self.call(NAME, vec![pointer.clone(), Value::Int(SPLINE_SCALARS.into())]);
-        let first = self.guarded(|system| system.enquire_spline(g, SPLINE_SCALARS, 0))?;
+        self.push_call(NAME, vec![pointer.clone(), Value::Int(SPLINE_SCALARS.into())]);
+        let (first, _, filled) =
+            self.guarded(|system| journalled_enquiry(system, g, SPLINE_SCALARS, CurveArrays::default(), (0, 0)))?;
+        filled?;
         let fields = &first.fields;
         let (rational, degree, cp_n) = (
             fields.rationality.unwrap_or(0),
@@ -176,31 +178,24 @@ impl PortPlay {
         let rational = rational != 0;
         let mask = SPLINE_ARRAYS | if rational { SPLINE_WEIGHTS } else { 0 };
 
-        // The second call: each array of the mask is not null.
-        self.call(NAME, vec![pointer, Value::Int(mask.into())]);
-        let second = self.guarded(|system| system.enquire_spline(g, mask, mask))?;
-        let fields = &second.fields;
-        let mut knots = vec![f64::NAN; count + degree + 1];
-        let mut vectors = vec![f64::NAN; 2 * count];
-        let mut weights = vec![f64::NAN; count];
-        let vector_values = fields.cp_vectors.as_flattened();
-        for (array, written) in [
-            (&mut knots, fields.knots.as_slice()),
-            (&mut vectors, vector_values),
-            (&mut weights, fields.cp_weights.as_slice()),
-        ] {
-            if written.len() > array.len() {
-                return Err(format!(
-                    "the port writes {} values into an array of {} values of {NAME}",
-                    written.len(),
-                    array.len()
-                ));
-            }
-            array[..written.len()].copy_from_slice(written);
-        }
-        let mut out = vec![bad(second.bad), Value::doubles(&knots), Value::doubles(&vectors)];
+        // The second call: each array of the mask is not null. The C runner also gives the degree and the number of
+        // control points of the first call.
+        self.push_call(NAME, vec![pointer, Value::Int(mask.into())]);
+        let arrays = CurveArrays {
+            knots: vec![f64::NAN; count + degree + 1],
+            vectors: vec![[f64::NAN; 2]; count],
+            weights: vec![f64::NAN; count],
+        };
+        let start = (fields.degree.unwrap_or(0), cp_n);
+        let (second, arrays, filled) = self.guarded(|system| journalled_enquiry(system, g, mask, arrays, start))?;
+        filled?;
+        let mut out = vec![
+            bad(second.bad),
+            Value::doubles(&arrays.knots),
+            Value::doubles(arrays.vectors.as_flattened()),
+        ];
         if rational {
-            out.push(Value::doubles(&weights));
+            out.push(Value::doubles(&arrays.weights));
         }
         self.finish_with(NAME, out, Some(status(&second)));
         Ok(())
@@ -456,5 +451,136 @@ impl PortPlay {
             }
             other => Err(format!("{other} is not a function of the step file_output")),
         })
+    }
+}
+
+/// The arrays of a call of `DCM_enquire_spline` of the step `enquire_curve`. The C runner fills each array with NaN
+/// before the call. Each array of the first call is empty (a null pointer).
+#[derive(Debug, Default)]
+struct CurveArrays {
+    /// The knots (`KNOT_VECTOR`)
+    knots: Vec<f64>,
+    /// The control vectors (`CP_VECTORS`)
+    vectors: Vec<[f64; 2]>,
+    /// The weights (`CP_WEIGHTS`)
+    weights: Vec<f64>,
+}
+
+impl CurveArrays {
+    /// Return the address of the array of the mask bit `bit`, for the first journal line. O(1).
+    fn address(&self, bit: u32) -> usize {
+        use dcm_core::system::spline::bits::{CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
+        match bit {
+            KNOT_VECTOR => self.knots.as_ptr().addr(),
+            CP_VECTORS => self.vectors.as_ptr().addr(),
+            CP_WEIGHTS => self.weights.as_ptr().addr(),
+            _ => 0,
+        }
+    }
+
+    /// Copy the arrays that the library writes into the arrays. An array of the enquiry that is longer than the
+    /// array of the C runner gives an error: the original writes after its end. O(n) in the control points.
+    fn fill(&mut self, fields: &dcm_core::system::spline_enquiry::SplineFields) -> Result<(), String> {
+        let vectors = self.vectors.as_flattened_mut();
+        for (array, written) in [
+            (&mut self.knots[..], fields.knots.as_slice()),
+            (vectors, fields.cp_vectors.as_flattened()),
+            (&mut self.weights[..], fields.cp_weights.as_slice()),
+        ] {
+            if written.len() > array.len() {
+                return Err(format!(
+                    "the port writes {} values into an array of {} values of DCM_enquire_spline",
+                    written.len(),
+                    array.len()
+                ));
+            }
+            array[..written.len()].copy_from_slice(written);
+        }
+        Ok(())
+    }
+}
+
+/// One call of `DCM_enquire_spline(ds, g, data)` of the step `enquire_curve` with its journal lines
+/// (`dimension_system::enquire_spline`, 0x39db60). `mask` is the mask of the data, `arrays` the arrays of the C
+/// runner (each array of `mask` is not null), and `start` the degree and the number of control points of the data
+/// before the call. Return the enquiry, the arrays after the call, and the result of [`CurveArrays::fill`]. O(n + m)
+/// in the control points and the conditions.
+///
+/// 1. The first line: the g node, the three numbers of [`System::enquiry_journal_counts`] (−1 three times for a g
+///    node that is not a spline), and the data with the raw addresses of its arrays (refer to
+///    `raw_spline_data_token`).
+/// 2. The enquiry of the core.
+/// 3. The second line: the g node, the data after the call with the second mask and the spline info of the node data
+///    (slot 58, [`System::spline_info`] of the data), and the status (refer to `spline_data_token`). The tolerance is
+///    the relative resolution (manager globals +104).
+fn journalled_enquiry(
+    system: &mut System<PortApp>,
+    g: dcm_core::model::arena::Id<dcm_core::system::nodes::GNode>,
+    mask: u32,
+    mut arrays: CurveArrays,
+    start: (i32, i32),
+) -> (SplineEnquiry, CurveArrays, Result<(), String>) {
+    use dcm_core::system::spline::bits::{CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
+    const NAME: &str = "DCM_enquire_spline";
+    let pointer = super::journal_pointer(system, dcm_core::system::delete::g_handle(g)).addr();
+    let counts = system.enquiry_journal_counts(g).unwrap_or([-1; 3]);
+    let tol = system.globals.resolutions.relative;
+    let addresses = [KNOT_VECTOR, CP_VECTORS, CP_WEIGHTS].map(|bit| (bit, arrays.address(bit)));
+    let first = |l: &mut d3u::journal::Line<'_>| {
+        l.pointer(pointer);
+        for count in counts {
+            l.int(count);
+        }
+        super::raw_spline_data_token(l, mask, |bit| {
+            addresses
+                .iter()
+                .find(|&&(b, _)| b == bit)
+                .map_or(0, |&(_, address)| address)
+        });
+    };
+    let work = move |system: &mut System<PortApp>| {
+        let given = mask & (KNOT_VECTOR | CP_VECTORS | CP_WEIGHTS);
+        let enquiry = system.enquire_spline(g, mask, given);
+        let filled = arrays.fill(&enquiry.fields);
+        let info = system.spline_info(g, &enquiry_data(mask, start, &enquiry, &arrays));
+        (enquiry, arrays, filled, info)
+    };
+    let (enquiry, arrays, filled, _) = journal::api_call(system, NAME, first, work, |l, (enquiry, arrays, _, info)| {
+        l.pointer(pointer);
+        let data = enquiry_data(mask, start, enquiry, arrays);
+        super::spline_data_token(l, &data, &[], &[], Some(enquiry.bad), *info, tol);
+        let status = ffi::DCM_bs_status::from(enquiry.status).0;
+        l.returning()
+            .enumeration(dcm_types::texts::DCM_bs_status(status), status);
+    });
+    (enquiry, arrays, filled)
+}
+
+/// The data of a call of [`journalled_enquiry`] after the call: the fields that the library writes, else the start
+/// values of the C runner (0, and the degree and the number of control points of `start`), and the arrays. O(1).
+fn enquiry_data<'a>(
+    mask: u32,
+    start: (i32, i32),
+    enquiry: &SplineEnquiry,
+    arrays: &'a CurveArrays,
+) -> dcm_core::system::spline::SplineInput<'a> {
+    use dcm_core::system::spline::bits::{CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
+    let f = &enquiry.fields;
+    dcm_core::system::spline::SplineInput {
+        mask,
+        given: mask & (KNOT_VECTOR | CP_VECTORS | CP_WEIGHTS),
+        rigidity: f.rigidity.unwrap_or(0),
+        periodicity: f.periodicity.unwrap_or(0),
+        rationality: f.rationality.unwrap_or(0),
+        dependence: f.dependence.unwrap_or(0),
+        solving_mode: f.solving_mode.unwrap_or(0),
+        parameterisation: f.parameterisation.unwrap_or(0),
+        degree: f.degree.unwrap_or(start.0),
+        cp_n: f.cp_n.unwrap_or(start.1),
+        interp_n: f.interp_n.unwrap_or(0),
+        knots: &arrays.knots,
+        cp_vectors: &arrays.vectors,
+        cp_weights: &arrays.weights,
+        ..Default::default()
     }
 }
