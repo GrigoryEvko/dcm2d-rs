@@ -19,7 +19,9 @@ use d3u::geom::Vec2;
 
 use super::bond::{BondData, BondGlobals};
 use super::derivative_points::{Nr2Info, curve_limits, hit_limit};
-use super::ellipse::{current_parameter_f, parameter_end_help_point, pn_discon_side, pn_discon_side_f};
+use super::ellipse::{
+    current_parameter_f, dm_set_help_parameter, parameter_end_help_point, pn_discon_side, pn_discon_side_f,
+};
 use super::geometry::BondGeometry;
 use super::points_lines::pp_lpa::curve_geometry;
 use super::spline_root::{
@@ -29,6 +31,8 @@ use super::spline_root::{
 use crate::model::dimension::DimensionData;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Limits};
 use crate::system::newton_2d::{Newton2d, Nr2Derivs, Nr2Interface};
 
@@ -899,4 +903,146 @@ fn r_pa_pa_ordered(b: &mut BondData) {
         d1 = parametric_point(&c1, &ctx, h1.parameter(state, true), s1).1;
     }
     b.set_alignment_on_dim_data(d0.dot(d1) > -globals.angular, false);
+}
+
+/// `DCM2_dim_end::dm_get_parameters(&t, &t_other, g, g_other, nr)` (0x394180) of the end `first` of the dimension
+/// data on the curve `g`, with the curve `other` at the other end. The result is t of `g` and t of `other`. O(k) in
+/// the iterations of the 2-D solve.
+///
+/// 1. The two ends write their stack help points (`DCM2_dim_end::dm_help_point`, 0x38c340): the end `first`, then the
+///    other end. An end with a locked help parameter (+28 or +32 of the help object is 1) sets +28 of its help point.
+/// 2. With no locked end: `DCM2_dm_relax_parameters` ([`dm_relax_parameters`]) with the curve of end 0 first, that is
+///    `(t, t_other, g, other)` if `first` is set, else `(t_other, t, other, g)`.
+/// 3. Two locked ends: t = slot 227 (`snapped_parameter`) of `g` at `parameter(true)` of its help point, and the same
+///    for `other` (the two loads of 0x394465 and 0x394487).
+///
+/// The `nr_info` of the caller only receives the discontinuity of the solve, which the curves of the port do not have.
+///
+/// # Panics
+///
+/// For one locked end: the projection of the help point of the locked end onto the other curve and
+/// `DCM2_gm_turning_point` of that curve and a point (0x3942d6 thru 0x394400) stop by name. Also for the panics of
+/// the help points and of [`dm_relax_parameters`].
+#[must_use]
+pub fn dm_get_parameters(
+    data: &DimensionData,
+    first: bool,
+    g: &BondGeometry,
+    other: &BondGeometry,
+    globals: &BondGlobals,
+) -> (f64, f64) {
+    let locked = |f: bool| data.parameters[end_index(f)].is_some_and(|e| e.help.locked());
+    let (locked_g, locked_other) = (locked(first), locked(!first));
+    if !locked_g && !locked_other {
+        return if first {
+            let (_, t, t_other) = dm_relax_parameters(data, g, other, globals);
+            (t, t_other)
+        } else {
+            let (_, t_other, t) = dm_relax_parameters(data, other, g, globals);
+            (t, t_other)
+        };
+    }
+    let unmapped = |f: bool| data.parameters[end_index(f)].is_some_and(|e| e.help.unmapped);
+    let mut h = HelpParameter::new(unmapped(first));
+    let mut h_other = HelpParameter::new(unmapped(!first));
+    end_help(data, first, g, &mut h, globals);
+    end_help(data, !first, other, &mut h_other, globals);
+    if !(locked_g && locked_other) {
+        not_ported(
+            "DCM2_dim_end::dm_get_parameters with one locked end (the projection of its help point and \
+             DCM2_gm_turning_point of the other curve and a point)",
+            0x39_4180,
+            "G.7",
+        );
+    }
+    let state = globals.view.state;
+    (
+        snapped(g, h.parameter(state, true), globals),
+        snapped(other, h_other.parameter(state, true), globals),
+    )
+}
+
+/// The construction of a parametric curve that moves with a parametric partner: `DCM2_t_pa_pa(b, T, translate_only)`
+/// (0x78cc60). The curve turns until its normal at its parameter is parallel to the normal of the partner, then moves
+/// along that normal to the distance of the bond. The result is [`TStatus::Exact`] (the code 2), or
+/// [`TStatus::Failed`] (0) for a rotation with `translate_only`. O(k) in the iterations of the solve of the two
+/// parameters.
+///
+/// 1. s0 = `pn_discon_side` and s1 = `pn_discon_side_f`. If none of them is 2, t0 and t1 are the current parameters of
+///    the two ends (`current_parameter` and `current_parameter_f`). Else [`dm_get_parameters`] of the end of the curve
+///    that moves (+24) with a new `nr_info` of the dimension data, and then each side that is not 2 gives the current
+///    parameter of its end. The discontinuities of the `nr_info` are null for the curves of the port, thus the
+///    discontinuity checkers do not occur.
+/// 2. P0 and P0′ of the curve at t0 with s0, and P1 and P1′ of the partner at t1 with s1 (slot 61 with `true`).
+///    n0 = !`D3U_normalise`(P0′) and n1 = !`D3U_normalise`(P1′), with `D3U_vec2::operator!` = (y, −x).
+/// 3. With a specified alignment: u = n1 if the alignment byte (+240) is set (the aligned case), else u = −n1. With no
+///    specified alignment: the aligned case u = n1 if −A ≤ n1·n0 (`comisd` with `jbe`, thus a NaN is aligned), else
+///    u = −n1.
+/// 4. R = `set_rotation(P0, s, c, L)` (0xb17e30) with s = u × n0 and c = u·n0 (the cross product at 0x78d233 gives
+///    xmm0). With `translate_only`, a rotation that is not the identity to E and Lg (`am_i_identity`) gives 0 with no
+///    change of T.
+/// 5. n0 turns with R: (y·s + x·c, y·c + x·(−s)) (0x78cf27 thru 0x78cf76). Then `DCM2_transform_2d::apply(T, A, E,
+///    false)` of R (R after T). The transform of the copy of the curve (`DCM2_gm_transform` of a
+///    `DCM2_copy_geometry`) has no effect that a caller reads.
+/// 6. k = −1 if the root ([`BondData::kept_root`]) is 2, else 1. With the order byte (+40) clear and the aligned
+///    case, k = −k. `then_translate((P1 − P0) + (v·k)·n0)`, with v the value (+64).
+/// 7. `DCM2_dm_set_help_parameter` of the curve with t0, then of the partner with t1, with no `nr_info`.
+///
+/// # Panics
+///
+/// For a side 2 and a bond with no dimension data (the original reads a null dimension end), for the short rotation
+/// of [`Transform2d::set_rotation_about`], and for the panics of [`dm_get_parameters`], of the current parameters, and
+/// of the evaluators.
+pub fn t_pa_pa(b: &mut BondData, t: &mut Transform2d, translate_only: bool) -> TStatus {
+    let globals = b.globals;
+    let ctx = globals.view;
+    let c0 = *b.moving();
+    let c1 = *b.fixed();
+    let s0 = pn_discon_side(b);
+    let s1 = pn_discon_side_f(b);
+    let data = b.dimension;
+    let current = |first: bool| {
+        let data = data.expect("current_parameter (0x2be2d0) of a side that is not 2 has dimension data");
+        current_parameter_f(&data, first, &ctx)
+    };
+    let (mut t0, mut t1) = (0.0, 0.0);
+    if s0 == PN_DEFAULT || s1 == PN_DEFAULT {
+        let data =
+            data.expect("DCM2_t_pa_pa (0x78cc60) of a bond with no dimension data reads a null dimension end (+24)");
+        (t0, t1) = dm_get_parameters(&data, b.order, &c0, &c1, &globals);
+    }
+    if s0 != PN_DEFAULT {
+        t0 = current(b.order);
+    }
+    if s1 != PN_DEFAULT {
+        t1 = current(!b.order);
+    }
+    let perpendicular = |v: Vec2| Vec2::new(v.y, -v.x);
+    let (p0, d0) = parametric_point(&c0, &ctx, t0, s0);
+    let n0 = perpendicular(d0.normalised());
+    let (p1, d1) = parametric_point(&c1, &ctx, t1, s1);
+    let n1 = perpendicular(d1.normalised());
+    let aligned = if b.alignment_specified() {
+        b.alignment
+    } else {
+        crate::branch::jbe(-globals.angular, n1.dot(n0))
+    };
+    let u = if aligned { n1 } else { -n1 };
+    let mut r = Transform2d::IDENTITY;
+    r.set_rotation_about(p0, u.cross(n0), u.dot(n0), globals.linear);
+    if translate_only && !r.am_i_identity(globals.epsilon, globals.accuracy) {
+        return TStatus::Failed;
+    }
+    let normal = Vec2::new((n0.y * r.s) + (n0.x * r.c), (n0.y * r.c) + (n0.x * (-r.s)));
+    r.compose_onto(t, globals.angular, globals.epsilon, false);
+    let (mut k, other) = if b.kept_root() == 2 { (-1.0, 1.0) } else { (1.0, -1.0) };
+    if !b.order && aligned {
+        k = other;
+    }
+    t.then_translate((p1 - p0) + normal * (b.value * k));
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, b.order, c0.kind, t0, ctx.state);
+        dm_set_help_parameter(d, !b.order, c1.kind, t1, ctx.state);
+    }
+    TStatus::Exact
 }
