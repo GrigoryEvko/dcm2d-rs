@@ -432,7 +432,8 @@ impl<F: Application> System<F> {
     ///    ([`chord_length_parameters`], `calculate_new_parameterisation`, 0x9a5a50).
     /// 3. `update_interpolation_conditions` (0x98e670): the conditions of the data.
     /// 4. The links of each condition g node (slot 154): the point gets the spline, then the spline gets the point.
-    /// 5. The knots ([`interpolating_knots`]), and n − order control point infos.
+    /// 5. The knots ([`interpolating_knots`], or [`periodic_interpolating_knots`] with the period end of a periodic
+    ///    spline: the parameter `interp_n` of the data), and n − order control point infos.
     /// 6. Slot 45 (`update_cache(0, 1, 1, 0)`, which calls `point_point`) of each condition g node that is not a system
     ///    node, in the sequence of the indices (`ic_node(j)`, 0x9897b0, reads the array +352).
     /// 7. `save_interp_vectors(true)` (0x98e450): each condition with a g node keeps the cached position (slot 50).
@@ -443,7 +444,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a result of the solve that is not `SOLVED` (the status of the constructor), and for the branches that the
-    /// measured add does not reach (task B.3): a periodic or rational spline, `CP_FREEDOMS`, `CP_WEIGHTS`, no
+    /// measured add does not reach (task B.3): a rational spline, `CP_FREEDOMS`, `CP_WEIGHTS`, no
     /// parameters, the parameterisation `CENTRIPETAL`, and a dependence that is not `INTERP`.
     ///
     /// The results of the solver, measured with `gdb` in `x2_comsol_spline`. The solve makes four
@@ -468,11 +469,12 @@ impl<F: Application> System<F> {
                 _ => spline.scalability,
             };
         }
-        let periodic = m & PERIODICITY != 0 && data.periodicity == 1;
-        assert!(
-            !periodic,
-            "update_spline (0x99c9f0) of a periodic interpolating spline comes with task B.3"
-        );
+        // `v138`: slot 70 of the spline is not 1 (the spline is periodic), or the periodicity of the data.
+        let periodic = if m & PERIODICITY != 0 {
+            data.periodicity == 1
+        } else {
+            spline.periodic
+        };
         assert!(
             m & RATIONALITY == 0 || data.rationality != 1,
             "update_spline (0x99c9f0) of a rational interpolating spline comes with task B.3"
@@ -506,11 +508,14 @@ impl<F: Application> System<F> {
                     "calculate_new_parameterisation<DCM2_Centripetal_vec2> (0x9a7b50) comes with task B.3"
                 );
                 let accuracy = SPLINE_CONSTRUCTOR_LIMITS.accuracy(tol);
-                let (ok, values) = self.chord_length_parameterisation(data, accuracy);
+                let (ok, values) = self.chord_length_parameterisation(data, accuracy, periodic);
                 assert!(
                     m & INTERP_G_NODES != 0 || ok,
                     "the BAD_DATA of a failed parameterisation in update_spline (0x99c9f0) comes with task B.3"
                 );
+                if periodic && ok {
+                    spline.period = values[values.len() - 1];
+                }
                 params = values;
             }
         }
@@ -519,11 +524,19 @@ impl<F: Application> System<F> {
             "the control points of an interpolating spline with the dependence CP (0x99c9f0) come with task B.3"
         );
         spline.conditions = interp_conditions(data, &params);
+        if periodic {
+            // `update_interpolation_conditions` (0x98e670): the parameter `interp_n` of the data is the period end.
+            spline.period = data.interp.parameters[spline.conditions.len()];
+        }
         // Each `DCM2_ic_node` is a `DCM2_io_handled`: its constructor (0x61fe70) takes the next handle (+52).
         for _ in &spline.conditions {
             self.skip_handle();
         }
-        let knots = interpolating_knots(&spline.conditions, order, tol);
+        let knots = if periodic {
+            periodic_interpolating_knots(&spline.conditions, order, spline.period, tol)
+        } else {
+            interpolating_knots(&spline.conditions, order, tol)
+        };
         let n = knots.len() - order;
         spline.control_nodes.resize(n, None);
         spline.control_bonds.resize(n, None);
@@ -552,21 +565,22 @@ impl<F: Application> System<F> {
                 condition.vector = position;
             }
         }
-        let mut points = initial_control_points(&spline.conditions, &knots, order, n, tol);
+        let period = periodic.then_some(spline.period);
+        let mut points = initial_control_points(&spline.conditions, &knots, order, n, tol, period);
         spline.mask |= m;
         let weights = vec![1.0; n];
-        let result = self.solve_interp_conditions(g, order, &knots, &weights, &mut points, false, false);
+        let result = self.solve_interp_conditions(g, periodic, order, &knots, &weights, &mut points, false, false);
         assert!(
             result == spline_solver::SOLVED,
             "the result {result} of solve_interp_conditions (0x990e80) in update_spline (0x99c9f0) comes with task B.3"
         );
         self.spline_mut(g)
-            .update_spline_geometry(false, order - 1, knots, &points, &weights, true);
+            .update_spline_geometry(periodic, order - 1, knots, &points, &weights, true);
     }
 
     /// `DCM2_spline_g_node_data::solve_interp_conditions(periodic, order, n, m, knots, weights, points, compute,
-    /// linear)` (0x990e80) of a spline that is not periodic. Return the result of the solve. O(s m n²) for s Newton
-    /// steps, m conditions, and n control points.
+    /// linear)` (0x990e80). Return the result of the solve. O(s m n²) for s Newton steps, m conditions, and n control
+    /// points. The flag `periodic` goes to the classes and to the solver.
     ///
     /// 1. No condition gives [`spline_solver::SOLVED`].
     /// 2. The data of the solver for each condition, in the sequence of the indices (`ic_node(j)`, 0x9897b0): the
@@ -585,12 +599,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the branches that the measured scenarios do not reach (task B.3): a periodic spline, the dependence `CP`, a
-    /// negative balance of the freedoms (the removal of the conditions), and the types `DERIV1_DIR` and `DERIV1_LEN`.
+    /// For the branches that the measured scenarios do not reach (task B.3): the dependence `CP`, a negative balance of
+    /// the freedoms (the removal of the conditions), and the types `DERIV1_DIR` and `DERIV1_LEN`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn solve_interp_conditions(
         &mut self,
         g: Id<GNode>,
+        periodic: bool,
         order: usize,
         knots: &[f64],
         weights: &[f64],
@@ -606,10 +621,6 @@ impl<F: Application> System<F> {
         if m == 0 {
             return spline_solver::SOLVED;
         }
-        assert!(
-            !spline.periodic,
-            "solve_interp_conditions (0x990e80) of a periodic spline comes with task B.3"
-        );
         assert!(
             spline.dependence == 1,
             "solve_interp_conditions (0x990e80) of a spline with the dependence CP comes with task B.3"
@@ -635,15 +646,23 @@ impl<F: Application> System<F> {
             })
             .collect();
         let freedoms = vec![0; points.len()];
-        // `assign_equivalence_classes` reads the control nodes of the node data of `g` itself (+80).
-        let classes = equivalence_classes(&self.spline(g).control_nodes);
+        // `assign_equivalence_classes` reads the mask (+32) and the control nodes (+80) of the node data of `g`
+        // itself.
+        let own = self.spline(g);
+        let args = ClassArgs {
+            mask: own.mask,
+            order,
+            periodic,
+            linear_resolution: self.globals.resolutions.linear,
+        };
+        let classes = equivalence_classes(&args, &own.control_nodes, points, |c| self.split_original(c));
         let balance = remove_interpolation_conditions(&freedoms, &classes, &conditions);
         assert!(
             balance >= 0,
             "the removal of the interpolation conditions (0x2cbf00) with the balance {balance} comes with task B.3"
         );
         let input = SolveInput {
-            periodic: false,
+            periodic,
             order,
             linear,
             knots,
@@ -679,8 +698,8 @@ impl<F: Application> System<F> {
     ///    control points (node data +328).
     /// 2. The knots are slot 144 (`spline_knot(i, false)`, 0x5db000) for i < order + n, the weights slot 143
     ///    (`spline_weight(i, false)`, 0x5dafc0), and the first points slot 142 ([`Self::spline_control_point`]).
-    /// 3. [`Self::solve_interp_conditions`] with `periodic` = slot 70 is not 1 (the port has no periodic
-    ///    interpolating spline), `compute` = `true`, and `linear`.
+    /// 3. [`Self::solve_interp_conditions`] with `periodic` = slot 70 is not 1 (the periodic flag of the curve),
+    ///    `compute` = `true`, and `linear`.
     ///
     /// `gdb` measured `x2_comsol_spline` (the state 5, then the state 4 of `apply_shape_change`, then the state 4 of
     /// `apply_external_shape_change`): the knots 0, 0, 0, 0, 1, 1, 1, 1, the weights 1.0, and the result 0. The first
@@ -692,8 +711,9 @@ impl<F: Application> System<F> {
         let n = spline.control_nodes.len();
         let knots = spline.curve.knots[..order + n].to_vec();
         let weights: Vec<f64> = spline.curve.points[..n].iter().map(|p| p[2]).collect();
+        let periodic = spline.periodic;
         let mut points: Vec<[f64; 2]> = (0..n).map(|i| self.spline_control_point(g, i)).collect();
-        let result = self.solve_interp_conditions(g, order, &knots, &weights, &mut points, true, linear);
+        let result = self.solve_interp_conditions(g, periodic, order, &knots, &weights, &mut points, true, linear);
         (result, points)
     }
 
@@ -775,24 +795,24 @@ impl<F: Application> System<F> {
     /// `gdb` measured `x2_comsol_spline`: `update_knot_vector` with the degree 3, the count 4, and the knots 0, 0, 0,
     /// 0, 1, 1, 1, 1.
     ///
+    /// A periodic spline (slot 70 is not 1) takes [`periodic_interpolating_knots`] with the period end +368.
+    ///
     /// # Panics
     ///
-    /// For a periodic spline (slot 70 is not 1: the periodic knots, task B.3), and for the stops of
-    /// [`Self::update_chord_length_parameters`] and [`interpolating_knots`].
+    /// For the stops of [`Self::update_chord_length_parameters`] and [`interpolating_knots`].
     fn chord_length_new_parameterisation(&mut self, g: Id<GNode>) {
         if !self.update_chord_length_parameters(g) {
             return;
         }
         let tol = self.globals.resolutions.relative;
         let spline = self.spline_mut(g);
-        assert!(
-            !spline.periodic,
-            "find_interpolating_knot_vector (0x98a7f0) of a periodic spline in new_parameterisation (0x9a61b0) comes \
-             with task B.3"
-        );
         let order = spline.curve.degree + 1;
         let n = spline.control_nodes.len();
-        let knots = interpolating_knots(&spline.conditions, order, tol);
+        let knots = if spline.periodic {
+            periodic_interpolating_knots(&spline.conditions, order, spline.period, tol)
+        } else {
+            interpolating_knots(&spline.conditions, order, tol)
+        };
         if knots.len() != order + n {
             return;
         }
@@ -810,7 +830,7 @@ impl<F: Application> System<F> {
     ///    (`orig_parameter`, +96). A periodic spline also adds the period (+368).
     /// 2. Each condition before the first `COI` or `G_COI` index must have a parameter in the parametric accuracy
     ///    (slot 187) of the parameter of the add of that index: else the result is `false`.
-    /// 3. `calculate_parameters<DCM2_Chord_length_vec2>(types, points, params, indices, false, out)` (0x9a4e80,
+    /// 3. `calculate_parameters<DCM2_Chord_length_vec2>(types, points, params, indices, periodic, out)` (0x9a4e80,
     ///    [`chord_length_parameters`]) with the parametric accuracy of the spline. Its result `true` writes each new
     ///    parameter with `set_parameter_from_chord_length` (0x6227e0): the parameter +72, and slot 378 of the object
     ///    +184, which the port does not make (`gdb` measured null).
@@ -821,15 +841,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline, for no `COI` and `G_COI` condition (the original reads an empty vector), for a condition
-    /// before the first `COI` or `G_COI` (the types 2 thru 6, which `is_spline` does not let the chord rule have), and
-    /// for the stops of [`chord_length_parameters`]: task B.3.
+    /// For no `COI` and `G_COI` condition (the original reads an empty vector), for a condition before the first `COI`
+    /// or `G_COI` (the types 2 thru 6, which `is_spline` does not let the chord rule have), and for the stops of
+    /// [`chord_length_parameters`]: task B.3.
     fn update_chord_length_parameters(&mut self, g: Id<GNode>) -> bool {
         let spline = self.spline(g);
-        assert!(
-            !spline.periodic,
-            "load_spline_data (0x9a48a0) of a periodic spline (the period +368) comes with task B.3"
-        );
         let m = spline.conditions.len();
         let mut points = Vec::with_capacity(m);
         let mut params = Vec::with_capacity(m);
@@ -842,16 +858,21 @@ impl<F: Application> System<F> {
             points.push(self.interp_vector(c, true));
             params.push(c.original_parameter);
         }
+        // `load_spline_data`: slot 70 of the spline is 0 (periodic), and the period end goes after the parameters.
+        let periodic = spline.periodic;
+        if periodic {
+            params.push(spline.period);
+        }
         assert!(
             indices.first() == Some(&0),
             "update_parameters (0x9a5e30) with a condition before the first COI or G_COI comes with task B.3"
         );
         let accuracy = spline.limits.accuracy(self.globals.resolutions.relative);
-        let (ok, values) = chord_length_parameters(&points, &params, &indices, accuracy);
+        let (ok, values) = chord_length_parameters(&points, &params, &indices, accuracy, periodic);
         if !ok {
             return false;
         }
-        for (i, value) in values.into_iter().enumerate() {
+        for (i, value) in values.into_iter().enumerate().take(m) {
             let index = self.ic_index(g, i);
             self.spline_mut(g).conditions[index].parameter = value;
         }
@@ -1028,9 +1049,18 @@ impl<F: Application> System<F> {
     /// `calculate_new_parameterisation<DCM2_Chord_length_vec2>(data, out)` (0x9a5a50): the types of the data, the point
     /// of each condition (the cached position of a `G_COI` g node, slot 50, or the vector of a `COI`), the parameters of
     /// the data, and the indices of the `COI` and `G_COI` conditions. Then [`chord_length_parameters`] with the
-    /// parametric accuracy `accuracy` of the spline (slot 187). O(n) in the conditions.
-    fn chord_length_parameterisation(&self, data: &SplineInput<'_>, accuracy: f64) -> (bool, Vec<f64>) {
+    /// parametric accuracy `accuracy` of the spline (slot 187) and the flag `periodic`. O(n) in the conditions.
+    ///
+    /// `get_interp_parameters` (0x99af00) gives `interp_n` parameters, one more with the bit `PERIODICITY` and the
+    /// periodicity 1, and none with no `INTERP_PARAMETERS`.
+    fn chord_length_parameterisation(&self, data: &SplineInput<'_>, accuracy: f64, periodic: bool) -> (bool, Vec<f64>) {
         let n = usize::try_from(data.interp_n).unwrap_or(0);
+        let count = if data.mask & INTERP_PARAMETERS == 0 {
+            0
+        } else {
+            n + usize::from(data.mask & PERIODICITY != 0 && data.periodicity == 1)
+        };
+        let params = &data.interp.parameters[..count];
         let mut points = vec![[0.0, 0.0]; n];
         let mut indices = Vec::with_capacity(n);
         for (i, point) in points.iter_mut().enumerate() {
@@ -1047,7 +1077,7 @@ impl<F: Application> System<F> {
                 _ => {}
             }
         }
-        chord_length_parameters(&points, data.interp.parameters, &indices, accuracy)
+        chord_length_parameters(&points, params, &indices, accuracy, periodic)
     }
 }
 
@@ -1081,14 +1111,75 @@ pub fn interp_conditions_update(conditions: &[InterpCondition]) -> u32 {
     }
 }
 
-/// `assign_equivalence_classes(mask, n, order, periodic, infos, points, out, tol)` (0x9883d0) of a spline that is not
-/// periodic: each control point with no g node gets a new class, and the control points of one g node share its
-/// class. The classes are in the sequence of the first occurrence. O(n²) in the control points.
+/// The arguments of [`equivalence_classes`] other than the control points.
+#[derive(Clone, Copy, Debug)]
+pub struct ClassArgs {
+    /// The mask of the node data (+32)
+    pub mask: u32,
+    /// The order of the spline
+    pub order: usize,
+    /// The periodic flag
+    pub periodic: bool,
+    /// The tolerance (the linear resolution, manager globals +88)
+    pub linear_resolution: f64,
+}
+
+/// `assign_equivalence_classes(mask, n, order, periodic, infos, points, out, tol)` (0x9883d0). O(n²) in the n control
+/// points.
+///
+/// The first c control points get the classes: each control point with no g node gets a new class, and the control
+/// points of one g node share its class, in the sequence of the first occurrence. Each control point i ≥ c then gets
+/// the class of the control point i − c. c is n, except for a periodic spline:
+///
+/// - With no `CP_N` in the mask: c = n − order + 1.
+/// - With `CP_N` and `CP_G_NODES`: c = n − order + 1, unless two control points i and i + c (i < order − 1) both have
+///   g nodes with different originals (slot 62, `original`); then c = n.
+/// - With `CP_N` and only `CP_VECTORS`: the first control point j from n − order + 1 with |p_0 − p_j| < the tolerance
+///   gives c = j, unless a pair (p_{j + i}, p_i) is at the tolerance or more apart; with no such j, c = n.
+/// - With `CP_N` and neither: c = n.
+///
+/// The original keeps a mark in each control g node (+48) and writes the old value back at the end.
 #[must_use]
-pub fn equivalence_classes(nodes: &[Option<Id<GNode>>]) -> Vec<usize> {
-    let mut classes = Vec::with_capacity(nodes.len());
+pub fn equivalence_classes(
+    args: &ClassArgs,
+    nodes: &[Option<Id<GNode>>],
+    points: &[[f64; 2]],
+    original: impl Fn(Id<GNode>) -> Id<GNode>,
+) -> Vec<usize> {
+    let n = nodes.len();
+    let wrap = n.saturating_sub(args.order.saturating_sub(1));
+    let distance = |a: [f64; 2], b: [f64; 2]| d3u::geom::Vec2::new(a[0] - b[0], a[1] - b[1]).length();
+    let count = if !args.periodic {
+        n
+    } else if args.mask & CP_N == 0 {
+        wrap
+    } else if args.mask & CP_G_NODES != 0 {
+        let differ = (0..args.order.saturating_sub(1)).any(|i| match (nodes[i], nodes[i + wrap]) {
+            (Some(a), Some(b)) => original(a) != original(b),
+            _ => false,
+        });
+        if differ { n } else { wrap }
+    } else if args.mask & CP_VECTORS != 0 {
+        if args.order <= 1 {
+            wrap
+        } else {
+            match (wrap..n).find(|&j| args.linear_resolution > distance(points[0], points[j])) {
+                None => n,
+                Some(j) => {
+                    if (0..n - j).any(|i| distance(points[j + i], points[i]) >= args.linear_resolution) {
+                        n
+                    } else {
+                        j
+                    }
+                }
+            }
+        }
+    } else {
+        n
+    };
+    let mut classes = Vec::with_capacity(n);
     let mut next = 0;
-    for (i, node) in nodes.iter().enumerate() {
+    for (i, node) in nodes.iter().enumerate().take(count) {
         let earlier = node.and_then(|g| (0..i).find(|&j| nodes[j] == Some(g)));
         classes.push(earlier.map_or_else(
             || {
@@ -1097,6 +1188,9 @@ pub fn equivalence_classes(nodes: &[Option<Id<GNode>>]) -> Vec<usize> {
             },
             |j| classes[j],
         ));
+    }
+    for i in count..n {
+        classes.push(classes[i - count]);
     }
     classes
 }
@@ -1186,8 +1280,8 @@ fn interp_conditions(data: &SplineInput<'_>, params: &[f64]) -> Vec<InterpCondit
     conditions
 }
 
-/// `DCM2_spline_g_node_data::calculate_parameters<DCM2_Chord_length_vec2>(types, points, params, indices, false, out)`
-/// (0x9a4e80) with the parameters of the data and no period. Return the result and the new parameters. O(n) in the
+/// `DCM2_spline_g_node_data::calculate_parameters<DCM2_Chord_length_vec2>(types, points, params, indices, periodic,
+/// out)` (0x9a4e80) with the parameters of the data. Return the result and the new parameters. O(n) in the
 /// conditions.
 ///
 /// The cumulative chord length c of each point of `indices` (`D3U_vec2::length` of the difference of two points)
@@ -1201,6 +1295,12 @@ fn interp_conditions(data: &SplineInput<'_>, params: &[f64]) -> Vec<InterpCondit
 /// must have a parameter in `accuracy` of t1 (else `false` and the parameters of the data), and t1 becomes the
 /// `maxsd` of the two.
 ///
+/// A periodic spline (`periodic`) has n + 1 parameters and results: the last parameter is the end of the period P.
+/// The total length gets the chord from the last point of `indices` back to the first (the length of the first
+/// point − the last point), which goes into the result n. P takes the place of t1 in the scale, each result after
+/// the first index maps to `minsd(maxsd(t0, t0 + c (P − t0) / L), P)` with no stop at the total length, and the result
+/// n becomes P.
+///
 /// # Panics
 ///
 /// For the branches that the measured adds do not reach (task B.3): fewer than two conditions, no parameters, and a
@@ -1211,13 +1311,14 @@ pub fn chord_length_parameters(
     params: &[f64],
     indices: &[usize],
     accuracy: f64,
+    periodic: bool,
 ) -> (bool, Vec<f64>) {
     let n = points.len();
     assert!(
         n > 1 && !params.is_empty() && !indices.is_empty(),
         "calculate_parameters (0x9a4e80) with fewer than two conditions or no parameters comes with task B.3"
     );
-    let mut out = vec![0.0; n];
+    let mut out = vec![0.0; n + usize::from(periodic)];
     let k0 = indices[0];
     let first = params[k0];
     let mut last = first;
@@ -1251,7 +1352,7 @@ pub fn chord_length_parameters(
         last = params[i];
         prev_sum = sum;
     }
-    let total = out[prev_index];
+    let mut total = out[prev_index];
     // The conditions after the last index (0x9a51d0 thru 0x9a5207): each parameter must be in `accuracy` of the last
     // parameter (`comisd` with `jbe`, thus a NaN continues), which becomes `maxsd(t, last)`. Each gets the total length.
     for k in prev_index + 1..n {
@@ -1261,6 +1362,14 @@ pub fn chord_length_parameters(
         last = maxsd(params[k], last);
         out[k] = total;
     }
+    if periodic {
+        // The period P (the last parameter) takes the place of the last parameter, and the closing chord goes into
+        // the result n.
+        last = params[n];
+        let (a, b) = (points[k0], points[prev_index]);
+        total += d3u::geom::Vec2::new(a[0] - b[0], a[1] - b[1]).length();
+        out[n] = total;
+    }
     let length = total - out[0];
     if !jbe(accuracy, length) {
         return (false, params.to_vec());
@@ -1268,6 +1377,14 @@ pub fn chord_length_parameters(
     let scale = (last - first) / length;
     for value in &mut out[..=k0] {
         *value = first;
+    }
+    if periodic {
+        for value in &mut out[k0 + 1..n] {
+            let t = *value * scale + first;
+            *value = minsd(maxsd(first, t), last);
+        }
+        out[n] = last;
+        return (true, out);
     }
     let mut next = k0 + 1;
     while next < n {
@@ -1338,6 +1455,178 @@ fn gap_chord_parameters(
 /// The knots of step 3 occur only with more distinct parameters than `order`. The port has no measurement of them.
 #[must_use]
 pub fn interpolating_knots(conditions: &[InterpCondition], order: usize, tol: f64) -> Vec<f64> {
+    let distinct = distinct_parameters(conditions, tol);
+    let count = distinct.len() + order;
+    let mut knots = vec![0.0; count];
+    let ends = order.min(count);
+    for knot in &mut knots[..ends] {
+        *knot = distinct[0];
+    }
+    // The degree as the divisor: `cvtsi2sd` of the int `order − 1`.
+    let divisor = f64::from(i32::try_from(order).expect("the order of a spline fits an int") - 1);
+    for k in ends..count {
+        knots[k] = if distinct.len() <= k {
+            distinct[distinct.len() - 1]
+        } else {
+            let first = (k + 1).saturating_sub(order);
+            distinct[first..k].iter().fold(0.0, |sum, &t| sum + t) / divisor
+        };
+    }
+    knots
+}
+
+/// `find_interpolating_knot_vector(true, order, knots)` (0x98a7f0, the decompiled lines 370 thru 578) for a periodic
+/// spline with the period end `period` (the node data +368). Return the d + 2 order − 1 knots of the d distinct
+/// parameters. O(m²) in the m conditions.
+///
+/// 1. The distinct parameters of the conditions (as [`interpolating_knots`]), then the period end as the parameter
+///    d.
+/// 2. The knots order − 1 thru order − 1 + d: the distinct parameter 0, then for each k from 0 thru d − 1 the
+///    parameter k + 1 itself if the order is even or k = d − 1, else the mean (t_{k+1} + t_{k+2}) × 0.5.
+/// 3. A walk from the knot order + d − 1 down to the knot order: at a pair of equal knots (|a − b| ≤ `maxsd(tol,
+///    maxsd(|a|, |b|) tol)`), the knot before the pair becomes the blend f k_{order + j − 2} + g k_{order + j − 1}, or
+///    after a pair of different knots of a periodic spline the knot of the pair blends with the knot after it. The
+///    factors f and g are 0.25 and 0.75 for a Hermite spline ([`hermite_spline`]), else 0.5 and 0.5. At the knot
+///    order with equal knots, the knots order thru order + d − 2 move down by one and the last of them blends with the
+///    knot after it (the decompiled lines 520 thru 557).
+/// 4. The wrap, with u = d + order: for i from 0 thru order − 2, the knot order − 2 − i gets k_{order − 1 − i} −
+///    (k_{u − 1 − i} − k_{u − 2 − i}), and the knot u + i gets (k_{order + i} − k_{order − 1 + i}) + k_{u − 1 + i}.
+///
+/// # Panics
+///
+/// For no condition (the original reads the parameter of an empty list).
+#[must_use]
+pub fn periodic_interpolating_knots(conditions: &[InterpCondition], order: usize, period: f64, tol: f64) -> Vec<f64> {
+    let mut distinct = distinct_parameters(conditions, tol);
+    let d = distinct.len();
+    distinct.push(period);
+    let mut k = vec![0.0; d + 2 * order - 1];
+    let odd = order % 2 == 1;
+    let mut at = order - 1;
+    for j in 0..=d {
+        // The index k of the original runs from −1 thru d − 1: j = k + 1.
+        k[at] = if j == 0 || !odd || j == d {
+            distinct[j]
+        } else {
+            (distinct[j] + distinct[j + 1]) * 0.5
+        };
+        at += 1;
+    }
+    let (f, g) = if hermite_spline(conditions, tol) {
+        (0.25, 0.75)
+    } else {
+        (0.5, 0.5)
+    };
+    if d > 0 {
+        let mut different = false;
+        let mut j = d - 1;
+        loop {
+            let (a, b) = (k[order + j - 1], k[order + j]);
+            let band = maxsd(tol, maxsd(a.abs(), b.abs()) * tol);
+            if (a - b).abs() > band {
+                different = true;
+            } else if different {
+                different = false;
+                k[order + j] = k[order + 1 + j] * f + b * g;
+            } else if j == 0 {
+                shift_equal_first_knots(&mut k, order, d, f, g);
+                break;
+            } else {
+                k[order + j - 1] = k[order + j - 2] * f + a * g;
+            }
+            if j == 0 {
+                break;
+            }
+            j -= 1;
+        }
+    }
+    let top = d + order;
+    for i in 0..order.saturating_sub(1) {
+        let lo = order - 2 - i;
+        k[lo] = k[lo + 1] - (k[top - 1 - i] - k[top - 2 - i]);
+        k[top + i] = k[order + i] - k[order - 1 + i] + k[top - 1 + i];
+    }
+    k
+}
+
+/// The step 3 of [`periodic_interpolating_knots`] at the knot `order` with equal knots (0x98acdc thru 0x98ad72): the
+/// knots order thru order + d − 2 move down by one, and the knot order + d − 2 becomes f k_{order + d − 1} + g x.
+/// x is the value that the move writes last, or the knot order − 1 for d ≤ 2 (the original keeps the register of the
+/// move, which has no move for d ≤ 2). O(d).
+fn shift_equal_first_knots(k: &mut [f64], order: usize, d: usize, f: f64, g: f64) {
+    if d <= 2 {
+        let x = k[order - 1];
+        k[order] = f * k[order + 1] + g * x;
+        return;
+    }
+    for i in 0..d - 2 {
+        k[order + i] = k[order + i + 1];
+    }
+    let x = k[order + d - 2];
+    k[order + d - 2] = f * k[order + d - 1] + g * x;
+}
+
+/// `DCM2_spline_g_node_data::hermite_spline()` (0x98a6a0): `true` if each group of conditions at one parameter has one
+/// point (the types 0 and 1) and one first derivative (the types 2 and 5, with any number of the type 6). A group holds
+/// the next conditions with a parameter of t + (|t| + 1) tol or less, with the parameter t of the condition before.
+/// Any other type gives `false`. O(m) in the m conditions.
+///
+/// # Panics
+///
+/// For no condition (the original reads the parameter of an empty list).
+#[must_use]
+pub fn hermite_spline(conditions: &[InterpCondition], tol: f64) -> bool {
+    let mut point = false;
+    let mut derivative = false;
+    let mut previous = conditions[0].parameter;
+    for c in conditions {
+        let mut t = c.parameter;
+        if t <= (t.abs() + 1.0) * tol + previous {
+            match c.kind {
+                0 | 1 => {
+                    if point {
+                        return false;
+                    }
+                    point = true;
+                }
+                2 | 5 => {
+                    if derivative {
+                        return false;
+                    }
+                    derivative = true;
+                }
+                6 => {}
+                _ => return false,
+            }
+            t = previous;
+        } else {
+            derivative &= point;
+            if !derivative {
+                return false;
+            }
+            match c.kind {
+                0 | 1 => {
+                    point = true;
+                    derivative = false;
+                }
+                2 | 5 => point = false,
+                6 => {
+                    derivative = false;
+                    point = false;
+                }
+                _ => return false,
+            }
+        }
+        previous = t;
+    }
+    true
+}
+
+/// The distinct parameters of `find_interpolating_knot_vector` (0x98a7f0, the decompiled lines 120 thru 180): a group
+/// holds the next conditions in the list with a parameter of t + (|t| + 1) tol or less, with the parameter t of the
+/// first condition of the group. A pass for the freedoms 2, then a pass for the freedoms 1 ([`n_dof`]), add t one time
+/// for each 2 freedoms of the pass, and one time for a remainder of 1. O(m²) in the m conditions.
+fn distinct_parameters(conditions: &[InterpCondition], tol: f64) -> Vec<f64> {
     let mut distinct = Vec::with_capacity(conditions.len() + 1);
     let mut i = 0;
     while i < conditions.len() {
@@ -1367,23 +1656,7 @@ pub fn interpolating_knots(conditions: &[InterpCondition], order: usize, tol: f6
         }
         i = end;
     }
-    let count = distinct.len() + order;
-    let mut knots = vec![0.0; count];
-    let ends = order.min(count);
-    for knot in &mut knots[..ends] {
-        *knot = distinct[0];
-    }
-    // The degree as the divisor: `cvtsi2sd` of the int `order − 1`.
-    let divisor = f64::from(i32::try_from(order).expect("the order of a spline fits an int") - 1);
-    for k in ends..count {
-        knots[k] = if distinct.len() <= k {
-            distinct[distinct.len() - 1]
-        } else {
-            let first = (k + 1).saturating_sub(order);
-            distinct[first..k].iter().fold(0.0, |sum, &t| sum + t) / divisor
-        };
-    }
-    knots
+    distinct
 }
 
 /// `DCM2_spline_g_node_data::find_initial_control_points(n, order, false, knots, out)` (0x98d060) for a new spline
@@ -1395,6 +1668,10 @@ pub fn interpolating_knots(conditions: &[InterpCondition], order: usize, tol: f6
 /// its interval of parameters (a, b) by a binary search. The control point is `P(a) + r (P(b) − P(a))` with `r = (s −
 /// t(a)) / (t(b) − t(a))`, or r = 0 if the interval is `tol` or less.
 ///
+/// A periodic spline (`period` is the end of the period P, the node data +368) maps s into the period first: s + (P −
+/// t0) if t0 > s (`comisd` with `jbe`), else s − (P − t0) if s > P, with the first parameter t0. Its search starts with
+/// the interval (t0, P) and the upper index m, and the upper index m gives the first point.
+///
 /// # Panics
 ///
 /// For fewer than two points (the box path) and for an order less than 2: task B.3.
@@ -1405,6 +1682,7 @@ pub fn initial_control_points(
     order: usize,
     n: usize,
     tol: f64,
+    period: Option<f64>,
 ) -> Vec<[f64; 2]> {
     let (params, points): (Vec<f64>, Vec<[f64; 2]>) = conditions
         .iter()
@@ -1416,7 +1694,7 @@ pub fn initial_control_points(
         count > 1 && order > 1,
         "find_initial_control_points (0x98d060) with one point or an order of 1 comes with task B.3"
     );
-    let (lo, hi) = (params[0], params[count - 1]);
+    let (lo, hi) = (params[0], period.unwrap_or(params[count - 1]));
     let divisor = f64::from(u32::try_from(order - 1).unwrap_or(u32::MAX));
     (0..n)
         .map(|i| {
@@ -1425,7 +1703,16 @@ pub fn initial_control_points(
                 s += knot;
             }
             s /= divisor;
-            let (mut a, mut b) = (0, count - 1);
+            let mut b = count - 1;
+            if period.is_some() {
+                b = count;
+                if !jbe(lo, s) {
+                    s += hi - lo;
+                } else if s > hi {
+                    s -= hi - lo;
+                }
+            }
+            let mut a = 0;
             let (mut below, mut above) = (lo, hi);
             while b - a > 1 {
                 let mid = usize::midpoint(a, b);
@@ -1507,7 +1794,7 @@ mod tests {
         assert_eq!(accuracy.to_bits(), 0x3cf4_0000_0000_0000);
         let first = points(POINTS[0].map(f64::from_bits));
         let data = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];
-        let (ok, params) = chord_length_parameters(&first, &data, &[0, 1, 2, 3], accuracy);
+        let (ok, params) = chord_length_parameters(&first, &data, &[0, 1, 2, 3], accuracy, false);
         assert!(ok);
         assert_eq!(
             bits(&params),
@@ -1515,7 +1802,7 @@ mod tests {
         );
         let origin = points([0.0, 0.0]);
         let data = [0.0, 0.354_029_781_589_297_54, 0.645_970_218_410_702_5, 1.0];
-        let (ok, params) = chord_length_parameters(&origin, &data, &[0, 1, 2, 3], accuracy);
+        let (ok, params) = chord_length_parameters(&origin, &data, &[0, 1, 2, 3], accuracy, false);
         assert!(ok);
         assert_eq!(
             bits(&params),
@@ -1526,7 +1813,7 @@ mod tests {
     #[test]
     fn points_at_one_position_keep_the_parameters_of_the_data() {
         let same = vec![[1.0, 2.0]; 3];
-        let (ok, params) = chord_length_parameters(&same, &[0.0, 0.5, 1.0], &[0, 1, 2], 1.0e-15);
+        let (ok, params) = chord_length_parameters(&same, &[0.0, 0.5, 1.0], &[0, 1, 2], 1.0e-15, false);
         assert!(!ok);
         assert_eq!(params, [0.0, 0.5, 1.0]);
     }
@@ -1571,7 +1858,7 @@ mod tests {
             1.0,
         ];
         let c = conditions(&points(POINTS[0].map(f64::from_bits)), &params);
-        let first: Vec<[u64; 2]> = initial_control_points(&c, &knots, 4, 4, TOL)
+        let first: Vec<[u64; 2]> = initial_control_points(&c, &knots, 4, 4, TOL, None)
             .iter()
             .map(|p| p.map(f64::to_bits))
             .collect();
@@ -1591,7 +1878,7 @@ mod tests {
             1.0,
         ];
         let c = conditions(&points([0.0, 0.0]), &params);
-        let first: Vec<[u64; 2]> = initial_control_points(&c, &knots, 4, 4, TOL)
+        let first: Vec<[u64; 2]> = initial_control_points(&c, &knots, 4, 4, TOL, None)
             .iter()
             .map(|p| p.map(f64::to_bits))
             .collect();
@@ -1648,6 +1935,69 @@ mod tests {
             .collect();
         s.app.take_log();
         (s, nodes)
+    }
+
+    /// The periodic interpolating spline of the hand session of the `feat` seed 1748 (the geometry 30): four `G_COI`
+    /// conditions at the parameters 0, 0.25, 0.5, and 0.75, the period end 1, and the degree 3. The knots and the
+    /// control points at the entry of `update_spline_geometry` (0x5dbd20, `gdb`, the second periodic call): the chord
+    /// length parameters, the wrap of the knots, and the last three control points are the first three.
+    #[test]
+    fn the_periodic_add_of_the_feat_seed_1748_gives_the_measured_curve() {
+        let mut app = TestApp::default();
+        let positions = [
+            [171.531, -19.513],
+            [170.547, -18.459],
+            [169.514, -19.496],
+            [170.524, -20.528],
+        ];
+        for (i, &p) in positions.iter().enumerate() {
+            app.shapes.insert(i + 26, Shape::Point(p));
+        }
+        let mut s = System::new(app, 1.0e-6, 100.0);
+        let nodes: Vec<Option<Id<GNode>>> = (26..30)
+            .map(|i| Some(s.add_g(AppPtr::from_addr(i)).expect("a point")))
+            .collect();
+        let params = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let data = SplineInput {
+            periodicity: 1,
+            ..interpolating(&nodes, &params, &[G_COI; 4])
+        };
+        let added = s.add_spline_g(AppPtr::from_addr(30), &data);
+        assert_eq!((added.status, added.bad_mask), (BsStatus::Ok, 0));
+        let spline = s.spline(added.node.expect("a spline"));
+        assert!(spline.periodic);
+        assert_eq!(spline.period, 1.0);
+        let knots: Vec<u64> = spline.curve.knots.iter().map(|k| k.to_bits()).collect();
+        assert_eq!(
+            knots,
+            [
+                0xbfe8_0424_838d_bdf2,
+                0xbfdf_d2d3_6556_0912,
+                0xbfcf_aa87_530b_e7e4,
+                0,
+                0x3fcf_ef6d_f1c9_0837,
+                0x3fe0_1696_4d54_fb77,
+                0x3fe8_155e_2b3d_0607,
+                0x3ff0_0000_0000_0000,
+                0x3ff3_fded_be39_2107,
+                0x3ff8_0b4b_26aa_7dbc,
+                0x3ffc_0aaf_159e_8304,
+            ]
+        );
+        let points: Vec<[u64; 2]> = spline
+            .curve
+            .points
+            .iter()
+            .map(|p| [p[0].to_bits(), p[1].to_bits()])
+            .collect();
+        let first = [
+            [0x4065_50a6_0196_8ef0, 0xc035_097c_fde0_0af0],
+            [0x4065_80d1_595a_6838, 0xc033_84bd_f2ba_5d66],
+            [0x4065_51a6_896f_8fa3, 0xc031_eef1_0240_8b53],
+            [0x4065_1fff_5e4f_8fb3, 0xc033_7d5f_f324_cd04],
+        ];
+        assert_eq!(points[..4], first);
+        assert_eq!(points[4..], first[..3]);
     }
 
     #[test]
@@ -1986,7 +2336,7 @@ mod tests {
         let points: Vec<[f64; 2]> = spline.conditions.iter().map(|c| s.interp_vector(c, true)).collect();
         let originals: Vec<f64> = spline.conditions.iter().map(|c| c.original_parameter).collect();
         let accuracy = spline.limits.accuracy(s.globals.resolutions.relative);
-        let (ok, expected) = chord_length_parameters(&points, &originals, &[0, 1, 2, 3], accuracy);
+        let (ok, expected) = chord_length_parameters(&points, &originals, &[0, 1, 2, 3], accuracy, false);
         assert!(ok);
         let params: Vec<f64> = spline.conditions.iter().map(|c| c.parameter).collect();
         assert_eq!(params, expected);
@@ -2126,7 +2476,45 @@ mod tests {
     fn the_classes_and_the_balance_of_the_freedoms() {
         let (_, nodes) = system();
         let shared = [None, nodes[0], None, nodes[0], nodes[1]];
-        assert_eq!(equivalence_classes(&shared), [0, 1, 2, 1, 3]);
+        let args = ClassArgs {
+            mask: 0,
+            order: 4,
+            periodic: false,
+            linear_resolution: 1.0e-6,
+        };
+        let points = [[0.0, 0.0]; 5];
+        assert_eq!(equivalence_classes(&args, &shared, &points, |g| g), [0, 1, 2, 1, 3]);
+        // A periodic spline with no CP_N repeats the classes of its first n − order + 1 control points.
+        let periodic = ClassArgs { periodic: true, ..args };
+        let free = [None; 7];
+        assert_eq!(
+            equivalence_classes(&periodic, &free, &[[0.0, 0.0]; 7], |g| g),
+            [0, 1, 2, 3, 0, 1, 2]
+        );
+        // With CP_N and CP_VECTORS: the last control points must repeat the first ones within the tolerance.
+        let vectors = ClassArgs {
+            mask: CP_N | CP_VECTORS,
+            ..periodic
+        };
+        let ring = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+        ];
+        assert_eq!(
+            equivalence_classes(&vectors, &free, &ring, |g| g),
+            [0, 1, 2, 3, 0, 1, 2]
+        );
+        let mut open = ring;
+        open[6] = [2.0, 2.0];
+        assert_eq!(
+            equivalence_classes(&vectors, &free, &open, |g| g),
+            [0, 1, 2, 3, 4, 5, 6]
+        );
         let coi = |kind| SolverCondition {
             kind,
             parameter: 0.0,
@@ -2162,12 +2550,12 @@ mod tests {
         set(&mut s, 7);
         let knots = s.spline(g).curve.knots.clone();
         let mut points: Vec<[f64; 2]> = POINTS.iter().map(|p| p.map(f64::from_bits)).collect();
-        let result = s.solve_interp_conditions(g, 4, &knots, &[1.0; 4], &mut points, false, false);
+        let result = s.solve_interp_conditions(g, false, 4, &knots, &[1.0; 4], &mut points, false, false);
         assert_eq!(result, spline_solver::SOLVED);
         assert!(s.spline(g).conditions.iter().all(|c| c.status == 0));
         // With `compute`, the statuses do not change.
         set(&mut s, 7);
-        let _ = s.solve_interp_conditions(g, 4, &knots, &[1.0; 4], &mut points, true, false);
+        let _ = s.solve_interp_conditions(g, false, 4, &knots, &[1.0; 4], &mut points, true, false);
         assert!(s.spline(g).conditions.iter().all(|c| c.status == 7));
     }
 
@@ -2181,7 +2569,7 @@ mod tests {
             .node
             .expect("a spline");
         let knots = s.spline(g).curve.knots.clone();
-        let _ = s.solve_interp_conditions(g, 4, &knots[1..], &[1.0; 3], &mut [[0.0; 2]; 3], false, false);
+        let _ = s.solve_interp_conditions(g, false, 4, &knots[1..], &[1.0; 3], &mut [[0.0; 2]; 3], false, false);
     }
 
     #[test]
