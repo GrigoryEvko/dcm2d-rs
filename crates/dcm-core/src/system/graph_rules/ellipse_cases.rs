@@ -1047,7 +1047,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an item with no partner: the original reads a null pointer.
-    fn partner_class(&self, item: Id<crate::system::type_classes::TcItem>) -> Id<TypeClass> {
+    pub(crate) fn partner_class(&self, item: Id<crate::system::type_classes::TcItem>) -> Id<TypeClass> {
         let tc = &self.type_classes;
         let partner = tc
             .item(item)

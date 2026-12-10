@@ -115,7 +115,21 @@ impl<F: Application> System<F> {
     /// The other rules of the function before these calls give `false` in the port (refer to
     /// [`Self::self_symmetry_triangles`] in the module `prune`), and the rules after them (`imply_extra_symmetries`,
     /// `imply_equivalences`, and the midpoint rules) have no port.
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes`: the original then calls `sym_lad_imply_simple_constraints` on a third list and
+    /// `imply_extra_symmetries` (decompiled lines 1164 to 1170), which have no port (task C.1ml). The `feat` session of
+    /// the seed 2016 also shows a difference before them: after a SYMMETRIC of `imply_symmetries_on_dependencies_from_splines`,
+    /// the original reads the fixed line 56 in `fixed_and_moved` of `DCM2_axis_supported_for_laddering` (0xa99870,
+    /// `line_point` at the entry 568), and the port records no read there and starts the rules again.
     pub(in crate::system) fn symmetry_ladder_implies(&mut self, p: Id<Partition>) -> bool {
+        self.stop_with_t_nodes(
+            p,
+            "the ladders of DCM2_constraints_implied_by_symmetry (sym_lad_imply_simple_constraints of the t list and \
+             imply_extra_symmetries)",
+            0xa7_ca30,
+        );
         let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
         let mut hits = HashSet::new();
         if self.sym_lad_imply_simple_constraints(p, dimensions, &mut hits) {

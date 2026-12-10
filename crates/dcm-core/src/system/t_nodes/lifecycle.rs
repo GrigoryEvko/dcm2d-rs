@@ -135,7 +135,7 @@ impl<F: Application> System<F> {
     /// The dim end of the t node `t` (`DCM2_t_node::dim_end`, 0xb01280): the end of its own bond (+528) for a node whose
     /// value comes from that bond (slot 375), else the end of the bond of its t d node (+600), else `None`. The result
     /// is the d node and the index of the end. O(1).
-    fn t_dim_end(&self, t: Id<GNode>) -> Option<(Id<DNode>, usize)> {
+    pub(super) fn t_dim_end(&self, t: Id<GNode>) -> Option<(Id<DNode>, usize)> {
         let data = self.g_nodes[t].t_node.as_deref()?;
         let h = if data.value_from_h() { data.bond } else { data.t_d_bond }?;
         let d = self.bonds[h].d_node;
