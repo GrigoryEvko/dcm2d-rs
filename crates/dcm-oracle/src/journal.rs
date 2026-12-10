@@ -11,7 +11,8 @@
 //! 5. An application pointer of the scenario (refer to [`crate::model::app_pointer`]) stays. A pointer in a frustum
 //!    table `&{ ... }` becomes `%FN`. An output pointer becomes `%OUT`: [`OUTPUTS`] gives the arguments that are output
 //!    pointers. The original gives them stack addresses, and it uses one stack slot for different calls, thus they
-//!    cannot map one to one. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence. The
+//!    cannot map one to one. An address in the raw data `&( ... )` of the first line of `DCM_enquire_spline` (the
+//!    output arrays of the application, refer to `RAW_DATA_ENTRIES`) also becomes `%OUT`. Each other pointer becomes `%P<k>`, with `k` the index of its first occurrence. The
 //!    contents of an output pointer to a pointer (`&%0x...`, `contents`, 0xb6e610) keep the `&` before the normal
 //!    form of the pointer. The tag `[ %tasks : index ]` of a line in a task comes before the entry name.
 //!
@@ -133,6 +134,14 @@ const ERASE_ENTRIES: [&str; 6] = [
 /// The entries whose first quoted text is a file name.
 const FILE_ENTRIES: [&str; 3] = ["DCM_journal_by_name", "DCM_journal2", "DCM_debug_xmit"];
 
+/// The entries whose first line writes a `DCM_bs_data` with the raw addresses of its arrays inside `&( ... )`:
+/// `dimension_system::enquire_spline` (0x39db60) calls `DCM2_journal_bs_data` (0x669930) with its third argument
+/// false before the work. Each address is an output array of the application (the C runner allocates it for the
+/// call), thus the two libraries cannot map it one to one, and the normal form writes it as `%OUT`. The first line
+/// has no value inside `&( ... )` other than the mask names and these addresses (a null array stays `NULL`), and the
+/// second line (with the values that the library wrote) keeps its normal form.
+const RAW_DATA_ENTRIES: [&str; 1] = ["DCM_enquire_spline"];
+
 /// The join of the wrapped lines of `dcm-io`, the step 1 of the normal form.
 pub use dcm_io::journal::join_wrapped;
 
@@ -220,8 +229,11 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
         *last = "(T)".to_owned();
     }
     let mut quoted_file = FILE_ENTRIES.contains(&name.as_str());
+    let raw_data = !second && RAW_DATA_ENTRIES.contains(&name.as_str());
     let mut erased = None;
     let (mut depth, mut table_depth, mut argument) = (0_usize, None, 0_usize);
+    // The depth of the open `&(` of a raw data argument (refer to `RAW_DATA_ENTRIES`).
+    let mut raw_depth = None;
     let start = name_at + 2;
     let mut open = true;
     for (i, token) in tokens.iter_mut().enumerate() {
@@ -232,7 +244,7 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
                 token.clone()
             } else if table_depth.is_some() {
                 "%FN".to_owned()
-            } else if output {
+            } else if output || (in_arguments && raw_depth.is_some()) {
                 "%OUT".to_owned()
             } else {
                 if name == "DCM_erased_node" && argument == 1 && second {
@@ -261,6 +273,10 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
             continue;
         }
         match token.as_str() {
+            "&(" if raw_data => {
+                depth += 1;
+                raw_depth.get_or_insert(depth);
+            }
             "[" | "{" | "&(" | "&[" => depth += 1,
             "&{" => {
                 depth += 1;
@@ -269,6 +285,9 @@ fn normal_entry(body: &str, top: bool, pointers: &mut Pointers) -> String {
             "]" | "}" | ")" if depth > 0 => {
                 if table_depth == Some(depth) {
                     table_depth = None;
+                }
+                if raw_depth == Some(depth) {
+                    raw_depth = None;
                 }
                 depth -= 1;
             }
@@ -519,6 +538,35 @@ mod tests {
         let reused = normal_form(&erase("%0x20"));
         assert_eq!(reused, normal_form(&erase("%0x30")));
         assert!(reused.ends_with("DCM_add_e ( %0xdc00020 ) : %P3 (T)\n"));
+    }
+
+    #[test]
+    fn the_raw_arrays_of_the_first_line_of_enquire_spline_are_outputs() {
+        let journal = |knots: &str, vectors: &str, second: &str| {
+            format!(
+                "1 %0x10 -> DCM_add_g ( %0xdc00010 ) : %0x20 (0.1)\n\
+                 2 %0x10 -> DCM_enquire_spline ( %0x20 4 0 3 &( [ DCM_BS_KNOT_VECTOR | DCM_BS_CP_VECTORS ] {knots} \
+                 {vectors} ) )\n\
+                 2 %0x10 -> DCM_enquire_spline ( %0x20 &( [ DCM_BS_KNOT_VECTOR | DCM_BS_CP_VECTORS ] [ ] [ 0 1 ] \
+                 [ {second} 2 ] ) ) : DCM_BS_STATUS_OK (0.1)\n"
+            )
+        };
+        let one = normal_form(&journal("%0x5631d680ee00", "%0x5631d680f130", "1.5"));
+        assert!(one.contains("( %P1 4 0 3 &( [ DCM_BS_KNOT_VECTOR | DCM_BS_CP_VECTORS ] %OUT %OUT ) )\n"));
+        // Other addresses, and the two arrays at one address, give the same normal form.
+        assert_eq!(one, normal_form(&journal("%0x7000", "%0x7000", "1.5")));
+        // A null array stays NULL.
+        assert_ne!(one, normal_form(&journal("NULL", "%0x7000", "1.5")));
+        // A value of the second line stays, and the g node keeps its index.
+        assert_ne!(one, normal_form(&journal("%0x7000", "%0x7100", "1.25")));
+        let moved = journal("%0x7000", "%0x7100", "1.5").replace("( %0x20 4", "( %0x30 4");
+        assert_ne!(one, normal_form(&moved));
+        // The numbers before the data stay.
+        let counts = journal("%0x7000", "%0x7100", "1.5").replace(" 4 0 3 ", " 4 0 2 ");
+        assert_ne!(one, normal_form(&counts));
+        // An address in the data of a different entry keeps its index.
+        let other = journal("%0x7000", "%0x7100", "1.5").replace("DCM_enquire_spline", "DCM_replace_spline");
+        assert!(normal_form(&other).contains("] %P2 %P3 ) )\n"));
     }
 
     #[test]
