@@ -545,9 +545,9 @@ fn an_equal_size_support_goes_onto_the_members() {
     assert!(lc.fixed.is_empty() && lc.added);
 }
 
-/// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144.
+/// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144, thus `add_dependants`
+/// gives `false` (the code 3 of `execute`).
 #[test]
-#[should_panic(expected = "add_dependants after a walk that sets the byte +144 (the code 3 of execute) (0x6701f0)")]
 fn a_walk_to_a_not_consistent_child_stops() {
     let (mut s, [.., c], _) = o4();
     let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
@@ -558,7 +558,8 @@ fn a_walk_to_a_not_consistent_child_stops() {
     lc.members.push(c);
     let mut stacks = LcStacks::copy_of(&lc);
     let mut flags = LcFlags::of(&stacks);
-    let _ = s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags);
+    assert!(!s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+    assert!(!lc.flag_21768, "a failed walk sets no byte of the subdiagram");
 }
 
 #[test]

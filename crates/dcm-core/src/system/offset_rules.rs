@@ -230,9 +230,12 @@ impl<F: Application> System<F> {
                     stop("prune_offset_bonds_case_2 (0xa00dc0)");
                 }
                 // The first tests of the two cases need a circle with a concentric point at the other end. A port of
-                // only these tests let the matrix model of the seed 2397 past the stop (`gdb`: no prune of the two
-                // cases), and that model then gives a different sequence of line reads in the prune (entry 394),
-                // whose cause is open. Thus each TANGENT with an end in a tree with offsets stops here.
+                // the two cases (task C.1oo) lets the matrix model of the seed 2397 past the stop (`gdb`: no prune of
+                // the two cases), and that model then differs at the entry 394 in the first `re_evaluate`: the
+                // original resolves the internal point before the offset curve 0xdc00170 (the type 21), and gives the
+                // spline 0xdc00120 the resolvable code 23 (`DCM2_local_subdiagram::mark_resolved`, then
+                // `estimate_size` with `DCM2_lines_intersect`). The port resolves the offset curve first and gives
+                // the spline the code 4. Thus each TANGENT with an end in a tree with offsets stops here.
                 let in_tree = |r: Id<GNode>| !self.g_nodes[r].offsets.is_empty();
                 if self.d_nodes[d].kind == ConstraintKind::TANGENT && (in_tree(r1) || in_tree(r2)) {
                     stop("prune_offset_bonds_case_3 or _5 (0xa00980, 0xa112f0)");

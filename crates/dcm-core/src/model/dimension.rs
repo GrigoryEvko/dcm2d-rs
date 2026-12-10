@@ -501,6 +501,26 @@ mod tests {
         )
     }
 
+    /// `copy_pp_alignment_from` (0x384c30): the bits 0x40, 0x80, and 0x10 of the source in the low byte of +120, the
+    /// other bits of the target unchanged.
+    #[test]
+    fn copy_pp_alignment_from_takes_the_specified_bit_the_lock_and_the_side() {
+        let copied = |target: u32, source: u32| {
+            let mut d = distance(1.0);
+            d.flags = target;
+            d.copy_pp_alignment_from(source);
+            d.flags
+        };
+        // No specified bit in the source: only 0x40 of the target clears.
+        assert_eq!(copied(0x1D1, 0x90), 0x191);
+        // Specified, not locked: 0x40 set, 0x80 clear, the side of the target stays.
+        assert_eq!(copied(0x191, 0x40), 0x151);
+        assert_eq!(copied(0x101, 0x50), 0x141);
+        // Specified and locked: the side of the source.
+        assert_eq!(copied(0x111, 0xC0), 0x1C1);
+        assert_eq!(copied(0x101, 0xD0), 0x1D1);
+    }
+
     #[test]
     fn the_value_types() {
         let has = |k: i32, source: Option<f64>| {

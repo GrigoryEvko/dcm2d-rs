@@ -1537,11 +1537,18 @@ impl<F: Application> System<F> {
     ///    geometry, give `false`.
     /// 3. Then slot 251 (`unresolvable_renormalised_bond`) and the bit 2 of +296 without a splitting equivalence give
     ///    `false`.
+    ///
+    /// With t nodes (`use_t_nodes` of the partition of `d`), slot 206 (`t_propagate_for_splitting`,
+    /// [`Self::t_propagate_for_splitting`]) takes the place of the steps 1 and 2.
     fn split_walkable(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [b1, b2] = self.d_nodes[d].bonds;
         let same_geometry = self.bonds[b1].g_node == self.bonds[b2].g_node;
-        if self.globals.use_best_code {
+        if self.use_t_nodes(self.partition_of_d(d)) {
+            if !self.t_propagate_for_splitting(d) {
+                return false;
+            }
+        } else if self.globals.use_best_code {
             // The byte +19: `correct_non_rigid_bond` (0x40b500), and a d node with its two ends on one geometry
             // (the g nodes of its first bond and of the pair of that bond), give `false`.
             if self.non_rigid_bond(d) || same_geometry {
@@ -1578,7 +1585,15 @@ impl<F: Application> System<F> {
     ///
     /// With the byte +19 ("use best code"), no non-rigid bond (`correct_non_rigid_bond`, 0x40b500) is permitted, also
     /// not an internal d node of an equal derivative. The angle test of the objects 2 and 3 stays.
+    ///
+    /// With t nodes (`use_t_nodes` of the partition of `d`): the first bond of `d` must pass `propagate_down(h, true)`
+    /// ([`Self::split_propagate_down`]). Then the object 1 (`translation_only` is 0, 0x9b4d90) permits the d node,
+    /// and the objects 2 and 3 do not permit an angle.
     pub fn split_d_allowed(&self, kind: SplitKind, d: Id<DNode>) -> bool {
+        if self.use_t_nodes(self.partition_of_d(d)) {
+            return self.split_propagate_down(self.d_nodes[d].bonds[0], true)
+                && (kind == SplitKind::WithAngles || !self.slot_204_angle(d));
+        }
         if self.non_rigid_bond(d) && (self.globals.use_best_code || !self.an_internal_equal_derivative(d)) {
             return false;
         }

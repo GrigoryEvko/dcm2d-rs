@@ -548,12 +548,13 @@ impl<F: Application> System<F> {
                 "the help point of make_equal_derivative (0x45f670) on a copy geometry comes with task B.3"
             );
             let limits = match geometry.kind {
-                GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+                // Slot 66 of an offset of an ellipse (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the
+                // limits of its base ellipse when the offset has no extension.
+                GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE => ParametricLimits::ELLIPSE,
                 GeometryKind::SPLINE => self.spline(g).limits,
-                // Slot 66 (`parametric_limits`) of a parametric curve of the application and of a conic.
-                // Slot 66 of an offset curve (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of its
-                // base with the extensions off: [0, 2π] for the base ellipse of the type 19.
-                GeometryKind::OFFSET_ELLIPSE => ParametricLimits::ELLIPSE,
+                // Slot 66 (`parametric_limits`) of a parametric curve of the application and of a conic. Slot 66 of an
+                // offset curve (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of its base with the
+                // extensions off.
                 GeometryKind::PARAMETRIC
                 | GeometryKind::CONIC
                 | GeometryKind::OFFSET_PARAMETRIC

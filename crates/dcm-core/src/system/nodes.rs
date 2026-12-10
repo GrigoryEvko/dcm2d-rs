@@ -801,6 +801,9 @@ pub struct DNode {
     /// 0xe22dc0): a d node with its two bonds on two t nodes. The curve (+312) is in [`Self::extra`] with its hx node
     /// (+304). `None` for a d node of a different class. Refer to [`super::t_nodes`].
     pub t_d: Option<super::t_nodes::TDNodeClass>,
+    /// The fields of a `DCM2_application_equal_t_node` (vtable 0xe26e48): the EQUAL_T (72) of `DCM_add_dp` between two
+    /// t parameter nodes. `None` for a d node of a different class. Refer to [`super::t_nodes::AppEqualT`].
+    pub app_equal_t: Option<super::t_nodes::AppEqualT>,
 }
 
 impl Linked for DNode {

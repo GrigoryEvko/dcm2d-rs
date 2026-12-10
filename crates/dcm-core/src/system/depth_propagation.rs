@@ -30,7 +30,9 @@ use dcm_frustum::app::Application;
 
 use super::e_node::{CfOwner, ENode};
 use super::edit::status_slot;
+use super::equal_distance::EqualLink;
 use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
+use super::star::StarKind;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -179,9 +181,35 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 72 (`originating`) of the first star d node (+528) of `star`: `DCM2_star_d_node::originating` (0x9caff0)
+    /// gives slot 368 (`originating`) of the star g node. O(1) for most stars, O(k) for k equal distance handlers.
+    ///
+    /// - `DCM2_midpt_star` (0x599210), `DCM2_patt2d_star` (0x7ae6d0), and `DCM2_equal_relative_transform_star`
+    ///   (0x94d450) give the d node that made the star. `DCM2_tcl_star` (0xaec800) gives it too, with the base slot
+    ///   369 (`ext`).
+    /// - `DCM2_symmetry_star` (0xae24a0) and `DCM2_pattern_star` (0x7a5750) give slot 72 of that d node:
+    ///   `DCM2_d_node::originating` (0x3ffd30), the originating d node of its equal distance handler.
+    ///
+    /// Measured with `gdb` in the `api` session 4145 (the `DCM_evaluate_mode` of the step 223): the star seed of a
+    /// MIDPOINT star pushes its three nodes in the second propagation, thus the midpoint gets the depth 1.
+    fn star_originating(&self, star: Id<GNode>) -> Id<DNode> {
+        let data = self.star_data_of(star);
+        match data.kind {
+            StarKind::Symmetry | StarKind::Pattern => {
+                let mut o = data.origin;
+                while let Some(EqualLink::Handler { origin, .. }) = self.d_nodes[o].equal {
+                    o = origin;
+                }
+                o
+            }
+            _ => data.origin,
+        }
+    }
+
     /// Slot 28 of a seed (`push_nodes(flagged, all)`): the g nodes that the seed pushes, in the sequence of the
     /// pushes. With `all` clear, a seed of a d node, an r node, an e node, a star, or a curve length d node whose
-    /// slot 73 ([`Self::originating_is_system`]) is `true` pushes nothing. These classes skip a node that
+    /// slot 73 ([`Self::originating_is_system`]) is `true` pushes nothing. A star seed asks slot 73 of its first star
+    /// d node (+528), whose originating d node is the originating d node of the star ([`Self::star_originating`]). These classes skip a node that
     /// `fixed_not_dragged` (0x5e3640) gives. The g node seed (0x35aee0) pushes its node with no test. O(t) in the
     /// terms of an e node.
     ///
@@ -211,8 +239,7 @@ impl<F: Application> System<F> {
                 self.e_nodes[e].terms.iter().map(|t| t.variable).collect()
             }
             DepthSeed::Star(star) => {
-                let first = self.star_data_of(star).d_nodes[0].expect("a star g node has three star d nodes");
-                if !all && self.originating_is_system(SeedOwner::D(first)) {
+                if !all && self.d_system(self.star_originating(star)) {
                     return Vec::new();
                 }
                 vec![self.gact_node(star), self.goth_node(star), self.star_third_node(star)]
@@ -1179,5 +1206,33 @@ mod tests {
         assert!(s.erase_depth_seeds(p, distance));
         assert!(!s.erase_depth_seeds(p, distance));
         assert_eq!(s.depth_roots(p, true), [g[4], g[3]]);
+    }
+
+    /// The star seed of a MIDPOINT star asks slot 73 of its first star d node, which is a system d node. Its
+    /// originating d node is the MIDPOINT (`DCM2_midpt_star::originating`, 0x599210), which is not a system d node.
+    /// Thus the seed pushes its three nodes in both propagations. Measured with `gdb` in the `api` session 4145: the
+    /// two root stacks of `set_depths_for_localised_solving` have the same 28 nodes, the midpoint among them.
+    #[test]
+    fn the_star_seed_of_a_midpoint_pushes_its_nodes_without_the_system_seeds() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([4.0, 1.0]));
+        s.app.shapes.insert(3, Shape::Point([1.0, 2.0]));
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
+        s.prepare_midpoint_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the midpoint has its star");
+        let first = s.star_data_of(star).d_nodes[0].expect("the first star d node");
+        assert!(s.d_system(first), "the star d nodes are in the system dimension list");
+        assert_eq!(s.star_originating(star), d);
+        let p = s.partition_of_d(d);
+        s.add_depth_seed(p, DepthSeed::Star(star));
+        let mut expected = g.clone();
+        expected.reverse();
+        assert_eq!(s.depth_roots(p, true), expected);
+        assert_eq!(s.depth_roots(p, false), expected);
     }
 }

@@ -507,6 +507,16 @@ pub(crate) mod tests {
         fn trimmed_loop_value(&self, _: AppPtr, _: i32) -> f64 {
             unreachable!("the loops of the test do not constrain an offset")
         }
+        fn journal_options_changed(&self) {}
+        fn journal_opened(&self, _: bool, _: bool) {}
+        fn journal_started(&self) {}
+        fn journal_closing(&self) {}
+        fn writes_journal_by_name(&self) -> bool {
+            false
+        }
+        fn writes_journal_by_ptr(&self) -> bool {
+            false
+        }
     }
 
     /// A system with the geometries `shapes`, the coincidents `pairs` (indices into `shapes`), and a loop length of
