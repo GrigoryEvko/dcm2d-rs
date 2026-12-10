@@ -24,7 +24,8 @@ impl<F: Application> System<F> {
     /// head (the head is read again after each node) takes each point P with no flag. P and its identicals get the
     /// flag (`set_flag_on_identicals`), then:
     ///
-    /// 1. The stacks E (`store_all_active(MIDSTAR_END)`) and S (`store_all_active(40)`) of P, read from the bottom.
+    /// 1. The stacks E (`store_all_active(MIDSTAR_END)`) and S (`store_all_active(40)`) of P, read from index 0 of
+    ///    the top pointer, thus from the last push.
     ///    For each bond e of E that is not passive (+52 is not 1), with the star M of its d node (slot 279), the
     ///    partner Q of P in M (`DCM2_h_node::star_partner`), the centre C of M (the g node of the first bond of the
     ///    star d node +544), and the line N through P and C (`line_through_points(P, C, null, null, true)`): the first
@@ -32,7 +33,7 @@ impl<F: Application> System<F> {
     ///    is perpendicular to N (`DCM2_g_node::perpendicular`) and coincident to C (`coincident_to(A, C, null,
     ///    null)`), and for which slot 367 of M (`prune_whole(14)`) gives `true`, stops the walk of S.
     /// 2. If the EQUAL_DISTANCE count (global data +60) is not 0: for each bond c of `store_all_active(MIDSTAR_CEN)`
-    ///    of P, from the bottom, with the two ends G (`gact_node`) and H (`goth_node`) of the star at the other end of
+    ///    of P, from the last push, with the two ends G (`gact_node`) and H (`goth_node`) of the star at the other end of
     ///    c: each internal equal distance D1 of an active DISTANCE bond of G (read from the top of the stack) to a
     ///    point of the identity class of P, and each internal equal distance D2 of an active DISTANCE bond of H (read
     ///    from the top) to a point of the identity class of P, with the class number of D1
@@ -81,7 +82,9 @@ impl<F: Application> System<F> {
             return false;
         }
         let mut result = false;
-        for e in ends {
+        // The original reads the two stacks from index 0 of their top pointers: the last push first.
+        symmetries.reverse();
+        for e in ends.into_iter().rev() {
             if self.bonds[e].passive {
                 continue;
             }
@@ -129,7 +132,7 @@ impl<F: Application> System<F> {
             s.geometry(x).kind == GeometryKind::POINT && c > 0 && c == class
         };
         let mut result = false;
-        for c in centres {
+        for c in centres.into_iter().rev() {
             let star = self.other_node(c);
             let (gact, goth) = (self.gact_node(star), self.goth_node(star));
             let mut first = Vec::new();
