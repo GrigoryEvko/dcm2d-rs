@@ -491,8 +491,12 @@ impl<F: Application> System<F> {
     /// an equal derivative (0x46e8e0) reads the d node of its hes node (the handler +16, then slot 65 of +56), which is
     /// `d`: `true` if the first end of `d` has a set and the second end has the same set. For each other d node (+288
     /// is null), the result is `true` if the graph node of the first bond (`DCM2_h_node::graph_node`: the set of its g
-    /// node, or the g node) has a set type bit (0x4000380), and the graph node of the second bond is the same node.
+    /// node, or the g node) has a set type bit (0x4000380), and the graph node of the second bond is the same node. A
+    /// curve length d node has its own slot ([`Self::curve_length_within_set`], 0x2f3ae0).
     pub(crate) fn within_set(&self, d: Id<DNode>) -> bool {
+        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+            return self.curve_length_within_set(d);
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let (s1, s2) = (self.my_set(g1), self.my_set(g2));

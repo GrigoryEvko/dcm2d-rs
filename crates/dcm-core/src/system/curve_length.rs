@@ -20,22 +20,33 @@
 //! port that reads one of the replaced slots of such a d node is a named stop, or the port of the slot.
 //!
 //! The solve object (+312, [`SolveObjects`]) has these slots of the port: the make in `initialise`, the base slots
-//! of `sum_constraints`, `all_connected` (0x2694e0) in the two walks of the port, and `resolvable` (0x2f5470). Its
-//! `resolve` (0x2f38f0, with the prune of the d node, 0x2f4570), its `compute` (0x2f3b80), its erase (0x2f4c30), and
-//! the `DCM2_curve_length_solver` of the curve length scaling are named stops. The row of the d node in a numerical
-//! subdiagram is in `numeric/curve_length_row.rs`.
+//! of `sum_constraints`, `all_connected` (0x2694e0) in the two walks of the port, `resolvable` (0x2f5470), `resolve`
+//! (0x2f38f0, with the prune of the d node, 0x2f4570), and the erase with the d node (0x2f4d20). Its `compute`
+//! (0x2f3b80) and the `DCM2_curve_length_solver` of the curve length scaling are named stops. The row of the d node in
+//! a numerical subdiagram is in `numeric/curve_length_row.rs`.
 
 use std::collections::HashMap;
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::System;
-use super::nodes::{DNode, FixedState, GNode, Geometry};
+use super::equal_distance::EqualLink;
+use super::nodes::{Bond, DNode, FixedState, GNode, Geometry, VNode};
 use super::p_node::PNode;
+use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
-use crate::model::list::{NodeList, move_to_list};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
+
+/// The bit 0x20 of the d node +296: an end with a fixed parameter (a PARAMETER_VALUE d node of a p node).
+const D_FIXED_PARAMETER: u32 = 0x20;
+
+/// The bit 0x40 of the d node +296: an end with an equal parameter value.
+const D_EQUAL_PARAMETER: u32 = 0x40;
+
+/// The type bits of the sets (0x4000380): the set types 7 thru 9 and the type 26.
+const SET_BITS: u32 = 0x0400_0380;
 
 /// Stop at a function of the curve length d node or of its solve object that has no port.
 #[cold]
@@ -210,5 +221,175 @@ impl<F: Application> System<F> {
             }
         }
         self.d_nodes[d].rows = rows;
+    }
+
+    /// `DCM2_curve_length_d_node::within_set()` (slot 263, 0x2f3ae0) of the curve length d node `d`: `true` if the p
+    /// node of each end (`DCM2_g_node::parameter_node`, 0x854f50) is fixed (+248 is 0) and the graph node of the first
+    /// bond (the set of the curve, or the curve) has a set type bit (0x4000380). O(b) in the bonds of the curve.
+    #[must_use]
+    pub(crate) fn curve_length_within_set(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let curve = self.bonds[h1].g_node;
+        let fixed = |p: Option<Id<PNode>>| p.is_some_and(|p| self.p_nodes.nodes[p].fixed == FixedState::FIXED);
+        let first = fixed(self.parameter_node_of_bond(curve, h1));
+        if !fixed(self.parameter_node_of_bond(curve, h2)) {
+            return false;
+        }
+        let graph = self.my_set(curve).unwrap_or(curve);
+        first && self.geometry(graph).type_bit & SET_BITS != 0
+    }
+
+    /// `DCM2_curve_length_d_node::erase()` (slot 21, 0x2f4d20) before the base erase: the solve object (+312) of `d`
+    /// goes. Slot 21 of the solve object is `DCM2_curve_length_solve_object::erase` (0x2f4c30): +312 of the d node gets
+    /// null, the `DCM2_curve_length_solver` (+536) goes, and then `DCM2_g_node::erase` of the solve object. The port
+    /// makes no solver, because the solver of the curve length scaling stops by name. O(1), plus the erase of the g
+    /// node.
+    pub(crate) fn erase_curve_length_solve_object(&mut self, d: Id<DNode>) {
+        let Some(g) = self.curve_length_solve.of_d.remove(&d) else {
+            return;
+        };
+        self.curve_length_solve.d_of.remove(&g);
+        self.erase_g_node(g);
+    }
+
+    /// `DCM2_curve_length_d_node::prune(status)` (slot 58, 0x2f4570) of the curve length d node `d`. The result is
+    /// `true`. O(b) in the bonds of the curve, plus the moves of the equal parameters.
+    ///
+    /// 1. With the bit 0x20 of +296: `find_pnodes` (0x8564b0) gives the p node of each end, the first bond first. A p
+    ///    node whose bond (+112) is in `d`, with a parameter bond (+120) and no active equal parameter class
+    ///    (`equal_para(true)`, 0x853e80), makes the PARAMETER_VALUE d node of its parameter bond passive
+    ///    (`make_passive`) and gives it the status 14 (slot 29).
+    /// 2. With the bit 0x40: the walk takes the active bonds of the curve (the count +16), from the head. A bond whose
+    ///    partner is the partner of the first bond of `d` (the curve), with an internal equal parameter value
+    ///    (`an_internal_equal_parameter_value`, 0x40caa0) that has no walk flag, a p node that is not fixed (+248 is
+    ///    not 0), and the bond of the p node in `d`, gives its d node the flag and puts it onto a stack. Then each d
+    ///    node of the stack, from the top (the newest): the flag goes, `equal_d_resolved` (0x482b00), `make_passive`,
+    ///    the status 14, and slot 369 of its equal size (`move_equal_v_dependent`, 0x489450) with the unknown list
+    ///    (+56) of the partition of its first bond.
+    /// 3. `make_passive` of `d` and the status `status` (slot 29).
+    pub(crate) fn curve_length_prune(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
+        let flags = self.d_nodes[d].flags;
+        if flags & D_FIXED_PARAMETER != 0 {
+            for p in self.find_pnodes(d).into_iter().flatten() {
+                let node = &self.p_nodes.nodes[p];
+                if self.bonds[node.bond].d_node != d {
+                    continue;
+                }
+                let Some(parameter) = node.parameter_bond else {
+                    continue;
+                };
+                if self.p_node_equal_para(p, true).is_some() {
+                    continue;
+                }
+                let value = self.bonds[parameter].d_node;
+                self.make_passive(value);
+                self.set_d_status(value, NodeStatus::Pruned as i32);
+            }
+        }
+        if flags & D_EQUAL_PARAMETER != 0 {
+            let h1 = self.d_nodes[d].bonds[0];
+            let curve = self.bonds[h1].g_node;
+            let partner = self.other_node(h1);
+            let count = usize::try_from(self.g_nodes[curve].bond_counts.0[0]).unwrap_or(0);
+            let bonds: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[curve].bonds)
+                .into_iter()
+                .take(count)
+                .collect();
+            // The stack of the original grows downward: the pops below take the newest d node first.
+            let mut stack: Vec<Id<DNode>> = Vec::new();
+            for h in bonds {
+                if self.other_node(h) != partner {
+                    continue;
+                }
+                let x = self.bonds[h].d_node;
+                let node = &self.d_nodes[x];
+                let Some(EqualLink::Parameter { p_node, .. }) = node.equal else {
+                    continue;
+                };
+                if stack.contains(&x) || node.kind != ConstraintKind::PARAMETER_VALUE {
+                    continue;
+                }
+                let pn = &self.p_nodes.nodes[p_node];
+                if pn.fixed == FixedState::FIXED || self.bonds[pn.bond].d_node != d {
+                    continue;
+                }
+                stack.push(x);
+            }
+            while let Some(x) = stack.pop() {
+                let size = self
+                    .equal_size_of_d(x)
+                    .expect("an internal equal parameter value has its equal parameter");
+                self.equal_d_resolved(x);
+                self.make_passive(x);
+                self.set_d_status(x, NodeStatus::Pruned as i32);
+                let g = self.bonds[self.d_nodes[x].bonds[0]].g_node;
+                let p = self.partition_of(g);
+                let unknown = self.partitions[p].unknown;
+                self.move_equal_v_dependent_of(p, size, unknown);
+            }
+        }
+        self.make_passive(d);
+        self.set_d_status(d, status as i32);
+        true
+    }
+
+    /// `DCM2_curve_length_solve_object::resolve(R, U, D)` (slot 174, 0x2f38f0) of the solve object `g` in the
+    /// partition `p`. The result is `true` if the solve object resolves. O(b) in the bonds of the curve, plus the
+    /// moves.
+    ///
+    /// 1. With no `DCM2_curve_length_solver` (+536): slot 165 ([`Self::curve_length_solve_resolvable`]) must give 4,
+    ///    else the result is `false`.
+    /// 2. The root number of `g` (`set_root_number`, `override_values`) is 1 if the parameter (slot 4 with `true`) of
+    ///    the help object of end 0 is more than that of end 1, else 0.
+    /// 3. The status 11 (slot 29), the head of R (slot 20), the plan sequence (+80) from the counter +2524 of the
+    ///    system, which then increases by 1, and `remove_depth` (no depth in the port).
+    /// 4. Slot 58 of the d node with the status 11 ([`Self::curve_length_prune`]).
+    /// 5. A d node with a cf node (+128): `DCM2_ap_node::passify` of the cf node, then slot 177 of its variable
+    ///    (`move_now_resolvable_to_unknown_list`) with U.
+    /// 6. Slot 177 of the curve (the graph node of the first bond) with U.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::curve_length_solve_resolvable`] (the solver of the curve length scaling and a solve
+    /// object in a set), for the variable of a chain on the d node (task C.1nd), and for an end with no help parameter.
+    pub(crate) fn curve_length_solve_resolve(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) -> bool {
+        let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
+        if self.curve_length_solve_resolvable(g) != 4 {
+            return false;
+        }
+        let state = self.globals.apply_state;
+        let parameter = |s: &Self, i: usize| {
+            s.d_nodes[d].data.parameters[i]
+                .expect("each end of a curve length d node has a help parameter")
+                .help
+                .parameter(state, true)
+        };
+        let (t0, t1) = (parameter(self, 0), parameter(self, 1));
+        self.set_root_number_all(g, i32::from(t0 > t1));
+        self.set_node_status(g, NodeStatus::Resolved as i32);
+        let resolved = self.partitions[p].resolved;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
+        let partition = &mut self.partitions[p];
+        self.g_nodes[g].sequence = partition.plan_counter;
+        partition.plan_counter += 1;
+        self.curve_length_prune(d, NodeStatus::Resolved);
+        if let Some(v) = self.v_variable_g(VNode::D(d)) {
+            if !self.is_public_variable(v) {
+                not_ported(
+                    "the variable of a chain on a curve length d node in DCM2_curve_length_solve_object::resolve",
+                    0x2f_38f0,
+                );
+            }
+            self.set_dimension_cf_passive(v, true);
+            self.move_now_resolvable_to_unknown_list(p, v, unknown);
+        }
+        let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.move_now_resolvable_to_unknown_list(p, curve, unknown);
+        true
     }
 }

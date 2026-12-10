@@ -23,13 +23,14 @@
 //! | `imply_ed_case_5` (0x8c4aa0): a merge of two equal sizes | 0 | 1 | 0 | port ([`System::imply_ed_case_5_all`]) |
 //! | `imply_ed_constraints_case_23` (0x8c3510): an IDENTICAL | 0 | 0 | 0 | port ([`System::imply_ed_constraints_case_23`]) |
 //! | `imply_ed_case_12` (0x8be5a0): an IDENTICAL of two points | 0 | 0 | 0 | port (`imply_ed_case_12`): the `matrix` seed 74 (the probe of task C.1ne) |
+//! | `imply_ed_constraints_from_lines` (0x8ca0e0): a SYMMETRIC of two lines | 0 | 0 | 0 | port ([`System::imply_ed_constraints_from_lines`]): the `matrix` seed 1035 (task C.1og) |
 //!
 //! The rules with no act in the measure and no port: `imply_ed_case_3` (0x8c60f0), `_4` (0x8beb60), `_8` (0x8beee0),
 //! `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
 //! (0x8c8650), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
 //! (0x8c9e90), `_33` (0x8c67c0), and `_34` (0x8cfb20), `DCM2_prune_imply_equal_distance_case_1` (0x8aa2e0), `_2`
-//! (0x897700), and `_12` (0x8a8f60), `imply_ed_constraints_from_circles` (0x8cb3f0), `imply_ed_constraints_from_lines`
-//! (0x8ca0e0), `imply_tangents_on_offset_profile` (0x8c87e0), `DCM2_imply_equal_distance_rectangle_symmetries`
+//! (0x897700), and `_12` (0x8a8f60), `imply_ed_constraints_from_circles` (0x8cb3f0), `imply_tangents_on_offset_profile`
+//! (0x8c87e0), `DCM2_imply_equal_distance_rectangle_symmetries`
 //! (0x8b4260), `imply_tangents_due_to_concentric_ed_circles` (0x8cf9a0), `DCM2_prune_imply_ed_equilaterals(.., 1)`
 //! (0x8b4aa0), and `DCM2_imply_ed_tangent_er_circles` (0x8a69d0). These rules have no named stop (task C.1gt, open).
 
@@ -98,8 +99,142 @@ impl<F: Application> System<F> {
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
         let from_points = self.imply_ed_constraints_from_points(p);
+        let from_lines = self.imply_ed_constraints_from_lines(p);
         let rectangle = self.imply_missing_rectangle_edges(p);
-        case_1 || case_2 || case_5 || case_9 || case_12 || case_18 || case_23 || midpoints || from_points || rectangle
+        case_1
+            || case_2
+            || case_5
+            || case_9
+            || case_12
+            || case_18
+            || case_23
+            || midpoints
+            || from_points
+            || from_lines
+            || rectangle
+    }
+
+    /// The static `imply_ed_constraints_from_lines(unknown_list, system_dimension_list, global data)` (0x8ca0e0, the
+    /// call after `imply_ed_constraints_from_points` in 0x8d03c0): the SYMMETRIC of two lines A and B about a line L
+    /// with equal distances of the same class to L. The result is `true` after a make. O(n·e²·b) in the lines, their
+    /// equal distances, and the DISTANCE bonds of the walks to a fixed line.
+    ///
+    /// Each line L of the unknown list, from the head, with no flag of `set_flag_on_identicals` gets the flag with its
+    /// identicals. With S the stack of `store_all_active_equal_dist(L)`, read from the top, and more than one bond in
+    /// S:
+    ///
+    /// 1. For each bond i of S to a line A with a fixed line FA = `distance_chain_to_fixed(A)`
+    ///    ([`Self::distance_chain_to_fixed`]) that is not in the identity class of L (+144, more than 0).
+    /// 2. For each later bond j of S whose d node has the class number of the d node of i, to a line B:
+    ///    `allowed_implication(A, B, L, SYMMETRIC)` must be `true`, A and B must not be symmetric about L
+    ///    (`DCM2_g_node::symmetric`), and B must have a fixed line FB = `distance_chain_to_fixed(B)` that is not in the
+    ///    identity class of L.
+    /// 3. With the base points (slot 51) l of L, a of A, and b of B, and the directions (slot 52 with `(true, true)`)
+    ///    u of A and w of B, in this sequence of reads: if −A > u · w (A the angular resolution), w becomes −w. With
+    ///    s = (l − a) × u, t = (l − b) × w, and L the linear resolution: if (−L ≤ s or −L ≤ t) and (s ≤ L or t ≤ L),
+    ///    `make_constraint(A, B, SYMMETRIC, list, L, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0).
+    ///
+    /// The `matrix` seed 1035 runs the rule after `imply_ed_constraints_case_21` makes two IDENTICAL d nodes (task
+    /// C.1og: the callbacks of `allowed_implication` at 0x5e7f20 and 0x5e7f64 from 0x8ca3b7, measured with `gdb`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::allowed_implication_about`] and [`Self::make_symmetric_constraint`].
+    pub(crate) fn imply_ed_constraints_from_lines(&mut self, p: Id<Partition>) -> bool {
+        let line = |s: &Self, g: Id<GNode>| s.geometry(g).kind == GeometryKind::LINE;
+        let list = self.partitions[p].system_dimensions;
+        let mut flagged = HashSet::new();
+        let mut result = false;
+        for l in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !line(self, l) || flagged.contains(&l) {
+                continue;
+            }
+            self.flag_active_identicals(l, &mut flagged);
+            let mut stack = Vec::new();
+            self.store_all_active_equal_dist(l, None, &mut stack);
+            if stack.len() <= 1 {
+                continue;
+            }
+            stack.reverse();
+            let other_class = |s: &Self, f: Id<GNode>| {
+                let c = s.g_nodes[f].identity_class;
+                c <= 0 || c != s.g_nodes[l].identity_class
+            };
+            for (i, &h1) in stack.iter().enumerate() {
+                let a = self.other_node(h1);
+                if !line(self, a) {
+                    continue;
+                }
+                if !self.distance_chain_to_fixed(a).is_some_and(|f| other_class(self, f)) {
+                    continue;
+                }
+                let class = self.class_number(self.bonds[h1].d_node);
+                for &h2 in &stack[i + 1..] {
+                    if self.class_number(self.bonds[h2].d_node) != class {
+                        continue;
+                    }
+                    let b = self.other_node(h2);
+                    if !line(self, b)
+                        || !self.allowed_implication_about(a, b, l, ConstraintKind::SYMMETRIC)
+                        || self.g_symmetric(a, b, l)
+                        || !self.distance_chain_to_fixed(b).is_some_and(|f| other_class(self, f))
+                    {
+                        continue;
+                    }
+                    if self.ed_lines_symmetric_sides(l, a, b) {
+                        let _ = self.make_symmetric_constraint(a, b, l, list);
+                        result = true;
+                    }
+                }
+            }
+        }
+        result
+    }
+
+    /// Step 3 of [`Self::imply_ed_constraints_from_lines`] for the axis `l` and the lines `a` and `b`. O(1).
+    fn ed_lines_symmetric_sides(&self, l: Id<GNode>, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let (gl, ga, gb) = (self.bond_geometry(l), self.bond_geometry(a), self.bond_geometry(b));
+        let pl = gl.line_base_point(&view);
+        let pa = ga.line_base_point(&view);
+        let pb = gb.line_base_point(&view);
+        let u = ga.line_direction(&view, true, true);
+        let mut w = gb.line_direction(&view, true, true);
+        let r = &self.globals.resolutions;
+        if -r.angular > u.dot(w) {
+            w = Vec2::new(-w.x, -w.y);
+        }
+        let s = (pl - pa).cross(u);
+        let t = (pl - pb).cross(w);
+        let linear = r.linear;
+        (-linear <= s || -linear <= t) && (s <= linear || t <= linear)
+    }
+
+    /// The static `distance_chain_to_fixed(g)` (0x8c1240): the fixed set of `g` (`fixed_set(null, null)`), else the
+    /// fixed set of the other line of the first active DISTANCE bond of `g` (`store_all_active(0)`, from the top) whose
+    /// d node is not renormalised (slot 82), not rigid (+232 bit 0), not an internal equal distance, and has no
+    /// variable (+128). O(n + b) in the identicals and the bonds.
+    fn distance_chain_to_fixed(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        if let Some(fixed) = self.fixed_set_node(g, None) {
+            return Some(fixed);
+        }
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::DISTANCE, None, &mut stack);
+        stack.into_iter().rev().find_map(|h| {
+            let d = self.bonds[h].d_node;
+            if self.d_directed(d)
+                || self.d_nodes[d].rigid
+                || self.an_internal_equal_distance(d)
+                || self.dimension_has_variable(d)
+            {
+                return None;
+            }
+            let other = self.other_node(h);
+            if self.geometry(other).kind != GeometryKind::LINE {
+                return None;
+            }
+            self.fixed_set_node(other, None)
+        })
     }
 
     /// The loop of `imply_ed_case_12` (0x8be5a0) in `DCM2_constraints_implied_by_equal_distances` (decompiled lines
@@ -131,8 +266,8 @@ impl<F: Application> System<F> {
     /// The static `imply_ed_case_12(C, list)` (0x8be5a0) of the curve C: the IDENTICAL of two points on C at the same
     /// equal distance from a point on C. O(c·s²) in the COINCIDENT bonds of C and the DISTANCE bonds of their points.
     ///
-    /// For each active COINCIDENT bond of C (`store_all_active(6)`, from the bottom) to a point A, with the stack S of
-    /// the active DISTANCE bonds of A (`store_all_active(0)`, from the bottom): for each bond i of S that is an
+    /// For each active COINCIDENT bond of C (`store_all_active(6)`, from the last push) to a point A, with the stack S
+    /// of the active DISTANCE bonds of A (`store_all_active(0)`, from the last push): for each bond i of S that is an
     /// internal equal distance to a point B on C (`coincident_to(B, C)`), with the line N through A and B
     /// (`line_through_points(A, B, null, null, true)`): each next bond j of S, an internal equal distance of the same
     /// equal size (slot 274: the identity class of the equal size, more than 0), to a point X that is not in the
@@ -153,13 +288,15 @@ impl<F: Application> System<F> {
         let mut coincident = Vec::new();
         self.store_active_bonds_of_kind(curve, ConstraintKind::COINCIDENT, None, &mut coincident);
         let mut result = false;
-        for h in coincident {
+        // The original reads each stack from index 0 of its top pointer: the last push first.
+        for h in coincident.into_iter().rev() {
             let a = self.other_node(h);
             if !point(self, a) {
                 continue;
             }
             let mut distances = Vec::new();
             self.store_active_bonds_of_kind(a, ConstraintKind::DISTANCE, None, &mut distances);
+            distances.reverse();
             for (i, &hi) in distances.iter().enumerate() {
                 let di = self.bonds[hi].d_node;
                 if !self.an_internal_equal_distance(di) {

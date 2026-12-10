@@ -83,7 +83,7 @@ struct InterpArrays {
     v_nodes: Vec<bool>,
     /// The vector of each condition
     vectors: Vec<[f64; 2]>,
-    /// The parameter of each condition
+    /// The parameter of each condition, and then the end of the period if the spline has it
     parameters: Vec<f64>,
     /// The `DCM_bs_itype` of each condition
     types: Vec<i32>,
@@ -2996,7 +2996,7 @@ impl PortPlay {
             g_nodes,
             v_nodes: vec![false; 2 * spline.interpolation.len()],
             vectors: spline.interpolation.iter().map(|c| c.vector).collect(),
-            parameters: spline.interpolation.iter().map(|c| c.parameter).collect(),
+            parameters: spline.interp_parameters(),
             types,
             durations,
         })
