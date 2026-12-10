@@ -105,10 +105,12 @@ pub(crate) struct PatternTree {
 impl PatternTree {
     /// The node of the key `class`: `DCM2_pattern_tree::find` (0x7fe4d0). O(1).
     fn find(&self, class: i32) -> Option<&TreeNode> {
-        self.table
-            .get(&class)
-            .and_then(|indices| indices.last())
-            .map(|&i| &self.nodes[i])
+        self.find_index(class).map(|i| &self.nodes[i])
+    }
+
+    /// The index in [`Self::nodes`] of the node of the key `class` ([`Self::find`]). O(1).
+    fn find_index(&self, class: i32) -> Option<usize> {
+        self.table.get(&class).and_then(|indices| indices.last()).copied()
     }
 
     /// `DCM2_pattern_tree::mult(a, b, &m, null)` (0x7fe1e0) with the identity classes `ca` of a and `cb` of b: the
@@ -262,6 +264,51 @@ impl<F: Application> System<F> {
             });
             (m, s)
         })
+    }
+
+    /// `DCM2_pattern_tree::patterned_to(g, m, s, half)` (0x7fe530) of `tree`: the node at the multiplier `m` from `g`
+    /// in the tree of `g`, or `None`. O(t) for the t nodes of the tree of `g`.
+    ///
+    /// A is the node of the key of `g` (the identity class +144), and the walk starts at the node of the key of the
+    /// root of A, along the list (+8) while the root is the root of A. For each node N, k is the multiplier of N minus
+    /// the multiplier of A. Slot 367 of the pattern (`equal_multipliers(m, k, half)`, [`Self::equal_multipliers_half`];
+    /// the base `DCM2_pattern_node::equal_multipliers` is `m == k`) must be `true`. Then N is the result if the
+    /// product of the signs of N and A is `s`, or if `s` is 0.
+    ///
+    /// # Panics
+    ///
+    /// For `s` not 0 and a sign that `parallel_alignment_sign` (0x3b9a30) cannot give (task B.4).
+    pub(crate) fn tree_patterned_to(
+        &self,
+        tree: &PatternTree,
+        g: Id<GNode>,
+        m: i32,
+        s: i32,
+        half: bool,
+    ) -> Option<Id<GNode>> {
+        let a = tree.nodes[tree.find_index(self.g_nodes[g].identity_class)?];
+        let start = tree.find_index(self.g_nodes[a.root].identity_class)?;
+        for node in &tree.nodes[start..] {
+            if node.root != a.root {
+                return None;
+            }
+            if !self.equal_multipliers_half(tree.pattern, m, node.mult.wrapping_sub(a.mult), half) {
+                continue;
+            }
+            if s == 0 {
+                return Some(node.g);
+            }
+            let product = sign_product(node.sign, a.sign).unwrap_or_else(|| {
+                panic!(
+                    "the sign of DCM2_pattern_tree::patterned_to (0x7fe530) from parallel_alignment_sign (0x3b9a30) \
+                     comes with task B.4"
+                )
+            });
+            if product == s {
+                return Some(node.g);
+            }
+        }
+        None
     }
 
     /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, null)` (0x800080) with `generate` (0x7ffef0):
@@ -515,6 +562,36 @@ pub(super) mod tests {
             matches!(tree.sign(3), Some(1 | -1)),
             "the star gives the sign of its root"
         );
+    }
+
+    #[test]
+    fn patterned_to_walks_the_tree_of_the_node_from_its_root() {
+        let (mut s, g, d) = points();
+        with_classes(&mut s, &g);
+        let tree = s.pattern_tree(g[3]);
+        let m = s.signed_pattern_multiplier(d, g[1], g[2]);
+        assert_eq!(s.tree_patterned_to(&tree, g[1], m, 0, false), Some(g[2]));
+        assert_eq!(s.tree_patterned_to(&tree, g[1], 0, 0, false), Some(g[1]));
+        assert_eq!(s.tree_patterned_to(&tree, g[2], m.wrapping_neg(), 0, false), Some(g[1]));
+        assert_eq!(s.tree_patterned_to(&tree, g[1], m.wrapping_add(1), 0, false), None);
+        assert_eq!(
+            s.tree_patterned_to(&tree, g[0], m, 0, false),
+            None,
+            "the line is not in the tree"
+        );
+        let sign = tree.sign(3).expect("the second point is in the tree");
+        assert_eq!(s.tree_patterned_to(&tree, g[1], m, sign, false), Some(g[2]));
+        assert_eq!(s.tree_patterned_to(&tree, g[1], m, sign.wrapping_neg(), false), None);
+    }
+
+    #[test]
+    fn imply_pattern_misc_makes_nothing_for_a_linear_pattern_of_two_points() {
+        let (mut s, g, _) = points();
+        with_classes(&mut s, &g);
+        let main = s.main;
+        let before = s.d_nodes.iter().count();
+        assert!(!s.imply_pattern_misc(main));
+        assert_eq!(s.d_nodes.iter().count(), before);
     }
 
     #[test]

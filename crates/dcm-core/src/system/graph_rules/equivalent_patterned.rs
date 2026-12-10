@@ -380,7 +380,7 @@ impl<F: Application> System<F> {
     ///
     /// The walk stops at the first passive bond. An r node with a variable (+128) or with no rigid bit is skipped. The
     /// first rigid value is v. A later one that differs from v by more than L (the linear resolution) gives `None`.
-    fn pattern_rigid_value(&self, pattern: Id<GNode>) -> Option<f64> {
+    pub(super) fn pattern_rigid_value(&self, pattern: Id<GNode>) -> Option<f64> {
         let list = self.g_nodes[pattern].radius_bonds?;
         if self.g_nodes[pattern].radius_bond_counts.0[0] == 0 {
             return None;

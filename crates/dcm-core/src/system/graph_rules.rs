@@ -99,6 +99,7 @@ mod implied_by_symmetry;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
+mod imply_pattern_misc;
 mod midpoint_identities;
 mod midpoint_polygon;
 mod parallel_geometry_symmetry;
