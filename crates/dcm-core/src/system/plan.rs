@@ -209,6 +209,10 @@ pub struct PlanState {
     /// "(occ)" of `replace_point_distances` (0x925650): the pruned DISTANCE, and the new DISTANCE or the COINCIDENT
     /// d node and the existing DISTANCE. `clean_up_nodes` (0x640850) empties the loop list.
     pub singular_loops: Vec<Vec<super::nodes::VNode>>,
+    /// The `DCM2_constraint_loop` objects "imply_sym_axes_pat_centre", "imply_pattern_misc_case_23" (kind 1), and
+    /// "imply_tangent_line_to_patterned_circles" (kind 0) of `DCM2_imply_pattern_misc` (0x7f8160): the v nodes of the
+    /// adds and of the paths, read at the time of the rule. `clean_up_nodes` (0x640850) empties the loop list.
+    pub pattern_misc_loops: Vec<Vec<super::nodes::VNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
