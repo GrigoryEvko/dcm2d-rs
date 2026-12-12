@@ -376,13 +376,16 @@ impl<F: Application> System<F> {
     /// the type is not 10), from the head, gets slot 226 (`regenerate_parametrics`). O(n · m).
     ///
     /// `DCM2_set_g_node::regenerate_parametrics` (0x95ccd0, the types 7 and 9) acts only on a free member (+140 is not
-    /// 0) with `a_regenerated_parametric(false)`. The type 8 (`DCM2_uni_scalable_set_g_node`, 0x73a550) then calls
-    /// `update_scale_direction_from_set` (0x73a350), which also acts only for such a member.
+    /// 0) with `a_regenerated_parametric(false)`, from the head of the members: `regenerate_during_compute(false,
+    /// false)` (0x8fd980, [`Self::regenerate_during_compute`]). The record of the set and of the member (+296, of a
+    /// numeric solve) is null in the prune, thus the reference point of a record does not change. The type 8
+    /// (`DCM2_uni_scalable_set_g_node`, 0x73a550) then calls `update_scale_direction_from_set` (0x73a350), which also
+    /// acts only for such a member.
     ///
     /// # Panics
     ///
-    /// For such a member: `regenerate_during_compute` and the field +296 of the member come with task B.3.
-    fn fo_regenerate_set_parametrics(&self, unknown: Id<crate::model::list::NodeList<GNode>>) {
+    /// For such a member of a uni-scalable set (task B.3), and where `regenerate_during_compute` panics.
+    fn fo_regenerate_set_parametrics(&mut self, unknown: Id<crate::model::list::NodeList<GNode>>) {
         if self.globals.use_best_code {
             return;
         }
@@ -390,15 +393,17 @@ impl<F: Application> System<F> {
             if !self.is_app_set(s) || self.geometry(s).kind == GeometryKind::SET {
                 continue;
             }
-            let regenerated = self
-                .set_members(s)
-                .into_iter()
-                .any(|m| self.g_nodes[m].fixed != FixedState::FIXED && self.a_regenerated_parametric(m, false));
-            assert!(
-                !regenerated,
-                "regenerate_parametrics (slot 226, 0x95ccd0) of a regenerated parametric member of a scalable set in \
-                 DCM2_prune_constrained_to_fixed (0x4fc030) comes with task B.3"
-            );
+            for m in self.set_members(s) {
+                if self.g_nodes[m].fixed == FixedState::FIXED || !self.a_regenerated_parametric(m, false) {
+                    continue;
+                }
+                assert!(
+                    self.geometry(s).kind.0 != 8,
+                    "update_scale_direction_from_set (0x73a350) of a regenerated parametric member of a uni-scalable \
+                     set in DCM2_prune_constrained_to_fixed (0x4fc030) comes with task B.3"
+                );
+                let _ = self.regenerate_during_compute(m, false, false);
+            }
         }
     }
 

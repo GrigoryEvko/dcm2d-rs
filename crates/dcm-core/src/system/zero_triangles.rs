@@ -209,16 +209,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set of L, in the functions of the steps, and for an act with types tables that are not complete with a mark other than `DCM2_geo_2d::identical`
-    /// (task B.5, part u).
+    /// In the functions of the steps, and for an act with types tables that are not complete with a mark other than
+    /// `DCM2_geo_2d::identical` (task B.5, part u).
     fn zero_triangle(&mut self, h: Id<Bond>, system: Id<NodeList<DNode>>) -> i32 {
         let own = self.bonds[h].d_node;
         let point = self.bonds[h].g_node;
         let line = self.other_node(h);
-        assert!(
-            self.my_set(line).is_none(),
-            "the set of the line of zero_triangle (0xa261c0) comes with task B.5"
-        );
+        let line_set = self.my_set(line);
         let mut stack = Vec::new();
         self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut stack);
         stack.reverse();
@@ -263,7 +260,10 @@ impl<F: Application> System<F> {
             {
                 continue;
             }
-            if self.perpendicular_with_no_variable(other, line) {
+            // Decompiled line 128: a set of L that is also the set of M gives no IDENTICAL.
+            if self.perpendicular_with_no_variable(other, line)
+                || (line_set.is_some() && line_set == self.my_set(other))
+            {
                 continue;
             }
             let node = self.bonds[bond].g_node;

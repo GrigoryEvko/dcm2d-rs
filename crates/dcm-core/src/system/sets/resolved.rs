@@ -1176,8 +1176,9 @@ impl<F: Application> System<F> {
     /// original is the last item. O(n · b) in the nodes and the bonds of the walk (the flag test is a search of the
     /// stack).
     ///
-    /// The walk of the offset tree (slot 12 of the node data, `n_offsets`, `gather_offset_tree`) gives nothing: the
-    /// port has no offset geometry.
+    /// Then, for an offset node (slot 12 of the node data) or a node with offsets: `gather_offset_tree(stack, false,
+    /// false)` (0x76aa90) of the base of the tree (slot 13) pushes only the nodes that are not offset nodes, that is
+    /// the base. If the base is not `g`, it continues the walk with no `from`.
     pub fn stack_equivalent(
         &self,
         g: Id<GNode>,
@@ -1195,6 +1196,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             self.stack_equivalent(self.bond_partner_g(h), kind, Some(d), stack);
+        }
+        if self.g_nodes[g].offset_parent.is_some() || !self.g_nodes[g].offsets.is_empty() {
+            let base = self.offset_root(g);
+            if base != g {
+                self.stack_equivalent(base, kind, None, stack);
+            }
         }
     }
 }

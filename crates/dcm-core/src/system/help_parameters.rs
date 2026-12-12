@@ -238,8 +238,10 @@ impl<F: Application> System<F> {
     ///
     /// An end whose help object has +28 or +32 equal to 1 calls [`Self::update_hp_cache`] with the byte +371 of the
     /// manager globals (the dim end +0 is the dimension data +16), and sets bit 0 of +36. The other ends do not change.
-    /// Only `DCM2_profile_itf_impl::set_pgm_main_solving_loop_flag` (0x80e4b0) writes that byte, thus it is 0 in the
-    /// port (measured in `x2_comsol_spline`).
+    /// Only `DCM2_profile_itf_impl::set_pgm_main_solving_loop_flag` (0x80e4b0, slot 106) writes that byte
+    /// ([`crate::pgm::Pgm::main_solving_loop`]), thus it is 0 with no PGM (measured in `x2_comsol_spline`). In the pgm
+    /// seed 3209 the byte stays 1 after slot 106, and the `DCM_re_evaluate` after it skips the refresh of the locked
+    /// help parameters.
     ///
     /// # Panics
     ///
@@ -257,7 +259,7 @@ impl<F: Application> System<F> {
     /// `DCM2_dim_end::reset_locked_help()` (0x389b40) of the end `i` of `v`. O(1).
     ///
     /// An end whose help object has +28 or +32 equal to 1 calls [`Self::update_hp_cache`] with the byte +371 of the
-    /// manager globals (0 in the port, refer to [`Self::reset_all_locked_help`]), and sets bit 0 of +36. The other
+    /// manager globals (refer to [`Self::reset_all_locked_help`]), and sets bit 0 of +36. The other
     /// ends do not change. `DCM2_dimension_data::reset_locked_help(a1)` (slot 21, 0x37ff90) calls this function on
     /// the end 0 (+32) for `a1` = `true`, else on the end 1 (+40).
     ///
@@ -275,7 +277,7 @@ impl<F: Application> System<F> {
         if !locked {
             return;
         }
-        self.update_hp_cache(v, i, false);
+        self.update_hp_cache(v, i, self.pgm.main_solving_loop);
         let data = self.data_mut(v);
         if let Some(end) = data.parameters[i].as_mut() {
             end.mask |= 1;

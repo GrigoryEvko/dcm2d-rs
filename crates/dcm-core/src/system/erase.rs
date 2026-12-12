@@ -601,7 +601,7 @@ impl<F: Application> System<F> {
     /// Slot 21 of a bond: `DCM2_h_node::erase` (0x61e200). The type class data (+72) and the two objects +80 and +88
     /// are null in the slice. An active bond (+52 is 0) decreases the active count (+16) of its list, and each bond
     /// decreases the count +20. Then the bond leaves its list. O(1).
-    fn erase_bond(&mut self, h: Id<Bond>) {
+    pub(super) fn erase_bond(&mut self, h: Id<Bond>) {
         // The p node +88 (slot 168, `DCM2_p_node::erase`) goes before the object +80.
         if let Some(&p) = self.p_nodes.by_bond.get(&h) {
             self.erase_p_node(p);

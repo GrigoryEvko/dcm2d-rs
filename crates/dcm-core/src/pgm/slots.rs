@@ -232,30 +232,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a DISTANCE between two points with a numerical g node in the resolved list and no common line (refer to
-    /// the comment in the body), and for the panics of [`Self::special_case_pp_on_l_row_d_node`].
+    /// For the panics of [`Self::special_case_pp_on_l_row_d_node`].
     fn set_d_root_number_step(&mut self, p: Id<Partition>, d: Id<crate::system::nodes::DNode>) {
         match self.special_case_pp_on_l_row_d_node(p, d) {
             Some(line) => self.set_root_number_for_pp_on_l_row_d_node(d, line),
-            None => {
-                // The pgm seed 3754: a DISTANCE between two points with a numerical g node in the resolved list and no
-                // subdiagram that holds the three nodes. The internal evaluate after slot 114 calls slot 96 of the
-                // profile manager where the original gives `DCM_FULLY_INCREMENTAL_EVAL` with no call. The cause is not
-                // measured, thus this case stops as before.
-                let [h1, h2] = self.d_nodes[d].bonds;
-                let point = |s: &Self, h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT;
-                let numerical = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved)
-                    .into_iter()
-                    .any(|g| self.g_nodes[g].subdiagram.is_some());
-                if numerical && self.d_nodes[d].kind == ConstraintKind::DISTANCE && point(self, h1) && point(self, h2) {
-                    not_ported(
-                        "special_case_pp_on_l_row_d_node of a DISTANCE between two points in no subdiagram with a \
-                         numerical g node in the resolved list (set_d_root_numbers)",
-                        0x81_d730,
-                    );
-                }
-                self.set_root_number_ref(d, 1);
-            }
+            None => self.set_root_number_ref(d, 1),
         }
         if self.d_nodes[d].data.flags & flags::ALIGNMENT_SPECIFIED == 0 {
             self.set_circle_root(d);

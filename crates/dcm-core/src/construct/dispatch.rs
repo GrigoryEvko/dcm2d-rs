@@ -538,7 +538,7 @@ impl<'a> GeometrySolver<'a> {
     /// | 31 | an angle: `DCM2_t_l_pa_a` (`DCM2_t_l_l_a(T, null)`). +1657: [`super::line_curve::t_l_pa_translate`]. Else [`super::line_curve::t_l_pa`] |
     /// | 85 | an angle: [`super::line_curve::t_pa_l_a`]. Else [`super::line_curve::t_pa_l`] with +1657 |
     /// | 449, 451 | `DCM2_t_l_pa_a` of a linear pattern and a line or a curve: `DCM2_t_l_l_a(T, null)` |
-    /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. +124 = 1 and an angle: `DCM2_t_pa_pa_a` (`DCM2_t_l_l_a(T, null)`). Other counts from 1 to 3: `DCM2_t_pa_pa` (task G.7). +124 = 4, more than 5, or less than 1: 0 |
+    /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. +124 = 1 and an angle: `DCM2_t_pa_pa_a` (`DCM2_t_l_l_a(T, null)`). Other counts from 1 to 3: [`super::curve_pair::t_pa_pa`] with +1657. +124 = 4, more than 5, or less than 1: 0 |
     /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |
     /// | other, also 473, 701, and 703 | 0 |
     ///
@@ -597,7 +597,7 @@ impl<'a> GeometrySolver<'a> {
                 5 => not_ported("DCM2_c_ellipse_ellipse", 0x44_e430, "B.3"),
                 // `DCM2_t_pa_pa_a` (0x78b880) calls `globals_seed`, then `DCM2_t_l_l_a(b, t, null)`.
                 1 if angle => t_l_l_a(b, t, None),
-                1..=3 => not_ported("DCM2_t_pa_pa", 0x78_cc60, "G.7"),
+                1..=3 => super::curve_pair::t_pa_pa(&mut self.bonds[0], t, self.translate_only),
                 _ => TStatus::Failed,
             },
             // A linear pattern and a line or a curve: `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then

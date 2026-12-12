@@ -271,8 +271,13 @@ impl<F: Application> System<F> {
     /// 0 gives 0. A bond with the bit 2 of +296 (to a node of the tree) counts as a tree bond, and each other bond as an
     /// other bond. A second tree bond gives 0. A second other bond, or one bond of each kind, goes to
     /// `resolvable_within_set(null, stack, util)` ([`Self::resolvable_within_set`] with no alt, the set kind 4), whose
-    /// code is the result. The code 6 gives the supports of the set (`enquire_bonds`). One other bond gives 4, because
-    /// the base ellipse has no parameter limits (slot 66, 0x43c250). One tree bond or no bond gives 4.
+    /// code is the result. The code 6 gives the supports of the set (`enquire_bonds`). One tree bond or no bond gives
+    /// 4. One other bond, to the partner P, gives 4 if the offset curve has no parameter limits (slot 66,
+    /// [`Self::offset_curve_has_limits`]: an offset of an ellipse, 0x43c250). With the limits, a bond of the base of
+    /// the tree (the active bonds from the head) whose d node has the effective type 0 and whose partner is in the
+    /// tree of P (the same `offset_base`) gives 4, else the result is `resolvable_within_set`. Measured with `gdb` in
+    /// the matrix model of the seed 2397: the offset spline (type 21, creation number 23) with one TANGENT has the
+    /// resolve level 0 in the first `empty_unknown_list`, and the port gave 3 before.
     ///
     /// # Panics
     ///
@@ -295,6 +300,7 @@ impl<F: Application> System<F> {
         }
         let (mut tree, mut other) = (false, false);
         let mut within_set = false;
+        let mut partner = None;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind;
@@ -314,6 +320,8 @@ impl<F: Application> System<F> {
                 }
                 tree = true;
             } else {
+                // v9: the g node of the pair bond (h +64, its list +8, the owner +24).
+                partner = Some(self.other_node(h));
                 if other {
                     within_set = true;
                     break;
@@ -325,6 +333,20 @@ impl<F: Application> System<F> {
                 break;
             }
         }
+        if !within_set && let Some(partner) = partner.filter(|_| self.offset_curve_has_limits(g)) {
+            // The end of the walk with one other bond and the limits of slot 66 (the decompiled lines 121 thru 144):
+            // a bond of the base of the tree, from the head of its list (the active count), whose d node has the
+            // effective type 0 and whose partner has the base of the tree of `partner`, gives 4. Else the result is
+            // `resolvable_within_set`.
+            let base = self.offset_root(g);
+            let partner_base = self.offset_root(partner);
+            let found = self.active_bonds(base).into_iter().any(|k| {
+                let kind = self.d_nodes[self.bonds[k].d_node].kind;
+                crate::measure::residual::effective_type(kind) == crate::model::kinds::ConstraintKind::DISTANCE
+                    && self.offset_root(self.other_node(k)) == partner_base
+            });
+            within_set = !found;
+        }
         if !within_set {
             return (4, u.bonds);
         }
@@ -335,6 +357,28 @@ impl<F: Application> System<F> {
             return (code, u.bonds.iter().rev().copied().collect());
         }
         (code, bonds)
+    }
+
+    /// The result of slot 66 (`parametric_limits`) of the geometry of the offset curve `g`: `true` if the curve has
+    /// parameter limits. The offset curve asks the base of its tree: an ellipse has none (0x43c250), a spline has them
+    /// unless it is periodic, and a conic has them (0 and 1). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the base type 4 (a parametric curve of the application): the limits of slot 66 with its extensions are
+    /// not measured here (task C.1ow).
+    fn offset_curve_has_limits(&self, g: Id<GNode>) -> bool {
+        let base = self.offset_root(g);
+        match self.geometry(base).kind {
+            GeometryKind::ELLIPSE => false,
+            GeometryKind::SPLINE => !self.spline(base).periodic,
+            GeometryKind::CONIC => true,
+            kind => panic!(
+                "slot 66 of an offset curve with the base type {} in DCM2_offset_g_node_data::resolvable (0x769760) \
+                 comes with task C.1ow",
+                kind.0
+            ),
+        }
     }
 
     /// The offset nodes of the tree of `node`, in the sequence of `gather_offset_tree(stack, true, true)` (0x76aa90)

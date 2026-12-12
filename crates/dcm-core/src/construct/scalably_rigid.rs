@@ -36,18 +36,24 @@ pub struct Resolutions {
 }
 
 /// One pick of the analyser: the type (+0) and the indices of up to three geometries (+8, +16, +24).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct Pick {
     /// The type of the pick (+0)
     kind: u32,
     /// The geometries of the pick, as indices into the geometries of the analyser
     g: [usize; 3],
+    /// The two parameters of the scale pick of a curve (`DCM2_srg_scale` +32 and +40, `determine_parameters`)
+    params: [f64; 2],
 }
 
 impl Pick {
     /// A pick of the type `kind` with the geometries `g`. O(1).
     const fn new(kind: u32, g: [usize; 3]) -> Self {
-        Self { kind, g }
+        Self {
+            kind,
+            g,
+            params: [0.0; 2],
+        }
     }
 }
 
@@ -268,6 +274,52 @@ impl<'a> ScalablyRigidAnalyser<'a> {
         v.normalised()
     }
 
+    /// The point of slot 61 of the curve `g` at `t` (`parametric_evaluator(t, &P, null, null, null, true,
+    /// DCM_PN_DEFAULT, false)`) in the view `ctx`. O(p²) in the degree.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not a spline: the evaluators of the parametric curves of the application, the conics, and
+    /// the offset curves in the analyser have no port.
+    fn curve_point(g: &BondGeometry, ctx: &ViewContext, t: f64) -> Vec2 {
+        if g.kind.0 != 5 {
+            panic!(
+                "slot 61 of a curve of the type {} in DCM2_srg_scale (0x611930, 0x6124c0) comes with task B.3",
+                g.kind.0
+            );
+        }
+        g.spline_evaluator(ctx, t, true, super::spline_root::PN_DEFAULT).point
+    }
+
+    /// `DCM2_srg_scale::determine_parameters(g)` (0x611930) of the curve `g` in the view `ctx`: the two parameters of
+    /// the scale (+32 and +40), or `None`. O(p²) in the degree.
+    ///
+    /// Slot 66 gives the limits (hi, lo) and the flag `limited`. P0 is the point at lo (slot 61). The second
+    /// parameter t starts at hi, or at (hi + lo)·0.5 for a curve with no limits. Ten times: with P the point at t, a
+    /// distance |P0 − P| of more than L (the linear resolution) gives (lo, t). Else t becomes (t − lo)·0.5 + lo. After
+    /// ten tries, `None`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::curve_point`].
+    fn determine_parameters(&self, g: &BondGeometry, ctx: &ViewContext) -> Option<[f64; 2]> {
+        let limits = g.spline_limits();
+        let p0 = Self::curve_point(g, ctx, limits.lo);
+        let mut t = if limits.limited {
+            limits.hi
+        } else {
+            (limits.hi + limits.lo) * 0.5
+        };
+        for _ in 0..10 {
+            let p = Self::curve_point(g, ctx, t);
+            if (p0 - p).length() > self.res.linear {
+                return Some([limits.lo, t]);
+            }
+            t = (t - limits.lo) * 0.5 + limits.lo;
+        }
+        None
+    }
+
     /// `DCM2_srg_scale::initialise(stack)` (0x611a70). O(n) in the geometries, O(n²) in the lines.
     ///
     /// The walk keeps the lines on a stack, the first point (or circle with a radius of L or less), and the first point
@@ -285,8 +337,7 @@ impl<'a> ScalablyRigidAnalyser<'a> {
     ///
     /// # Panics
     ///
-    /// For the parameters of a spline, a parametric, an offset, or a conic (`determine_parameters` calls slot 66 and
-    /// slot 61 of the curve).
+    /// As [`Self::determine_parameters`].
     fn pick_scale(&self, ctx: &ViewContext) -> Pick {
         let gs = &self.geometries;
         let linear = self.res.linear;
@@ -346,14 +397,13 @@ impl<'a> ScalablyRigidAnalyser<'a> {
         if let Some(e) = ellipse {
             return Pick::new(2, [e, 0, 0]);
         }
-        if [spline, parametric, offset_19, offset, conic]
-            .into_iter()
-            .any(|c| c.is_some())
-        {
-            panic!(
-                "DCM2_srg_scale::determine_parameters (0x611930) of a curve in the scalably rigid analyser comes with \
-                 task B.3"
-            );
+        for c in [spline, parametric, offset_19, offset, conic].into_iter().flatten() {
+            if let Some(params) = self.determine_parameters(&gs[c], ctx) {
+                return Pick {
+                    params,
+                    ..Pick::new(2, [c, 0, 0])
+                };
+            }
         }
         if let (Some(a), Some(b)) = (first, second) {
             return Pick::new(3, [a, b, 0]);
@@ -455,7 +505,8 @@ impl<'a> ScalablyRigidAnalyser<'a> {
 
     /// `DCM2_srg_scale::scale()` (0x6124c0) in the view `ctx`. O(1).
     ///
-    /// - The type 2: the radius of a circle (slot 54), or `(minor + major)·0.5` of an ellipse.
+    /// - The type 2: the radius of a circle (slot 54), `(minor + major)·0.5` of an ellipse, or for a curve |P2 − P1|
+    ///   of the points (slot 61) at the two parameters of `determine_parameters`.
     /// - The type 3: |v1 − v2| of the values of the two geometries (the second read first).
     /// - The type 4: `DCM2_gm_distance_to_point` of the value of the first geometry to the line.
     /// - The type 5: `DCM2_distance_between_lines`, or 0.0 for lines that are not parallel.
@@ -463,7 +514,7 @@ impl<'a> ScalablyRigidAnalyser<'a> {
     ///
     /// # Panics
     ///
-    /// For the type 2 of a curve (slot 61 of the parameters of `determine_parameters`).
+    /// As [`Self::curve_point`].
     fn scale(&self, ctx: &ViewContext) -> f64 {
         let gs = &self.geometries;
         let [a, b, c] = self.scale.g;
@@ -474,9 +525,13 @@ impl<'a> ScalablyRigidAnalyser<'a> {
                     let major = gs[a].ellipse_major_radius(ctx, true);
                     (gs[a].ellipse_minor_radius(ctx, true) + major) * 0.5
                 }
-                4..=6 | 18..=21 => panic!(
-                    "DCM2_srg_scale::scale (0x6124c0) of a curve in the scalably rigid analyser comes with task B.3"
-                ),
+                4..=6 | 18..=21 => {
+                    // The point at +32, then the point at +40, and |P2 − P1|.
+                    let [t1, t2] = self.scale.params;
+                    let p1 = Self::curve_point(&gs[a], ctx, t1);
+                    let p2 = Self::curve_point(&gs[a], ctx, t2);
+                    (p2 - p1).length()
+                }
                 _ => 0.0,
             },
             3 => {
@@ -510,10 +565,31 @@ impl<'a> ScalablyRigidAnalyser<'a> {
     ///
     /// # Panics
     ///
-    /// As `scale` and `satisfies`: for the scale of a curve and the test of a parametric, a spline, or an offset
-    /// curve.
+    /// As `scale`: for the scale of a curve.
     #[must_use]
     pub fn calculate(&self, id: usize) -> (bool, Transform2d) {
+        let (ok, t, _) = self.calculate_with_scale_flag(id);
+        (ok, t)
+    }
+
+    /// `calculate_scalably_rigid_transform(id, &T, null, null, &scaled)` (0x613690): [`Self::calculate`] and the
+    /// flag `scaled` of the output (the decompiled lines 197 thru 217). O(n) in the geometries.
+    ///
+    /// The flag is `false` for a failure and for a scale type of 1 or less. Else it is `true` if the scale object of
+    /// T has a kind other than 0 and is not the identity to A (slot 17, `v_am_i_identity(A)`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::calculate`].
+    #[must_use]
+    pub fn calculate_with_scale_flag(&self, id: usize) -> (bool, Transform2d, bool) {
+        let (ok, t) = self.calculate_transform(id);
+        let scaled = ok && self.scale.kind > 1 && t.scale.kind() != 0 && !t.scale.is_identity(self.res.angular);
+        (ok, t, scaled)
+    }
+
+    /// The body of [`Self::calculate`]. O(n) in the geometries.
+    fn calculate_transform(&self, id: usize) -> (bool, Transform2d) {
         let mut identity = Transform2d::IDENTITY;
         identity.set_identity();
         if !self.initialised {
@@ -587,13 +663,12 @@ impl<'a> ScalablyRigidAnalyser<'a> {
     ///   isotropic factor of a scale) within `tol_l`.
     /// - An ellipse: the centres and the two radii as for a circle (o1 for the major, o2 for the minor radius), and
     ///   the turned directions within `tol_a`.
+    /// - A parametric, a spline, or an offset curve (the types 4, 5, and 18 thru 21): with Ta⁻¹ =
+    ///   `pow(Ta, -1, L, A, E, Lg)` (0xb1ac90, which is `set_inverse(Ta, E)`) and M = `right_multiply(T, Ta⁻¹, A, E)`
+    ///   (0xb1ab30, T ∘ Ta⁻¹), M must be the identity to A and L (`am_i_identity(L, A, E, Lg, false)`, 0xb1a010).
     /// - The other types pass.
     ///
     /// Each test fails with `comisd` and `ja`, thus a NaN passes, except the point and the line distances (`jbe`).
-    ///
-    /// # Panics
-    ///
-    /// For a parametric, a spline, or an offset curve (`DCM2_transform_2d::pow` and `am_i_identity`).
     fn satisfies(&self, id: usize, t: &Transform2d) -> bool {
         let state = TEST_STATES.get(id).copied().unwrap_or(0);
         let ctx = self.ctx(ApplyState(state));
@@ -652,10 +727,14 @@ impl<'a> ScalablyRigidAnalyser<'a> {
                         || (major_a - major_b).abs() > tol_l
                         || (minor_a - minor_b).abs() > tol_l)
                 }
-                4 | 5 | 18..=21 => panic!(
-                    "do_all_geometries_satisfy_transform (0x612b10) of a curve (DCM2_transform_2d::pow) comes with task \
-                     B.3"
-                ),
+                4 | 5 | 18..=21 => {
+                    // `pow(Ta, -1, L, A, E, Lg)` is `set_inverse(Ta, E)`, then `right_multiply(T, Ta⁻¹, A, E)` and
+                    // `am_i_identity(L, A, E, Lg, false)`, which tests with A and L.
+                    let mut m = Transform2d::IDENTITY;
+                    m.set_inverse(&ta, e);
+                    t.compose_onto(&mut m, self.res.angular, e, false);
+                    m.am_i_identity(self.res.angular, self.res.linear)
+                }
                 _ => true,
             };
             if !pass {
@@ -761,6 +840,23 @@ mod tests {
         let (ok, t) = analyser.calculate(1);
         assert!(!ok);
         assert_eq!(t, Transform2d::IDENTITY);
+    }
+
+    /// Two points whose distance doubles give a transform with a scale: the output flag `scaled` of
+    /// `calculate_scalably_rigid_transform` is set. A translation gives no flag.
+    #[test]
+    fn the_scaled_flag_tells_a_scale_from_a_rigid_motion() {
+        let analyser = ScalablyRigidAnalyser::new(
+            vec![point(0.0, 0.0, Vec2::ZERO), point(3.0, 4.0, Vec2::new(3.0, 4.0))],
+            RES,
+            ApplyState(0),
+        );
+        let (ok, t, scaled) = analyser.calculate_with_scale_flag(1);
+        assert!(ok && scaled);
+        assert_eq!(t.scale, Scale::Iso(2.0));
+        let d = Vec2::new(0.5, -2.0);
+        let analyser = ScalablyRigidAnalyser::new(vec![point(0.0, 0.0, d), point(3.0, 4.0, d)], RES, ApplyState(0));
+        assert!(!analyser.calculate_with_scale_flag(1).2);
     }
 
     /// A geometry with the flag 4 does not go into the analysis.

@@ -266,12 +266,22 @@ impl HelpParameters for TestApp {
     }
 }
 
-/// The test application has no parametric curve and no offset curve: each method is the default of the trait, the
-/// same as a null field.
+/// The test application has no parametric curve: each method is the default of the trait, the same as a null field.
 impl Parametrics for TestApp {}
 
-/// Refer to the impl of [`Parametrics`].
-impl Offsets for TestApp {}
+/// Each offset curve is on the side 1 (right) at the distance 0.5 from its parent. The other methods are the
+/// defaults of the trait.
+impl Offsets for TestApp {
+    fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
+        self.record(format!("offset_orientation({}, {})", offset.addr(), parent.addr()));
+        ffi::DCM_offset_side::DCM_OFFSET_RIGHT
+    }
+
+    fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
+        self.record(format!("offset_distance({}, {})", offset.addr(), parent.addr()));
+        0.5
+    }
+}
 
 /// The core calls no output of this trait yet: each method is the default of the trait, the same as a null field.
 impl ValueOutput for TestApp {}

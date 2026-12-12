@@ -5,6 +5,10 @@
 //! Slot 95 (`internal_undo`, 0x811130) stays a stop: `DCM2_idim_sys_manager::undo_evaluation(mode, false)` with the
 //! port of `DCM_undo_evaluation` gave 18 differences in the `pgm` profile (the seed 45: the internal status 16 in
 //! place of 11 after the undo to the previous state, thus the stored statuses of the PGM solves before it differ).
+//! Task C.1ou measured the port again: 27 differences of 321 sessions and no agreement. The usual first difference
+//! is the internal status after `internal_undo(DCM_UNDO_TO_PREVIOUS)`: the original gives 10 for a g node
+//! (`g_internal_status`, the seeds 45, 2281, 2880) and for a d node (`d_internal_status`, the seeds 1490, 2247), where
+//! the port gives the inter status 15 or 1. Thus the inter status slot (+88) after the PGM evaluate script differs.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::UndoMode;
@@ -295,5 +299,94 @@ impl<F: Application> System<F> {
     pub fn pgm_reset(&mut self) {
         self.reset_manager(false, false);
         self.partition();
+    }
+
+    /// Slot 214 `unlock_dcm_solve_statuses()` (0x813880): `unlock` and `reset` of the master solve statuses (manager
+    /// globals +48). O(k) in the log of the solve statuses.
+    pub fn pgm_unlock_dcm_solve_statuses(&mut self) {
+        self.open_master_statuses();
+    }
+
+    /// Slot 217 `lock_dcm_solve_statuses()` (0x813920): `compute_averages` (0x981360) and `lock` of the master solve
+    /// statuses. O(k) in the log of the solve statuses.
+    pub fn pgm_lock_dcm_solve_statuses(&mut self) {
+        self.close_master_statuses();
+    }
+
+    /// Slot 215 `unlock_idim_sys_solve_statuses()` (0x8138a0): a new `DCM2_unlock_ids_list_solve_statuses` of the
+    /// partition list (0x63cf20) at the interface +16: `unlock` and `reset` of the statuses of each partition of the
+    /// list, from the head. A second call replaces the pointer and does not delete the old object. O(n) in the
+    /// partitions.
+    pub fn pgm_unlock_idim_sys_solve_statuses(&mut self) {
+        let partitions = self.partition_list.clone();
+        self.unlock_partition_statuses(&partitions);
+        self.pgm.unlocked_statuses = true;
+    }
+
+    /// Slot 216 `lock_idim_sys_solve_statuses()` (0x8138e0): the object of slot 215, if any, goes. Its destructor
+    /// (0x63cf70) walks the partition list of the time of the delete: `lock` of the statuses of each partition and
+    /// `update_master_solve_statuses` into the master. O(n) in the partitions.
+    pub fn pgm_lock_idim_sys_solve_statuses(&mut self) {
+        if std::mem::take(&mut self.pgm.unlocked_statuses) {
+            let partitions = self.partition_list.clone();
+            self.lock_partition_statuses(&partitions);
+        }
+    }
+
+    /// Slot 218 `set_entry_function(name)` (0x813940): `DCM2_idim_sys_manager::set_entry_function` (0x693770) copies
+    /// 50 bytes of `name` (`strncpy`) to the manager +2248 and writes 0 into the byte +2297, thus the name keeps its
+    /// first 49 bytes and stops at its first zero byte. Then the solve signature (+2336) and the freedom excitation
+    /// signature (+2304) are cleared: only `output_signatures_and_checksums` (slot 221) and the drag output read them,
+    /// and the port has no state for them. O(n) in the name.
+    pub fn pgm_set_entry_function(&mut self, name: &[u8]) {
+        let end = name.iter().take(49).position(|&b| b == 0).unwrap_or(name.len().min(49));
+        self.pgm.entry_function = String::from_utf8_lossy(&name[..end]).into_owned();
+    }
+
+    /// The entry function name that a solve of the manager writes at its start (the 48 bytes +2248 thru +2295 and the
+    /// word +2296, written inline, then the clear of the two signatures): for example `DCM2 EVALUATE` in
+    /// `DCM2_idim_sys_manager::evaluate` (0x69eb90). The solves of an active PGM go to the profile manager and do not
+    /// call the manager function. O(1).
+    pub(crate) fn set_manager_entry_name(&mut self, name: &'static str) {
+        self.pgm.entry_function = name.to_owned();
+    }
+
+    /// Slot 219 `entry_function()` (0x80e550): the text at the manager +2248. O(1).
+    #[must_use]
+    pub fn pgm_entry_function(&self) -> &str {
+        &self.pgm.entry_function
+    }
+
+    /// Slot 220 `printf_signatures()` (0x80e560): the manager globals byte +255. The constructor of the manager
+    /// globals (0x5a6ba0) writes 0 into it (the qword +248 is 0x0001000100010001), and no function of the library
+    /// writes it again, thus the result is `false`. O(1).
+    #[must_use]
+    pub const fn pgm_printf_signatures(&self) -> bool {
+        false
+    }
+
+    /// Slot 221 `output_signatures_and_checksums()` (0x813950): `DCM2_idim_sys_manager::output_signatures_and_checksums`
+    /// (0x698b80) writes the signatures to the standard output only with the manager globals byte +255, which is 0
+    /// (refer to [`Self::pgm_printf_signatures`]). Thus nothing changes. O(1).
+    pub const fn pgm_output_signatures_and_checksums(&self) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::system::System;
+    use crate::system::test_app::TestApp;
+
+    /// `strncpy(+2248, name, 50)` and the zero byte +2297 keep 49 bytes of a long name, and a name stops at its first
+    /// zero byte. A solve of the manager writes its own name.
+    #[test]
+    fn the_entry_function_keeps_49_bytes_of_the_name() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        assert_eq!(s.pgm_entry_function(), "");
+        s.pgm_set_entry_function(&[b'a'; 60]);
+        assert_eq!(s.pgm_entry_function().len(), 49);
+        s.pgm_set_entry_function(b"pgm\0step");
+        assert_eq!(s.pgm_entry_function(), "pgm");
+        s.evaluate(dcm_types::enums::SolvingMode::StandardSolve);
+        assert_eq!(s.pgm_entry_function(), "DCM2 EVALUATE");
     }
 }

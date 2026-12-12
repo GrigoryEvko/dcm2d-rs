@@ -52,7 +52,6 @@ use crate::construct::pattern_star::{ParallelRoot, make_parallel};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 
 /// The bit of d node +296 for an identity: a COINCIDENT between two geometries of the same type.
@@ -513,7 +512,8 @@ impl<F: Application> System<F> {
     /// line get its position and its direction. The result is `true` if an info changes. O(n + b) in the nodes and
     /// the identity bonds.
     ///
-    /// The walk of the unknown list from the head, with a new flag. Each point or line (the type 1 or less) with no
+    /// The walk of the unknown list from the head (`DCM2_g_node_iter`: the members of a set follow the set, refer to
+    /// [`Self::g_list_tree`]), with a new flag. Each point or line (the type 1 or less) with no
     /// flag gives a geometry G and a byte i:
     ///
     /// - A fixed node (+140 is 0), or a node whose `graph_node` is fixed: its own geometry, and i false. A part child
@@ -526,7 +526,8 @@ impl<F: Application> System<F> {
     fn process_identities(&mut self, p: Id<Partition>) -> bool {
         let mut flagged = HashSet::new();
         let mut result = false;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+        // `DCM2_g_node_iter` (`first` 0x5f9960, `next` 0x5f9970) walks the members of each set (slot 26) after the set.
+        for g in self.g_list_tree(self.partitions[p].unknown) {
             let kind = self.geometry(g).kind;
             if !matches!(kind.0, 0 | 1) || flagged.contains(&g) {
                 continue;
@@ -557,14 +558,15 @@ impl<F: Application> System<F> {
     /// a PERPENDICULAR connects to a line with a known direction get that direction. The result is `true` if an info
     /// changes. O(n + b).
     ///
-    /// The walk of the unknown list from the head, with a new flag. A line L with no flag and with an info with +17
+    /// The walk of the unknown list from the head with the members of each set (`DCM2_g_node_iter`), with a new flag.
+    /// A line L with no flag and with an info with +17
     /// gives the stack of `stack_angled(L)` ([`Self::stack_angled`]). Each line X of the stack from the top gets
     /// `update_freedom(X, G, false, true, perpendicular(X, L), i)`, with G the private geometry of the info of L and i
     /// its byte +18 (the original reads the two of them for each X, 0x4cb9a0).
     fn process_angles(&mut self, p: Id<Partition>) -> bool {
         let mut flagged = HashSet::new();
         let mut result = false;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+        for g in self.g_list_tree(self.partitions[p].unknown) {
             if self.geometry(g).kind != GeometryKind::LINE || flagged.contains(&g) {
                 continue;
             }
@@ -613,14 +615,15 @@ impl<F: Application> System<F> {
     /// known position get the position, and the direction of two such points. The result is `true` if an info
     /// changes. O(n · b²).
     ///
-    /// The walk of the unknown list from the head, with a new flag. A point P with no flag gets the flag on it and its
+    /// The walk of the unknown list from the head with the members of each set (`DCM2_g_node_iter`), with a new flag.
+    /// A point P with no flag gets the flag on it and its
     /// identicals (`set_flag_on_identicals`, 0x5efc50). P must have an info I with +16. Then each bond of
     /// `store_all_active(COINCIDENT)` of P from the top ([`Self::active_stack`]), to a line L
     /// ([`Self::line_position`]).
     fn process_line_positions(&mut self, p: Id<Partition>) -> bool {
         let mut flagged = HashSet::new();
         let mut result = false;
-        for point in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+        for point in self.g_list_tree(self.partitions[p].unknown) {
             if self.geometry(point).kind != GeometryKind::POINT || flagged.contains(&point) {
                 continue;
             }
