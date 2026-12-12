@@ -12,15 +12,18 @@
 //!   (0x4b8460) with the local types tables of the sets (the module `type_classes/local.rs`) and
 //!   `DCM2_type_class::perpendicular` (0xb34900), `defined_value` (0x4a43e0), `usable_bond` (0x49ccf0 and 0x49aa60),
 //!   and `exciting_value` (0x4a41e0).
+//! - `stack_constraints_to_fixed` (0x4b60d0) with the `DCM2_cte_tch_constraint` objects, and their measure
+//!   `DCM2_cte_constraint::unsatisfied` in `detect_contradictions` (the module `constraints`, task C.1pi).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
-//! `constant_curvature` of a fixed spline in `stack_from_sets`, `propagate_fully_defining` (0x4b4510),
-//! `class_defined` (0x4b7e30), `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining`
-//! (0x4b9190), the two `propagate_partially_excited` functions (0x49c330 and 0x4a3b30),
-//! `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
-//! `stack_constraints_to_excited` (0x4b5330), `stack_constraints_to_fixed` (0x4b60d0),
-//! `process_redundant_constraints` (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and
-//! `has_fixed_member` (0xb33d90, the timing 3 only).
+//! `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
+//! that its doc names, `class_defined` (0x4b7e30), `propagate_from_internal_freedom` (0x4b8e70),
+//! `propagate_all_fully_defining` (0x4b9190), the two `propagate_partially_excited` functions (0x49c330 and
+//! 0x4a3b30), `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
+//! `stack_constraints_to_excited` (0x4b5330), the `DCM2_cte_h_constraint` (0x4a8f90) and `make_usable_bond`
+//! (0x4a9630, the modes 4 and 5) of `stack_constraints_to_fixed`, `process_redundant_constraints` (0x4b6870), the
+//! circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90, the timing 3
+//! only).
 //!
 //! # The measure
 //!
@@ -48,6 +51,7 @@ use std::collections::HashSet;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::constraints::CteConstraint;
 use super::{Excited, Flagged};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -77,7 +81,7 @@ const MODE_4: i32 = 4;
 const D_OFFSET_TREE: u32 = 0x4;
 
 /// Panic at the entry of a callee of `process_defined_classes` that the port does not have.
-fn core_stop(function: &str, address: u32) -> ! {
+pub(super) fn core_stop(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of DCM2_idimension_system::process_defined_classes comes with task K.5")
 }
 
@@ -117,7 +121,7 @@ impl<F: Application> System<F> {
             if timing == TIMING_REDUNDANT {
                 core_stop("process_redundant_constraints", 0x4b_6870);
             }
-            self.excited_detect_contradictions(&x);
+            self.excited_detect_contradictions(&mut x);
         } else {
             let tt = self.active_tt(p);
             self.type_classes.tables.entry((p, tt)).or_default().contradicted = true;
@@ -572,7 +576,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond item with no partner.
-    fn excited_partner_class(&self, item: Id<TcItem>) -> Id<TypeClass> {
+    pub(super) fn excited_partner_class(&self, item: Id<TcItem>) -> Id<TypeClass> {
         let partner = self.type_classes.items[item]
             .partner
             .expect("a bond item of DCM2_constrained_to_excited has a partner item (+80)");
@@ -633,23 +637,27 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_constrained_to_excited::detect_contradictions()` (0x4b7110). O(n) in the classes.
+    /// `DCM2_constrained_to_excited::detect_contradictions()` (0x4b7110). O(n) in the classes, plus the measures.
     ///
-    /// For each class of +1104 (from the newest): `stack_constraints_to_excited` and `stack_constraints_to_fixed`,
-    /// and `unsatisfied` of each constraint whose support class is flagged. Then for each class of +2200:
-    /// `stack_constraints_to_fixed`. A violated constraint gives `force_contradicted` to its classes and sets the byte
-    /// +13976. With no class in the two flagged nodes, the function does nothing.
+    /// 1. For each class of +1104 (from the newest, the stack data +2144 from the index 0):
+    ///    `stack_constraints_to_excited` and `stack_constraints_to_fixed`, then the measure of each constraint of the
+    ///    local stack as in step 2.
+    /// 2. For each class c of +2200 (from the newest, the stack data +3240 from the index 0):
+    ///    `stack_constraints_to_fixed(c, S, a3, false)` with a3 = the mode is not 4 or 5
+    ///    ([`Self::excited_stack_constraints_to_fixed`]) into a new local stack S. Each constraint of S from the
+    ///    newest, up to a null one: a constraint with a d node (slot 30) whose compute class (slot 34) is flagged (the
+    ///    masks +2168 and +3264) gets `unsatisfied(g)` ([`Self::cte_unsatisfied`]) with g the kind of c (the types
+    ///    table +8 → +44). The result 1 gives `force_contradicted` (0xb32a30, [`Self::overdefine_class`]) to the
+    ///    compute, the support (slot 36), and the support2 (slot 38, if any) classes in the modes other than 4, and
+    ///    sets the byte +13976.
     ///
-    /// The second walk, of the classes of +2200 (from the newest), calls `stack_constraints_to_fixed(c, stack,
-    /// a3, false)` with a3 = the mode is not 4 or 5 ([`Self::excited_stack_constraints_to_fixed`]). A class with no
-    /// constraint changes nothing.
+    /// With no class in the two flagged nodes, the function does nothing.
     ///
     /// # Panics
     ///
-    /// For a class of +1104: `stack_constraints_to_excited` is not in the port (task K.5). For a constraint of
-    /// `stack_constraints_to_fixed`: the constraint objects and `DCM2_cte_constraint::unsatisfied` (0x4a7f80) are not
-    /// in the port (task K.5).
-    fn excited_detect_contradictions(&self, x: &Excited) {
+    /// For a class of +1104: `stack_constraints_to_excited` is not in the port (task K.5). For the panics of
+    /// [`Self::excited_stack_constraints_to_fixed`] and [`Self::cte_unsatisfied`].
+    pub(super) fn excited_detect_contradictions(&mut self, x: &mut Excited) {
         if let Some(c) = x.defined.newest_first().next() {
             let kind = self.type_classes.classes[c].kind().0;
             core_stop(
@@ -658,22 +666,32 @@ impl<F: Application> System<F> {
             );
         }
         let a3 = !matches!(x.mode, 4 | 5);
-        for c in x.fixed.newest_first() {
-            if let Some(what) = self.excited_stack_constraints_to_fixed(x, c, a3, false) {
-                let kind = self.type_classes.classes[c].kind().0;
-                core_stop(
-                    &format!(
-                        "the {what} of stack_constraints_to_fixed of a class of the kind {kind} in detect_contradictions"
-                    ),
-                    0x4b_60d0,
-                );
+        let fixed: Vec<Id<TypeClass>> = x.fixed.newest_first().collect();
+        for c in fixed {
+            let stack = self.excited_stack_constraints_to_fixed(x, c, a3, false);
+            let g = self.type_classes.classes[c].kind();
+            for &k in stack.iter().rev() {
+                let compute = self.cte_compute_class(k);
+                if !x.flagged(Some(compute)) || self.cte_unsatisfied(x, k, g) != 1 {
+                    continue;
+                }
+                if x.mode != MODE_4 {
+                    let support = self.cte_support_class(k);
+                    let support2 = self.cte_support2_class(x, k);
+                    self.overdefine_class(compute);
+                    self.overdefine_class(support);
+                    if let Some(t) = support2 {
+                        self.overdefine_class(t);
+                    }
+                }
+                x.stops[0] = true;
             }
         }
     }
 
-    /// The walks of `DCM2_constrained_to_excited::stack_constraints_to_fixed(c, stack, a3, a4)` (0x4b60d0) up to the
-    /// first constraint that the function makes: the name of that constraint, or `None` if the stack stays empty.
-    /// O(b) in the bond items and the bonds of the members.
+    /// `DCM2_constrained_to_excited::stack_constraints_to_fixed(c, stack, a3, a4)` (0x4b60d0): the constraints of
+    /// the class `c` to the fixed classes, in the sequence of the pushes (the original pushes at `data − 8`, thus the
+    /// reads from the index 0 take the last one first). O(b) in the bond items and the bonds of the members.
     ///
     /// 1. Each bond item of `c` from the head whose partner class is in +2200 (the mask +3264), whose d node d has no
     ///    exciting value, a defined value, and is not within a set (slot 263): a star d node (slot 324) needs rows
@@ -681,8 +699,9 @@ impl<F: Application> System<F> {
     ///    have the component of `c` (`star_has_component`), and the class is the class of the third node for
     ///    `g_comp_third` (in the modes 0 thru 5). A star d node of a star that is not rigid reads slot 30 of the item
     ///    (`DCM2_tc_h_node::third`, null): no constraint. Then a usable bond (`usable_bond(h, true)`) makes a
-    ///    `DCM2_cte_tch_constraint`, and else `make_usable_bond` (0x4a9630), which gives null in the modes other than
-    ///    4 and 5.
+    ///    `DCM2_cte_tch_constraint` (0x4a8df0), and else `make_usable_bond` (0x4a9630), which gives null in the modes
+    ///    other than 4 and 5. The original also pushes the partner class onto a local flagged set if d is not moved
+    ///    (`DCM2_d_node::moved`). Only its destructor reads the set, thus the port keeps no set.
     /// 2. With `a3`: each member from the head and each bond of its list (+168) from the head whose d node is a star d
     ///    node (slot 279) with a defined value, a usable bond (the clone of `usable_bond`), no bond item in the active
     ///    tt (`DCM2_h_node::tc_h_node`), no bit of `applies_to` of the bond in its integer +48, and rows: the
@@ -690,13 +709,18 @@ impl<F: Application> System<F> {
     ///    node without `a4`) with all bits of e (`equiv_g_comp` of `c`). Then the classes of the other two nodes of
     ///    the star (for `applies_to` of the first bond of each other star d node) in +2200 make a
     ///    `DCM2_cte_h_constraint`.
-    fn excited_stack_constraints_to_fixed(
+    ///
+    /// # Panics
+    ///
+    /// At `make_usable_bond` in the modes 4 and 5, and at a `DCM2_cte_h_constraint` (0x4a8f90): task K.5.
+    pub(super) fn excited_stack_constraints_to_fixed(
         &self,
         x: &Excited,
         c: Id<TypeClass>,
         a3: bool,
         a4: bool,
-    ) -> Option<&'static str> {
+    ) -> Vec<CteConstraint> {
+        let mut stack = Vec::new();
         let class = &self.type_classes.classes[c];
         let tt = class.tt;
         for &item in &class.items {
@@ -733,14 +757,19 @@ impl<F: Application> System<F> {
                 }
             }
             if self.excited_usable_bond(x, h, true) {
-                return Some("DCM2_cte_tch_constraint");
-            }
-            if matches!(x.mode, 4 | 5) {
-                return Some("make_usable_bond (0x4a9630)");
+                stack.push(CteConstraint::Tch(item));
+            } else if matches!(x.mode, 4 | 5) {
+                core_stop(
+                    &format!(
+                        "make_usable_bond of stack_constraints_to_fixed of a class of the kind {}",
+                        class.kind().0
+                    ),
+                    0x4a_9630,
+                );
             }
         }
         if !a3 {
-            return None;
+            return stack;
         }
         let e = super::equiv_g_comp(class.kind());
         for &g in &class.members {
@@ -779,11 +808,17 @@ impl<F: Application> System<F> {
                     && x.fixed.contains(t1)
                     && x.fixed.contains(t2)
                 {
-                    return Some("DCM2_cte_h_constraint");
+                    core_stop(
+                        &format!(
+                            "the DCM2_cte_h_constraint of stack_constraints_to_fixed of a class of the kind {}",
+                            class.kind().0
+                        ),
+                        0x4a_8f90,
+                    );
                 }
             }
         }
-        None
+        stack
     }
 
     /// `DCM2_constrained_to_excited::set_partially_excited_by_line_intersections()` (0x4a54c0). O(b²) in the bond
@@ -1233,7 +1268,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::equal_dist()` (slot 274, 0x401fb0): the equal size of the hes node of `d` (the handler +288 →
     /// +16) if it is an equal distance (slot 270, `DCM2_equal_dist::equal_dist`), else `None`. O(1).
-    fn excited_equal_dist(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+    pub(super) fn excited_equal_dist(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].equal {
             Some(
                 EqualLink::Handler { size, .. }
@@ -1251,7 +1286,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a PATTERNED (0x7bd820) and an EQUAL_RELATIVE_TRANSFORM (0x94b8e0): the star +320 (task K.5).
-    fn excited_rigid_star_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+    pub(super) fn excited_rigid_star_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         match self.d_nodes[d].kind {
             ConstraintKind::SYMMETRIC => self.d_nodes[d].star,
             ConstraintKind::PATTERNED => core_stop("DCM2_patterned_d_node::rigid_star_node", 0x7b_d820),
