@@ -167,6 +167,9 @@ struct PortState {
     /// The active g node of each conic, by scenario id: the answer of `conic_update` records the g node of the conic
     /// in its call of `DCM_update_conic`, as the C runner does (refer to `frustum::misc::ConicUpdater`)
     conics: HashMap<u32, Id<GNode>>,
+    /// The loop d nodes and the g nodes of the run in the sequence of their ids, as the C runner gives them to the
+    /// mock before each step (`sync_pgm`): slot 110 of the profile manager asks their transmit tags
+    pgm_nodes: (Vec<Id<dcm_core::pgm::loops::HighLevelD>>, Vec<Id<GNode>>),
 }
 
 impl PortState {
@@ -296,6 +299,7 @@ impl PortApp {
                 nodes: HashMap::new(),
                 variables: HashMap::new(),
                 conics: HashMap::new(),
+                pgm_nodes: (Vec::new(), Vec::new()),
             })),
             registered: registered.iter().cloned().collect(),
             journal: RefCell::new(JournalPointers::default()),
@@ -2289,6 +2293,7 @@ impl PortPlay {
 
     /// Play one step. The outer error is an error of the scenario, and the inner error is the cause of a stop.
     fn step(&mut self, step: &Step) -> Result<StepOutcome, Error> {
+        self.sync_pgm_nodes();
         Ok(match step {
             Step::Add { id } => self.add(*id),
             Step::AddAll => {

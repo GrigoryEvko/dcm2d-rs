@@ -34,7 +34,9 @@
 pub mod edit;
 mod erase;
 pub mod evaluate;
+mod files;
 pub mod frustum;
+mod help;
 pub mod hub;
 pub mod hub_aniso;
 pub mod hub_aniso_compute;

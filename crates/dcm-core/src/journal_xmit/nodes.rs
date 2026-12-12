@@ -192,6 +192,26 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
         }
     }
 
+    /// `DCM2_debug_xmit::xmit_pgm_list(kind)` (0x348aa0): 1 with no PGM part (`manager` is `None`, the byte +173 is
+    /// clear). Else slot 112 of the profile manager with the counters, and the result of the slot. O(1).
+    ///
+    /// The input buffer holds 0 and the counters +16, +20, +28, and +24 (`pshufd 0xB4`), and the output buffer 0 and
+    /// four times −1 (`pcmpeqd`). After the call the counters +16, +20, +24, and +28 get the words 0, 1, 3, and 2 of
+    /// the output (`pshufd 0xB4` again). The port has no counter +16 (`initialise` writes 0, and only the destructor
+    /// reads it after the footer): its input is 0. Measured in the `pgm` seed 1779: with the mock, which writes nothing,
+    /// the first geometry of the file after the PGM list 0x40 is `CLASS POINT -1`, then `CLASS VERTEX 0` and
+    /// `POSITION -1`.
+    pub(super) fn pgm_list(&mut self, manager: Option<&dyn crate::pgm::ProfileManager>, kind: u32) -> bool {
+        let Some(manager) = manager else {
+            return true;
+        };
+        let (result, out) = manager.xmit_pgm_list(kind, [0, self.position, self.picking, self.tag]);
+        self.position = out[1];
+        self.tag = out[3];
+        self.picking = out[2];
+        result
+    }
+
     /// `true` if the manager globals byte +146 is set during the walks: the query of `DCM_debug_xmit`. Then each
     /// value of the application comes from the frustum.
     fn asks(&self) -> bool {

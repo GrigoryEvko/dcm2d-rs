@@ -504,9 +504,14 @@ pub(crate) mod tests {
         fn iteration_query(&self) -> i32 {
             0
         }
-        fn xmit_pgm_list(&self, _: u32) -> bool {
-            true
+        fn xmit_pgm_list(&self, _: u32, _: [i32; 4]) -> (bool, [i32; 4]) {
+            (true, [-1; 4])
         }
+        fn start_pgm_xmit(&self, _: &mut dyn Interface) {}
+        fn pgm_version_text(&self, _: i32) -> Option<String> {
+            None
+        }
+        fn end_pgm_xmit(&self) {}
         fn trimmed_loop_value(&self, _: AppPtr, _: i32) -> f64 {
             unreachable!("the loops of the test do not constrain an offset")
         }
@@ -603,6 +608,18 @@ pub(crate) mod tests {
         };
         assert!(s.update_loop_d_gnodes(h, [true, false, false], &input));
         (s, g, h)
+    }
+
+    /// The loop node takes the next s node handle after the geometry (measured in the `pgm` seed 1779 through the
+    /// NODE_HANDLE of a later node), and slot 130 gives 1 for a node with no coincident on a parametric, 0 for null.
+    #[test]
+    fn a_loop_node_takes_a_handle() {
+        let (mut s, g, h) = loop_system(&[Shape::Circle([0.0, 0.0], 2.0)], &[], (None, 0, None));
+        let circle = s.node_handles[&crate::system::delete::g_handle(g[0])];
+        assert_eq!(s.node_handles[&crate::system::delete::l_handle(h)], circle + 1);
+        assert_eq!(s.globals.handle_counter, circle + 2);
+        assert_eq!(s.pgm_update_edge_help_points(Some(g[0])), 1);
+        assert_eq!(s.pgm_update_edge_help_points(None), 0);
     }
 
     #[test]
