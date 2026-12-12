@@ -627,6 +627,28 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 39 `vtk_frustum_mode()` (0x80efa0): the value of option 1038200 (`FVTK_FRUSTUM_MODE`). The slot returns
+    /// the integer of the option, and its caller reads the low byte. O(1).
+    #[must_use]
+    pub fn pgm_vtk_frustum_mode(&self) -> i32 {
+        self.globals.options.get(crate::options::keys::VTK_FRUSTUM_MODE)
+    }
+
+    /// Slot 40 `evaluation_for_x2d()` (0x80e480): `true` if the object +3280 of the main partition is not null. Only
+    /// the X2D layer makes that object, and the partition object +3280 is null in the port, thus the result is
+    /// `false`. O(1).
+    #[must_use]
+    pub const fn pgm_evaluation_for_x2d(&self) -> bool {
+        false
+    }
+
+    /// Slot 105 `pgm_main_solving_loop_flag()` (0x80e4a0): the manager globals byte +371, which slot 106 writes
+    /// ([`super::Pgm::main_solving_loop`]). O(1).
+    #[must_use]
+    pub const fn pgm_main_solving_loop_flag(&self) -> bool {
+        self.pgm.main_solving_loop
+    }
+
     /// Slot 210 `current_version_greater_than(major, minor, patch)` (0x813aa0): `true` if the behaviour version of the
     /// system (the version set +24 of the manager globals +72) is more than the given version, in the order of the
     /// major, the minor, and the patch value. O(1).

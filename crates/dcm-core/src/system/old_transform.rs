@@ -62,6 +62,12 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> (bool, DraggingResult) {
         self.assert_no_frustum_reads();
+        // The three manager functions write their entry function names (0x69c090, 0x69c5d0, 0x69cb20).
+        self.set_manager_entry_name(match form {
+            OldTransformForm::One => "DCM2 OLD_TRANSFORM_AND_EVALUATE_MODE",
+            OldTransformForm::Each => "DCM2 OLD_TRANSFORM_AND_EVALUATE2",
+            OldTransformForm::EachWithTypes => "DCM2 OLD_TRANSFORM_AND_EVALUATE3",
+        });
         self.open_master_statuses();
         let result = self.old_transform_window(drags, form, values, option, mode as i32);
         self.close_master_statuses();
