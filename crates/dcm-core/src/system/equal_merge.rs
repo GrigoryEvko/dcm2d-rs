@@ -156,7 +156,7 @@ impl<F: Application> System<F> {
                 Some(EqualLink::Handler { origin, .. }) => origin,
                 ref other => panic!("a hes node of a DCM2_equal_dist has an equal distance handler, not {other:?}"),
             };
-            if let Some(EqualLink::Owner { size, .. }) = self.d_nodes[origin].equal.as_mut()
+            if let Some(EqualLink::Owner { size, .. }) = origin.and_then(|o| self.d_nodes[o].equal.as_mut())
                 && *size == a1
             {
                 *size = this;
@@ -197,8 +197,8 @@ impl<F: Application> System<F> {
         }
         for x in self.equal_size(a1).hes.clone() {
             let origin = match self.d_nodes[x].equal {
-                Some(EqualLink::Handler { origin, .. } | EqualLink::Derivative { origin, .. }) => Some(origin),
-                Some(EqualLink::Parameter { origin, .. }) => origin,
+                Some(EqualLink::Derivative { origin, .. }) => Some(origin),
+                Some(EqualLink::Handler { origin, .. } | EqualLink::Parameter { origin, .. }) => origin,
                 _ => None,
             };
             if let Some(o) = origin {

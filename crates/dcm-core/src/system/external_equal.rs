@@ -312,7 +312,7 @@ impl<F: Application> System<F> {
             ConstraintKind::DISTANCE,
             "add_equal_constraint_d writes the type 0"
         );
-        let internal = self.new_internal_distance(p, g1, g2, data.size, d);
+        let internal = self.new_internal_distance(p, g1, g2, data.size, Some(d));
         if let Some(e) = self.external_equal.get_mut(&d) {
             e.internal = Some(internal);
         }
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(s.d_nodes[internal].kind, ConstraintKind::DISTANCE);
         assert!(matches!(
             s.d_nodes[internal].equal,
-            Some(EqualLink::Handler { size: x, origin, .. }) if x == size && origin == d
+            Some(EqualLink::Handler { size: x, origin, .. }) if x == size && origin == Some(d)
         ));
         assert_eq!(s.equal_size(size).hes, [internal]);
         assert!(
