@@ -481,6 +481,13 @@ impl<F: Application> System<F> {
             && available == [false, true]
             && data.parameters[1].is_some();
         if line_curve {
+            // With `a1`, the matrix session of the seed 3810 differs from the original by 1 ULP in a later `transform`
+            // output (the entry 548, after the agreement of this path from the entry 277), task C.1ph.
+            assert!(
+                !a1,
+                "DCM2_correct_dimension_points of a line and a spline, a conic, or a parametric curve in \
+                 DCM2_dm_update_help_points (0x395280) comes with task C.1ph: the matrix seed 3810 differs by 1 ULP"
+            );
             self.update_curve_line_help_points(d, 1, a1, a2);
             return;
         }

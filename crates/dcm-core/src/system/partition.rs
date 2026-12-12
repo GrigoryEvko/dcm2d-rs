@@ -766,7 +766,41 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 163 of the g node `x`: `DCM2_g_node_data::associated` (0x6a8cc0), `DCM2_variable_g_node::associated`
+    /// `DCM2_variable_g_node::associated` (slot 163, 0x6a95c0) of the public variable `x`: only v nodes go on the v
+    /// stack. O(k) in the e nodes and the v nodes of `x`.
+    ///
+    /// 1. The v node of the cf node +528 (the d node or the r node of a dimension variable).
+    /// 2. The e node of each cf node of the cf list (+344), from the head. The cf node of step 1 is also in the list,
+    ///    and its v node has the walk flag.
+    /// 3. The dormant cf list: the port keeps no dormant cf node of a variable.
+    /// 4. The v nodes of the origins (+240), as [`Self::fill_origin_v_nodes`]: the d nodes of `DCM_add_dv`.
+    /// 5. The spline of the interpolation condition +536 on the g stack: the port makes no interpolation condition
+    ///    with a variable.
+    ///
+    /// The function does not walk the bond list (+168). Thus the g node at the other end of a bond of a d node on the
+    /// variable goes on the g stack only through that d node, in the round of the v stack. Measured with `gdb` in the
+    /// API model of the seed 3816: in the partition of `DCM_dynamic_evaluate_partitionsg`, the fill of the first group
+    /// takes the variable 47, and the spline 85 of its `DCM_add_dv` d node comes after the nodes 24 thru 6 of the
+    /// group. The order of the split tests of the fixed lines 3 and 100 follows (refer to [`Self::partition_nodes`]).
+    fn variable_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        let variable = self.g_nodes[x]
+            .public_variable
+            .as_deref()
+            .expect("the node is a public variable");
+        let dimension = variable.dimension;
+        let equations = variable.equations.clone();
+        match dimension {
+            Some(VNode::D(d)) => self.fill_d_node(d, group, walk),
+            Some(VNode::R(r)) => self.fill_r_node(r, group, walk),
+            None => {}
+        }
+        for e in equations {
+            self.fill_equation(e, group, walk);
+        }
+        self.fill_origin_v_nodes(x, group, walk);
+    }
+
+    /// Slot 163 of the g node `x`: `DCM2_g_node_data::associated` (0x6a8cc0), [`Self::variable_associated`]
     /// (0x6a95c0), or the pattern forms (refer to [`Self::pattern_associated`]). O(b) in the bonds and the v nodes of
     /// `x`.
     ///
@@ -779,22 +813,15 @@ impl<F: Application> System<F> {
             self.t_associated(x, group, walk);
             return;
         }
+        if self.g_nodes[x].public_variable.is_some() {
+            self.variable_associated(x, group, walk);
+            return;
+        }
         if let Some(set) = self.g_nodes[x].original_set {
             found(&mut self.g_nodes, set, &mut walk.g);
         }
         self.fill_origin_v_nodes(x, group, walk);
-        if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
-            let dimension = variable.dimension;
-            let equations = variable.equations.clone();
-            match dimension {
-                Some(VNode::D(d)) => self.fill_d_node(d, group, walk),
-                Some(VNode::R(r)) => self.fill_r_node(r, group, walk),
-                None => {}
-            }
-            for e in equations {
-                self.fill_equation(e, group, walk);
-            }
-        } else if let Some(e) = self.geometry_term_equation(x) {
+        if let Some(e) = self.geometry_term_equation(x) {
             // The cf list (+344) of a geometry holds its g node terms.
             self.fill_equation(e, group, walk);
         }
@@ -1240,6 +1267,7 @@ struct Numbers {
 }
 
 mod between_fixed;
+pub(crate) use between_fixed::measured_alignment;
 mod e_list;
 pub(crate) mod identicals;
 mod identity;

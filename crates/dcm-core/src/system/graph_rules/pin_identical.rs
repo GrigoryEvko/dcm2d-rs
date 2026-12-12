@@ -198,7 +198,7 @@ impl<F: Application> System<F> {
     /// not 0 (`DCM2_circular_pattern_node::relative_multiplier`, 0x79db20), that value in the range of the count.
     /// The linear pattern node (0x7a5530) and the relative transform node (0x94d3e0) give `a − b`. O(1) for the count
     /// 0, else O(|a − b| / count).
-    fn relative_multiplier(&self, hub: Id<GNode>, a: i32, b: i32) -> i32 {
+    pub(super) fn relative_multiplier(&self, hub: Id<GNode>, a: i32, b: i32) -> i32 {
         let v = a.wrapping_sub(b);
         if self.geometry(hub).kind != GeometryKind::CIRCULAR_PATTERN {
             return v;

@@ -420,7 +420,7 @@ impl<F: Application> System<F> {
     ///   result is `None`. Else ANTI_ALIGN (3) if d1 · d2 is less than 0, else ALIGN (2).
     /// - The perpendicular test: a PERPENDICULAR (the type 5), and in `verify_direction_alignment` each other d node.
     ///   If d1 and d2 are parallel (|d1 × d2| less than the tolerance), the result is `None`. Else ANTICLOCKWISE (5) if
-    ///   d1 × d2 is not less than 0, else CLOCKWISE (4).
+    ///   d1 × d2 is not less than 0 or a NaN (`ucomisd` with `setbe`), else CLOCKWISE (4).
     /// - In `update_direction_alignment`, each other d node keeps CURRENT: the include then uses the offset −1.
     ///
     /// # Panics
@@ -458,7 +458,8 @@ impl<F: Application> System<F> {
             return None;
         }
         let (d2, d1) = (direction(g2), direction(g1));
-        Some(i32::from(d1.cross(d2) >= 0.0) + 4)
+        // `ucomisd` with `setbe` (0x27c7d2 and 0x27c96b): a NaN gives ANTICLOCKWISE (5).
+        Some(i32::from(crate::branch::jbe(0.0, d1.cross(d2))) + 4)
     }
 
     /// `DCM2_g_node::relative_alignment(a1)` (0x3b9700) of `g` in the table of `p` and `tt`: a `DCM_alignment`. O(1).

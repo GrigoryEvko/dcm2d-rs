@@ -631,8 +631,12 @@ impl<F: Application> System<F> {
     /// the members of "gext" and then the other members, each group in the sequence of L before the function.
     ///
     /// With `use_type_classes`, the two flags are `DCM2_local_type_class_cacher` objects: `hit` and `cache` read the
-    /// local type class of a member (`DCM2_g_node::local_type_class`). The port keeps no local type class of a set
-    /// member (refer to [`Self::add_to_set`]), thus `hit` gives `false` and each pair gets the test.
+    /// local type class of the full component of a member (`DCM2_g_node::local_type_class`, refer to the module
+    /// `type_classes/local.rs`). The first cacher holds the classes of the members of "gext" that the walk saw, and a
+    /// member with a class there gets no walk. The second cacher, new for each g, holds the classes of the partners
+    /// of g: a partner whose class is in one of the two cachers gets no test. Two members share a local class only
+    /// after a merge of `add_concentrics` or `add_angular_constraints` (refer to
+    /// [`Self::between_fixed_local_classes`]).
     ///
     /// # Panics
     ///
@@ -650,14 +654,29 @@ impl<F: Application> System<F> {
         };
         let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
         let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        // Without the type classes, the flags are on the nodes, and each walk sees a node one time: no hit.
+        let cachers = self.use_type_classes();
+        let mut outer_cache = HashSet::new();
         for (i, &g) in outer.iter().enumerate() {
-            for &h in &others {
-                if pair(kind(self, g), kind(self, h), 3) {
-                    self.set_member_make_coi(b, g, h);
+            if cachers {
+                if self.local_cacher_hit(&outer_cache, g) {
+                    continue;
                 }
+                self.local_cacher_cache(&mut outer_cache, g);
             }
-            for &h in &outer[i + 1..] {
-                if pair(kind(self, g), kind(self, h), 6) {
+            let mut inner_cache = HashSet::new();
+            for (&h, upper) in others
+                .iter()
+                .map(|h| (h, 3))
+                .chain(outer[i + 1..].iter().map(|h| (h, 6)))
+            {
+                if cachers {
+                    if self.local_cacher_hit(&outer_cache, h) || self.local_cacher_hit(&inner_cache, h) {
+                        continue;
+                    }
+                    self.local_cacher_cache(&mut inner_cache, h);
+                }
+                if pair(kind(self, g), kind(self, h), upper) {
                     self.set_member_make_coi(b, g, h);
                 }
             }
@@ -701,44 +720,14 @@ impl<F: Application> System<F> {
         let kind = self.geometry(curve).kind.0;
         let made = match kind {
             4..=6 => {
-                if self.bf_coincident(curve, point).is_some_and(|h| {
-                    self.p_nodes
-                        .by_bond
-                        .get(&h)
-                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
-                }) {
-                    return;
-                }
-                let geometry = self.bond_geometry(curve);
-                let limits = geometry.spline_limits();
-                if !limits.limited {
-                    return;
-                }
-                let at = |t: f64| {
-                    crate::construct::spline_root::curve_point(
-                        &geometry,
-                        &globals.view,
-                        t,
-                        crate::construct::spline_root::PN_DEFAULT,
-                    )
-                };
-                let t = if linear > (at(limits.lo) - position).length() {
-                    limits.lo
-                } else if linear > (at(limits.hi) - position).length() {
-                    limits.hi
-                } else {
-                    return;
-                };
-                self.make_para_point_bond(b, curve, point, position, t);
+                self.make_para_point_coi(b, curve, point);
                 return;
             }
             3 => {
-                if self.bf_coincident(curve, point).is_some_and(|h| {
-                    self.bonds[h]
-                        .pair
-                        .and_then(|pair| self.p_nodes.by_bond.get(&pair))
-                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
-                }) {
+                if self
+                    .bf_coincident(curve, point)
+                    .is_some_and(|h| self.bonds[h].pair.is_some_and(|pair| self.has_fixed_parameter(pair)))
+                {
                     return;
                 }
                 ellipse_coincident_to_point(position, &self.bond_geometry(curve), linear, &globals)
@@ -792,6 +781,104 @@ impl<F: Application> System<F> {
         }
         let set = self.my_set(a1);
         set.is_some() && set == self.my_set(a2) && set == self.d_inside_set(d)
+    }
+
+    /// `DCM2_between_fixed::make_para_point_coi(curve, point)` (0x25f690) of the fixed point `point` on the fixed
+    /// parametric curve `curve`. The result (`true` for a curve with limits that makes or finds no bond) is not read
+    /// by the callers. O(b) in the COINCIDENT bonds of the curve, plus the evaluation of the curve.
+    ///
+    /// 1. An existing COINCIDENT of the pair ([`Self::bf_coincident`]) with a fixed parameter of its bond on the curve
+    ///    (`DCM2_h_node::has_fixed_parameter`, 0x859d90) gives no bond.
+    /// 2. The position P of the point (slot 400 with `true`), then the limits of the curve (slot 66): no limits give
+    ///    no bond.
+    /// 3. The points of the curve at the lower limit, then at the upper limit (slot 61 with `transformed` and the side
+    ///    2): the original evaluates the two before the compare. If L > |A − P| at the lower limit, its parameter, else
+    ///    if L > |B − P| at the upper limit, its parameter, goes to [`Self::make_para_point_bond`]. Else no bond.
+    fn make_para_point_coi(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>) {
+        if self
+            .bf_coincident(curve, point)
+            .is_some_and(|h| self.has_fixed_parameter(h))
+        {
+            return;
+        }
+        let GeometryValue::Point { position } = self.value(point) else {
+            unreachable!("make_para_point_coi (0x25f690) has a point")
+        };
+        let globals = self.bond_globals();
+        let geometry = self.bond_geometry(curve);
+        let limits = geometry.spline_limits();
+        if !limits.limited {
+            return;
+        }
+        let at = |t: f64| {
+            crate::construct::spline_root::curve_point(
+                &geometry,
+                &globals.view,
+                t,
+                crate::construct::spline_root::PN_DEFAULT,
+            )
+        };
+        let (low, high) = (at(limits.lo), at(limits.hi));
+        let t = if globals.linear > (low - position).length() {
+            limits.lo
+        } else if globals.linear > (high - position).length() {
+            limits.hi
+        } else {
+            return;
+        };
+        self.make_para_point_bond(b, curve, point, position, t);
+    }
+
+    /// `DCM2_between_fixed::duplicate_external_coi_on_para(curve, point)` (0x2619c0): `true` if the walk made a copy of
+    /// a COINCIDENT of `point` to a curve of the identity class of `curve`. O(b) in the bonds of the point.
+    ///
+    /// With the byte +32 (in the partition), the result is `false`. Else each bond of the point (all the bonds of the
+    /// list +168, from the head) that is passive (+52 is not 0), has a COINCIDENT d node with no bit 1 of +296 (not
+    /// between fixed), and whose pair is on a node of the identity class of `curve` (+144, more than 0) is a
+    /// candidate if `has_fixed_parameter` of the pair and slot 107 of the d node (`satisfied(true, false, false)`)
+    /// are `true`. Each candidate gets `duplicate_bond_with_parameters` (0x2617d0) and the `make_fixed_parameter` of
+    /// its copy, and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate pair with a fixed parameter: the satisfied test and the copy of the bond have no port (task
+    /// C.1ml).
+    fn duplicate_external_coi_on_para(&self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>) -> bool {
+        if b.in_partition {
+            return false;
+        }
+        let class = self.g_nodes[curve].identity_class;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[point].bonds) {
+            let d = self.bonds[h].d_node;
+            if !self.bonds[h].passive
+                || self.d_nodes[d].kind != ConstraintKind::COINCIDENT
+                || self.d_nodes[d].flags & BETWEEN_FIXED != 0
+            {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.g_nodes[self.bonds[pair].g_node].identity_class;
+            if other > 0 && other == class && self.has_fixed_parameter(pair) {
+                crate::system::t_nodes::t_node_stop(
+                    "the satisfied test and duplicate_bond_with_parameters (0x2617d0) of \
+                     DCM2_between_fixed::duplicate_external_coi_on_para",
+                    0x26_19c0,
+                );
+            }
+        }
+        false
+    }
+
+    /// `DCM2_between_fixed::point_para_coi_possible(point, curve)` (0x25ae90): `true` if a TANGENT of `curve`
+    /// (`store_all_active(7)`, read from the top) goes to a node that is not fixed (+140 is not 0) and is coincident
+    /// to `point` (`DCM2_g_node::coincident_to`). O(b) in the bonds of the curve and of the point.
+    fn point_para_coi_possible(&self, point: Id<GNode>, curve: Id<GNode>) -> bool {
+        let mut tangents = Vec::new();
+        self.store_active_bonds_of_kind(curve, ConstraintKind::TANGENT, None, &mut tangents);
+        tangents.iter().rev().any(|&h| {
+            let other = self.other_node(h);
+            self.g_nodes[other].fixed != FixedState::FIXED && self.coincident_to(point, other)
+        })
     }
 
     /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and
@@ -1018,21 +1105,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes, for a parametric curve in X (`make_para_point_coi`), and for a point on an ellipse: the original
-    /// makes a bond with help points there (the decompiled lines 305 thru 340, task C.1ml).
+    /// With t nodes, for a point on an ellipse: the original makes a bond with help points there (the decompiled lines
+    /// 305 thru 340, task C.1ml). For the panics of [`Self::parametric_pair`].
     fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
         }
-        // With a curve of the types 4 thru 6 in X (decompiled lines 72 thru 104), each pair takes the parametric branch,
-        // and with t nodes that branch calls `make_para_point_coi` (0x25f690, line 182) first.
+        // With a curve of the types 4 thru 6 in X (decompiled lines 72 thru 104), each pair takes the parametric branch
+        // (refer to `parametric_pair`).
         let parametric = curves.iter().any(|&c| matches!(self.geometry(c).kind.0, 4..=6));
-        if parametric && !points.is_empty() && self.use_t_nodes(b.system) {
-            crate::system::t_nodes::t_node_stop(
-                "make_para_point_coi of DCM2_between_fixed::add_point_curve_coincidents with a parametric curve",
-                0x25_f690,
-            );
-        }
         let linear = self.globals.resolutions.linear;
         let mut flagged_points = HashSet::new();
         for &p in points {
@@ -1048,7 +1129,14 @@ impl<F: Application> System<F> {
             flagged_points.extend(identicals);
             let mut flagged_curves = HashSet::new();
             for &c in curves {
-                if flagged_curves.contains(&c) || (!open && self.no_really_active(c)) {
+                if flagged_curves.contains(&c) {
+                    continue;
+                }
+                if parametric {
+                    self.parametric_pair(b, p, c, open);
+                    continue;
+                }
+                if !open && self.no_really_active(c) {
                     continue;
                 }
                 // `DCM2_gm_distance_to_point` (0x5c2ec0) reads the direction of a line, then its base point.
@@ -1074,6 +1162,43 @@ impl<F: Application> System<F> {
                     open = true;
                 }
             }
+        }
+    }
+
+    /// The parametric branch of `add_point_curve_coincidents` (0x261c70, the decompiled lines 170 thru 255) for the
+    /// point `p` and the curve `c` of a list X with a curve of the types 4 thru 6, with the gate `open`. O(b) in the
+    /// bonds of the two nodes, plus the evaluation of the curve.
+    ///
+    /// 1. `duplicate_external_coi_on_para(c, p)` ([`Self::duplicate_external_coi_on_para`]): `true` ends the pair.
+    /// 2. A closed gate and `no_really_active(c)` end the pair.
+    /// 3. With `use_t_nodes`: `make_para_point_coi(c, p)` ([`Self::make_para_point_coi`]), whose result is not read.
+    /// 4. If `point_para_coi_possible(p, c)` ([`Self::point_para_coi_possible`]) is `true`, the original makes the
+    ///    help points of the dimensions of the point on the curve (`DCM2_gm_generate_dimensions(p, c, 5)`) and a
+    ///    COINCIDENT with help points at the first one within the linear resolution that has no existing bond. Else
+    ///    the pair ends with no change of the gate and of the flags.
+    ///
+    /// Measured with `gdb` in the `feat` session of the seed 1939 (with t nodes): two pairs with
+    /// `duplicate_external_coi_on_para`, `make_para_point_coi`, and `point_para_coi_possible`, and no
+    /// `make_bond_with_help_points`.
+    ///
+    /// # Panics
+    ///
+    /// At step 4 with `point_para_coi_possible`: `DCM2_gm_generate_dimensions` and the bond with help points have no
+    /// port here (task C.1ml). For the panics of [`Self::duplicate_external_coi_on_para`] and
+    /// [`Self::make_para_point_coi`].
+    fn parametric_pair(&mut self, b: BetweenFixed, p: Id<GNode>, c: Id<GNode>, open: bool) {
+        if self.duplicate_external_coi_on_para(b, c, p) || (!open && self.no_really_active(c)) {
+            return;
+        }
+        if self.use_t_nodes(b.system) {
+            self.make_para_point_coi(b, c, p);
+        }
+        if self.point_para_coi_possible(p, c) {
+            crate::system::t_nodes::t_node_stop(
+                "DCM2_gm_generate_dimensions and make_bond_with_help_points of a possible point on a parametric curve \
+                 in DCM2_between_fixed::add_point_curve_coincidents",
+                0x26_1c70,
+            );
         }
     }
 
@@ -1480,8 +1605,8 @@ impl<F: Application> System<F> {
     ///    (0x5c35e0), h goes to A3 with no d node. Else, if g and h are concentric, h gets the d node and goes to A3.
     ///    Else h goes to "g_temp", which then goes back to A2.
     ///
-    /// The slice has no set, thus the set argument (`my_set` of the head of L) is null and
-    /// `add_to_local_type_classes` does not occur. An identical pair of `add_identicals` has an identity d node, thus
+    /// With A2 the member list of a set (`set`), the concentric pair then gets `add_to_local_type_classes(g, h, A2,
+    /// 512)` (0x257860, [`Self::between_fixed_local_classes`]). An identical pair of `add_identicals` has an identity d node, thus
     /// `add_equivalents` puts the second node into "gfil": the flag and the test `identical` act only on a pair that
     /// `add_identicals` did not join.
     ///
@@ -1522,6 +1647,9 @@ impl<F: Application> System<F> {
                 } else if geometries_concentric(&gg, &hg, linear, &globals.view) {
                     self.make_between_fixed(b, g, h, ConstraintKind::CONCENTRIC);
                     self.ph(h, a3);
+                    if let Some(s) = set {
+                        self.between_fixed_local_classes(b.in_partition, g, h, s, GComp::POSITION);
+                    }
                 } else {
                     self.ph(h, tmp);
                 }
@@ -1545,7 +1673,9 @@ impl<F: Application> System<F> {
     /// decompiled lines 128 to 158). Before the tests of a pair (g, h), h goes to "g_done" with no test if the global
     /// fixed state of g or of h is 1 (frozen), if g and h are fixed and L is the member list of a set S (`my_set` of
     /// the head of L), or if g is a line with an identity class (+144 more than 0) that h shares, with S (decompiled
-    /// lines 168 to 189). The two members of a set get no local type class (refer to `add_to_set`).
+    /// lines 168 to 189). In the member list of a set, a PARALLEL pair then gets `add_to_local_type_classes(g, h, L,
+    /// 1)` (0x257860, [`Self::between_fixed_local_classes`]), and a PERPENDICULAR pair `add_local_perpendicular`
+    /// (0x257aa0, [`Self::between_fixed_local_perpendicular`]).
     ///
     /// If S is a uni- or bi-scalable set (slot 117), a perpendicular pair gets the PERPENDICULAR only if the scale
     /// direction of S is parallel to g or to h (decompiled lines 218 to 227).
@@ -1609,6 +1739,9 @@ impl<F: Application> System<F> {
                 if angular > u.cross(v).abs() {
                     self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);
+                    if let Some(s) = set {
+                        self.between_fixed_local_classes(b.in_partition, g, h, s, GComp::DIRECTION);
+                    }
                 } else if ok
                     && {
                         reads(self);
@@ -1629,6 +1762,9 @@ impl<F: Application> System<F> {
                     self.make_between_fixed(b, g, h, ConstraintKind::PERPENDICULAR);
                     perpendicular_done.insert(g);
                     perpendicular_done.insert(h);
+                    if let Some(s) = set {
+                        self.between_fixed_local_perpendicular(b.in_partition, g, h, s);
+                    }
                     self.ph(h, temp);
                     ok = false;
                 } else {

@@ -348,7 +348,7 @@ impl GeoView {
     /// # Errors
     ///
     /// For a direction: `DCM2_geo_2d::pos` (0x563490) is not measured.
-    fn position(&self) -> Result<Vec2, String> {
+    pub(crate) fn position(&self) -> Result<Vec2, String> {
         match &self.geo {
             &(Geo2d::Pos(p)
             | Geo2d::Cir { centre: p, .. }
@@ -367,7 +367,7 @@ impl GeoView {
     ///
     /// For a position or a circle: `DCM2_geo_2d::dir` (0x563420) is not measured. For the errors of
     /// [`Spl2d::direction`].
-    fn direction(&self) -> Result<Vec2, String> {
+    pub(crate) fn direction(&self) -> Result<Vec2, String> {
         match &self.geo {
             &Geo2d::Dir(d) => Ok(d),
             Geo2d::Ray { direction, .. } | Geo2d::Ell { direction, .. } => Ok(direction.normalised()),

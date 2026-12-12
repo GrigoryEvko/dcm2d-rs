@@ -201,10 +201,11 @@ impl<F: Application> System<F> {
     ///    because the partition object +3280 is null in the port.
     /// 4. `DCM2_internal_freedom_list::merge` (0x660050, [`Self::merge_internal_freedom_list`]) and
     ///    `merge_dependent_classes` (0x280d00, [`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
-    ///    `detect_contradicted_directions` of the port: the object at the system +3280 is null) and, after the sets
-    ///    (`complete_local_tables`, a set marks the tables), `tidy_perpendiculars` (0xb35b00,
-    ///    `tidy_perpendiculars_of_table` of the port) on the table of the index 0. An error of the two marks the
-    ///    tables.
+    ///    `detect_contradicted_directions` of the port: the object at the system +3280 is null), then
+    ///    `complete_local_tables(a1)` (0x965010) of each set of `unknown_list` (the module `type_classes/local.rs`),
+    ///    then `tidy_perpendiculars` (0xb35b00,
+    ///    `tidy_perpendiculars_of_table` of the port) on the table of the index 0. An error of `detect` or `tidy`
+    ///    marks the tables.
     pub fn update_type_classes_from_constraints(
         &mut self,
         p: Id<Partition>,
@@ -236,6 +237,7 @@ impl<F: Application> System<F> {
         if let Err(reason) = self.detect_contradicted_directions(p, tt) {
             self.mark_type_classes_unported(p, tt, reason);
         }
+        self.complete_local_tables_of_unknown(p, a1);
         if let Err(reason) = self.tidy_perpendiculars_of_table(p, tt) {
             self.mark_type_classes_unported(p, tt, reason);
         }
@@ -521,21 +523,43 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::effective_fixed_state()` (0x5e63a0) of a node of a partition list. O(1).
+    /// `DCM2_g_node::effective_fixed_state()` (0x5e63a0). O(1), plus slot 94 ([`Self::unmovable`]).
     ///
-    /// The slots 7 (`owning_set`) and 10 of a partition list give null, thus the set steps do not occur. With bit 3
-    /// of +492 the result is 0 if the node is fixed, else 2. Without the bit, a frozen node (+140 = 1) gives 1, and an
-    /// unmovable node (slot 94, refer to [`Self::unmovable`]) gives 0. Else the result is +140.
+    /// For a node of a partition list, the slots 7 (`owning_set`) and 10 of the list give null. Then with bit 3 of
+    /// +492 the state s is 2, else s is +140 of the node, and a frozen node (s = 1) gives 1.
+    ///
+    /// For a member of a set ([`Self::my_set`]), s is +140 of the set, and +140 of the member selects:
+    ///
+    /// - 1 (frozen): bit 31 of +488 gives s = 0. Else a set that is not free gives 1, and a free set gives s = 2.
+    /// - 2 (free): a frozen set gives 1. Each other s stays.
+    /// - Each other state: s is 0 for a fixed member, else 2.
+    ///
+    /// Then an unmovable node (slot 94) gives 0, and each other node gives s.
     #[must_use]
     pub fn effective_fixed_state(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
-        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
-            return if node.fixed == FixedState::FIXED { 0 } else { 2 };
-        }
-        if node.fixed.0 == 1 {
-            return 1;
-        }
-        if self.unmovable(g) { 0 } else { node.fixed.0 }
+        let own = node.fixed.0;
+        let state = match self.my_set(g) {
+            None if node.flags_492 & UNMOVABLE_IF_FIXED != 0 => 2,
+            None => {
+                if own == 1 {
+                    return 1;
+                }
+                own
+            }
+            Some(set) => {
+                let s = self.g_nodes[set].fixed.0;
+                match own {
+                    1 if node.flags & 0x8000_0000 != 0 => 0,
+                    1 if s != 2 => return 1,
+                    1 => 2,
+                    2 if s == 1 => return 1,
+                    2 => s,
+                    _ => 2 * i32::from(own != 0),
+                }
+            }
+        };
+        if self.unmovable(g) { 0 } else { state }
     }
 
     /// `DCM2_type_class::set_fixed_excitation(g)` (0xb3d360) for `state` 3, and `set_frozen_excitation(g)` (0xb3d440)

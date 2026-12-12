@@ -796,6 +796,12 @@ impl<F: Application> System<F> {
         }
         if let Some(star) = self.star_of_d(d) {
             let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
+            // A `DCM2_tcl_star_d_node` has the base slot 60 (0x4013c0): its type 25 (CURVE_LENGTH) has the bit 0 of
+            // `ROOT_NUMBER_SKIPPED_TYPES`, thus the function returns before the star branch.
+            if kind == Some(super::star::StarKind::TCurveLength) && self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH
+            {
+                return;
+            }
             // Slot 60 of `DCM2_midstar_d_node` (0x6f0650) and of `DCM2_t_star_d_node` (0xb2d4e0) does nothing.
             assert!(
                 matches!(kind, Some(super::star::StarKind::Midpoint | super::star::StarKind::T)),
@@ -877,6 +883,18 @@ impl<F: Application> System<F> {
     /// and `root()`. The flag `ok` is null.
     pub fn rigid_set_g_root(&mut self, h: Id<Bond>) -> i32 {
         self.rigid_set_g_root_keep(h, None)
+    }
+
+    /// The dimension data that [`Self::rigid_set_g_root`] of the bond `h` writes back to its d node, with no change of
+    /// the system: the root function works on the copies of the loader. O(1) plus the root.
+    #[must_use]
+    pub fn rigid_set_g_root_data(&self, h: Id<Bond>) -> Option<crate::model::dimension::DimensionData> {
+        let (b, _) = self.load_into_bond(h, false);
+        let mut solver = GeometrySolver::new(vec![b]);
+        solver.apply = true;
+        solver.translate_only = true;
+        let _ = root_with_flag(&mut solver, None);
+        solver.bonds[0].dimension
     }
 
     /// [`Self::rigid_set_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).

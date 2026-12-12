@@ -320,6 +320,9 @@ pub(crate) mod bond_type {
     pub const MAJOR_RADII: u32 = 5;
     /// An EQUAL_MINOR_RADIUS
     pub const MINOR_RADII: u32 = 6;
+    /// The bond type 7, the only one that a t node or a t value g node takes (`appropriate_g_type`, 0x4d1f40). The
+    /// six calls of `solve_equivalences` (0x4ef4e0) do not give it.
+    pub const T_VALUE: u32 = 7;
 }
 
 /// The state of one analysis: the fields of `DCM2_constrained_to_fixed` that the port reads.

@@ -361,7 +361,7 @@
 //! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and a port of the first part of the line 1619 (`circle_tangents_null_list`, task C.1iz) |
 //! | 1633 | `DCM2_mark_miscellaneous_unresolvable` (0x6b3b90) | 198: 191 in the case 2, 6 in the case 12 (5324, 6584, 6825, 10051, 12134, 33468), 1 in the case 6 (38800) | 0 | 41: 13 in the case 3, 28 in the case 2 | port of the cases 2, 3, 6, and 12 and of the parallel lines case; the other cases do not act in the measure |
 //! | 1637, 1644, 1648, 1652 | the directed distances, the relative transforms, the bonds between offsets, the splits | 0 | 0 | 5 (line 1637) | port |
-//! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | none |
+//! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | port of the case 1 and a guard of the centre part (`graph_rules::symmetry_implies_identical`); the case 1 prunes a TANGENT in the `matrix` session 2865 |
 //! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 (the measure stopped before the seed 15345, which prunes a COINCIDENT here) | port (`graph_rules::ellipse_cardinal`) |
 //! | 1664 | `DCM2_imply_fixed_al_tan(.., 1)` (0xa12ef0) | 0 | 0 | 0 | none |
 //! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | 0 | 0 | none |
