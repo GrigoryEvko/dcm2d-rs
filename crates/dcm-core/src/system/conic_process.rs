@@ -1195,6 +1195,15 @@ mod tests {
             assert_eq!(data.parametric_end, 0);
             assert_eq!(s.g_nodes[t].fixed, FixedState::FIXED);
             assert!(s.geometry(t).internal);
+            // The parameter queries of `DCM2_h_node` read the fixed t node: the parameter 0 is at the point (0, 0), and
+            // the parameter 1 at the point (2, 0) of the conic.
+            let value = data.start;
+            let pair = s.bonds[h].pair.expect("a bond of a d node has a pair");
+            assert!(s.has_parameter(h) && !s.has_parameter(pair));
+            assert!(s.has_fixed_parameter(h) && !s.has_fixed_parameter(pair));
+            assert_eq!(s.fixed_t_value(h), Some(value));
+            assert!(s.parameter_at(h, value) && !s.parameter_at(h, 1.0 - value));
+            assert!(s.fixed_parameter_at(h, value) && !s.fixed_parameter_at(h, 1.0 - value));
             classes.push(s.g_nodes[t].identity_class);
         }
         classes.sort_unstable();

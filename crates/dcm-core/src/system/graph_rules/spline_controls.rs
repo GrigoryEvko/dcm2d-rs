@@ -452,22 +452,32 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_h_node::fixed_parameter_at(t)` (0x85a250) of the bond `h` with no t node: `true` if the bond has a fixed
-    /// p node (+248 is 0) whose parameter is equal to `t`. O(1).
+    /// `DCM2_h_node::fixed_parameter_at(t)` (0x85a250) of the bond `h`. O(1), and O(p²) in the degree of a spline with
+    /// t nodes.
     ///
-    /// The decompiled text loses an argument of the last call. The disassembly (0x85a33f thru 0x85a35b) gives slot 85
-    /// of the geometry of the bond with `xmm0` the result of `DCM2_p_node::parameter_value` and `xmm1` the argument
-    /// `t`: [`Self::parameter_values_equal`].
+    /// With `use_t_nodes` (of the partition of the node of `h`): the fixed value v of `fixed_t_value`
+    /// ([`Self::fixed_t_value`]), and with a value, `DCM2_geometry::parameters_within_resolution` (0x77ce30,
+    /// [`Self::parameters_within_resolution`]) of the curve of the t node (slot 377) with (v, the side 2) first and
+    /// (t, the side 2) second. No value gives `false`.
+    ///
+    /// Else `true` if the bond has a fixed p node (+248 is 0) whose parameter is equal to `t`. The decompiled text
+    /// loses an argument of the last call. The disassembly (0x85a33f thru 0x85a35b) gives slot 85 of the geometry of
+    /// the bond with `xmm0` the result of `DCM2_p_node::parameter_value` and `xmm1` the argument `t`:
+    /// [`Self::parameter_values_equal`].
     ///
     /// # Panics
     ///
-    /// For t nodes (`fixed_t_value`, task B.3), and for the panics of the called functions.
+    /// For the panics of [`Self::fixed_t_value`] and of the called functions.
     pub(crate) fn fixed_parameter_at(&self, h: Id<Bond>, t: f64) -> bool {
         let g = self.bonds[h].g_node;
-        assert!(
-            !self.use_t_nodes(self.partition_of(g)),
-            "DCM2_h_node::fixed_parameter_at (0x85a250) with t nodes comes with task B.3"
-        );
+        if self.use_t_nodes(self.partition_of(g)) {
+            let Some(v) = self.fixed_t_value(h) else {
+                return false;
+            };
+            let node = self.bonds[h].t_node.expect("a fixed t value comes from a t node");
+            let curve = self.t_parametric(node).expect("a t node has its curve");
+            return self.parameters_within_resolution(curve, (v, 2), (t, 2));
+        }
         let Some(&p) = self.p_nodes.by_bond.get(&h) else {
             return false;
         };
@@ -476,6 +486,40 @@ impl<F: Application> System<F> {
         }
         let value = self.p_node_parameter_value(p);
         self.parameter_values_equal(g, value, t)
+    }
+
+    /// `DCM2_h_node::fixed_t_value(&v)` (0x859e00) of the bond `h`: the value of a fixed t parameter, or `None`. O(1).
+    ///
+    /// 1. No t node (+80) gives `None`.
+    /// 2. A fixed t node (+140 is 0) gives its value (slot 382, `DCM2_t_node::value`, in the present apply state).
+    /// 3. Else a t node whose scalar class has the state 3 (`fc_state`, fixed) gives `DCM2_constrained_value::value(0)`
+    ///    of the class.
+    /// 4. Each other case reads the t value g node (`my_t_value`): with the state 3 (+532) of that node, its value.
+    ///    The port makes no t value g node (`my_t_value` gives null), thus the result is `None`.
+    ///
+    /// # Panics
+    ///
+    /// For step 3: the constrained value of a scalar class has no port here (task C.1ml).
+    pub(crate) fn fixed_t_value(&self, h: Id<Bond>) -> Option<f64> {
+        let t = self.bonds[h].t_node?;
+        if self.g_nodes[t].fixed == FixedState::FIXED {
+            let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
+            return Some(crate::model::scalar_freedom::value(
+                data.start,
+                &data.transforms,
+                self.globals.apply_state,
+            ));
+        }
+        if self
+            .own_type_class(t)
+            .is_some_and(|c| self.type_classes.class(c).state == crate::system::type_classes::FcState::Fixed)
+        {
+            crate::system::t_nodes::t_node_stop(
+                "DCM2_constrained_value::value of the fixed scalar class in DCM2_h_node::fixed_t_value",
+                0x85_9e00,
+            );
+        }
+        None
     }
 
     /// `DCM2_p_node::parameter_value()` (0x853440) of the p node `p`: `parameter(true)` (slot 4) of the help point of

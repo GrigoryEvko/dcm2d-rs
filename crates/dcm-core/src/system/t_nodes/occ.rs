@@ -259,10 +259,32 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_t_node::value_equal_to(a1)` (0xb007c0) of the t nodes `a` and `a1`: `parameters_within_resolution`
-    /// (0x77ce30) of the curve of `a` (slot 377) with the parameters of `a` and of `a1` ([`Self::t_parameter`]).
-    /// O(p²) in the degree of a spline.
+    /// (0x77ce30, [`Self::parameters_within_resolution`]) of the curve of `a` (slot 377) with the parameters of `a`
+    /// and of `a1` ([`Self::t_parameter`]). O(p²) in the degree of a spline.
     ///
-    /// `DCM2_geometry::parameters_within_resolution(p1, p2)`:
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parameters_within_resolution`].
+    pub(super) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
+        let g = self.t_parametric(a).expect("a t node has its curve");
+        let (p2, p1) = (self.t_parameter(a1), self.t_parameter(a));
+        self.parameters_within_resolution(g, p1, p2)
+    }
+
+    /// `DCM2_t_node::value_equal_to(DCM2_parameter(2, x))` (0xb00850) of the t node `t`: `parameters_within_resolution`
+    /// of the curve of `t` with the parameter of `t` first and (x, the side 2) second. O(p²) in the degree of a
+    /// spline.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parameters_within_resolution`].
+    pub(crate) fn t_value_equal_to_value(&self, t: Id<GNode>, x: f64) -> bool {
+        let g = self.t_parametric(t).expect("a t node has its curve");
+        self.parameters_within_resolution(g, self.t_parameter(t), (x, 2))
+    }
+
+    /// `DCM2_geometry::parameters_within_resolution(p1, p2)` (0x77ce30) of the curve `g` with the two parameters (the
+    /// value and the side of a `DCM2_parameter`). O(p²) in the degree of a spline.
     ///
     /// 1. With the limits hi and lo of the curve (slot 66) and its parametric accuracy a (slot 187): a parameter
     ///    less than lo − a or more than hi + a gives `false`, p1 first.
@@ -281,9 +303,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the evaluators and of [`Self::is_discon`].
-    pub(super) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
-        let g = self.t_parametric(a).expect("a t node has its curve");
-        let (p2, p1) = (self.t_parameter(a1), self.t_parameter(a));
+    pub(crate) fn parameters_within_resolution(&self, g: Id<GNode>, p1: (f64, i32), p2: (f64, i32)) -> bool {
         let globals = self.bond_globals();
         let curve = self.bond_geometry(g);
         let (limits, accuracy) = crate::construct::derivative_points::curve_limits(&curve, &globals);
