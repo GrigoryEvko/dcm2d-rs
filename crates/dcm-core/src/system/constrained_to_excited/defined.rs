@@ -12,18 +12,23 @@
 //!   (0x4b8460) with the local types tables of the sets (the module `type_classes/local.rs`) and
 //!   `DCM2_type_class::perpendicular` (0xb34900), `defined_value` (0x4a43e0), `usable_bond` (0x49ccf0 and 0x49aa60),
 //!   and `exciting_value` (0x4a41e0).
-//! - `stack_constraints_to_fixed` (0x4b60d0) with the `DCM2_cte_tch_constraint` objects, and their measure
-//!   `DCM2_cte_constraint::unsatisfied` in `detect_contradictions` (the module `constraints`, task C.1pi).
+//! - `stack_constraints_to_fixed` (0x4b60d0) and `stack_constraints_to_excited` (0x4b5330) with the
+//!   `DCM2_cte_tch_constraint` objects, and their measure `DCM2_cte_constraint::unsatisfied` in
+//!   `detect_contradictions` (the module `constraints`, task C.1pi).
+//! - The entry part of `class_defined` (0x4b7e30), `stack_rigidities_to_defined` (0x4b5b50) with the pairs of
+//!   `stack_from_sets` (0x4a4b90), and the empty case of `solve_from` (0x4b7720) (task C.1pi).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
 //! `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
-//! that its doc names, `class_defined` (0x4b7e30), `propagate_from_internal_freedom` (0x4b8e70),
-//! `propagate_all_fully_defining` (0x4b9190), the two `propagate_partially_excited` functions (0x49c330 and
-//! 0x4a3b30), `equal_dist_class_defined_by_distances` (0x4abf80), `linear_pattern_value_defined` (0x4ab420),
-//! `stack_constraints_to_excited` (0x4b5330), the `DCM2_cte_h_constraint` (0x4a8f90) and `make_usable_bond`
-//! (0x4a9630, the modes 4 and 5) of `stack_constraints_to_fixed`, `process_redundant_constraints` (0x4b6870), the
-//! circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90, the timing 3
-//! only).
+//! that its doc names, `set_class_defined` (0x4b06c0), `scalable_set_class_defined` (0x4b0f30), the scalar classes
+//! of `class_defined`, the rest of `solve_from` (`sort_constraints` and `solve_from_sub_set` with the solve leaves),
+//! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
+//! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
+//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `equal_dist_class_defined_by_distances`
+//! (0x4abf80), `linear_pattern_value_defined` (0x4ab420), the `DCM2_cte_h_constraint` (0x4a8f90) and
+//! `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack functions, `process_redundant_constraints`
+//! (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90,
+//! the timing 3 only).
 //!
 //! # The measure
 //!
@@ -651,41 +656,49 @@ impl<F: Application> System<F> {
     ///    compute, the support (slot 36), and the support2 (slot 38, if any) classes in the modes other than 4, and
     ///    sets the byte +13976.
     ///
-    /// With no class in the two flagged nodes, the function does nothing.
+    /// With no class in the two flagged nodes, the function does nothing. The first walk calls
+    /// `stack_constraints_to_excited(c, S, a3, true)` ([`Self::excited_stack_constraints_to_excited`]), then
+    /// `stack_constraints_to_fixed(c, S, a3, false)`, into one stack.
     ///
     /// # Panics
     ///
-    /// For a class of +1104: `stack_constraints_to_excited` is not in the port (task K.5). For the panics of
-    /// [`Self::excited_stack_constraints_to_fixed`] and [`Self::cte_unsatisfied`].
+    /// For the panics of the two stack functions and of [`Self::cte_unsatisfied`].
     pub(super) fn excited_detect_contradictions(&mut self, x: &mut Excited) {
-        if let Some(c) = x.defined.newest_first().next() {
-            let kind = self.type_classes.classes[c].kind().0;
-            core_stop(
-                &format!("stack_constraints_to_excited of a class of the kind {kind} in detect_contradictions"),
-                0x4b_5330,
-            );
-        }
         let a3 = !matches!(x.mode, 4 | 5);
+        let defined: Vec<Id<TypeClass>> = x.defined.newest_first().collect();
+        for c in defined {
+            let mut stack = self.excited_stack_constraints_to_excited(x, c, a3, true);
+            stack.extend(self.excited_stack_constraints_to_fixed(x, c, a3, false));
+            self.excited_measure_constraints(x, c, &stack);
+        }
         let fixed: Vec<Id<TypeClass>> = x.fixed.newest_first().collect();
         for c in fixed {
             let stack = self.excited_stack_constraints_to_fixed(x, c, a3, false);
-            let g = self.type_classes.classes[c].kind();
-            for &k in stack.iter().rev() {
-                let compute = self.cte_compute_class(k);
-                if !x.flagged(Some(compute)) || self.cte_unsatisfied(x, k, g) != 1 {
-                    continue;
-                }
-                if x.mode != MODE_4 {
-                    let support = self.cte_support_class(k);
-                    let support2 = self.cte_support2_class(x, k);
-                    self.overdefine_class(compute);
-                    self.overdefine_class(support);
-                    if let Some(t) = support2 {
-                        self.overdefine_class(t);
-                    }
-                }
-                x.stops[0] = true;
+            self.excited_measure_constraints(x, c, &stack);
+        }
+    }
+
+    /// The measure of the stack of the class `c` in [`Self::excited_detect_contradictions`]: each constraint from the
+    /// newest whose compute class is flagged gets `unsatisfied(g)` with g the kind of `c`. The result 1 overdefines
+    /// the compute, the support, and the support2 classes (not in the mode 4) and sets the byte +13976. O(n) in the
+    /// constraints, plus the measures.
+    fn excited_measure_constraints(&mut self, x: &mut Excited, c: Id<TypeClass>, stack: &[CteConstraint]) {
+        let g = self.type_classes.classes[c].kind();
+        for &k in stack.iter().rev() {
+            let compute = self.cte_compute_class(k);
+            if !x.flagged(Some(compute)) || self.cte_unsatisfied(x, k, g) != 1 {
+                continue;
             }
+            if x.mode != MODE_4 {
+                let support = self.cte_support_class(k);
+                let support2 = self.cte_support2_class(x, k);
+                self.overdefine_class(compute);
+                self.overdefine_class(support);
+                if let Some(t) = support2 {
+                    self.overdefine_class(t);
+                }
+            }
+            x.stops[0] = true;
         }
     }
 
@@ -811,6 +824,133 @@ impl<F: Application> System<F> {
                     core_stop(
                         &format!(
                             "the DCM2_cte_h_constraint of stack_constraints_to_fixed of a class of the kind {}",
+                            class.kind().0
+                        ),
+                        0x4a_8f90,
+                    );
+                }
+            }
+        }
+        stack
+    }
+
+    /// `DCM2_constrained_to_excited::stack_constraints_to_excited(c, stack, a3, a4)` (0x4b5330): the constraints of
+    /// the class `c` to the defined classes, in the sequence of the pushes. O(b) in the bond items and the bonds of
+    /// the members.
+    ///
+    /// 1. Each bond item of `c` from the head, with its d node d and the class P of its partner item: with an exciting
+    ///    value of d ([`Self::excited_exciting_value`]), P must be flagged (+2168 or +3264). Else P must be in +1104
+    ///    (the mask +2168 only), d must have a defined value, and d must not be within a set (slot 263). Then a star d
+    ///    node (slot 324) needs rows (slot 64), `a3`, and a rigid star (slot 280) with the component of `c`
+    ///    (`star_has_component`): the class of the third node for `g_comp_third` (the modes 0 thru 5) must be
+    ///    flagged. A star that is not rigid reads slot 30 of the item (`DCM2_tc_h_node::third`, null): no constraint.
+    ///    Then a usable bond (`usable_bond(h, true)`) makes a `DCM2_cte_tch_constraint`, and else `make_usable_bond`
+    ///    (0x4a9630), which gives null in the modes other than 4 and 5. The original also pushes P onto a local
+    ///    flagged set that only its destructor reads.
+    /// 2. With `a3`: each member from the head and each bond h of its list (+168) from the head whose d node has a
+    ///    star (slot 279), a defined value, a usable bond (the clone of `usable_bond`), no bit of `applies_to(h)` in
+    ///    its integer +48, and no bond item in the active tt (`DCM2_h_node::tc_h_node`): the component of the bond
+    ///    (`g_comp` of a rigid star, `g_comp_third` for its third star d node without `a4`, else `applies_to(h)`)
+    ///    must have all bits of e (`equiv_g_comp` of `c`). Then the classes of the other two nodes of the star (for
+    ///    `applies_to` of the first bond of each other star d node) that are both flagged, and not both in +2200, make
+    ///    a `DCM2_cte_h_constraint`.
+    ///
+    /// # Panics
+    ///
+    /// At `make_usable_bond` in the modes 4 and 5, and at a `DCM2_cte_h_constraint` (0x4a8f90): task K.5.
+    pub(super) fn excited_stack_constraints_to_excited(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        a3: bool,
+        a4: bool,
+    ) -> Vec<CteConstraint> {
+        let mut stack = Vec::new();
+        let class = &self.type_classes.classes[c];
+        let tt = class.tt;
+        for &item in &class.items {
+            let h = self.type_classes.items[item].bond;
+            let d = self.bonds[h].d_node;
+            let partner = self.excited_partner_class(item);
+            if self.excited_exciting_value(x, d, tt) {
+                if !x.flagged(Some(partner)) {
+                    continue;
+                }
+            } else if !x.defined.contains(partner) || !self.excited_defined_value(x, d, tt) || self.within_set(d) {
+                continue;
+            }
+            if let Some(star) = self.star_of_d(d) {
+                if self.d_rows(d) == 0 || !a3 || self.g_nodes[star].rigid_star.is_none() {
+                    continue;
+                }
+                if !self.excited_star_has_component(star, c) {
+                    continue;
+                }
+                let comp = if x.mode <= 5 {
+                    self.rigid_star_g_comp_third(star)
+                } else {
+                    GComp::NONE
+                };
+                let third = self.type_classes.type_class(self.star_third_node(star), comp, tt);
+                if third.is_none() || !x.flagged(third) {
+                    continue;
+                }
+            }
+            if self.excited_usable_bond(x, h, true) {
+                stack.push(CteConstraint::Tch(item));
+            } else if matches!(x.mode, 4 | 5) {
+                core_stop(
+                    &format!(
+                        "make_usable_bond of stack_constraints_to_excited of a class of the kind {}",
+                        class.kind().0
+                    ),
+                    0x4a_9630,
+                );
+            }
+        }
+        if !a3 {
+            return stack;
+        }
+        let e = super::equiv_g_comp(class.kind());
+        for &g in &class.members {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                let Some(star) = self.star_of_d(d) else {
+                    continue;
+                };
+                if !self.excited_defined_value(x, d, tt)
+                    || !self.excited_usable_bond(x, h, false)
+                    || self.excited_used_components(d) & self.applies_to(h).0 != 0
+                    || self.type_classes.bond_items.contains_key(&(h, x.tt))
+                {
+                    continue;
+                }
+                let comp = if self.g_nodes[star].rigid_star.is_none() {
+                    self.applies_to(h)
+                } else if self.star_d_nodes(star)[2] != d {
+                    self.rigid_star_g_comp(star)
+                } else if a4 {
+                    continue;
+                } else {
+                    self.rigid_star_g_comp_third(star)
+                };
+                if !comp.has_sub_component(e) {
+                    continue;
+                }
+                let (n1, n2) = self.other_two_nodes(star, d);
+                let [b1, b2] = self.star_other_two(star, d);
+                let class_of = |n: Id<GNode>, b: Id<DNode>| {
+                    let comp = self.applies_to(self.d_nodes[b].bonds[0]);
+                    self.type_classes.type_class(n, comp, tt)
+                };
+                if let (Some(t1), Some(t2)) = (class_of(n1, b1), class_of(n2, b2))
+                    && x.flagged(Some(t1))
+                    && x.flagged(Some(t2))
+                    && !(x.fixed.contains(t1) && x.fixed.contains(t2))
+                {
+                    core_stop(
+                        &format!(
+                            "the DCM2_cte_h_constraint of stack_constraints_to_excited of a class of the kind {}",
                             class.kind().0
                         ),
                         0x4a_8f90,
@@ -1779,18 +1919,225 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `DCM2_constrained_to_excited::class_defined(c, first)` (0x4b7e30).
+    /// `DCM2_constrained_to_excited::class_defined(c, first)` (0x4b7e30): `true` if the analysis defines the class
+    /// `c`. O(m·b) in the members and the bonds, plus the solve.
+    ///
+    /// A flagged class (+2168 or +3264) gives `false`. Then the kind k of `c` selects the path:
+    ///
+    /// - 196608 (a rigid set class): `set_class_defined` (0x4b06c0), and 196640 (a scalable set class):
+    ///   `scalable_set_class_defined` (0x4b0f30).
+    /// - 0x40000 (a scalar class): `false` with `first`, else `variable_class_defined` (0x4ac210) or
+    ///   `equal_dist_class_defined` (0x4aab00) of its first member.
+    /// - 1, 9, 512, 514, 519, 520, 1025, and 0x8000 go on. The range 512 thru 520 is a bit test of 0x185 with the
+    ///   count k − 512 (`shr` uses the count mod 64).
+    /// - 647, 4481, 8321, and 16513 go on only if the class of the offset base (slot 13 of the node data,
+    ///   [`Self::offset_base`]) of the first member, for the `g_comp` of that base, is flagged.
+    /// - Each other kind (for example 16385, a spline class) gives `false`.
+    ///
+    /// Then the stack S1 gets `stack_rigidities_to_defined(c, S1, true)` and `(c, S1, false)`
+    /// ([`Self::excited_stack_rigidities_to_defined`]). Without `first`, S1 also gets
+    /// `stack_constraints_to_excited(c, S1, true, false)` ([`Self::excited_stack_constraints_to_excited`]), and a
+    /// stack S2 gets `stack_constraints_to_fixed(c, S2, true, false)`. `solve_from(c, S1, S2, S3)`
+    /// ([`Self::excited_solve_from`]) gives the result. A defined class then marks the bonds of S3 used
+    /// (`mark_bond_used`, 0x4a3200) and gets `class_now_defined`. A line class that is not defined, with a flagged
+    /// direction class, goes to `line_class_defined_from_circle` (0x4b2690) without `first`.
+    ///
+    /// Measured with `gdb` on the original in the `feat` models of the seeds 1699 and 2748 (size 12): each
+    /// `class_defined(true)` of a point class or a line class calls `solve_from` with two empty stacks, which gives 0
+    /// (no bit of 0x11E). The spline classes (16385) do not reach `solve_from`. No call gives a defined class: the
+    /// calls of `solve_from_sub_set` end at `could_well_define` (0) or at `compute` (0, after `prepare_for_compute`
+    /// gives 0).
     ///
     /// # Panics
     ///
-    /// Always (task K.5).
-    fn excited_class_defined(&self, x: &Excited, c: Id<TypeClass>, first: bool) -> bool {
+    /// At the callees that the port does not have (task K.5), and for the panics of the stack functions.
+    fn excited_class_defined(&mut self, x: &mut Excited, c: Id<TypeClass>, first: bool) -> bool {
+        if x.flagged(Some(c)) {
+            return false;
+        }
+        let kind = self.type_classes.classes[c].kind();
+        match kind.0 {
+            196_608 => core_stop("set_class_defined of class_defined", 0x4b_06c0),
+            196_640 => core_stop("scalable_set_class_defined of class_defined", 0x4b_0f30),
+            0x4_0000 if first => return false,
+            0x4_0000 => core_stop(
+                "variable_class_defined and equal_dist_class_defined of class_defined",
+                0x4a_c210,
+            ),
+            1 | 9 | 512 | 514 | 519 | 520 | 1025 | 0x8000 => {}
+            647 | 4481 | 8321 | 16513 => {
+                let first_member = self.type_classes.classes[c].members[0];
+                let base = self.offset_base(first_member);
+                let tt = self.type_classes.classes[c].tt;
+                let class = self
+                    .type_classes
+                    .type_class(base, GComp::of_kind(self.geometry(base).kind), tt);
+                if !x.flagged(class) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        let mut s1 = self.excited_stack_rigidities_to_defined(x, c, true);
+        s1.extend(self.excited_stack_rigidities_to_defined(x, c, false));
+        let mut s2 = Vec::new();
+        if !first {
+            s1.extend(self.excited_stack_constraints_to_excited(x, c, true, false));
+            s2 = self.excited_stack_constraints_to_fixed(x, c, true, false);
+        }
+        if self.excited_solve_from(x, c, &s1, &s2) {
+            core_stop(
+                &format!(
+                    "mark_bond_used and class_now_defined of a defined class of the kind {}",
+                    kind.0
+                ),
+                0x4b_7e30,
+            );
+        }
+        if kind == GComp::LINE && !first && x.flagged(self.sub_class_of(c, GComp::DIRECTION)) {
+            core_stop("line_class_defined_from_circle of class_defined", 0x4b_2690);
+        }
+        false
+    }
+
+    /// `DCM2_constrained_to_excited::solve_from(c, S1, S2, S3)` (0x4b7720), up to the first part that the port does
+    /// not have. O(n) in the constraints.
+    ///
+    /// A local stack L gets the constraints of S2 from the newest (up to a null one), then those of S1 from the
+    /// newest. An empty L of a class whose kind has no bit of 0x11E (no size) gives `false`. Else the original
+    /// collects the constraints of the sub classes (`collect_from_sub_classes`, 0x4b7580), adds the equivalence
+    /// constraints (`make_equivalence_concentric`, 0x4a9430, and `make_equivalence_parallel`, 0x4a9220), sorts L
+    /// (`sort_constraints`, 0x4a60e0), and solves (`solve_from_sub_set`, 0x4b2aa0).
+    ///
+    /// # Panics
+    ///
+    /// For an L with constraints, or a kind with a size (task K.5).
+    fn excited_solve_from(
+        &mut self,
+        x: &mut Excited,
+        c: Id<TypeClass>,
+        s1: &[CteConstraint],
+        s2: &[CteConstraint],
+    ) -> bool {
         let _ = x;
-        let kind = self.type_classes.classes[c].kind().0;
+        let kind = self.type_classes.classes[c].kind();
+        let count = s1.len() + s2.len();
+        if count == 0 && kind.0 & 0x11E == 0 {
+            return false;
+        }
         core_stop(
-            &format!("class_defined({first}) of a class of the kind {kind}"),
-            0x4b_7e30,
+            &format!(
+                "sort_constraints and solve_from_sub_set of solve_from of a class of the kind {} with {count} constraints",
+                kind.0
+            ),
+            0x4b_7720,
         )
+    }
+
+    /// `DCM2_constrained_to_excited::stack_rigidities_to_defined(c, S, defined)` (0x4b5b50): the constraints of the
+    /// rigid sets of the members of `c` to the classes of +1104 (`defined`) or +2200 (not `defined`). O(s·k) for s
+    /// sets and k local classes.
+    ///
+    /// `DCM2_type_class::collect_sets(&S, &M, true)` gives the first member of each set of the members that is not a
+    /// non-rigid set. `stack_from_sets(c, M, A, B, defined, F)` (0x4a4b90, [`Self::excited_rigid_pairs`]) fills the
+    /// pairs of type nodes A and B. Each pair (from the newest) whose class of B is flagged makes a
+    /// `DCM2_cte_rigid_constraint`: `make_angle_from_rigid` (0x4a97c0) for the kind 1, else
+    /// `make_distance_from_rigid` (0x4a5090).
+    ///
+    /// # Panics
+    ///
+    /// At a pair: the rigid constraints are not in the port (task K.5).
+    fn excited_stack_rigidities_to_defined(&self, x: &Excited, c: Id<TypeClass>, defined: bool) -> Vec<CteConstraint> {
+        let mut sets = HashSet::new();
+        let members: Vec<Id<GNode>> = self.type_classes.classes[c]
+            .members
+            .iter()
+            .copied()
+            .filter(|&g| {
+                self.my_set(g)
+                    .is_some_and(|s| !matches!(self.geometry(s).kind.0, 7..=9) && sets.insert(s))
+            })
+            .collect();
+        if let Some(&(_, _, comp)) = self.excited_rigid_pairs(x, c, &members, defined).last() {
+            let kind = self.type_classes.classes[c].kind();
+            if kind == GComp::DIRECTION {
+                core_stop("make_angle_from_rigid of stack_rigidities_to_defined", 0x4a_97c0);
+            }
+            core_stop(
+                &format!(
+                    "make_distance_from_rigid of the component {} of stack_rigidities_to_defined",
+                    comp.0
+                ),
+                0x4a_5090,
+            );
+        }
+        Vec::new()
+    }
+
+    /// `DCM2_constrained_to_excited::stack_from_sets(c, M, A, B, defined, F)` (0x4a4b90): the pairs (g, m, x) of a
+    /// member g of `c` (from M) and the first member m of a local class of a rigid set of g, with the component x,
+    /// in the sequence of the pushes. O(s·k) for s sets and k local classes.
+    ///
+    /// The kinds 512 and 1025 read the components 1025 and then 512 (the qword 0x20000000401), and the kind 1 reads
+    /// the component 1. Each other kind gives no pair. Each member g that M pops (from the newest) with a set that is
+    /// not a non-rigid set (slot 111), and each component x: each local class L of the table of x of the set
+    /// (`local_types_table`), from the head, with members: P is `DCM2_type_class::type_class(x)` of L
+    /// ([`Self::sub_class_of`]). A null P and `c` itself are skipped. P must be in +1104 with `defined`, else in
+    /// +2200. For x = 1025, the local direction class of the first member of L must be new in the flagged set F.
+    /// Then a P that is new in F gives the pair, and the fourth pair ends the function. F is one set for each call.
+    fn excited_rigid_pairs(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        members: &[Id<GNode>],
+        defined: bool,
+    ) -> Vec<(Id<GNode>, Id<GNode>, GComp)> {
+        let kind = self.type_classes.classes[c].kind();
+        let comps: &[GComp] = match kind {
+            GComp::POSITION | GComp::LINE => &[GComp::LINE, GComp::POSITION],
+            GComp::DIRECTION => &[GComp::DIRECTION],
+            _ => return Vec::new(),
+        };
+        let mut flags: HashSet<Id<TypeClass>> = HashSet::new();
+        let mut pairs = Vec::new();
+        for &g in members.iter().rev() {
+            let Some(set) = self.my_set(g).filter(|&s| !matches!(self.geometry(s).kind.0, 7..=9)) else {
+                continue;
+            };
+            for &comp in comps {
+                for l in self.local_types_table(set, comp) {
+                    let Some(&m) = self.type_classes.classes[l].members.first() else {
+                        continue;
+                    };
+                    let Some(p) = self.sub_class_of(l, comp).filter(|&p| p != c) else {
+                        continue;
+                    };
+                    let flagged = if defined {
+                        x.defined.contains(p)
+                    } else {
+                        x.fixed.contains(p)
+                    };
+                    if !flagged {
+                        continue;
+                    }
+                    if comp == GComp::LINE {
+                        let dir = self
+                            .local_type_class(m, GComp::DIRECTION)
+                            .expect("stack_from_sets (0x4a4b90) pushes the local direction class of a line");
+                        if !flags.insert(dir) {
+                            continue;
+                        }
+                    }
+                    if flags.insert(p) {
+                        pairs.push((g, m, comp));
+                        if pairs.len() == 4 {
+                            return pairs;
+                        }
+                    }
+                }
+            }
+        }
+        pairs
     }
 
     /// `DCM2_constrained_to_excited::propagate_all_fully_defining(c, F)` (0x4b9190).
@@ -1838,10 +2185,13 @@ mod tests {
     /// The model of `p4_relative_transform` with its classes: the five fixed points have point classes in the state
     /// 3. The pass of all classes puts them onto the stack of the classes, and the inner `process_defined_classes`
     /// calls `stack_one_aways` of the newest one first (no member is in a set), then `propagate_fully_defining`.
-    /// A point class with only point members gives 0 in the first pass, thus the walk goes on to `class_defined` of
-    /// the relative transform class that `stack_one_aways` pushed.
+    /// A point class with only point members gives 0 in the first pass, thus the walk goes on to `class_defined(true)`
+    /// of the relative transform class that `stack_one_aways` pushed. That class has no member in a set and no size
+    /// (no bit of 0x11E), thus `solve_from` with two empty stacks gives `false`, as each `class_defined(true)` of the
+    /// `feat` models 1699 and 2748 in the original. The second pass of `propagate_fully_defining` then reaches a fully
+    /// defining bond item.
     #[test]
-    #[should_panic(expected = "class_defined(true) of a class of the kind 32768")]
+    #[should_panic(expected = "propagates_fully_defining_tch of propagate_fully_defining")]
     fn a_fixed_point_class_goes_to_stack_one_aways() {
         let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
         let main = s.main;

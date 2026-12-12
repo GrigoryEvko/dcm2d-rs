@@ -38,7 +38,7 @@ use crate::model::view::TransformSlots;
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode};
 use crate::system::type_classes::equivalent::GeoView;
-use crate::system::type_classes::{GComp, TcItem, TypeClass};
+use crate::system::type_classes::{FcState, GComp, TcItem, TypeClass};
 
 /// A g node, its class, and the view of the copy of the constrained geometry of the class
 type MovedEnd = (Id<GNode>, Id<TypeClass>, GeoView);
@@ -199,7 +199,9 @@ impl<F: Application> System<F> {
     /// V1, V2, and V3 of the copy `i` of the constrained geometries of the compute, the support, and the support2
     /// classes. The three copies of a fixed class are the same view ([`Self::class_copy`]): the constructor 0x302ca0
     /// fills +72, +88, and +104 from one copy. The views are made first, as the original keeps them before the
-    /// moves.
+    /// moves. `force_contradicted` changes only the state of a class, thus a fixed class of an earlier violated
+    /// constraint (the state 5) keeps its copies. The port defines no class in the state 2 yet (`class_defined`
+    /// gives `false` or stops), thus each class with the state 5 here was fixed.
     ///
     /// 1. A type of [`UNMEASURED_TYPES`] gives 2. Two equal g nodes of g1, g2, and g3 give 2.
     /// 2. `DCM2_preserve_full_root_information(d)` and `DCM2_save_transforms(g1, g2)` ([`Self::save_transforms`]).
@@ -226,8 +228,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with a variable or an equal distance (`DCM2_cte_prepare_value::set_value`, 0x49ff60 and the equal
-    /// size of 0x4a0030), for a rigid star, and for the errors of the moves and of the views (task K.5).
+    /// For a class in the state 1 or 2 (the three copies of its constrained geometry), for a d node with a variable or
+    /// an equal distance (`DCM2_cte_prepare_value::set_value`, 0x49ff60 and the equal size of 0x4a0030), for a rigid
+    /// star, and for the errors of the moves and of the views (task K.5).
     fn cte_unsatisfied_copy(&mut self, x: &Excited, k: CteConstraint, i: usize, g: GComp) -> i32 {
         let d = self.cte_dnode(k);
         if UNMEASURED_TYPES.contains(&self.d_nodes[d].kind.0) {
@@ -236,6 +239,24 @@ impl<F: Application> System<F> {
         let compute = self.cte_compute_class(k);
         let support = self.cte_support_class(k);
         let support2 = self.cte_support2_class(x, k);
+        if let Some(c) = [Some(compute), Some(support), support2]
+            .into_iter()
+            .flatten()
+            .find(|&c| {
+                matches!(
+                    self.type_classes.classes[c].state,
+                    FcState::Defined | FcState::PartiallyDefined
+                )
+            })
+        {
+            core_stop(
+                &format!(
+                    "the copy {i} of a class in the state {:?} in DCM2_cte_constraint::unsatisfied",
+                    self.type_classes.classes[c].state
+                ),
+                0x4a_6400,
+            );
+        }
         let view = |s: &Self, c: Id<TypeClass>| {
             s.class_copy(c)
                 .unwrap_or_else(|reason| panic!("the copy {i} of unsatisfied (0x4a6400): {reason} (task K.5)"))

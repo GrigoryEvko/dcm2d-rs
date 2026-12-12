@@ -95,9 +95,12 @@
 //! with `fully_defining`, `propagate_to_sub_class` of a fixed class, and the walks of the linear pattern members, the
 //! point members with a size, and the rigidity of the lines of a set up to their acts. Task C.1pi added
 //! `stack_constraints_to_fixed` with the `DCM2_cte_tch_constraint` objects and `DCM2_cte_constraint::unsatisfied`
-//! (the submodule `constraints`). The next parts are `class_defined` (with `stack_rigidities_to_defined`,
-//! `stack_constraints_to_excited`, and `solve_from`), `propagate_from_set` with the three copies of a defined
-//! class, and `equal_dist_class_defined_by_distances`.
+//! (the submodule `constraints`), `stack_constraints_to_excited`, and the entry part of `class_defined` with
+//! `stack_rigidities_to_defined` and the empty case of `solve_from`. The next parts are the rest of `solve_from`
+//! (`sort_constraints` with `DCM2_basic_heap`, `solve_from_sub_set`, `could_well_define`, `allowed_case`,
+//! `solve_class`, and `compute` up to `prepare_for_compute`: in the `feat` models 1699 and 2748 each `compute` gives
+//! 0 there), `set_class_defined`, `propagate_from_set` with the three copies of a defined class, and
+//! `equal_dist_class_defined_by_distances`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
