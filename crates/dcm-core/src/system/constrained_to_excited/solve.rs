@@ -1517,7 +1517,10 @@ impl<F: Application> System<F> {
     /// a variable or an equal distance (`set_value`), and a rigid value (`load_bond_values`, 0x4a0a30): task K.5.
     fn excited_load_compute_bond(&mut self, x: &Excited, k: CteConstraint, node: Id<GNode>) -> bool {
         let CteConstraint::Tch(item) = k else {
-            core_stop("load_compute_bond of an equivalence constraint", 0x4a_1630);
+            core_stop(
+                "load_compute_bond of an equivalence constraint or of an h constraint",
+                0x4a_1630,
+            );
         };
         let h = self.type_classes.items[item].bond;
         let d = self.bonds[h].d_node;
