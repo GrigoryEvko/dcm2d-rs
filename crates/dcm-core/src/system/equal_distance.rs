@@ -1507,6 +1507,24 @@ impl<F: Application> System<F> {
     /// on. 4182 differs at the first `re_evaluate` (a `g_status` 9 of the point 8 where the original moves it), with
     /// the same satisfied results of the seven internal distances.
     ///
+    /// Task C.1pg found the first causes of more differences of this list (`gdb` on the original):
+    ///
+    /// - 4850, 1340, and 1398: three prune rules with no port act. Refer to the measure of task C.1pg in the module
+    ///   `prune_rules`.
+    /// - 911: `compute_jiggled_from_solved` computes the equal size of an internal distance of the part child line 9
+    ///   and a circle. `DCM2_equal_dist::compute_size` (0x4803e0) measures it with `measure_undirected_distance`
+    ///   (0x40a310): `DCM2_dm_distance` reads the line in `circle_near_point`, `ln_projected_point`,
+    ///   `measured_circle_root`, `dm_help_point`, and `circle_turning_point` (the reads 302 thru 311 of the session).
+    ///   The port measures with no read of the part child, thus its next read (`box_node`) comes first.
+    /// - 3898: `set_depth` (0x431690) of a drag measures the part child line 14 with `DCM2_dm_measured_value` (the
+    ///   read 568, the direction). The port reads a base point there, and 66 reads of the original are missing in the
+    ///   port. The port function of the read 568 is not measured yet.
+    /// - 1304: the port solves a subdiagram of a COINCIDENT, a CONCENTRIC, and a radius of one point and one circle
+    ///   (4 × 3, singular). The subdiagrams of the original before the first difference have the rows of two
+    ///   distances and a radius.
+    /// - 4182: in the first `re_evaluate`, the original moves two geometries and gives the status 8 to the point 11.
+    ///   The port gives the status 9 to all nodes of the partition and calls `new_underdefined_status` for each.
+    ///
     /// # Panics
     ///
     /// For the panics of `dm_distance_with_globals` and of slot 107.

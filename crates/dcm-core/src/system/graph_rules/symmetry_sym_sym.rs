@@ -324,8 +324,9 @@ impl<F: Application> System<F> {
     ///    goth.
     /// 2. The class tests: the rung gives the next bond (LABEL_35) if the identity class (+144, more than 0) of an
     ///    axis of the rung is the class of `axis`, or if the class of the image of gact is the class of goth.
-    /// 3. The rung gives the next bond if the image of gact is concentric (0x48d0f0) to goth and the two are points,
-    ///    if the two images have one identity class, or if they are concentric points.
+    /// 3. The rung gives the next bond if the image of gact is concentric (0x48d0f0) to goth and the two have the
+    ///    alias 0 (geometry slot 3: a point or a circle), if the two images have one identity class, or if they are
+    ///    concentric with the alias 0.
     /// 4. N is the next axis. If the two axes of the rung have one identity class: N is `axis` if `axis` is
     ///    symmetric to itself about the axis X of gact (slot 261 with an out bond, which a line does not write). Else
     ///    N is `symmetric_to(axis, X, true, &d, false, false)` (0xae0730,
@@ -350,7 +351,8 @@ impl<F: Application> System<F> {
             let c = s.g_nodes[g].identity_class;
             c > 0 && c == s.g_nodes[other].identity_class
         };
-        let point = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0 == GeometryKind::POINT.0;
+        // Slot 3 of the geometry (`alias`, decompiled lines 633 thru 645): a circle passes as a point.
+        let point = |s: &Self, g: Id<GNode>| s.alias_point(g);
         let mut stack: Vec<Id<DNode>> = start.map(|d| self.ladder_third(d)).into_iter().collect();
         if let Some(d_a) = rung.d_a {
             stack.push(self.ladder_third(d_a));
@@ -743,10 +745,23 @@ impl<F: Application> System<F> {
     /// The partner test of the static `symmetry_bond` (0xa8d830) and of the passive walk of `sym_sym_ladder`: `q`
     /// has the class of `b` (+144, more than 0), or `q` is concentric to `b` (0x48d0f0) with the geometry type of
     /// `b`. O(1).
+    ///
+    /// The type test is slot 3 of the geometries (`alias`, [`GeometryKind::class_alias`]): a point and a circle of
+    /// one concentric class pass it. Measured with `gdb` in the `matrix` session of the seed 2140: in the second
+    /// level of the ladder of the star of the points 2 and 6, the static `symmetry_bond` of the point 3, a circle C,
+    /// and the axis 11 finds the SYMMETRIC of the points 3 and 4 about 11, because the point 4 and the circle C have
+    /// the concentric class 15. With the type of the geometry, the port made the SYMMETRIC of 3 and 4 about 11 again
+    /// in each pass, `prune_identical` pruned it, and the rules did not end.
     fn partner_matches(&self, q: Id<GNode>, b: Id<GNode>) -> bool {
         let c = self.g_nodes[q].identity_class;
         (c > 0 && c == self.g_nodes[b].identity_class)
-            || (self.concentric(q, b) && self.geometry(q).kind == self.geometry(b).kind)
+            || (self.concentric(q, b) && self.geometry(q).kind.class_alias() == self.geometry(b).kind.class_alias())
+    }
+
+    /// `true` if slot 3 of the geometry of `g` (`alias`, [`GeometryKind::class_alias`]) gives 0: a point, a circle,
+    /// a fixed-radius circle, or a circular pattern. O(1).
+    fn alias_point(&self, g: Id<GNode>) -> bool {
+        self.geometry(g).kind.class_alias() == GeometryKind::POINT
     }
 
     /// The passive walk of `sym_sym_ladder` (0xa95146 thru 0xa95250): `collect_passive_symmetries(a)` (0xadf450, with
@@ -764,7 +779,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::collect_passive_symmetries(stack, flag)` (0xadf450) of `g`: the walk of
     /// [`Self::collect_active_symmetries`] through the first (active count, +16) bonds of each node, with the identity
-    /// bonds (bit 0 of d +296) and the CONCENTRIC bonds (the type 2) between two points (the type 0). Each node pushes
+    /// bonds (bit 0 of d +296) and the CONCENTRIC bonds (the type 2) between two nodes of the alias 0 (geometry slot 3). Each node pushes
     /// the bonds of the type 40 after its active bonds (the passive bonds), in the sequence of the list. A node in
     /// `flagged` does nothing, and each node leaves `flagged` at its end. O(b) in the bonds of the walk.
     pub(super) fn collect_passive_symmetries(
@@ -778,7 +793,7 @@ impl<F: Application> System<F> {
         }
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
         let count = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
-        let point = |x: Id<GNode>| self.geometry(x).kind.0 == GeometryKind::POINT.0;
+        let point = |x: Id<GNode>| self.alias_point(x);
         for &h in bonds.iter().take(count) {
             let d = &self.d_nodes[self.bonds[h].d_node];
             let other = self.other_node(h);
