@@ -64,6 +64,8 @@
 //!   `is_midpoint_on_line_and_circle` (0x6e3ab0) and `stack_polygon` (0x6e3f10).
 //! - `align_imply`: `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0, decompiled line 691) with
 //!   `DCM2_pp_alignment_handler::add_one` (0x85d390).
+//! - `alignable_pairs`: the classes of `DCM2_alignable_pair` with `align_non_aligned_pairs` (0x266b10), for the
+//!   alignment rules of the symmetry ladders.
 //! - `pin_identical`: `DCM2_pin_implies_identical` (0x84ffe0, decompiled line 867) with `id_from_equal_mult`
 //!   (0x84f9f0) and its pin loop.
 //! - `closed_patterns`: `DCM2_determine_closed_circular_patterns` (0x7d68a0, step 3 of `DCM2_pin_implies_identical`)
@@ -77,6 +79,7 @@
 //!   with its four static functions.
 
 mod align_imply;
+mod alignable_pairs;
 mod allowed_merge;
 mod circle_case_9;
 mod circle_on_curve;

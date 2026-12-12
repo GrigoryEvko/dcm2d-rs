@@ -137,19 +137,18 @@ fn recursive_length(
 /// 4. Else (option 10410 gives the same sums with the task manager): for each span, the rule on the span with the
 ///    integrand |P′(t)| of the curve of the spline with no transform (`DCM2_spline_curve_length_integral::integrand`,
 ///    0x32b920, `DCM2_bs2_curve::evaluate` with one derivative), then [`recursive_length`] with Lg (g2 +88). The length
-///    is the sum of the lengths of the spans, from 0.0.
+///    is the sum of the lengths of the spans, from 0.0. The integrand of a periodic spline first maps t into the
+///    period (`map_to_period` with E and the knots n − p − 1 and p).
 ///
 /// # Panics
 ///
-/// For a periodic spline (the `map_to_period` of the integrand) and a span whose rule fails (the original reads an
-/// unset length): task C.1nd.
+/// For a span whose rule fails (the original reads an unset length): task C.1nd.
 fn spline_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a1: f64, a2: f64) -> f64 {
     let spline = b.spline_curve();
     let curve = spline.curve;
-    assert!(
-        spline.limits.limited,
-        "the period of DCM2_spline_curve_length_integral::integrand (0x32b920) comes with task C.1nd"
-    );
+    // The byte +248 of the integral (slot 70 is not 1): the integrand maps t into the period of the knots p and
+    // n − p − 1 (the limits of slot 66).
+    let period = (!spline.limits.limited).then_some((spline.limits.hi, spline.limits.lo));
     let order = curve.degree + 1;
     let rule = (2 * order - 1) * if curve.rational { 5 } else { 1 };
     let accuracy = parametric_accuracy(b, globals);
@@ -178,7 +177,11 @@ fn spline_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a1: f64, a2:
         }
         return sum;
     }
+    let epsilon = globals.epsilon;
     let mut f = |t: f64| {
+        let t = period.map_or(t, |(hi, lo)| {
+            crate::model::help_parameter::map_to_period(t, epsilon, hi, lo)
+        });
         let s = curve.span_index(t, crate::model::spline::Side::Lower);
         let pairs = curve.evaluate(s, t, 1);
         let d = pairs.get(1).copied().unwrap_or([0.0, 0.0]);
@@ -221,6 +224,99 @@ pub(super) fn first_derivative(b: &BondGeometry<'_>, view: &ViewContext, t: f64,
     }
 }
 
+/// The point P(t) of slot 61 (`parametric_evaluator(t, &P, null, null, null, transformed, 2, false)`) of the curve
+/// `b`. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// As [`first_derivative`].
+fn curve_point(b: &BondGeometry<'_>, view: &ViewContext, t: f64, transformed: bool) -> Vec2 {
+    assert!(
+        !b.copy,
+        "the curve length of a copy geometry (DCM2_copy_geometry::curve_length, 0x32ba10) comes with task C.1nd"
+    );
+    match b.kind {
+        GeometryKind::ELLIPSE => b.ellipse_evaluator(view, t, transformed).point,
+        GeometryKind::SPLINE => b.spline_evaluator(view, t, transformed, PN_DEFAULT).point,
+        GeometryKind::CONIC => b.conic_evaluator(view, t, transformed).point,
+        GeometryKind::PARAMETRIC => {
+            b.parametric_app_evaluator(
+                view,
+                t,
+                transformed,
+                PN_DEFAULT,
+                crate::construct::parametric::POINT_ONLY,
+            )
+            .point
+        }
+        kind => panic!(
+            "slot 61 of the geometry type {} in rec_segment_length (0x32bea0) comes with task C.1nd",
+            kind.0
+        ),
+    }
+}
+
+/// The length estimate of the three points `p`, `m`, `q` of a segment: with s = |p − m| + |m − q|, the result is
+/// (s − |p − q|)/3 + s (the order of the instructions of 0x32bfdc and 0x32bd23). O(1).
+fn segment_estimate(p: Vec2, m: Vec2, q: Vec2) -> f64 {
+    let s = (p - m).length() + (m - q).length();
+    (s - (p - q).length()) / 3.0 + s
+}
+
+/// `DCM2_geometry::rec_segment_length(a, b, Lg, &l, transformed)` (0x32bea0) of the curve `b` on `span` = [a, b]: the
+/// length from the chords of the points of slot 61, with Lg the linear accuracy (g2 globals +88). O(2^d) in the depth
+/// of the halves, three evaluations and two more for each half.
+///
+/// The points at a, at b, and at m = (b + a)·0.5, in that sequence, give the estimate of [`segment_estimate`], then
+/// [`segment_length`] halves the two parts.
+fn rec_segment_length(b: &BondGeometry<'_>, globals: &BondGlobals, span: (f64, f64), transformed: bool) -> f64 {
+    let (a, z) = span;
+    let view = globals.view;
+    let pa = curve_point(b, &view, a, transformed);
+    let pz = curve_point(b, &view, z, transformed);
+    let m = (z + a) * 0.5;
+    let pm = curve_point(b, &view, m, transformed);
+    let whole = segment_estimate(pa, pm, pz);
+    segment_length(b, globals, whole, [a, m, z], [pa, pm, pz], transformed)
+}
+
+/// `recursive_length(whole, a, m, b, tol, P(a), P(m), P(b), geometry, transformed)` (0x32bb60): the halves of the
+/// chord estimate of [`rec_segment_length`] on the parameters `t` = [a, m, b] with their points `p`. O(2^d) in the
+/// depth.
+///
+/// With the parametric accuracy α (slot 187) and the tolerance Lg: α > m − a, α > b − m, or Lg > `whole` (each
+/// `comisd` with `ja`) gives `whole`. Else the points at (a + m)·0.5 and at (m + b)·0.5, in that sequence, give the
+/// estimates l of [a, m] and r of [m, b], and s = r + l. If Lg > |s − `whole`|, the result is s. Else the halves of
+/// [a, m], then of [m, b], and their sum.
+fn segment_length(
+    b: &BondGeometry<'_>,
+    globals: &BondGlobals,
+    whole: f64,
+    t: [f64; 3],
+    p: [Vec2; 3],
+    transformed: bool,
+) -> f64 {
+    let accuracy = parametric_accuracy(b, globals);
+    let tolerance = globals.accuracy;
+    let [a, m, z] = t;
+    if accuracy > m - a || accuracy > z - m || tolerance > whole {
+        return whole;
+    }
+    let view = globals.view;
+    let (m1, m2) = ((a + m) * 0.5, (m + z) * 0.5);
+    let q1 = curve_point(b, &view, m1, transformed);
+    let q2 = curve_point(b, &view, m2, transformed);
+    let left = segment_estimate(p[0], q1, p[1]);
+    let right = segment_estimate(p[1], q2, p[2]);
+    let sum = right + left;
+    if tolerance > (sum - whole).abs() {
+        return sum;
+    }
+    let first = segment_length(b, globals, left, [a, m1, m], [p[0], q1, p[1]], transformed);
+    let second = segment_length(b, globals, right, [m, m2, z], [p[1], q2, p[2]], transformed);
+    second + first
+}
+
 /// Slot 66 (`parametric_limits`) of a curve of the curve length: the period [0, 2π) of an ellipse (`false`), else the
 /// limits of [`BondGeometry::spline_limits`]. O(1).
 pub(super) fn curve_limits(b: &BondGeometry<'_>) -> ParametricLimits {
@@ -256,7 +352,17 @@ pub(super) fn parametric_accuracy(b: &BondGeometry<'_>, globals: &BondGlobals) -
 /// A spline has its own slot 82 ([`spline_curve_length`]). Its slot 83 keeps a cache of the last lengths
 /// (`DCM2_spline::total_curve_length`, 0x32d920): a hit gives the length of the same parameters and the same curve,
 /// thus the port computes the length again with the same bits.
-fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, transformed: bool) -> Option<f64> {
+///
+/// With `integrate` false (the first flag of slot 82), `DCM2_geometry::curve_length` (0x32c050) takes
+/// `rec_segment_length` ([`rec_segment_length`]) in place of the integration. `DCM2_spline::curve_length` (0x32df80)
+/// does not read the flag.
+fn curve_length(
+    b: &BondGeometry<'_>,
+    globals: &BondGlobals,
+    a: f64,
+    bb: f64,
+    (integrate, transformed): (bool, bool),
+) -> Option<f64> {
     if b.kind == GeometryKind::SPLINE {
         return Some(spline_curve_length(b, globals, a, bb));
     }
@@ -270,6 +376,9 @@ fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, tr
     if accuracy > bb - a {
         return Some(0.0);
     }
+    if !integrate {
+        return Some(rec_segment_length(b, globals, (a, bb), transformed));
+    }
     let transformed = transformed && !matches!(b.kind.0, 4..=6);
     let view = globals.view;
     let mut f = |t: f64| first_derivative(b, &view, t, transformed).length();
@@ -279,8 +388,8 @@ fn curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, a: f64, bb: f64, tr
     ok.then_some(length)
 }
 
-/// `DCM2_geometry::periodic_curve_length(t1, t2, &l, true, transformed)` (0x32d2d0) of a curve with no limits. O(2^d)
-/// in the depth of the halves.
+/// `DCM2_geometry::periodic_curve_length(t1, t2, &l, integrate, transformed)` (0x32d2d0) of a curve with no limits,
+/// with `flags` = (integrate, transformed) for each `curve_length`. O(2^d) in the depth of the halves.
 ///
 /// With x ≤ y the two parameters and the period [lo, hi): the whole periods k = floor((y − x) / (hi − lo)) add k·L of
 /// the length L of [lo, hi] (and +0.0). Then the two parameters go into the period (`map_to_period` with E), mx and
@@ -291,7 +400,7 @@ fn periodic_curve_length(
     globals: &BondGlobals,
     t1: f64,
     t2: f64,
-    transformed: bool,
+    flags: (bool, bool),
 ) -> Option<f64> {
     let (y, x) = if t1 <= t2 { (t2, t1) } else { (t1, t2) };
     let limits = curve_limits(b);
@@ -299,7 +408,7 @@ fn periodic_curve_length(
     let periods = ((y - x) / (hi - lo)).floor();
     let mut sum = 0.0;
     if periods > 0.0 {
-        let whole = curve_length(b, globals, lo, hi, transformed)?;
+        let whole = curve_length(b, globals, lo, hi, flags)?;
         sum = periods * whole + 0.0;
     }
     let my = map_to_period(y, globals.epsilon, hi, lo);
@@ -307,12 +416,12 @@ fn periodic_curve_length(
     let accuracy = parametric_accuracy(b, globals);
     if my < accuracy + mx {
         if mx - accuracy >= my {
-            let first = curve_length(b, globals, mx, hi, transformed)?;
-            let second = curve_length(b, globals, lo, my, transformed)?;
+            let first = curve_length(b, globals, mx, hi, flags)?;
+            let second = curve_length(b, globals, lo, my, flags)?;
             sum = first + sum + second;
         }
     } else {
-        sum += curve_length(b, globals, mx, my, transformed)?;
+        sum += curve_length(b, globals, mx, my, flags)?;
     }
     Some(if 0.0 > t2 - t1 { -sum } else { sum })
 }
@@ -331,13 +440,32 @@ fn periodic_curve_length(
 /// with discontinuities, a copy, and an offset curve).
 #[must_use]
 pub fn total_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, t1: f64, t2: f64) -> Option<f64> {
+    total_curve_length_with(b, globals, t1, t2, true)
+}
+
+/// `DCM2_geometry::total_curve_length(t1, t2, &l, integrate, true, false)` (slot 83, 0x32d5b0): [`total_curve_length`]
+/// with the first flag `integrate`, which goes to `curve_length` (slot 82) and to `periodic_curve_length`. The last
+/// flag (`false`) skips the length cache of a spline (`DCM2_spline::total_curve_length`, 0x32d920), which the port
+/// does not keep. O(2^d) in the depth of the halves.
+///
+/// # Panics
+///
+/// As [`total_curve_length`].
+#[must_use]
+pub fn total_curve_length_with(
+    b: &BondGeometry<'_>,
+    globals: &BondGlobals,
+    t1: f64,
+    t2: f64,
+    integrate: bool,
+) -> Option<f64> {
     let accuracy = parametric_accuracy(b, globals);
     if accuracy > (t2 - t1).abs() {
         return Some(0.0);
     }
     let limits = curve_limits(b);
     if !limits.limited {
-        return periodic_curve_length(b, globals, t1, t2, true);
+        return periodic_curve_length(b, globals, t1, t2, (integrate, true));
     }
     let (x, y) = if t1 > t2 { (t2, t1) } else { (t1, t2) };
     if limits.lo - accuracy > x || y > accuracy + limits.hi {
@@ -351,11 +479,29 @@ pub fn total_curve_length(b: &BondGeometry<'_>, globals: &BondGlobals, t1: f64, 
              task C.1nd"
         );
     }
-    let length = 0.0 + curve_length(b, globals, x, y, true)?;
+    let length = 0.0 + curve_length(b, globals, x, y, (integrate, true))?;
     Some(if 0.0 > t2 - t1 { -length } else { length })
 }
 
 impl<F: Application> System<F> {
+    /// The case 25 of `DCM2_d_node::satisfied` (0x40f150, decompiled line 820) for the curve length d node `d`: slot
+    /// 192 (`get_help_parameters`, [`Self::curve_length_help_parameters_raw`], its result not read) gives t1 and t2,
+    /// then slot 83 of the geometry of the first bond (`total_curve_length(t1, t2, &l, false, true, false)`,
+    /// [`total_curve_length_with`] with `integrate` false). A failure gives `false`. Else the result is L > |t − l|
+    /// (`comisd` with `seta`), with L the linear resolution (manager globals +88) and t the value of slot 95. O(2^d) in
+    /// the depth of the halves of the length.
+    #[must_use]
+    pub(crate) fn curve_length_satisfied(&self, d: Id<DNode>) -> bool {
+        let (_, [t1, t2]) = self.curve_length_help_parameters_raw(d);
+        let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let b = self.bond_geometry(curve);
+        let globals = self.bond_globals();
+        let Some(length) = total_curve_length_with(&b, &globals, t1, t2, false) else {
+            return false;
+        };
+        self.globals.resolutions.linear > (self.solved_value(d) - length).abs()
+    }
+
     /// `get_numeric_parameter(h, subdiagram)` (0x6d4c40): the numeric parameter of the end of the bond `h`, as a
     /// [`SubdiagramParameter`] with the end `end` (0 for the first bond of the d node). O(b) in the bonds.
     ///

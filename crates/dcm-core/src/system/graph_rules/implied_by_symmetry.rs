@@ -125,7 +125,10 @@ impl<F: Application> System<F> {
     ///
     /// As the guards and the ported rules.
     pub(in crate::system) fn implied_by_symmetry_after_triangles(&mut self, p: Id<Partition>) -> bool {
-        let ladders = self.symmetry_star_rules(p);
+        let (ladders, stop) = self.symmetry_star_rules(p);
+        if stop {
+            return ladders;
+        }
         let splines = self.imply_symmetric_splines_from_deps(p);
         let mut made = self.imply_symmetries_from_self_syms_all(p) | ladders | splines;
         if self.partitions[p].global_data.symmetric == 0 {
@@ -488,8 +491,11 @@ impl<F: Application> System<F> {
     ///    [`Self::imply_symmetries_on_dependencies_from_splines`]). Two conics (the type 6): the rule of the control
     ///    points ([`Self::imply_symmetries_on_dependencies_from_conics`]).
     /// 4. `DCM2_sym_sym_ladder(X, A, O, null, flag, &stop, list, d)` (0xa99c50, [`Self::sym_sym_ladder`]) for each
-    ///    star with no flag: the star gets the flag of the loop. The ladder can make SYMMETRIC constraints, and the
-    ///    result is the OR of the results of the ladders. The stop byte stays 0 in the port.
+    ///    star with no flag: the star gets the flag of the loop. The ladder can make constraints, and the result is the
+    ///    OR of the results of the ladders.
+    ///
+    /// The second result is the stop byte: a ladder that sets it (after an IDENTICAL) ends the loop (LABEL_162), and
+    /// then `DCM2_constraints_implied_by_symmetry` returns its result at once (decompiled line 1040).
     ///
     /// The original reads the type and the first bond of each d node at the time of the loop. The new d nodes of a
     /// ladder go to the head of the list, thus the loop does not get to them.
@@ -497,7 +503,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// Where a guarded rule can act: task B.4. Also as [`Self::sym_sym_ladder`].
-    fn symmetry_star_rules(&mut self, p: Id<Partition>) -> bool {
+    fn symmetry_star_rules(&mut self, p: Id<Partition>) -> (bool, bool) {
         let list = self.partitions[p].system_dimensions;
         let mut flagged = HashSet::new();
         let mut result = false;
@@ -530,10 +536,14 @@ impl<F: Application> System<F> {
                 result |= self.imply_symmetries_on_dependencies_from_conics(p, (d, star), list);
             }
             if flagged.insert(star) {
-                result |= self.sym_sym_ladder(axis, a, o, &mut flagged, Some(list), d);
+                let mut stop = false;
+                result |= self.sym_sym_ladder(axis, a, o, &mut flagged, Some(list), d, Some(&mut stop));
+                if stop {
+                    return (result, true);
+                }
             }
         }
-        result
+        (result, false)
     }
 
     /// The conic rule of `DCM2_constraints_implied_by_symmetry` (0xa7ca30, decompiled lines 879 thru 991,
