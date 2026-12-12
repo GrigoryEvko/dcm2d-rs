@@ -385,7 +385,8 @@ impl<F: Application> System<F> {
     /// 2110), 1 test, [`Self::process_equal_parameters`] (line 2115, without t nodes), 1 test,
     /// [`Self::prune_fixed_pnode_identities`] (line 2120), 1 test, [`Self::prune_equal_derivative_cases`] (line 2127,
     /// without t nodes), 2 tests, [`Self::transfer_patt_dist_to_val`] (line 2136), 8 tests,
-    /// [`Self::process_equal_para_fixed_norm`] (line 2168), and 6 tests. The other rules of these lines are not p node
+    /// [`Self::process_equal_para_fixed_norm`] (line 2168), and 6 tests, with [`Self::prune_from_zero_radii`] (line
+    /// 2187, the module `zero_radius_circles`) before the last one. The other rules of these lines are not p node
     /// rules: refer to the table of the module `prune_rules`.
     ///
     /// # Panics
@@ -442,7 +443,13 @@ impl<F: Application> System<F> {
             return true;
         }
         let _ = self.prune_implied_by_midstars(p);
-        tests(self, 5)
+        // `DCM2_prune_from_zero_radii` (line 2187) comes after the fourth of the last five tests. The caller does not
+        // read its result.
+        if tests(self, 4) {
+            return true;
+        }
+        let _ = self.prune_from_zero_radii(p);
+        tests(self, 1)
     }
 
     /// Return the active bonds of `g` with the constraint type `kind` from the top of the stack (the last push first):
