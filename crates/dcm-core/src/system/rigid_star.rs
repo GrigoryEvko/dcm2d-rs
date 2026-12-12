@@ -553,6 +553,8 @@ impl<F: Application> System<F> {
             62 => self.patt2d_star_satisfied(d),
             64 => true,
             65 => self.ert_centre_satisfied(d),
+            // Slot 107 of `DCM2_t_star_d_node` (0xb2d620).
+            71 => self.t_star_satisfied(d),
             _ => self.midstar_satisfied(d),
         }
     }

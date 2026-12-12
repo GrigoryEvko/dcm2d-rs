@@ -998,11 +998,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::unfix_parameters()` (0x75e760): the OR of slot 64 of each row of the list +304, from the
     /// head. Slot 64 is `DCM2_parametric_row::unfix_parameters` (0x6d05e0, [`Self::parametric_unfix_parameters`])
     /// for a parametric row, and 0x6cf240 (`xor eax, eax`) for each other row class of the port (measured with `gdb`
-    /// in the vtables). The loop of the members that follows needs `use_t_nodes`, which is false in the port. O(m).
-    ///
-    /// # Panics
-    ///
-    /// With `use_t_nodes` (the t nodes, task N.4).
+    /// in the vtables). The loop of the members that follows acts only with `use_t_nodes`
+    /// (`unfix_t_members`). O(m).
     fn subdiagram_unfix_parameters(&self, s: &mut Subdiagram) -> bool {
         let mut unfixed = false;
         for row in s.rows.iter_mut().rev() {
@@ -1010,11 +1007,7 @@ impl<F: Application> System<F> {
                 unfixed |= Self::parametric_unfix_parameters(p);
             }
         }
-        assert!(
-            s.g.is_empty() || !self.use_t_nodes(self.partition_of(s.seed)),
-            "the members of DCM2_subdiagram::unfix_parameters (0x75e760) with use_t_nodes come with task N.4"
-        );
-        unfixed
+        self.unfix_t_members(s) || unfixed
     }
 
     /// `DCM2_subdiagram_nr::post_process_result()` (0xad7260). O(m·k).

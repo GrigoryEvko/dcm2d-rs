@@ -131,8 +131,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the call of `intersects` (0xa92d70) of `prune_2_double_symmetry_intersects` and at the `prune(14)` (slot 58)
-    /// of the sub-rules, with a named panic (task B.4). Also as `intersects` (the slot 261 of a conic, for example). Also for the panics of [`Self::prune_fixed_p_node_symmetries`], of
+    /// At the `prune(14)` (slot 58) of the sub-rules, with a named panic (task B.4). Also as `intersects` (the slot 261 of a conic, for example). Also for the panics of [`Self::prune_fixed_p_node_symmetries`], of
     /// `prune_centre_part_symmetry_list`, and of [`Self::prune_rigid_star_angle_component`].
     pub fn prune_part_symmetries(&mut self, p: Id<Partition>) -> bool {
         let list = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
@@ -677,20 +676,26 @@ impl<F: Application> System<F> {
         Some((g, partner, self.star_axis(d1)))
     }
 
-    /// The static `prune_2_double_symmetry_intersects(d1)` (0xa97180) of the first star d node `d1`. The result is 0
-    /// in each path of the port. O(b³).
+    /// The static `prune_2_double_symmetry_intersects(d1)` (0xa97180) of the first star d node `d1`. The result is
+    /// `true` if a prune of `intersects` occurs. O(b³) plus the work of `intersects`.
     ///
     /// For a line G with the partner P and the axis A: the first active SYMMETRY bond of G with an active centre
     /// component (from the top) whose star partner has the class of P and whose axis Y does not have the class of A.
-    /// Then for each AXIS_SYMMETRY bond of A with an active centre component, with the d node E: if the class of
-    /// gact of E is not the class of G or of P, each SYMMETRY bond of gact of E (also the passive ones) with an active
-    /// centre component whose partner has the class of goth of E and whose axis has the class of Y goes to
-    /// `intersects` (0xa92d70).
+    /// Then for each AXIS_SYMMETRY bond of A with an active centre component (from the top), with the d node E: if the
+    /// class of gact of E is not the class of G or of P, a new flag (a `DCM2_auto_flag` for the bonds of E), and each
+    /// SYMMETRY bond of gact of E (`store_all_bonds`, from the top) with an active centre component whose partner has
+    /// the class of goth of E and whose axis has the class of Y gives eight calls of [`Self::intersects`] with a new
+    /// loop stopper, the prune, and the mask 255: for i from 0 to 7, `intersects([G, P][i >> 2], [gact of E, goth of
+    /// E][i & 1], [A, Y][(i >> 1) & 1])`. The out byte of a call (the result of its prune) that is set ends the
+    /// function with `true`. The result of `intersects` itself is not read.
+    ///
+    /// No measured session reaches the calls of `intersects` (the named stop of task C.1pb had no hit in the eight
+    /// profiles of main 5bc8f831).
     ///
     /// # Panics
     ///
-    /// At the call of `intersects`: task B.4.
-    fn prune_2_double_symmetry_intersects(&self, d1: Id<DNode>) -> bool {
+    /// As [`Self::intersects`].
+    fn prune_2_double_symmetry_intersects(&mut self, d1: Id<DNode>) -> bool {
         let Some((g, partner, axis)) = self.line_end_partner_axis(d1) else {
             return false;
         };
@@ -706,17 +711,24 @@ impl<F: Application> System<F> {
             if self.same_class(ea, g) || self.same_class(ea, partner) {
                 continue;
             }
-            let found = self
-                .keep_active_centres(self.all_bonds_stack(ea, ConstraintKind::SYMMETRY))
-                .into_iter()
-                .any(|e| {
-                    self.same_class(self.star_partner(e), eo)
-                        && self.same_class(self.star_axis(self.bonds[e].d_node), y)
-                });
-            assert!(
-                !found,
-                "intersects (0xa92d70) of prune_2_double_symmetry_intersects (0xa97180) comes with task B.4"
-            );
+            let mut flagged = HashSet::new();
+            for e in self.keep_active_centres(self.all_bonds_stack(ea, ConstraintKind::SYMMETRY)) {
+                if !self.same_class(self.star_partner(e), eo)
+                    || !self.same_class(self.star_axis(self.bonds[e].d_node), y)
+                {
+                    continue;
+                }
+                let (firsts, seconds, thirds) = ([g, partner], [ea, eo], [axis, y]);
+                for i in 0..8 {
+                    let mut stopper = LoopStopperThree::default();
+                    let mut out = false;
+                    let (a1, a2, a3) = (firsts[i >> 2], seconds[i & 1], thirds[(i >> 1) & 1]);
+                    let _ = self.intersects(a1, a2, a3, &mut stopper, &mut flagged, true, &mut out, 255);
+                    if out {
+                        return true;
+                    }
+                }
+            }
         }
         false
     }

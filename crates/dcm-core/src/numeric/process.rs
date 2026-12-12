@@ -1222,6 +1222,11 @@ impl<F: Application> System<F> {
             matches!(kind, 0..=5 | 7..=16 | 24),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
+        assert!(
+            self.g_nodes[r.node].value_node.is_none(),
+            "init_numeric_g (0xab7f00) of a value g node (the case 0xD of DCM2_scalar_value_g_node) comes with task {}",
+            crate::system::value_nodes::TASK
+        );
         if matches!(kind, 7 | 10) {
             // The cases 7 and 10 (LABEL_8): the angle scale (+400 of the subdiagram) only.
             r.reference = Vec2 { x: 0.0, y: 0.0 };
@@ -1519,14 +1524,15 @@ impl<F: Application> System<F> {
     /// Where [`Self::remove_children`] panics. O(m²) in the v records.
     pub fn process_children(&mut self, s: &mut Subdiagram) {
         self.remove_children(s);
-        // `solve_rigid_distances_with` (0xab5420): with +376 clear and in the diagnostic mode, each bond of a fixed line
-        // from the head whose other bond (+64) does not have the passive state 1, whose d node has a v record (slot
-        // 824), the type 0 (DISTANCE), and the rigid bit (bit 0 of +232), and whose other node is a line (its own
-        // graph node) moves that line (`DCM2_t_l_l_d` and `update_components`). `gdb` measured six wide sessions
+        // `solve_rigid_distances_with` (0xab5420): with +376 (t nodes) clear and in the diagnostic mode, each bond of a
+        // fixed line from the head whose other bond (+64) does not have the passive state 1, whose d node has a v
+        // record (slot 824), the type 0 (DISTANCE), and the rigid bit (bit 0 of +232), and whose other node is a line
+        // (its own graph node) moves that line (`DCM2_t_l_l_d` and `update_components`). `gdb` measured six wide sessions
         // (17900, 6928, 7604, 18331, 1236, and 4062) with a DISTANCE of two lines in the diagnostic mode: the call of
         // `DCM2_t_l_l_d` at 0xab5578 does not occur.
+        let t_nodes = self.subdiagram_t_nodes(s);
         for r in &s.fixed {
-            if !s.diagnostic || self.geometry(r.node).kind.0 != 1 {
+            if t_nodes || !s.diagnostic || self.geometry(r.node).kind.0 != 1 {
                 continue;
             }
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[r.node].bonds) {
@@ -1686,8 +1692,8 @@ impl<F: Application> System<F> {
     /// (`removed_components`) is null for the base, and for a last chance it is the object of its `compute`
     /// (0x678490): a stack "removed" with an item gives `true` (`n_to_be_removed`, 0x676800, reads the count of that
     /// stack, +2096, in spite of its name). Without "use best code" (manager globals byte +19) and t nodes (+376), the
-    /// result is `old_fix_scaling_freedom` (0xaaea60). With "use best code", it is `correct_fix_scaling_freedom`
-    /// (0xab0e50, [`Self::correct_fix_scaling_freedom`]).
+    /// result is `old_fix_scaling_freedom` (0xaaea60). With "use best code" or t nodes, it is
+    /// `correct_fix_scaling_freedom` (0xab0e50, [`Self::correct_fix_scaling_freedom`]).
     ///
     /// # Panics
     ///
@@ -1702,7 +1708,7 @@ impl<F: Application> System<F> {
         {
             return true;
         }
-        if self.globals.use_best_code {
+        if self.globals.use_best_code || self.subdiagram_t_nodes(s) {
             return self.correct_fix_scaling_freedom(s);
         }
         self.old_fix_scaling_freedom(s)
@@ -2471,8 +2477,9 @@ impl<F: Application> System<F> {
     ///
     /// - A concentric (case 2) that is not `confocal_not_concentric` (0x408500, an end of the type 6) goes to
     ///   [`Self::allocate_equivalence_bond`].
-    /// - A tangent (case 7) with +376 clear: two set records with two alias parametric ends make a set tangent row
-    ///   (not in the slice), and `angular_tangent_required` (0xaaad80) makes a `DCM2_angular_tangent_row`. Else
+    /// - A tangent (case 7) with +376 (t nodes) clear: two set records with two alias parametric ends make a set
+    ///   tangent row (not in the slice), and `angular_tangent_required` (0xaaad80) makes a
+    ///   `DCM2_angular_tangent_row`. With +376 these two tests do not run. Else
     ///   [`Self::check_singular_tangent_row`], then `check_scalable_set_tangent_row` (0x97b860), and with no row
     ///   LABEL_4 makes a parametric row for an alias parametric end without the bit 4 of +296
     ///   ([`Self::parametric_or_special_row`]). Else `d_node_row`.
@@ -2510,12 +2517,15 @@ impl<F: Application> System<F> {
                 self.allocate_equivalence_bond(s, d)
             }
             7 => {
-                // The byte +376 (`use_t_nodes`) is clear in the port, thus the set and angular tests run.
-                self.assert_no_set_tangent_row(s, d, "d_node_diag_row (0xac4b50)");
-                assert!(
-                    !self.angular_tangent_required(d),
-                    "the DCM2_angular_tangent_row of d_node_diag_row (0xac4b50) is not in the slice"
-                );
+                // With the byte +376 (`use_t_nodes`) clear, the set and angular tests run. With it, the singular
+                // tangent test follows at once.
+                if !self.subdiagram_t_nodes(s) {
+                    self.assert_no_set_tangent_row(s, d, "d_node_diag_row (0xac4b50)");
+                    assert!(
+                        !self.angular_tangent_required(d),
+                        "the DCM2_angular_tangent_row of d_node_diag_row (0xac4b50) is not in the slice"
+                    );
+                }
                 if self.check_singular_tangent_row(s, d, state) {
                     return Some(1);
                 }

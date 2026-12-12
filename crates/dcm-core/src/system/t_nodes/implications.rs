@@ -8,11 +8,10 @@
 //! `DCM2_g_node::make_constraint` (a COINCIDENT or a TANGENT of a curve join). The walks of the rules read the bonds,
 //! the type classes, and the t nodes, and change nothing until such a call.
 //!
-//! The port makes no `DCM2_t_value_g_node`: each function of the original that makes one is a named stop. Thus slot
-//! 287 (`t_value_g_node`) gives null for each g node of the port, and the steps of the original that start at a t
-//! value g node (`imply_from_t_value`, 0xb0e080, and `imply_from_identities`, 0xb08760) do nothing. The other walks
-//! have their port, and each call that changes the graph is a named stop with its name and address. Thus a model
-//! that reaches no such call takes the path of the original, and the result is `false`.
+//! The t value g nodes are the module [`crate::system::value_nodes`]: `make_equal_t_value` makes and merges them. The
+//! walks of the rules have their port, with the steps that start at a t value g node (`imply_from_t_value`, 0xb0e080,
+//! and `imply_from_identities`, 0xb08760). Each call that makes a constraint, and each rule of `imply_from` (0xb0dcb0)
+//! that would act, is a named stop with its name and address.
 //!
 //! # Measured
 //!
@@ -41,10 +40,11 @@ impl<F: Application> System<F> {
     ///
     /// Without `use_t_nodes` the result is `false`. Else the original repeats these steps while a step gives `true`:
     ///
-    /// 1. Three passes (the index 0, 1, and 2 at +32 of the `DCM2_equal_t_occ`). Each pass walks `unknown_list` with
-    ///    `imply_from_t_value` (0xb0e080) for each node with a t value g node (slot 287) whose class has no
-    ///    contradiction: no node of the port has one. Then `imply_equal_t_values(unknown_list)`
-    ///    ([`Self::imply_equal_t_values`]) again while it gives `true`. The pass 2 then calls
+    /// 1. Three passes (the index 0, 1, and 2 at +32 of the `DCM2_equal_t_occ`). Each pass walks `unknown_list` from
+    ///    the head with `imply_from_t_value` ([`Self::imply_from_t_value`]) for each t value g node (slot 287) whose
+    ///    class has no contradiction. A `true` of the walk gives one `imply_equal_t_values(unknown_list)`
+    ///    ([`Self::imply_equal_t_values`]) and the walk again. Else a `true` of `imply_equal_t_values` gives the walk
+    ///    again. The pass 2 then calls
     ///    `imply_from_curve_join` ([`Self::imply_from_curve_join_list`]) on `dimension_list` (+104), and on
     ///    `system_dimension_list` (+144) if the first call gives `false`. A change in the pass 0 skips the passes 1
     ///    and 2.
@@ -54,8 +54,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At each call of a rule that changes the graph (the rules of the equal t values make t value g nodes, which
-    /// the port does not have), and with an offset curve in an offset tree of a rule.
+    /// At each call of a rule that has no port (refer to the called functions), and with an offset curve in an offset
+    /// tree of a rule.
     pub(crate) fn make_t_node_implications(&mut self, p: Id<Partition>, pass: i32) -> bool {
         if !self.use_t_nodes(p) {
             return false;
@@ -70,10 +70,24 @@ impl<F: Application> System<F> {
                 let mut index = if self.g_lists[unknown].is_empty() { 3 } else { 0 };
                 let mut early = false;
                 while index < 3 {
-                    // Slot 287 gives null for each node: the walk of `imply_from_t_value` does nothing.
                     let mut implied = false;
-                    while self.imply_equal_t_values(unknown) {
-                        implied = true;
+                    loop {
+                        let mut walked = false;
+                        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+                            if self.t_value_without_contradiction(g) {
+                                walked |= self.imply_from_t_value(g, index);
+                            }
+                        }
+                        if walked {
+                            let _ = self.imply_equal_t_values(unknown, index);
+                            implied = true;
+                            continue;
+                        }
+                        if self.imply_equal_t_values(unknown, index) {
+                            implied = true;
+                            continue;
+                        }
+                        break;
                     }
                     let mut joined = false;
                     if index == 2 {
@@ -112,23 +126,315 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `true` if `g` is a t value g node (slot 287) whose class (0xb39120) does not include a contradiction: the test of
+    /// the walks of `imply_from_t_value` (0xb0e080) and `imply_from_identities` (0xb08480). O(1).
+    fn t_value_without_contradiction(&self, g: Id<GNode>) -> bool {
+        self.t_value_g_node(g).is_some()
+            && !self
+                .own_type_class(g)
+                .is_some_and(|c| self.type_classes.class(c).includes_contradiction())
+    }
+
     /// `DCM2_equal_t_occ::imply_equal_t_values(list)` (0xb08c40): the walk of the nodes of `list` from the head. O(n)
     /// in the nodes and their bonds.
     ///
-    /// A node with a t value g node (slot 287) gets `imply_from_identities` (0xb08480) of its t nodes in the pass 0:
-    /// no node of the port has one. An alias parametric node (`an_alias_parametric`, 0x591380) gets
+    /// A t value g node (slot 287) whose class has no contradiction gets `imply_from_identities` in the pass `index` 0
+    /// ([`Self::imply_from_identities_of_value`]), and each t value g node goes on to the next node. An alias parametric
+    /// node (`an_alias_parametric`, 0x591380) gets
     /// `imply_from_triangles` ([`Self::imply_from_triangles`]), and then, if it is not an offset node (slot 12 of the
     /// node data, `offset_node`), `imply_between_offsets` ([`Self::imply_between_offsets_of_node`]). The result is
     /// `true` if a rule gave `true`.
-    pub(super) fn imply_equal_t_values(&mut self, list: Id<NodeList<GNode>>) -> bool {
+    pub(super) fn imply_equal_t_values(&mut self, list: Id<NodeList<GNode>>, index: i32) -> bool {
         let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.t_value_g_node(g).is_some() {
+                if index == 0 && self.t_value_without_contradiction(g) {
+                    result |= self.imply_from_identities_of_value(g);
+                }
+                continue;
+            }
             if !self.an_alias_parametric(g) {
                 continue;
             }
             result |= self.imply_from_triangles(g);
             if self.g_nodes[g].offset_parent.is_none() {
                 result |= self.imply_between_offsets_of_node(g);
+            }
+        }
+        result
+    }
+
+    /// `DCM2_equal_t_occ::imply_from_t_value(V)` (0xb0e080) of the t value `v` in the pass `index`. O(r·b²) for r
+    /// rounds and b bonds of the t nodes of the class.
+    ///
+    /// A class of `v` with a contradiction gives `false`. Else S is the list of the bonds (+528) of the t nodes at
+    /// the other ends of the active bonds of each t value member of the class of `v` whose curve (+568) has the class
+    /// of the curve of `v`, in the sequence of the members from the head and of the bonds from the head (the two
+    /// stacks of the original give that sequence). Then a maximum of 50 rounds: the first bond A of S whose d node is
+    /// not a dimension (`DCM2_v_node::a_dimension`), and each later bond B of S with the same bond class
+    /// (`DCM2_h_node::type_class`) whose d node is not a dimension, get `imply_from(A, B)` ([`Self::equal_t_imply_from`])
+    /// and `imply_extra_tangent_to_line(A, B)` ([`Self::imply_extra_tangent_to_line`]). A `true` ends the round, and
+    /// the next round starts at the head of S. With no `true` for A, the next A of S follows. The result is `true` if a
+    /// round gave `true`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two rules.
+    fn imply_from_t_value(&mut self, v: Id<GNode>, index: i32) -> bool {
+        let class = self.t_class(v);
+        if self.type_classes.class(class).includes_contradiction() {
+            return false;
+        }
+        let curve_class =
+            |s: &Self, x: Id<GNode>| s.value_node(x).and_then(|d| d.curve).and_then(|c| s.own_type_class(c));
+        let own = curve_class(self, v);
+        let mut stack = Vec::new();
+        for m in self.type_classes.class(class).members.clone() {
+            if self.t_value_g_node(m).is_none() || curve_class(self, m) != own {
+                continue;
+            }
+            for h in self.active_bonds(m) {
+                let t = self.other_node(h);
+                if let Some(bond) = self.g_nodes[t].t_node.as_deref().and_then(|x| x.bond) {
+                    stack.push(bond);
+                }
+            }
+        }
+        let tt = self.active_tt(self.partition_of(v));
+        let dimension = |s: &Self, h: Id<Bond>| crate::numeric::cache::a_dimension(s.d_nodes[s.bonds[h].d_node].kind);
+        let mut result = false;
+        'rounds: for _ in 0..50 {
+            for (i, &a) in stack.iter().enumerate() {
+                if dimension(self, a) {
+                    continue;
+                }
+                for &b in &stack[i + 1..] {
+                    if self.bond_type_class(b, tt) != self.bond_type_class(a, tt) || dimension(self, b) {
+                        continue;
+                    }
+                    let from = self.equal_t_imply_from(a, b, index);
+                    if self.imply_extra_tangent_to_line(a, b) || from {
+                        result = true;
+                        continue 'rounds;
+                    }
+                }
+            }
+            break;
+        }
+        result
+    }
+
+    /// `DCM2_equal_t_occ::imply_from(a1, a2)` (0xb0dcb0) of two bonds of t nodes in the pass `index`, with P1 and P2
+    /// the nodes at the other ends of the two bonds. O(1) until a rule acts.
+    ///
+    /// Two nodes P1 and P2 of one identity class (+144, more than 0) give `false`. With T1 and T2 the types of the d
+    /// nodes of `a1` and `a2`:
+    ///
+    /// - A COINCIDENT and a TANGENT: the pass 1 calls `make_coincident(P1, P2)` (0xb0d160), and the pass 2 calls
+    ///   `make_equal_t_on_corner` for an alias parametric at the end of the TANGENT. Each other case gives `false`.
+    /// - Two COINCIDENT d nodes: P1 and P2 of different types call `make_coincident` in the pass 1, else step L.
+    /// - Two TANGENT d nodes: two lines go to step L. Else the pass 1 calls `imply_tangent_from_two_tangents` and the
+    ///   pass 2 `imply_equal_t_from_two_tangents`.
+    /// - L: the pass 0 with slot 36 (`can_be_merged`) of the classes of P1 and P2 makes the constraint of the type 8
+    ///   between them (`make_constraint`, 0x5f0ff0).
+    /// - Each other pair of types gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// At each call that can change the graph: the functions above have no port.
+    fn equal_t_imply_from(&mut self, a1: Id<Bond>, a2: Id<Bond>, index: i32) -> bool {
+        let (p1, p2) = (self.other_node(a1), self.other_node(a2));
+        let identity = self.g_nodes[p1].identity_class;
+        if identity > 0 && self.g_nodes[p2].identity_class == identity {
+            return false;
+        }
+        let kind = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind.0;
+        let (k1, k2) = (kind(a1), kind(a2));
+        let stop = |what: &str| -> ! { t_node_stop(&format!("{what} of DCM2_equal_t_occ::imply_from"), 0xb0_dcb0) };
+        let pk = |g: Id<GNode>| self.geometry(g).kind.0;
+        let corner = |s: &Self, tangent_end: Id<GNode>| s.an_alias_parametric(tangent_end);
+        match (k1, k2) {
+            (COINCIDENT, TANGENT) | (TANGENT, COINCIDENT) => {
+                let tangent_end = if k2 == TANGENT { p2 } else { p1 };
+                match index {
+                    1 => stop("DCM2_equal_t_occ::make_coincident (0xb0d160)"),
+                    2 if corner(self, tangent_end) => stop("DCM2_equal_t_occ::make_equal_t_on_corner"),
+                    _ => false,
+                }
+            }
+            (COINCIDENT, COINCIDENT) if pk(p1) != pk(p2) => {
+                if index == 1 {
+                    stop("DCM2_equal_t_occ::make_coincident (0xb0d160)");
+                }
+                false
+            }
+            (TANGENT, TANGENT) if !(pk(p1) == 1 && pk(p2) == 1) => match index {
+                1 => stop("DCM2_equal_t_occ::imply_tangent_from_two_tangents"),
+                2 => stop("DCM2_equal_t_occ::imply_equal_t_from_two_tangents"),
+                _ => false,
+            },
+            (COINCIDENT, COINCIDENT) | (TANGENT, TANGENT) => {
+                if index != 0 {
+                    return false;
+                }
+                let (c1, c2) = (self.own_type_class(p1), self.own_type_class(p2));
+                let (Some(c1), Some(c2)) = (c1, c2) else {
+                    stop("slot 36 (can_be_merged) of a null class");
+                };
+                let mergeable = self
+                    .can_be_merged(c1, c2)
+                    .unwrap_or_else(|e| panic!("DCM2_equal_t_occ::imply_from (0xb0dcb0): {e}"));
+                if mergeable {
+                    stop("DCM2_g_node::make_constraint (the type 8)");
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// `DCM2_equal_t_occ::imply_extra_tangent_to_line(a1, a2)` (0xb05b30) of two bonds of t nodes: the TANGENT to a line
+    /// that two tangents at one point imply. The result is `false` (the original returns 0 on each path). O(1) until
+    /// the rule acts.
+    ///
+    /// The rule acts if the node at the other end of `a1` has a point class, the d node of `a2` is a TANGENT, and the
+    /// bond class of the pair of `a2` has a kind with the bits 0x201 or a bit of 0x7002. Else the same test with `a1`
+    /// and `a2` exchanged. With neither, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// If the rule acts: `coi_to_discontinuity`, `mutually_constrained`, and the TANGENT of the rule have no port.
+    fn imply_extra_tangent_to_line(&self, a1: Id<Bond>, a2: Id<Bond>) -> bool {
+        let tt = self.active_tt(self.partition_of(self.bonds[a1].g_node));
+        let test = |x: Id<Bond>, y: Id<Bond>| {
+            let pair = self.bonds[y].pair.expect("a bond of a d node has a pair");
+            let point = self.node_class(self.other_node(x), GComp::POSITION).is_some();
+            let tangent = self.d_nodes[self.bonds[y].d_node].kind.0 == TANGENT;
+            let kind = self
+                .bond_type_class(pair, tt)
+                .map_or(0, |c| self.type_classes.class(c).kind().0);
+            point && tangent && ((kind & 0x201) == 0x201 || kind & 0x7002 != 0)
+        };
+        if test(a1, a2) || test(a2, a1) {
+            t_node_stop(
+                "coi_to_discontinuity, mutually_constrained, and the TANGENT of DCM2_equal_t_occ::imply_extra_tangent_to_line",
+                0xb0_5b30,
+            );
+        }
+        false
+    }
+
+    /// `DCM2_equal_t_occ::imply_from_identities(V)` (0xb08760) of the t value `v`: the walk of the active bonds of `v`
+    /// (the first +16 bonds) from the head. A t node T with a bond (+528) at the other end gets
+    /// `imply_from_identities(T)` ([`Self::imply_from_identities_of_t`]). A `true` starts the walk again at the head,
+    /// and the result is `true`. O(r·b) for r restarts and b bonds.
+    fn imply_from_identities_of_value(&mut self, v: Id<GNode>) -> bool {
+        let mut result = false;
+        'walk: loop {
+            for h in self.active_bonds(v) {
+                let t = self.other_node(h);
+                if self.g_nodes[t].t_node.as_deref().is_some_and(|x| x.bond.is_some())
+                    && self.imply_from_identities_of_t(t)
+                {
+                    result = true;
+                    continue 'walk;
+                }
+            }
+            return result;
+        }
+    }
+
+    /// `DCM2_equal_t_occ::imply_from_identities(T)` (0xb08480) of the t node `t` with its bond H (+528) on the curve
+    /// C (slot 377), and P the node at the other end of H (slot 372, `other_g_node`). O(b) for b items of the class of
+    /// C, plus the merges.
+    ///
+    /// The d node of H must not be a dimension (`DCM2_v_node::a_dimension`, 0xb86360), P must not be an alias
+    /// parametric, a COINCIDENT needs a point P (the type 0), and a TANGENT needs a line or a circle P (the types 1, 2,
+    /// and 12). Each other case gives `false`. Then, if the class of C is an ellipse class (519), with V the t value of
+    /// `t` ([`Self::my_t_value`]): for each bond item of the class of C from the head whose d node is not passive (its
+    /// two bonds are not passive, `DCM2_d_node::passive`, 0x4078a0), has the type of the d node of H, whose bond K is
+    /// not H, whose partner class is the class of P, and whose bond has a t node U (+80): a circle class of P needs
+    /// slot 36 (`can_be_merged`) of the class of U with the class of `t`. If `equal_t_chirality_ok(H, K)`, U with no t
+    /// value gets `make_equal_to(U, V, null)` ([`Self::make_equal_to`]), and a different t value W of U gets slot 369
+    /// of V with W (`make_equal`, [`Self::value_make_equal`]). Each of these two changes makes the result `true`, and
+    /// the walk goes on at the next item.
+    ///
+    /// # Panics
+    ///
+    /// For a `t` with no t value or no class, for the errors of [`Self::can_be_merged`], and for the panics of the
+    /// called functions.
+    fn imply_from_identities_of_t(&mut self, t: Id<GNode>) -> bool {
+        let h = self.g_nodes[t]
+            .t_node
+            .as_deref()
+            .and_then(|x| x.bond)
+            .expect("a t node of imply_from_identities has its bond");
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind;
+        if crate::numeric::cache::a_dimension(kind) {
+            return false;
+        }
+        let p = self.other_node(h);
+        if self.an_alias_parametric(p) {
+            return false;
+        }
+        let pk = self.geometry(p).kind.0;
+        match kind.0 {
+            COINCIDENT if pk == 0 => {}
+            TANGENT if matches!(pk, 1 | 2 | 12) => {}
+            _ => return false,
+        }
+        let curve = self.t_parametric(t).expect("a t node has its curve");
+        let v11 = self
+            .own_type_class(curve)
+            .expect("DCM2_equal_t_occ::imply_from_identities (0xb08480) of a curve with a type class");
+        let v28 = self.own_type_class(p);
+        if self.type_classes.class(v11).kind() != GComp::ELLIPSE {
+            return false;
+        }
+        let v33 = self
+            .my_t_value(t)
+            .expect("DCM2_equal_t_occ::imply_from_identities (0xb08480) of a t node with a t value");
+        let v34 = self.t_class(t);
+        let mut result = false;
+        for item in self.type_classes.class(v11).items.clone() {
+            let k = self.type_classes.items[item].bond;
+            let dk = self.bonds[k].d_node;
+            let [k1, k2] = self.d_nodes[dk].bonds;
+            if (self.bonds[k1].passive && self.bonds[k2].passive) || self.d_nodes[dk].kind != kind || k == h {
+                continue;
+            }
+            let partner = self.type_classes.items[item]
+                .partner
+                .map(|x| self.type_classes.items[x].class);
+            if partner != v28 {
+                continue;
+            }
+            let Some(u) = self.bonds[k].t_node else {
+                continue;
+            };
+            if v28.is_some_and(|c| self.type_classes.class(c).kind() == GComp::CIRCLE) {
+                let cu = self.t_class(u);
+                let mergeable = self
+                    .can_be_merged(cu, v34)
+                    .unwrap_or_else(|e| panic!("DCM2_equal_t_occ::imply_from_identities (0xb08480): {e}"));
+                if !mergeable {
+                    continue;
+                }
+            }
+            if !self.equal_t_chirality_ok(h, k) {
+                continue;
+            }
+            match self.my_t_value(u) {
+                None => {
+                    let _ = self.make_equal_to(u, v33, None);
+                    result = true;
+                }
+                Some(w) if w != v33 => {
+                    self.value_make_equal(v33, w);
+                    result = true;
+                }
+                Some(_) => {}
             }
         }
         result
@@ -148,6 +454,8 @@ impl<F: Application> System<F> {
     /// At the call of `DCM2_t_node::make_equal_t_value` (0xb04690). For the errors of [`Self::can_be_merged`].
     fn imply_from_triangles(&mut self, g: Id<GNode>) -> bool {
         let stack: Vec<Id<Bond>> = self.stack_bonds_from_offset_tree(g, false).into_iter().rev().collect();
+        let p = self.partition_of(g);
+        let mut result = false;
         for (i, &a) in stack.iter().enumerate() {
             let kind = self.d_nodes[self.bonds[a].d_node].kind.0;
             if !matches!(kind, COINCIDENT | TANGENT) {
@@ -171,14 +479,20 @@ impl<F: Application> System<F> {
                     .can_be_merged(x, y)
                     .unwrap_or_else(|e| panic!("DCM2_equal_t_occ::imply_from_triangles (0xb08940): {e}"));
                 if mergeable && self.imply_coincident_from(a, b) && self.can_make_equal_t_value(t7, t10) {
-                    t_node_stop(
-                        "DCM2_t_node::make_equal_t_value of DCM2_equal_t_occ::imply_from_triangles",
-                        0xb0_4690,
+                    // The stack of the new d nodes (v25) is local: only the constraint loop reads it.
+                    let mut made = Vec::new();
+                    let _ = self.make_equal_t_value(t7, t10, Some(&mut made));
+                    assert!(
+                        !self.collect_constraint_loops(p, 2),
+                        "the DCM2_constraint_loop \"equal_t_occ::imply_from_triangles\" of imply_from_triangles \
+                         (0xb08940) comes with task {}",
+                        crate::system::value_nodes::TASK
                     );
+                    result = true;
                 }
             }
         }
-        false
+        result
     }
 
     /// `DCM2_equal_t_occ::imply_coincident_from(a1, a2)` (0xb08880) of the bonds `a1` and `a2`: `true` if the d node
@@ -401,6 +715,7 @@ impl<F: Application> System<F> {
         let own_t = self.bonds[h].t_node.expect("a curve join bond has a t node");
         let v18 = self.t_class(own_t);
         let v6 = self.t_class(self.bonds[pair].t_node.expect("a curve join pair has a t node"));
+        let mut result = false;
         for entry in self.mutual_coincident_classes(v2, v5, GComp::POSITION, false) {
             let this_bond = entry
                 .this_bond
@@ -415,12 +730,10 @@ impl<F: Application> System<F> {
                 && self.t_class(t12) != v18
                 && self.can_make_equal_t_value(t12, own_t)
             {
-                t_node_stop(
-                    "DCM2_t_node::make_equal_t_value of DCM2_equal_t_occ::imply_from_curve_join",
-                    0xb0_4690,
-                );
+                let _ = self.make_equal_t_value(t12, own_t, None);
+                result = true;
             }
         }
-        false
+        result
     }
 }
