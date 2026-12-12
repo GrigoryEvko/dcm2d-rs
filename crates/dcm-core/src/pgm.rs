@@ -476,6 +476,12 @@ pub struct Pgm {
     /// The update type (`DCM2_update_type`) of the refresh of the geometries: 0 for the refreshes of the library, 2
     /// for slot 46, and 1 for slot 47 (refer to `update_cache_ok` in the module `refresh`)
     pub update_type: u32,
+    /// The entry function name (manager +2248, 50 bytes): slot 218 writes it, and slot 219 reads it. The manager
+    /// constructor writes zero bytes, thus the name is empty at first
+    pub entry_function: String,
+    /// The unlock object of the solve statuses of the partition list (interface +16,
+    /// `DCM2_unlock_ids_list_solve_statuses`): slot 215 makes it, and slot 216 deletes it
+    pub unlocked_statuses: bool,
     /// The high-level PGM d nodes
     pub nodes: Arena<HighLevelD>,
     /// The high-level list of the main partition (`DCM2_idimension_system` +299), from the head. The constructor of
