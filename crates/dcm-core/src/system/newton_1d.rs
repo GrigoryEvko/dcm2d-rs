@@ -1147,30 +1147,7 @@ impl Newton1d {
             return (true, Some(out));
         }
         if matches!(self.status, 7 | 8) {
-            // `DCM2_find_limit_parameter` (0x7459c0) with the bound of the status: `accept_action` of a function bound
-            // and of an ellipse limit calls only the empty base functions (0x2c2080 and 0x2c20e0). Thus the result
-            // +104 gets an uninitialised stack value (`rsp+0x28`), which the port does not write. A parametric limit
-            // calls `handle_plim` (0x744360), which gives the value of the limit. `out` keeps the start value.
-            if matches!(self.handler, Nr1Limits::Curve { .. }) {
-                self.result = if self.status == 8 { self.upper } else { self.lower };
-            }
-            if self.handler == Nr1Limits::General {
-                // A discontinuity calls `handle_dcon` (0x744c10) or `handle_g1_dcon` (0x744fa0): the upper value for
-                // the status 7, else the lower value. A `DCM2_parametric_limit` gives its value (`handle_plim`), and
-                // a `DCM2_periodic_limit` calls the empty base `handle_periodic`.
-                let upper = self.status == 8;
-                let i = self.bound_index[usize::from(upper)];
-                let b = Self::bounds_of(si);
-                match b.kind(i) {
-                    BoundKind::Discontinuity(_) => {
-                        self.result = if upper { b.lower_value(i) } else { b.upper_value(i) };
-                    }
-                    BoundKind::LowerLimit | BoundKind::UpperLimit if !b.periodic() => {
-                        self.result = b.lower_value(i);
-                    }
-                    BoundKind::LowerLimit | BoundKind::UpperLimit => {}
-                }
-            }
+            self.result = self.failing_limit_parameter(si);
             return (false, Some(out));
         }
         if limit == iteration {
@@ -1178,6 +1155,39 @@ impl Newton1d {
         }
         self.result = self.x;
         (false, Some(out))
+    }
+
+    /// The result +104 of a solve that stops at a limit (the statuses 7 and 8): `DCM2_find_limit_parameter`
+    /// (0x7459c0) on the bound of the status, the lower bound (+8) for the status 7 and the upper bound (+16) for the
+    /// status 8. `accept_action` (slot 9) of the bound calls the handler of its class, which writes the parameter of
+    /// the limit into the local `rsp+0x28` of `nr_solve` (0x749de0). O(1).
+    ///
+    /// - A `DCM2_parametric_limit` (`handle_plim`, 0x744360) gives the value of the limit.
+    /// - A discontinuity (`handle_dcon`, 0x744c10, or `handle_g1_dcon`, 0x744fa0) gives its upper value for the status
+    ///   7, else its lower value.
+    /// - A `DCM2_function_bound` (the handlers [`Nr1Limits::Default`] and [`Nr1Limits::Bounds`]), a
+    ///   `DCM2_ellipse_limit` ([`Nr1Limits::Ellipse`]), and a `DCM2_periodic_limit` ([`Nr1Limits::Period`], and the
+    ///   periodic limits of [`Nr1Limits::General`]) give the value of the bound.
+    ///
+    /// A defect of the original: `DCM2_find_limit_parameter` has no handler for the classes of the last item, thus
+    /// `accept_action` calls the empty base functions (`handle_bnd` 0x2c2080, `handle_elim` 0x2c20e0, and
+    /// `handle_periodic` 0x2c20b0), and `nr_solve` copies the uninitialised local `rsp+0x28` into +104 (the read at
+    /// 0x74a4a5, the write at 0x74a4b3). The port gives the value of the bound: the parameter of the limit, which the
+    /// name of the class and the two handlers of the other classes give.
+    fn failing_limit_parameter(&self, si: &impl Nr1Interface) -> f64 {
+        let upper = self.status == 8;
+        let bound = if upper { self.upper } else { self.lower };
+        if self.handler != Nr1Limits::General {
+            return bound;
+        }
+        let i = self.bound_index[usize::from(upper)];
+        let b = Self::bounds_of(si);
+        match b.kind(i) {
+            BoundKind::Discontinuity(_) if upper => b.lower_value(i),
+            BoundKind::Discontinuity(_) => b.upper_value(i),
+            BoundKind::LowerLimit | BoundKind::UpperLimit if !b.periodic() => b.lower_value(i),
+            BoundKind::LowerLimit | BoundKind::UpperLimit => bound,
+        }
     }
 
     /// `DCM2_newtraph_1D::initialise(mg)` (slot 0, 0x7468e0) with the default limit handler: `NR1_bounds` of the
@@ -2323,6 +2333,50 @@ mod tests {
         let mut solver = Newton1d::default();
         assert_eq!(solver.nr_solve(&mut Sine, 0.95, ANGULAR, RELATIVE), (true, Some(1.0)));
         assert_eq!(solver.status, SOLVED);
+    }
+
+    /// A solve that stops at a function bound gives the value of that bound as its result, where the original gives
+    /// an uninitialised stack value (0x74a4a5).
+    #[test]
+    fn a_solve_that_stops_at_a_function_bound_gives_the_value_of_the_bound() {
+        /// An affine function with the function bounds [0, 1].
+        struct Bounded(Affine);
+        impl Nr1Interface for Bounded {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                self.0.data(r, d, x)
+            }
+            fn solved(&self, r: f64) -> bool {
+                self.0.solved(r)
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                self.0.solved_low(r)
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+            fn limits(&self) -> Nr1Limits {
+                Nr1Limits::Bounds {
+                    lo: 0.0_f64.to_bits(),
+                    hi: 1.0_f64.to_bits(),
+                }
+            }
+        }
+        for (c, status, bound) in [(-5.0, 8, 1.0), (5.0, 7, 0.0)] {
+            let mut f = Bounded(Affine {
+                c,
+                k: 1.0,
+                xs: Vec::new(),
+                max: None,
+            });
+            let mut solver = Newton1d::default();
+            let (ok, _) = solver.nr_solve(&mut f, 0.5, ANGULAR, RELATIVE);
+            assert_eq!(
+                (ok, solver.status, solver.result),
+                (false, status, bound),
+                "the root {}",
+                -c
+            );
+        }
     }
 
     #[test]

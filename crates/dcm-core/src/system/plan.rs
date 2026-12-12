@@ -27,6 +27,12 @@ use crate::resolve::s_index::SIndexCase;
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
 
+/// The type bits of a set geometry (0x4000380).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+
+/// The internal status 11 (`RESOLVED`) of a node.
+const RESOLVED_STATUS: i32 = 11;
+
 /// The heap object of the level-1 heap.
 pub type Level1Item = Level1Entry<Id<GNode>>;
 
@@ -543,6 +549,9 @@ impl<F: Application> System<F> {
         if !self.resolve_more(p, !fixed && !counted) {
             return false;
         }
+        if self.globals.all_numerical && counted {
+            self.resolve_isolated_dragged_nodes(p, list.len());
+        }
         if fixed && !self.unfix_artificially_fixed(p, !counted) {
             return false;
         }
@@ -561,6 +570,39 @@ impl<F: Application> System<F> {
         // Slot 81 (`update_solve_sigs`) of each node of the resolved list, from the head.
         self.update_solve_sigs(p);
         true
+    }
+
+    /// The step of `resolve_geometries` (0x64f210, the decompiled lines 82 thru 96, 0x64f38e thru 0x64f421) after
+    /// `resolve_more`, with the manager globals byte +237 (`DCM2_set_all_numerical`) and `count` > 0 dragged nodes.
+    /// O(count).
+    ///
+    /// Each of the first `count` dragged nodes (+2560) with no active bond (the count +16 of the list +168), no set
+    /// type bit (0x4000380), a drag status that is not 4, and a status that is not 11 gets slot 29
+    /// (`DCM2_g_node::set_status(11, false)`, 0x930f20). Thus `unfix_drag_freedom` then sees a resolved node and
+    /// makes no drag partner.
+    ///
+    /// Measured with `gdb` in the feat session 1219 (the drag of the line app#20 at the step 10): the numeric
+    /// subdiagram of the two points resolves the bonds of the line, and this step writes the status 11 at 0x64f41b.
+    /// Then `unfix_line_rotate` (0xb41140) gives 0, and no subdiagram of the line and its partner follows.
+    fn resolve_isolated_dragged_nodes(&mut self, p: Id<Partition>, count: usize) {
+        let nodes: Vec<Id<GNode>> = self.partitions[p]
+            .drag_arrays
+            .nodes
+            .iter()
+            .copied()
+            .take(count)
+            .collect();
+        for g in nodes {
+            let isolated = self.g_nodes[g].bond_counts.0[0] == 0;
+            let set = self.geometry(g).type_bit & SET_TYPE_BITS != 0;
+            if isolated
+                && !set
+                && self.drag_status(g) != super::drag_plan::DRAG_NOT_APPLIED
+                && self.s_status(g) != RESOLVED_STATUS
+            {
+                self.set_g_status(g, RESOLVED_STATUS);
+            }
+        }
     }
 
     /// `DCM2_idimension_system::prepare_for_resolve(n, list, false, false)` (0x64eaf0, notes sections 103.4 and
@@ -1437,6 +1479,45 @@ mod tests {
         assert!(!s.chain_solving(main));
         s.partitions[main].mode = 0;
         assert!(s.chain_solving(main));
+    }
+
+    /// The step of `resolve_geometries` (0x64f38e thru 0x64f421) after `resolve_more` with `DCM2_set_all_numerical`:
+    /// a dragged node with no active bond gets the status 11 (measured with `gdb` in the feat session 1219, where the
+    /// dragged line app#20 changes from 1 to 11 at 0x64f41b). A node with active bonds, a node with the drag status 4,
+    /// and a node after the count do not change.
+    #[test]
+    fn a_dragged_node_with_no_active_bond_becomes_resolved() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 2.5], [1.0, 0.0])),
+            (2, Shape::Point([0.0, 0.0])),
+            (3, Shape::Point([1.5, 2.5])),
+            (4, Shape::Point([3.0, 1.0])),
+            (5, Shape::Line([0.0, 0.0], [0.0, 1.0])),
+        ]);
+        app.dimensions.insert(6, (DType::Distance, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.add_d(AppPtr::from_addr(6), g[2], g[3]).expect("a DISTANCE");
+        let main = s.main;
+        for &n in &g {
+            s.init_drag(n, 0);
+            s.set_drag_status(n, super::super::drag_plan::DRAG_APPLIED);
+            s.set_g_status(n, 1);
+        }
+        s.set_drag_status(g[1], super::super::drag_plan::DRAG_NOT_APPLIED);
+        s.partitions[main].drag_arrays.nodes = g.clone();
+        s.resolve_isolated_dragged_nodes(main, 4);
+        let statuses: Vec<i32> = g.iter().map(|&n| s.s_status(n)).collect();
+        // The line 1 is isolated, the point 2 has the drag status 4, the points 3 and 4 have the DISTANCE, and the
+        // line 5 is after the count.
+        assert_eq!(statuses, [RESOLVED_STATUS, 1, 1, 1, 1]);
+        // A second call changes nothing.
+        s.resolve_isolated_dragged_nodes(main, 5);
+        assert_eq!(s.s_status(g[4]), RESOLVED_STATUS);
+        assert_eq!(s.s_status(g[0]), RESOLVED_STATUS);
     }
 
     /// A model of a scenario: the system and the g node of each application id.
