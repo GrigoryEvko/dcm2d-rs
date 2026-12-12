@@ -64,7 +64,7 @@ impl<F: Application> System<F> {
     /// - The base function (0x795ff0): for a geometry of the type 4 to 6, each bond of the bond list (+168) from the
     ///   head whose d node has the type 15 or 24 and whose first bond (+120) is on `g` flags the g node of the pair of
     ///   that first bond, with its identicals.
-    fn flag_dependees_with_identicals(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>) {
+    pub(super) fn flag_dependees_with_identicals(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>) {
         if let Some(conic) = self.geometry(g).conic.as_deref() {
             for &cp in conic.control_nodes.iter().flatten() {
                 self.flag_identicals(cp, flag);

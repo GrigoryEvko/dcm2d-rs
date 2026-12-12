@@ -111,12 +111,13 @@ impl<F: Application> System<F> {
     ///    (`DCM2_p_node_util::fixed_set(p, false, false)`, null for no p node). Slot 66 of c must give `true` (limits).
     /// 5. The value of each p node (`DCM2_p_node::parameter_value`) must be in the parametric accuracy α (slot 187) of
     ///    lo or of hi: |v − lo| > α and |v − hi| > α (each `comisd` with `ja`) give `false`.
-    /// 6. Then the flag on the dependees of c (with their identicals) and on c, and the walk of the bonds of c.
+    /// 6. Then the flag on the dependees of c (with their identicals) and on c, and the walk of the active bonds of c
+    ///    from the head: an interpolation d node (slot 255), or a curve length d node other than `d`, gives `false`, and
+    ///    so does a pair bond on a g node with no flag. Else the result is `true`.
     ///
     /// # Panics
     ///
-    /// For a parametric curve (its dependee data), and for the walk of step 6 (the slot 255 of the d nodes of the
-    /// bonds, and the flags of the dependees): task C.1nd.
+    /// For a parametric curve (its dependee data): task C.1nd.
     fn curve_length_possibly_scalable(&self, d: Id<DNode>) -> bool {
         if !self.curve_length_scaling() {
             return false;
@@ -157,10 +158,26 @@ impl<F: Application> System<F> {
         if away(v1) || away(v2) {
             return false;
         }
-        not_ported(
-            "the flags of the dependees and the walk of the bonds of the curve in possibly_scalable",
-            0x2f_50b0,
-        )
+        // Slot 128 of c with `true` (`set_flag_on_dependees`, 0x277310: slot 36 of the node data with the identicals),
+        // then slot 18 (`set_flag`) of c itself.
+        let mut flagged = std::collections::HashSet::new();
+        self.flag_dependees_with_identicals(curve, &mut flagged);
+        flagged.insert(curve);
+        for h in self.active_bonds(curve) {
+            let other_d = self.bonds[h].d_node;
+            // Slot 255 of the d node (`DCM2_d_node::interp_d_node`, 0x2878d0): the port makes no `DCM2_interp_d_node`
+            // (0x53f5c0), thus it gives null. Another curve length d node on the curve ends the walk with `false`.
+            if other_d != d && self.d_nodes[other_d].kind.0 == 25 {
+                return false;
+            }
+            // The g node of the pair of the bond: a node with no flag (not a dependee of c) gives `false`.
+            if let Some(pair) = self.bonds[h].pair
+                && !flagged.contains(&self.bonds[pair].g_node)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     /// `DCM2_curve_length_solve_object::resolvable(&alt, null, true, null)` (slot 165, 0x2f5470) of the solve object
