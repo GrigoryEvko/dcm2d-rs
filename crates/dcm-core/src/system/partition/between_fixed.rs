@@ -700,12 +700,10 @@ impl<F: Application> System<F> {
         let kind = self.geometry(curve).kind.0;
         let made = match kind {
             4..=6 => {
-                if self.bf_coincident(curve, point).is_some_and(|h| {
-                    self.p_nodes
-                        .by_bond
-                        .get(&h)
-                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
-                }) {
+                if self
+                    .bf_coincident(curve, point)
+                    .is_some_and(|h| self.has_fixed_parameter(h))
+                {
                     return;
                 }
                 let geometry = self.bond_geometry(curve);
@@ -732,12 +730,10 @@ impl<F: Application> System<F> {
                 return;
             }
             3 => {
-                if self.bf_coincident(curve, point).is_some_and(|h| {
-                    self.bonds[h]
-                        .pair
-                        .and_then(|pair| self.p_nodes.by_bond.get(&pair))
-                        .is_some_and(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
-                }) {
+                if self
+                    .bf_coincident(curve, point)
+                    .is_some_and(|h| self.bonds[h].pair.is_some_and(|pair| self.has_fixed_parameter(pair)))
+                {
                     return;
                 }
                 ellipse_coincident_to_point(position, &self.bond_geometry(curve), linear, &globals)

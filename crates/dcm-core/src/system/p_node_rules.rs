@@ -338,11 +338,26 @@ impl<F: Application> System<F> {
         self.offset_root(g)
     }
 
-    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. The original first reads the t node of the
-    /// bond (+80): the port has no t node, thus the result is the test of the p node of the bond (+88). The result
-    /// is `true` if the bond has a p node with the fixed state 0. O(1).
+    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. O(1).
+    ///
+    /// 1. A bond with a t node (+80): `true` if the t node is not free (`DCM2_g_node::free`, 0x5e5510: the fixed state
+    ///    +140 is more than 1, an unsigned compare). Else `true` if the t node has a type class in the state 3
+    ///    (`fc_state`, fixed), and `false` with no class.
+    /// 2. Else a p node (+88) with the fixed state 0 (+248) gives `true`, and no p node gives `false`.
+    ///
+    /// Measured with `gdb` in the `feat` session of the seed 193: the two calls of `make_para_point_coi` (0x25f690)
+    /// of `DCM2_between_fixed` read the fixed t nodes of the two COINCIDENT constraints of the control points of the
+    /// Bezier conic (`add_control_point_coi_if_required`, 0x310170), and make no second bond.
     #[must_use]
     pub fn has_fixed_parameter(&self, h: Id<Bond>) -> bool {
+        if let Some(t) = self.bonds[h].t_node {
+            if (0..=1).contains(&self.g_nodes[t].fixed.0) {
+                return true;
+            }
+            return self
+                .own_type_class(t)
+                .is_some_and(|c| self.type_classes.class(c).state == crate::system::type_classes::FcState::Fixed);
+        }
         self.p_nodes
             .by_bond
             .get(&h)
