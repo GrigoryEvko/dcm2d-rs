@@ -99,13 +99,77 @@ impl<F: Application> System<F> {
         self.find_equal_para(self.bonds[b1].g_node, self.bonds[b2].g_node, p, active_only)
     }
 
+    /// `DCM2_curve_length_solve_object::possibly_scalable()` (0x2f50b0) of the solve object of the curve length d node
+    /// `d`. O(b) in the bonds of the curve.
+    ///
+    /// 1. Without the manager globals byte +238 (`DCM2_set_curve_length_scaling`), `false`.
+    /// 2. The curve c (the g node of the first bond): a parametric curve of the application (the type 4) needs its
+    ///    dependee data with the byte +32 and more than one condition, and a spline (the type 5) the dependence
+    ///    `INTERP` (+40 is 1) with no interpolation condition of the type 3 in its list. Each other type gives `false`.
+    /// 3. A fixed or frozen c (+140 is 0 or 1), or c in a set, gives `false`.
+    /// 4. The p nodes of the two ends (`DCM2_g_node::parameter_node` of the bond and of its pair) need a fixed set
+    ///    (`DCM2_p_node_util::fixed_set(p, false, false)`, null for no p node). Slot 66 of c must give `true` (limits).
+    /// 5. The value of each p node (`DCM2_p_node::parameter_value`) must be in the parametric accuracy α (slot 187) of
+    ///    lo or of hi: |v − lo| > α and |v − hi| > α (each `comisd` with `ja`) give `false`.
+    /// 6. Then the flag on the dependees of c (with their identicals) and on c, and the walk of the bonds of c.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve (its dependee data), and for the walk of step 6 (the slot 255 of the d nodes of the
+    /// bonds, and the flags of the dependees): task C.1nd.
+    fn curve_length_possibly_scalable(&self, d: Id<DNode>) -> bool {
+        if !self.curve_length_scaling() {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let curve = self.bonds[h1].g_node;
+        match self.geometry(curve).kind {
+            GeometryKind::PARAMETRIC => not_ported(
+                "DCM2_g_node::dependee_data (the conditions of a DCM2_cl_dependee_data) in possibly_scalable",
+                0x2f_50b0,
+            ),
+            GeometryKind::SPLINE => {
+                let spline = self.spline(curve);
+                if spline.dependence != 1 || spline.conditions.iter().any(|c| c.kind == 3) {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        if self.g_nodes[curve].fixed.0 <= 1 || self.my_set(curve).is_some() {
+            return false;
+        }
+        let p1 = self.parameter_node_of_bond(curve, h1);
+        let p2 = self.parameter_node_of_bond(curve, h2);
+        let (Some(p1), Some(p2)) = (p1, p2) else {
+            return false;
+        };
+        if self.fixed_set(p1).is_none() || self.fixed_set(p2).is_none() {
+            return false;
+        }
+        let limits = self.spline(curve).limits;
+        if !limits.limited {
+            return false;
+        }
+        let (v1, v2) = (self.p_node_parameter_value(p1), self.p_node_parameter_value(p2));
+        let accuracy = limits.accuracy(self.globals.resolutions.relative);
+        let away = |v: f64| (v - limits.lo).abs() > accuracy && (v - limits.hi).abs() > accuracy;
+        if away(v1) || away(v2) {
+            return false;
+        }
+        not_ported(
+            "the flags of the dependees and the walk of the bonds of the curve in possibly_scalable",
+            0x2f_50b0,
+        )
+    }
+
     /// `DCM2_curve_length_solve_object::resolvable(&alt, null, true, null)` (slot 165, 0x2f5470) of the solve object
     /// `g`: the code 4 (resolvable) or 0. The alt is the solve object, and the stack gets nothing. O(b) in the bonds
     /// of the curve.
     ///
     /// 1. A solve object in a set gives slot 165 of the set.
-    /// 2. `possibly_scalable` (0x2f50b0) gives `false` without the manager globals byte +238
-    ///    (`DCM2_set_curve_length_scaling`).
+    /// 2. `possibly_scalable` (0x2f50b0, [`Self::curve_length_possibly_scalable`]): `true` makes a
+    ///    `DCM2_curve_length_solver`, a named stop.
     /// 3. The p nodes of the two ends (`DCM2_g_node::parameter_node`, 0x854f50, of the curve and each bond): with one
     ///    of them missing, the code is 4. A p node with a variable (+144) gives 0.
     /// 4. With the fixed states f1 and f2 (+248, 0 is fixed) and the equal parameter classes e1 and e2
@@ -114,7 +178,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a solve object in a set, and with the byte +238 (the `DCM2_curve_length_solver`, task C.1nd).
+    /// For a solve object in a set, for a possibly scalable solve object (the `DCM2_curve_length_solver`, task
+    /// C.1nd), and for the panics of [`Self::curve_length_possibly_scalable`].
     pub(crate) fn curve_length_solve_resolvable(&self, g: Id<GNode>) -> i32 {
         let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
         if self.my_set(g).is_some() {
@@ -123,10 +188,10 @@ impl<F: Application> System<F> {
                 0x2f_5470,
             );
         }
-        if self.curve_length_scaling() {
+        if self.curve_length_possibly_scalable(d) {
             not_ported(
-                "DCM2_curve_length_solve_object::possibly_scalable with the curve length scaling (the solver)",
-                0x2f_50b0,
+                "the DCM2_curve_length_solver (0x323b20) of a possibly scalable curve length solve object in resolvable",
+                0x2f_5470,
             );
         }
         let [h1, h2] = self.d_nodes[d].bonds;

@@ -574,14 +574,14 @@ fn solve_point(data: &mut impl Nr1Interface, t: f64, globals: &BondGlobals) -> (
 /// 1. P″(t) of slot 61 with `true` and the side 2 ([`parametric_derivatives`]).
 /// 2. h = 100·a, with a the parametric accuracy (slot 187).
 /// 3. Slot 199 (`bounds_handler`): an ellipse has none. The `DCM2_para_limits` of a spline gives
-///    [`crate::numeric::second_rows::step_over_bound`]: 1 negates h, and 2 gives (0, 0).
+///    [`crate::numeric::second_rows::step_over_bound`]: 1 negates h, and 2 gives (0, 0). The `DCM2_period_limits` of
+///    a periodic spline gives 0 (0x2b9c70): h keeps its sign.
 /// 4. The side 2 does not test the discontinuities (`is_discon` runs only for the sides 0 and 1).
 /// 5. The result is (P″(t + h) − P″(t)) / h (`D3U_vec2::operator/`, the two components divided by h).
 ///
 /// # Panics
 ///
-/// For a curve that is not an ellipse or a spline (task B.3), for a periodic spline (`DCM2_period_limits`, task N.3),
-/// and for the panics of the evaluators.
+/// For a curve that is not an ellipse or a spline (task B.3), and for the panics of the evaluators.
 #[must_use]
 pub fn estimate_third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlobals) -> Vec2 {
     let second = parametric_derivatives(curve, t, PN_DEFAULT, globals).second;
@@ -594,12 +594,8 @@ pub fn estimate_third_derivative(curve: &BondGeometry, t: f64, globals: &BondGlo
         ),
     };
     let mut h = limits.accuracy(globals.epsilon) * 100.0;
-    if curve.kind == GeometryKind::SPLINE {
-        assert!(
-            limits.limited,
-            "BH_step_over_bound (0x2b9a40) of the DCM2_period_limits of a periodic spline in estimate_3rd_derivative \
-             (0x77ae00) comes with task N.3"
-        );
+    // The `DCM2_period_limits` of a periodic spline: `BH_step_over_bound` (0x2b9c70) gives 0.
+    if curve.kind == GeometryKind::SPLINE && limits.limited {
         let bounds = crate::numeric::parameter_bounds::ParaLimits {
             hi: limits.hi,
             lo: limits.lo,

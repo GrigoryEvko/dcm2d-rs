@@ -354,15 +354,16 @@ impl<F: Application> System<F> {
     /// 3. Slot 186 (`DCM2_equal_size::restore_graph`, 0x480320) is the base, thus a node with the status 11 gets slot
     ///    29 (`set_status(13, 0)`).
     ///
-    /// With the byte +560 (a size of the application): the root −1 gives `true`, with the status 13 for the status
-    /// 11. Else, without the byte 3 of the arguments, slot 187 (`non_incremental_compute`, 0x47f7c0), then slot 367.
-    /// With the incremental byte, a transform of the scalar freedom with |t| more than slot 378 (`accuracy_threshold`,
-    /// 0x47f880: the linear accuracy) gives [`Self::mark_incremental`]. Then step 3, and the result of slot 367.
+    /// With the byte +560 (a size of the application, or a size made in a localised mode): the root −1 gives `true`,
+    /// with the status 13 for the status 11. Else, without the byte 3 of the arguments, slot 187
+    /// (`non_incremental_compute`, 0x47f7c0), then slot 367. With the incremental byte, a transform of the scalar
+    /// freedom with |t| more than slot 378 (`accuracy_threshold`, 0x47f880: the linear accuracy) gives
+    /// [`Self::mark_incremental`]. Then step 3, and the result of slot 367.
     ///
     /// # Panics
     ///
-    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
-    /// solve, task K.5), and for `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
+    /// For the byte +560 of an equal size that is not a `DCM2_equal_dist` (task K.5), and for
+    /// `non_incremental_compute` of an array +536 with one hes node (task C.1ez).
     pub fn equal_scalar_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         if self.equal_size(g).kind.derivative_vector() {
             return self.equal_der_compute(g, args);
@@ -371,13 +372,9 @@ impl<F: Application> System<F> {
         if self.unmovable(g) || (root != -1 && self.s_status(g) != RESOLVED) {
             return true;
         }
-        if self.is_external_equal_dist(g) {
-            return self.external_equal_dist_compute(g, args);
+        if self.equal_size(g).scalar_size {
+            return self.scalar_size_compute(g, args);
         }
-        assert!(
-            !self.equal_size(g).scalar_size,
-            "the byte +560 of DCM2_equal_scalar::compute (0x4826d0) comes with task K.5"
-        );
         if args.incremental {
             self.mark_incremental(g);
         }
@@ -425,9 +422,26 @@ impl<F: Application> System<F> {
         self.equal_der_compute_size(g) || self.g_nodes[g].root_number == -1
     }
 
-    /// The branch of [`Self::equal_scalar_compute`] with the byte +560, for a size of the application. O(h) in the hes
-    /// nodes.
-    fn external_equal_dist_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+    /// The branch of [`Self::equal_scalar_compute`] with the byte +560: a size of the application
+    /// (`DCM2_external_equal_dist`), or an equal size that its constructor made in a localised solving mode (the
+    /// modes 4 and 5, refer to [`Self::new_equal_size`]). O(h) in the hes nodes.
+    ///
+    /// Slot 367 (`compute_size`) and slot 378 (`accuracy_threshold`, 0x47f880: the linear accuracy) are the slots of
+    /// a `DCM2_equal_dist`. Measured with `gdb` in the api session 461 (the `DCM_old_transform_and_eval2_mode` in the
+    /// mode 4): the full compute of the drag calls `DCM2_equal_scalar::compute` (0x4826d0) of a `DCM2_equal_dist`
+    /// with the byte +560 = 1 and the incremental byte 1, and the node keeps the bit 0 of +488 clear. Thus
+    /// `compute_incremental_core` does not compute it again.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size of another class with the byte +560 (its slots 367 and 378, task K.5).
+    fn scalar_size_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
+        use super::equal_distance::EqualSizeKind;
+        let kind = self.equal_size(g).kind;
+        assert!(
+            matches!(kind, EqualSizeKind::External | EqualSizeKind::Dist),
+            "the byte +560 of DCM2_equal_scalar::compute (0x4826d0) of the equal size {kind:?} comes with task K.5"
+        );
         if self.g_nodes[g].root_number == -1 {
             if self.s_status(g) == RESOLVED {
                 self.set_g_status(g, COMPUTED);
@@ -523,7 +537,17 @@ impl<F: Application> System<F> {
                 "the measure of compute_size (0x4803e0) of a d node of an offset tree (measure_offset_dimension of slot \
                  93, 0x415ac0) comes with task B.4"
             );
-            self.measure_undirected_distance(d)
+            // The decompiled lines 79 thru 97: a3 is 1 if the circle root +244 is not 0 or the data has a help point,
+            // and the two ends are not two lines.
+            let node = &self.d_nodes[d];
+            let lines = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::LINE);
+            let signed = (node.circle_roots[1] != 0 || node.data.help_points.contains(&true)) && !lines;
+            if signed {
+                let (ok, m) = self.internal_distance_signed_measure_flag(d, false);
+                ok.then_some(m)
+            } else {
+                self.measure_undirected_distance(d)
+            }
         };
         let size = measured.unwrap_or(0.0);
         let state = self.globals.apply_state;
@@ -595,6 +619,17 @@ impl<F: Application> System<F> {
     /// For the stops of the delta and of slot 259.
     #[must_use]
     pub fn equal_distance_satisfied(&self, d: Id<DNode>) -> bool {
+        self.equal_distance_satisfied_option(d, 0)
+    }
+
+    /// [`Self::equal_distance_satisfied`] with the option of slot 107: the delta gets `option != 1` (0x462f2b) as
+    /// its argument `correct`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::equal_distance_satisfied`].
+    #[must_use]
+    pub fn equal_distance_satisfied_option(&self, d: Id<DNode>, option: i32) -> bool {
         if !matches!(
             self.d_nodes[d].equal,
             Some(super::equal_distance::EqualLink::Owner { .. })
@@ -603,36 +638,163 @@ impl<F: Application> System<F> {
             return status > 2 && status != 5;
         }
         // `comisd L, |delta|` with `setnbe` (0x462f39): a NaN gives false, as `>` in Rust.
-        self.globals.resolutions.linear > self.equal_distance_delta(d)
+        self.globals.resolutions.linear > self.equal_distance_delta_with(d, option != 1)
     }
 
-    /// `DCM2_equal_dimension_d_node::distance_delta(a1)` (0x462a70) for two internal distances of points with no
-    /// half space: slot 93 of the two internal distances gives m1 and m2. All ends are points, thus the two
-    /// measures lose their signs, and the result is `| |m1| − |m2| |`. O(1).
-    ///
-    /// The port measures with [`dm_measured_value`] of the ends in the present view.
+    /// `DCM2_equal_dimension_d_node::distance_delta(true)` (0x462a70): refer to [`Self::equal_distance_delta_with`].
     ///
     /// # Panics
     ///
-    /// For an EQUAL_DISTANCE d node before slot 89, for an end that is not a point, and for a half space (task B.4).
+    /// As [`Self::equal_distance_delta_with`].
     #[must_use]
     pub fn equal_distance_delta(&self, d: Id<DNode>) -> f64 {
+        self.equal_distance_delta_with(d, true)
+    }
+
+    /// `DCM2_equal_dimension_d_node::distance_delta(correct)` (0x462a70) of the two internal distances d1 (+344) and
+    /// d2 (+352) of the EQUAL_DISTANCE `d`. O(1).
+    ///
+    /// 1. m1 and m2 are slot 93 of d1 and d2 (`measure_dimension(&m, correct, true, false, null, null)`,
+    ///    [`Self::internal_distance_signed_measure`]).
+    /// 2. If d1 or d2 is between two points (two ends of the type 0), m1 and m2 lose their signs (the mask
+    ///    `xmmword_B872C0`).
+    /// 3. If d1 or d2 is passive (slot 106), m1 and m2 lose their signs.
+    /// 4. Unless d1 and d2 both have a half space (`DCM2_d_node::half_space_set`, 0x40e730): if d1 or d2 is between a
+    ///    circle (the type 2 or 12) and a point, m1 and m2 lose their signs.
+    /// 5. The flag 0x20 of the data of `d` and slot 21 of the manager (`configuring_state`) give the first test: if d1
+    ///    or d2 has a half space, m1 and m2 keep their signs. Else, if the d node of the defining hes node
+    ///    (`DCM2_equal_size::defining`, 0x487770) is d1 or d2, they lose their signs.
+    /// 6. The result is |m1 − m2|.
+    ///
+    /// For two internal distances of points, the result is `| |m1| − |m2| |`: the port measures each pair of points
+    /// with [`dm_measured_value`] of the ends in the present view.
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_DISTANCE d node before slot 89 (task B.4), and for the panics of
+    /// [`Self::internal_distance_signed_measure`].
+    #[must_use]
+    pub fn equal_distance_delta_with(&self, d: Id<DNode>, correct: bool) -> f64 {
         let Some(super::equal_distance::EqualLink::Owner { internal, .. }) = self.d_nodes[d].equal else {
             panic!("satisfied (0x462f00) of an EQUAL_DISTANCE d node before slot 89 (slot 259) comes with task B.4");
         };
         let angular = self.globals.resolutions.angular;
-        let [m1, m2] = internal.map(|x| {
+        let kinds = internal.map(|x| self.equal_ends_of(x).map(|e| self.geometry(e).kind.0));
+        let [mut m1, mut m2] = internal.map(|x| {
             let ends = self.equal_ends_of(x);
-            assert!(
-                ends.iter().all(|&e| self.geometry(e).kind == GeometryKind::POINT)
-                    && self.d_nodes[x].data.half_spaces == [0, 0],
-                "distance_delta (0x462a70) of an internal distance that is not between two points with no half \
-                 space comes with task B.4"
-            );
-            let values = ends.map(|e| self.view_value(e));
-            dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular).unwrap_or(0.0)
+            if ends.iter().all(|&e| self.geometry(e).kind == GeometryKind::POINT) {
+                let values = ends.map(|e| self.view_value(e));
+                dm_measured_value(ConstraintKind::DISTANCE, &values[0], &values[1], angular).unwrap_or(0.0)
+            } else {
+                self.internal_distance_signed_measure(x, correct)
+            }
         });
-        (m1.abs() - m2.abs()).abs()
+        let unsign = |m1: &mut f64, m2: &mut f64| {
+            *m1 = m1.abs();
+            *m2 = m2.abs();
+        };
+        if kinds.iter().any(|k| k[0] == 0 && k[1] == 0) {
+            unsign(&mut m1, &mut m2);
+        }
+        if internal.iter().any(|&x| self.d_passive(x)) {
+            unsign(&mut m1, &mut m2);
+        }
+        let half_space = internal.map(|x| self.d_nodes[x].data.half_spaces != [0, 0]);
+        let circle = |k: i32| matches!(k, 2 | 12);
+        let circle_point = |k: [i32; 2]| (circle(k[0]) && k[1] == 0) || (k[0] == 0 && circle(k[1]));
+        if !(half_space[0] && half_space[1]) && kinds.iter().any(|&k| circle_point(k)) {
+            unsign(&mut m1, &mut m2);
+        }
+        if !(half_space[0] || half_space[1]) {
+            let size = self.equal_size_of_d(internal[0]);
+            let defining = size.and_then(|s| self.equal_size(s).defining.as_ref().and_then(|v| v.first().copied()));
+            if defining.is_some_and(|x| internal.contains(&x)) {
+                unsign(&mut m1, &mut m2);
+            }
+        }
+        (m1 - m2).abs()
+    }
+
+    /// Slot 93 of an internal distance `x` with the sign of `measure_undirected_distance(&m, correct, true, false,
+    /// null, null)` (0x40a310). O(1).
+    ///
+    /// 1. With `correct`, slot 95 (`solved_value`) is called, and its result is not used.
+    /// 2. m is `DCM2_dm_distance(&m, g1, g2, data, circle_root(1), correct, 0.0)` of the bond geometries, with the data
+    ///    of slot 170. A flag `false` keeps the measure of the call.
+    /// 3. With a circle end (the type 2 or 12): a minimum-distance root r (+244) gives |m|. If r is a minimum-distance
+    ///    root that is not 0 and not the measured root r0 (`DCM2_dimension_data::dm_circle_root(0)`), with the circle
+    ///    signs (s1, s2) of r and (t1, t2) of r0: if each circle end k has sk + tk = 0, m changes its sign.
+    /// 4. With no circle end: |m|. Two lines take the root test of slot 60 (task B.4). Else, if
+    ///    `DCM2_dimension_root_changed(g1, g2, data, 1)` (0x2b8580, [`super::dynamic_root::dimension_root_changed`]),
+    ///    m changes its sign.
+    /// 5. If `DCM2_dm_factorisable_chirality` (0x38d890) is false (two points) and the data has the flag 0x10000, m
+    ///    changes its sign.
+    ///
+    /// # Panics
+    ///
+    /// For two lines (`set_root_number(1)` of slot 60 with `DCM2_preserve_full_root_information`, task B.4), and for
+    /// the panics of the measure and of the root test.
+    #[must_use]
+    pub fn internal_distance_signed_measure(&self, x: Id<DNode>, correct: bool) -> f64 {
+        self.internal_distance_signed_measure_flag(x, correct).1
+    }
+
+    /// [`Self::internal_distance_signed_measure`] with the flag of `DCM2_dm_distance`, the result of slot 93. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::internal_distance_signed_measure`].
+    #[must_use]
+    pub fn internal_distance_signed_measure_flag(&self, x: Id<DNode>, correct: bool) -> (bool, f64) {
+        if correct {
+            let _ = self.solved_value(x);
+        }
+        let node = &self.d_nodes[x];
+        let [e1, e2] = self.equal_ends_of(x);
+        let (b1, b2) = (self.bond_geometry(e1), self.bond_geometry(e2));
+        let globals = self.bond_globals();
+        let root = node.circle_roots[1];
+        let (measured, mut m) = crate::measure::correct_points::dm_distance_with_globals(
+            &b1,
+            &b2,
+            &node.data,
+            root,
+            correct,
+            0.0,
+            &globals,
+            self.point_tolerances(),
+        );
+        let [k1, k2] = [e1, e2].map(|e| self.geometry(e).kind.0);
+        let circle = [k1, k2].map(|k| matches!(k, 2 | 12));
+        let r = crate::measure::roots::CircleRoot(root);
+        if circle[0] || circle[1] {
+            if r.is_minimum_distance() {
+                m = m.abs();
+            }
+            let r0 = self.dm_circle_root(x, false);
+            if r.is_minimum_distance() && r0.0 != root && root != 0 {
+                let [s1, s2, _] = r.signs();
+                let [t1, t2, _] = r0.signs();
+                if (!circle[0] || s1 + t1 == 0) && (!circle[1] || s2 + t2 == 0) {
+                    m = -m;
+                }
+            }
+        } else {
+            m = m.abs();
+            assert!(
+                !(k1 == 1 && k2 == 1),
+                "the root test of two lines in measure_undirected_distance (0x40a310) of an internal distance comes \
+                 with task B.4"
+            );
+            if super::dynamic_root::dimension_root_changed(&b1, &b2, &node.data, 1, globals) {
+                m = -m;
+            }
+        }
+        let points = k1 == 0 && k2 == 0;
+        if points && node.data.flags & crate::model::dimension::flags::NEGATE_POINT_DISTANCE != 0 {
+            m = -m;
+        }
+        (measured, m)
     }
 
     /// The part of `DCM2_equal_dimension_d_node::erase` (slot 21, 0x465530) before the base `DCM2_d_node::erase`.
@@ -680,7 +842,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the byte +560 (task K.5), and if `d` has no equal size.
+    /// If `d` has no equal size.
     #[must_use]
     pub fn equal_distance_handler_size(&self, d: Id<DNode>) -> f64 {
         let g = self
@@ -692,15 +854,15 @@ impl<F: Application> System<F> {
     /// Slot 377 of an equal size `g` (`DCM2_equal_scalar::size`, 0x480350): +552 with the byte +560 clear, else
     /// `DCM2_scalar_freedom::value(true)`. O(1).
     ///
-    /// The byte +560 is set only for a size of the application. Its slot 377 (`DCM2_external_equal_dist::size`,
-    /// 0x4be4a0) calls `size_start_value` only with the manager globals byte +146, which is 0 in the port: thus it is
-    /// the base function.
+    /// The byte +560 is set for a size of the application and for an equal size that its constructor made in a
+    /// localised mode. The slot 377 of a size of the application (`DCM2_external_equal_dist::size`, 0x4be4a0) calls
+    /// `size_start_value` only with the manager globals byte +146, which is 0 in the port: thus it is the base
+    /// function.
     ///
     /// # Panics
     ///
-    /// For the byte +560 of an equal size that is not a size of the application (the x2d workflow or the localised
-    /// solve, task K.5), if `g` is not an equal size, and for a `DCM2_equal_der`, which has no slot 377 (a path of
-    /// the original that reads the size of an equal size of the types 21 and 22 is not in the port).
+    /// If `g` is not an equal size, and for a `DCM2_equal_der`, which has no slot 377 (a path of the original that
+    /// reads the size of an equal size of the types 21 and 22 is not in the port).
     #[must_use]
     pub fn equal_scalar_size(&self, g: Id<GNode>) -> f64 {
         let es = self.equal_size(g);
@@ -712,10 +874,9 @@ impl<F: Application> System<F> {
             "slot 377 (size) of the DCM2_equal_der of an EQUAL_FIRST_DERIVATIVE or an EQUAL_SECOND_DERIVATIVE comes \
              with task C.1fo"
         );
-        assert!(
-            !es.scalar_size,
-            "slot 377 (0x480350) of an equal size with the byte +560 comes with task K.5"
-        );
+        if es.scalar_size {
+            return es.value_in(self.globals.apply_state);
+        }
         es.size
     }
 
@@ -1193,6 +1354,51 @@ pub(crate) mod tests {
         s.equal_size_mut_for_resolve(size).size = 1.0;
         assert!(s.equal_scalar_compute(size, &args));
         assert_eq!(s.equal_size(size).size, 1.0);
+    }
+
+    /// An equal size that its constructor makes in a localised mode (the mode 4 of the partition) has the byte +560:
+    /// slot 377 reads the scalar freedom, and the compute with the incremental byte marks the node only for a
+    /// transform more than the linear accuracy (the path of `DCM2_equal_scalar::compute` with the byte +560, measured
+    /// in the api session 461). Without the localised mode, the incremental byte always marks the node.
+    #[test]
+    fn an_equal_size_of_a_localised_mode_reads_its_scalar_freedom() {
+        let args = ComputeArgs {
+            normal_pass: true,
+            transform_propagation: true,
+            incremental: true,
+            status_only: true,
+        };
+        let compute = |mode: i32| {
+            let (mut s, _, _, d) = model(B4, &[0, 2]);
+            let main = s.main;
+            s.partitions[main].mode = mode;
+            s.process_equal_distance_constraints(main);
+            let Some(EqualLink::Owner { size, internal }) = s.d_nodes[d].equal else {
+                panic!("slot 89 gave the d node its equal size");
+            };
+            s.equal_d_resolved(internal[1]);
+            let unknown = s.partitions[main].unknown;
+            s.move_equal_v_dependent(main, internal[1], unknown);
+            assert!(s.equal_scalar_compute(size, &args));
+            (s, size)
+        };
+        let (s, size) = compute(4);
+        let es = s.equal_size(size);
+        assert!(
+            es.scalar_size,
+            "the constructor writes a_localised_solving_mode into the byte +560"
+        );
+        let state = s.globals.apply_state;
+        assert_eq!(s.equal_scalar_size(size), es.value_in(state));
+        let t = crate::model::scalar_freedom::transform(&es.transforms, state);
+        assert_eq!(s.g_nodes[size].flags & 1 != 0, t.abs() > s.globals.linear_accuracy);
+        let (s, size) = compute(0);
+        assert!(!s.equal_size(size).scalar_size);
+        assert_eq!(
+            s.g_nodes[size].flags & 1,
+            1,
+            "the incremental byte marks the node with no byte +560"
+        );
     }
 
     #[test]

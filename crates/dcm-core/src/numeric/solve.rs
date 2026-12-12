@@ -1635,8 +1635,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the bit 0 of the byte +122 (`DCM2_dm_factorisable_chirality`), for a circle end that changes the target,
-    /// and for two concentric circles (`DCM2_dm_measured_distance`): task B.4.
+    /// For the bit 0 of the byte +122 (`DCM2_dm_factorisable_chirality`) and for two concentric circles
+    /// (`DCM2_dm_measured_distance`): task B.4.
     fn internal_equal_distance_residual(
         &self,
         d: Id<DNode>,
@@ -1655,13 +1655,21 @@ impl<F: Application> System<F> {
             self.equal_size_of_d(d)
                 .expect("an internal distance has its equal size"),
         );
-        let circle = g.iter().any(|&x| self.geometry(x).type_bit & CIRCLE_TYPE_BITS != 0);
+        let has_radius = g.map(|x| self.geometry(x).type_bit & CIRCLE_TYPE_BITS != 0);
         let concentric = self.concentric_classes(g[0], g[1]);
-        assert!(
-            !(root.is_minimum_distance() && circle && !concentric),
-            "the radii of the target of an internal equal distance (write_residual, 0x719da0) come with task B.4"
-        );
-        let target = equal_distance_target(size, false, root, None);
+        // The decompiled lines 132 thru 162: slot 54 (`radius(true)`) of each end with a radius, g1 first.
+        let radii = (root.is_minimum_distance() && (has_radius[0] || has_radius[1]) && !concentric).then(|| {
+            let radius = |k: usize| {
+                if has_radius[k] {
+                    crate::measure::residual::radius(values[k])
+                        .expect("an end with the type bits 0x404 in write_residual (0x719da0) has a radius")
+                } else {
+                    0.0
+                }
+            };
+            (radius(0), radius(1))
+        });
+        let target = equal_distance_target(size, false, root, radii);
         let measure = if concentric {
             equal_distance_concentric_measure(root, values[0], values[1], measure, || {
                 panic!(

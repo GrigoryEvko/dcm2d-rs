@@ -578,7 +578,8 @@ impl<F: Application> System<F> {
     /// - [`Self::prune_overconstrained`] has the two steps of the slice: the equivalence classes and their buckets.
     /// - The non-rigid sets: the counts of the global data +104, +108, and +112 are 0.
     /// - `pre_res_dim_list` and `pre_res_sys_dim_list` go back to the dimension lists after the first abort test
-    ///   ([`Self::move_pre_res_lists_back`]).
+    ///   ([`Self::move_pre_res_lists_back`]). Then option 1038100 makes the model box of the g2 globals (+72,
+    ///   [`super::model_box`]).
     /// - [`Self::count_constraints`] (0x64ce10) runs after `set_depths` without a drag. It writes the balance of the
     ///   partition (+2428, +2448, +2452, and +2456), which the resolve does not read (notes section 119.6).
     /// - `process_help_parameters`: no `equal_para` node. The partial resolve is not permitted.
@@ -590,7 +591,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For option 1038100 (task K.5), and for a closed chain that the chain finder divides (task K.6b).
+    /// For the panics of the model box (`make_model_box`), and for a closed chain that the chain finder
+    /// divides (task K.6b).
     pub fn prepare_for_resolve(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         self.prepare_for_resolve_with(p, list, false)
     }
@@ -621,10 +623,10 @@ impl<F: Application> System<F> {
         }
         // 0x64edd8 and 0x64edeb: the pre-resolve lists go back to the dimension lists.
         self.move_pre_res_lists_back(p);
-        assert!(
-            !self.globals.options.flag(X2D_BEHAVIOUR),
-            "the model box of option 1038100 comes with task K.5"
-        );
+        // 0x64edf0 thru 0x64ee58: option 1038100 replaces the model box of the g2 globals (+72).
+        if self.globals.options.flag(X2D_BEHAVIOUR) {
+            self.globals.x2d_model_box = Some(self.make_model_box(p));
+        }
         if !self.set_depths(p, list) {
             return false;
         }
