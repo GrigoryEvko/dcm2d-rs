@@ -30,6 +30,24 @@ const ANGULAR_FREEDOM_TYPES: u64 = 0x401_07FA;
 /// The d node types for which `DCM2_d_node::angle(true)` (0x3fe120) is true: 1, 4, 5, 49, 63, and 73.
 const ANGLE_TYPES: [i32; 6] = [1, 4, 5, 49, 63, 73];
 
+/// The geometry type 26 (a relative transform node), which the t node tests of the two steps take as fixed in
+/// position and in direction.
+const RELATIVE_TRANSFORM_TYPE: i32 = 26;
+
+/// `DCM2_g_node::global_positional_freedoms()` (0x5912c0) of a geometry type: the types 0 thru 21 of the mask
+/// 0x3E17FF. O(1).
+#[must_use]
+pub const fn global_positional_freedoms(kind: i32) -> bool {
+    matches!(kind, 0..=21) && (0x3E_17FF_u64 >> kind) & 1 != 0
+}
+
+/// `DCM2_g_node::global_angular_freedoms()` (0x5912f0) of a geometry type: the types 0 thru 25 of the mask 0x23D47FA.
+/// O(1).
+#[must_use]
+pub const fn global_angular_freedoms(kind: i32) -> bool {
+    matches!(kind, 0..=25) && (0x23D_47FA_u64 >> kind) & 1 != 0
+}
+
 /// `DCM2_numeric_g::set_fixed(k, type)` (0x74d4b0): component `k` gets the fixed type if `k` is a component of the
 /// record. O(1).
 pub fn set_fixed(r: &mut NumericG, k: i32, fixed: i32) {
@@ -52,10 +70,12 @@ pub fn angular_freedoms(kind: i32) -> i32 {
 impl<F: Application> System<F> {
     /// `DCM2_subdiagram::fix_translational_freedom(translations)` (0xac6b40). O(n + m) in the records.
     ///
-    /// With fixed neighbours (+80) and `translations` clear, the function returns at once, because +376
-    /// (`use_t_nodes`) is clear in the port. Else it returns if `contains_pp_symmetry` (slot 13) is true, if the
-    /// record 0 has no node, or with `solving_for_foa` of the system of the subdiagram (+32). The base
-    /// `contains_pp_symmetry` (0xaa34b0) gives 0, and slot 104 of a local subdiagram gives 1.
+    /// With fixed neighbours (+80) and `translations` clear, the function returns at once if +376 (`use_t_nodes`,
+    /// [`Self::subdiagram_t_nodes`]) is clear. With +376, it returns if a fixed neighbour is of the type 26 or has
+    /// global positional freedoms (`global_positional_freedoms`), else it goes on as with no fixed neighbour. Then
+    /// it returns if `contains_pp_symmetry` (slot 13) is true, if the record 0 has no node, or with `solving_for_foa`
+    /// of the system of the subdiagram (+32). The base `contains_pp_symmetry` (0xaa34b0) gives 0, and slot 104 of a
+    /// local subdiagram gives 1.
     ///
     /// With `translations` clear, the loop of the v records (LABEL_15) looks for an e record (slot 4, `an_e_node`)
     /// whose e node (slot 69, `actual_e_node`) is an inequality (slot 160). With such a record, the first member that
@@ -72,15 +92,27 @@ impl<F: Application> System<F> {
     ///
     /// For `translations` (the flags of the linear patterns, task N.3).
     pub fn fix_translational_freedom(&self, s: &mut Subdiagram, translations: bool) {
-        // With `translations` or with no fixed neighbour, `solving_for_foa` of the system (+32) returns at once.
-        if (translations || s.fixed.is_empty()) && self.subdiagram_solving_for_foa(s) {
+        // With fixed neighbours and `translations` clear, the function returns, unless the byte +376 (t nodes) is set
+        // and no fixed neighbour is of the type 26 or has global positional freedoms: then the steps of a subdiagram
+        // with no fixed neighbour follow.
+        if !translations && !s.fixed.is_empty() {
+            let positions = |r: &NumericG| {
+                let kind = self.geometry(r.node).kind.0;
+                kind == RELATIVE_TRANSFORM_TYPE || global_positional_freedoms(kind)
+            };
+            if !self.subdiagram_t_nodes(s) || s.fixed.iter().any(positions) {
+                return;
+            }
+        }
+        // `contains_pp_symmetry` (a local subdiagram), no member, and `solving_for_foa` of the system (+32) return.
+        if self.subdiagram_solving_for_foa(s) {
             return;
         }
         assert!(
             !translations,
             "fix_translational_freedom (0xac6b40) with translations comes with task N.3"
         );
-        if !s.fixed.is_empty() || s.local || s.g.is_empty() {
+        if s.local || s.g.is_empty() {
             return;
         }
         let candidate = |g: Id<GNode>| {
@@ -118,7 +150,9 @@ impl<F: Application> System<F> {
     /// subdiagram, else with a null +184 the part 0xab6640. The result is `true` if the rotation is fixed. The callers
     /// ignore it. O(n + m).
     ///
-    /// 1. With fixed neighbours and +376 (`use_t_nodes`) clear, the result is `true`.
+    /// 1. With fixed neighbours and +376 (`use_t_nodes`, [`Self::subdiagram_t_nodes`]) clear, the result is `true`.
+    ///    With +376, a fixed neighbour of the type 26 or with global angular freedoms
+    ///    (`global_angular_freedoms`), or a second fixed neighbour with global positional freedoms, gives `true`.
     /// 2. Slot 104 of a local subdiagram (`local_subdiagram`, 0x683300) gives 1, thus the result is `true`. Slot 104
     ///    of the other subdiagrams is the base `contains_pp_symmetry` (0xaa34b0), which the code does not call.
     /// 3. With +376 clear, a member of the type 5 reads its ic nodes.
@@ -138,10 +172,31 @@ impl<F: Application> System<F> {
         if self.subdiagram_solving_for_foa(s) {
             return false;
         }
-        if !s.fixed.is_empty() || s.local {
+        let t_nodes = self.subdiagram_t_nodes(s);
+        if !s.fixed.is_empty() {
+            if !t_nodes {
+                return true;
+            }
+            // The byte +376: a fixed neighbour of the type 26 or with global angular freedoms, or a second one with
+            // global positional freedoms, fixes the rotation.
+            let mut positions = false;
+            for r in &s.fixed {
+                let kind = self.geometry(r.node).kind.0;
+                if kind == RELATIVE_TRANSFORM_TYPE || global_angular_freedoms(kind) {
+                    return true;
+                }
+                if global_positional_freedoms(kind) {
+                    if positions {
+                        return true;
+                    }
+                    positions = true;
+                }
+            }
+        }
+        if s.local {
             return true;
         }
-        if s.g.iter().any(|r| self.spline_conditions_fix_rotation(r.node)) {
+        if !t_nodes && s.g.iter().any(|r| self.spline_conditions_fix_rotation(r.node)) {
             return true;
         }
         for r in &s.v {

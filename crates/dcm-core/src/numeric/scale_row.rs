@@ -84,6 +84,40 @@ enum Component {
 }
 
 impl<F: Application> System<F> {
+    /// The byte +376 of the subdiagram `s`: the constructor (0xabd7d0) writes `use_t_nodes` of its system
+    /// ([`System::use_t_nodes`]): the manager globals byte +16, or a t node in the partition of the subdiagram (or of
+    /// the list of its seed if the maker gave no partition). O(p) in the partitions for a seed in a list with no
+    /// owner, else O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a seed in a list with no owner while a partition has t nodes: the partition of the subdiagram is not known.
+    #[must_use]
+    pub fn subdiagram_t_nodes(&self, s: &Subdiagram) -> bool {
+        if self.create_t_nodes() {
+            return true;
+        }
+        let owner = s.partition.or_else(|| {
+            let list = self.g_nodes[s.seed].links.list_field()?;
+            match self.set_lists.get(&list) {
+                Some(&set) => Some(self.partition_of(set)),
+                None => self.owner.get(&list).copied(),
+            }
+        });
+        match owner {
+            Some(p) => self.use_t_nodes(p),
+            None => {
+                assert!(
+                    self.partitions.iter().all(|(_, q)| q.global_data.t_nodes == 0),
+                    "the byte +376 of a subdiagram whose seed is in a list with no owner, with t nodes, comes with \
+                     task {}",
+                    crate::system::value_nodes::TASK
+                );
+                false
+            }
+        }
+    }
+
     /// The dimension system of a subdiagram (+32): [`Subdiagram::partition`], or else the owner of the list of the
     /// seed. O(1).
     ///

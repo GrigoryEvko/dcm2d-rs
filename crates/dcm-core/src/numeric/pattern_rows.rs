@@ -799,8 +799,8 @@ impl<F: Application> System<F> {
     /// - A star d node: slot 122 is the base. `DCM2_star_d_node::numerical_resolve(RESOLVED, s)` (0x9cb290) gives the
     ///   status to the d node of each bond of the star (+168, the active count +16), with slot 29. It does not set the
     ///   bit of +296 of `DCM2_d_node::numerical_resolve`. `numerical_passify_all_active` (0x9cb360) makes passive the
-    ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and with no t
-    ///   nodes, the head of the bond list of the star becomes passive while it is active.
+    ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and without
+    ///   `use_t_nodes`, the head of the bond list of the star becomes passive while it is active.
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
     ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
     ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
@@ -840,10 +840,13 @@ impl<F: Application> System<F> {
                         self.passify_bond(pair);
                     }
                 }
-                while let Some(head) = self.bond_lists[list].head()
-                    && !self.bonds[head].passive
-                {
-                    self.passify_bond(head);
+                // With `use_t_nodes` of the system of the d node, the loop does not run.
+                if !self.use_t_nodes(self.partition_of_d(d)) {
+                    while let Some(head) = self.bond_lists[list].head()
+                        && !self.bonds[head].passive
+                    {
+                        self.passify_bond(head);
+                    }
                 }
                 true
             }
@@ -949,9 +952,13 @@ impl<F: Application> System<F> {
     /// (the scaling freedom is fixed), else the flag v57 after the record. O(1).
     ///
     /// 1. A record with no constraints (slot 64, [`Self::r_n_constraints`]) changes nothing.
-    /// 2. Slot 7 (`an_r_node`) is true. Slot 14 of the subdiagram is the base `is_last_chance`, thus the record goes to
-    ///    the tests only if slot 64 and slot 169 (`allocate_matrix_row`, 0x93de00) of the r node give a value that is
-    ///    not 0. The two give 1 for each r node class of the port.
+    /// 2. Slot 7 (`an_r_node`) is true. In a subdiagram that is not a last chance (slot 14, `is_last_chance`), the
+    ///    record goes to the tests only if slot 64 and slot 169 (`allocate_matrix_row`,
+    ///    [`Self::r_allocate_matrix_row`]) of the r node give a value that is not 0. Slot 169 gives 1 for each r node
+    ///    class but the renormalise r node (`DCM2_renormalise_r_node::allocate_matrix_row`, 0x940ed0), which gives
+    ///    0 outside a single subdiagram. Measured with `gdb` in the `matrix` seed 491 (task C.1pl): the subdiagram of
+    ///    nine members with the renormalise r nodes (vtable 0xE0FFF8) of the circles 13, 14, and 17 skips them, and
+    ///    `old_fix_scaling_members` gives the radius of the circle 17 the fixed type 2 (`set_fixed` from 0xaaf1e0).
     /// 3. An r node with a variable (+128, `DCM_add_vr`) whose variable has no record (+296) or a record with an index
     ///    (+64) less than 0 (not a member) gives `None`. An r node that is not scale invariant (slot 108,
     ///    [`Self::r_scale_invariant`]) gives `None`.
@@ -962,7 +969,7 @@ impl<F: Application> System<F> {
     /// has `n_constraints` 1 and slot 169 gives 1. It is not scale invariant, thus the result is 1.
     #[must_use]
     pub fn r_node_scaling_record(&self, s: &Subdiagram, n: Id<RNode>, all_angles: bool) -> Option<bool> {
-        if self.r_n_constraints(n) == 0 {
+        if self.r_n_constraints(n) == 0 || (!s.last_chance && !self.r_allocate_matrix_row(n, s)) {
             return Some(all_angles);
         }
         if let Some(v) = self.r_nodes[n].variable

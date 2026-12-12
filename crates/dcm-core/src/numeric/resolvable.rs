@@ -997,15 +997,18 @@ impl<F: Application> System<F> {
     /// 7. For each member: `linear_pattern_not_resolvable` (0xaa8900) and `regenerated_parametric_not_resolvable`
     ///    (0xaa8d60). The first returns 0 when slot 1096 is the base `linear_pattern_node` (0x270bc0). The second
     ///    returns 0 when `a_regenerated_parametric` (0x590f40) is false, for example for a type outside 4 to 6.
-    /// 8. For each fixed neighbour, `t_node()` (slot 2232, 0x2775c0) of a plain g node is null.
-    /// 9. The test of the application-fixed neighbours runs only with t nodes (+376, `use_t_nodes` in the constructor).
+    /// 8. For each fixed neighbour, `t_node()` (slot 2232, 0x2775c0) of a plain g node is null. A t node neighbour is a
+    ///    named stop.
+    /// 9. The test of the application-fixed neighbours runs only with t nodes (+376, `use_t_nodes` in the constructor)
+    ///    in a subdiagram that is not local, and it needs two fixed neighbours: such a subdiagram is a named stop.
     ///
     /// # Panics
     ///
     /// For each path of the original that the slice does not have: the type 66, a coincident with an end of the type
     /// 12, a dependent of the type 6 with an angle (`DCM2_g_node::rotating_line_bond`), an alias parametric member that
     /// is an offset curve, a split parent in `has_angle` or in `regenerated_parametric_not_resolvable`, and the panics
-    /// of `internal_equal_curvature_not_resolvable` (a p node of an internal equal curvature).
+    /// of `internal_equal_curvature_not_resolvable` (a p node of an internal equal curvature). For the t node steps 8
+    /// and 9.
     pub fn not_resolvable(&self, s: &mut Subdiagram) -> bool {
         if s.g.is_empty() {
             return true;
@@ -1071,8 +1074,25 @@ impl<F: Application> System<F> {
                 return true;
             }
         }
-        s.g.iter()
+        if s.g
+            .iter()
             .any(|r| self.regenerated_parametric_not_resolvable(s, r.node))
+        {
+            return true;
+        }
+        // The step 8 with a t node as a fixed neighbour (slot 279), and the step 9 (the byte +376 with two fixed
+        // neighbours) read the classes and the bonds of the t nodes.
+        assert!(
+            !s.fixed.iter().any(|r| self.g_nodes[r.node].t_node.is_some()),
+            "a fixed t node neighbour in not_resolvable (0xab9bb0) comes with task {}",
+            crate::system::value_nodes::TASK
+        );
+        assert!(
+            !(self.subdiagram_t_nodes(s) && !s.local && s.fixed.len() > 1),
+            "the test of the application-fixed neighbours with t nodes in not_resolvable (0xab9bb0) comes with task {}",
+            crate::system::value_nodes::TASK
+        );
+        false
     }
 
     /// `DCM2_subdiagram::regenerated_parametric_not_resolvable(g)` (0xaa8d60). O(m + f) in the members and the fixed

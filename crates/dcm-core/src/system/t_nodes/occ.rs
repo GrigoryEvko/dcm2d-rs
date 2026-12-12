@@ -241,7 +241,7 @@ impl<F: Application> System<F> {
     /// `pn_discon_side` of the dim end ([`Self::t_discon_side`]). Each other node takes slot 381 (`discon_side`), the
     /// same function. The bytes +12 and +13 of the parameter (the discontinuity is known) only change the side at a
     /// discontinuity, which `ensure_side` reads again from the geometry ([`Self::ensured_side`]).
-    fn t_parameter(&self, t: Id<GNode>) -> (f64, i32) {
+    pub(super) fn t_parameter(&self, t: Id<GNode>) -> (f64, i32) {
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
         let value = crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state);
         (value, self.t_discon_side(t))
@@ -265,7 +265,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::parameters_within_resolution`].
-    pub(super) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
+    pub(crate) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
         let g = self.t_parametric(a).expect("a t node has its curve");
         let (p2, p1) = (self.t_parameter(a1), self.t_parameter(a));
         self.parameters_within_resolution(g, p1, p2)

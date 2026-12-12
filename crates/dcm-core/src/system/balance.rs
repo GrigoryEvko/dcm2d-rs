@@ -697,11 +697,14 @@ impl<F: Application> System<F> {
             let variable = self.is_public_variable(g) || rho;
             // A curve length solve object has the base slots 88, 200, and 55 of a g node.
             let solve_object = self.curve_length_solve_d_node(g).is_some();
+            // A t node (slot 88, `DCM2_t_node::fixed_freedoms`, 0xafdea0) and a value g node (slot 88,
+            // `DCM2_scalar_value_g_node::fixed_freedoms`, 0x952b80) have the base slots 200 and 55.
+            let t_like = self.g_nodes[g].t_node.is_some() || self.g_nodes[g].value_node.is_some();
             assert!(
-                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable || solve_object,
+                geometry.type_bit & NOT_GEOMETRY == 0 || star || equal || variable || solve_object || t_like,
                 "a node that is not a geometry in sum_constraints (0x62f320) comes with task K.2 c"
             );
-            if !star && !equal && !variable && !solve_object {
+            if !star && !equal && !variable && !solve_object && !t_like {
                 sums.no_geometry = false;
             }
             if geometry.kind.0 >= 2 {
@@ -723,6 +726,10 @@ impl<F: Application> System<F> {
                 self.public_variable_fixed_freedoms(g)
             } else if solve_object {
                 (self.g_fixed_freedoms(g, true).0, 0)
+            } else if t_like {
+                // Slot 88 with `true` of a node that is not a geometry: a free node (+140 more than 1,
+                // `DCM2_g_node::free`) gives 1, each other node 0, and no rigid freedoms.
+                (i32::from(node.fixed.0 > 1), 0)
             } else if star {
                 assert!(
                     node.fixed == FixedState::FREE && node.freedoms == 0,

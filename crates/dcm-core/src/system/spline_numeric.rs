@@ -42,7 +42,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of the evaluator: task B.3.
+    /// For the panics of the evaluator: task B.3. For a limited curve with t nodes (the bonds of `store_all_bonds`
+    /// have no port here).
     ///
     /// A parametric curve of the application (the type 4, `DCM2_parametric`) takes the same steps with its limits (slot
     /// 66, [`crate::system::parametric::ParametricGeometry::limits`]), the snapped parameter of its discontinuity map
@@ -72,6 +73,14 @@ impl<F: Application> System<F> {
         }
         // Slot 48 (`parent`): the loop reads the bonds and the geometry of the parent of a split child.
         let base = self.split_parent(g).unwrap_or(g);
+        // With the byte +376 of the subdiagram (`use_t_nodes` of the partition of its members), the bonds come from
+        // `store_all_bonds(stack, null)` (0x5ecab0) in place of `stack_all_bonds` (0x5e8490).
+        if self.use_t_nodes(self.partition_of(base)) {
+            super::t_nodes::t_node_stop(
+                "store_all_bonds of the bond walk of DCM2_subdiagram::set_parameter_scale",
+                0xaa_d050,
+            );
+        }
         let (mut lo, mut hi) = (limits.lo, limits.hi);
         let geometry = self.bond_geometry(base);
         let view = self.bond_globals().view;
