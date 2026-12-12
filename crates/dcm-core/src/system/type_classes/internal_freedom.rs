@@ -349,10 +349,15 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if `DCM2_internal_freedom::add(g, d)` (0x6610a0) measures the internal freedom of `g`: a geometry in a
-    /// set (`my_set(g, true)`), or a geometry that does not move ([`Self::unmovable_without_dragged`]). O(1).
+    /// rigid set (`my_set(g, true)`, [`Self::my_rigid_set`]), or a geometry that does not move
+    /// ([`Self::unmovable_without_dragged`]). A member of a scalable set is not measured. O(1).
+    ///
+    /// Measured with `gdb` in the `feat` model of the seed 2491 (size 12, step 120): two circles of two scalable sets
+    /// with an EQUAL_RADIUS keep an internal freedom in the state 0 or 1, thus `DCM2_internal_freedom::prune`
+    /// (0x65ed10) does not prune the EQUAL_RADIUS, and the two sets are not resolvable at level 1.
     #[must_use]
     pub fn measured(&self, g: Id<GNode>) -> bool {
-        self.my_set(g).is_some() || self.unmovable_without_dragged(g)
+        self.my_rigid_set(g).is_some() || self.unmovable_without_dragged(g)
     }
 
     /// The measured value of the internal freedom `dim` of `g`, in `DCM2_internal_freedom::add(g, d)` (0x6610a0).
@@ -733,10 +738,10 @@ impl<F: Application> System<F> {
     /// The function returns at once unless the state is 3. T is the angular resolution for the scalar type 1, else
     /// the linear resolution. The walk of the members from the head keeps the first value V (−999.0 before it):
     ///
-    /// 1. A member that is unmovable (slot 94, `unmovable(false)`) or in a set gives its measured value M (geometry
-    ///    slot 49, `measured_internal_freedom`, of the geometry with its present transform). The first value becomes
-    ///    V. Else, with `|M − V|` more than T (`jbe` at the compare), each member gets `force_contradicted`
-    ///    ([`Self::contradict_members`]), and the walk stops. Else a first rigid r node goes onto the stack, or with
+    /// 1. A member that is unmovable (slot 94, `unmovable(false)`) or in a rigid set (`my_set(true)`) gives its
+    ///    measured value M (geometry slot 49, `measured_internal_freedom`, of the geometry with its present
+    ///    transform). The first value becomes V. Else, with `|M − V|` more than T (`jbe` at the compare), each member
+    ///    gets `force_contradicted` ([`Self::contradict_members`]), and the walk stops. Else a first rigid r node goes onto the stack, or with
     ///    a first measured member the equivalence path between the two members gets its equal radius pruned. Then V
     ///    becomes M.
     /// 2. For another member, each of its first (active count) radius bonds with an r node of the type of the member,
@@ -776,7 +781,7 @@ impl<F: Application> System<F> {
         let mut redundant: Vec<Id<RNode>> = Vec::new();
         for member in &members {
             let g = member.g;
-            if !self.unmovable(g) && self.my_set(g).is_none() {
+            if !self.unmovable(g) && self.my_rigid_set(g).is_none() {
                 for r in self.rigid_r_nodes_of(g, member.dim) {
                     let v = self.r_solved_value(r);
                     match value {

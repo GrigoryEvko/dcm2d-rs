@@ -25,7 +25,10 @@
 //! | `imply_ed_case_12` (0x8be5a0): an IDENTICAL of two points | 0 | 0 | 0 | port (`imply_ed_case_12`): the `matrix` seed 74 (the probe of task C.1ne) |
 //! | `imply_ed_constraints_from_lines` (0x8ca0e0): a SYMMETRIC of two lines | 0 | 0 | 0 | port ([`System::imply_ed_constraints_from_lines`]): the `matrix` seed 1035 (task C.1og) |
 //!
-//! The rules with no act in the measure and no port: `imply_ed_case_3` (0x8c60f0), `_4` (0x8beb60), `_8` (0x8beee0),
+//! `imply_ed_case_3` (0x8c60f0), a PERPENDICULAR and a prune, has a port ([`System::imply_ed_case_3_all`]): it acts
+//! in the `matrix` seeds 350 and 3373 (measured with `gdb`).
+//!
+//! The rules with no act in the measure and no port: `imply_ed_case_4` (0x8beb60), `_8` (0x8beee0),
 //! `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
 //! (0x8c8650), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
 //! (0x8c9e90), `_33` (0x8c67c0), and `_34` (0x8cfb20), `DCM2_prune_imply_equal_distance_case_1` (0x8aa2e0), `_2`
@@ -41,6 +44,7 @@ use dcm_frustum::app::Application;
 use d3u::geom::Vec2;
 
 use super::nodes::{Bond, DNode, GNode};
+use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::branch;
 use crate::model::arena::Id;
@@ -92,6 +96,7 @@ impl<F: Application> System<F> {
         }
         let case_1 = self.imply_ed_constraints_case_1(p);
         let case_2 = self.imply_ed_constraints_case_2(p);
+        let case_3 = self.imply_ed_case_3_all(p);
         let case_5 = self.imply_ed_case_5_all(p);
         let case_9 = self.imply_ed_case_9_all(p);
         let case_12 = self.imply_ed_case_12_all(p);
@@ -103,6 +108,7 @@ impl<F: Application> System<F> {
         let rectangle = self.imply_missing_rectangle_edges(p);
         case_1
             || case_2
+            || case_3
             || case_5
             || case_9
             || case_12
@@ -328,6 +334,119 @@ impl<F: Application> System<F> {
                         result = true;
                     }
                 }
+            }
+        }
+        result
+    }
+
+    /// The loop of `imply_ed_case_3` (0x8c60f0) in `DCM2_constraints_implied_by_equal_distances` (0x8d03c0, decompiled
+    /// lines 104 thru 120): [`Self::imply_ed_case_3`] of each point of the unknown list from its head. The walk reads
+    /// the next node after the call, and stops at the head of the list (read again after each call). O(n) calls.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::imply_ed_case_3`].
+    fn imply_ed_case_3_all(&mut self, p: Id<Partition>) -> bool {
+        let unknown = self.partitions[p].unknown;
+        let list = self.partitions[p].system_dimensions;
+        let Some(mut g) = self.g_lists[unknown].head() else {
+            return false;
+        };
+        let mut result = false;
+        loop {
+            if self.geometry(g).kind == GeometryKind::POINT {
+                result |= self.imply_ed_case_3(p, g, list);
+            }
+            let head = self.g_lists[unknown].head();
+            match self.g_nodes[g].links.next() {
+                Some(next) if Some(next) != head => g = next,
+                _ => return result,
+            }
+        }
+    }
+
+    /// The static `imply_ed_case_3(A, list)` (0x8c60f0) of the point A: the PERPENDICULAR of a line through two
+    /// points of equal distances and a line at the same distance. The result is `true` after a make. O(s²·b) in the
+    /// DISTANCE bonds of A and the bonds of the tests.
+    ///
+    /// S is the stack of the active DISTANCE bonds of A (`store_all_active(0)`, read from the top), with two bonds or
+    /// more. For each bond i of S that is an internal equal distance to a point B, with the line L through A and B
+    /// (`line_through_points(A, B, &h1, &h2, true)`): each other bond j of S that is active (+52 is not 1), an
+    /// internal equal distance with the class number of i, and that goes to a line M with a COINCIDENT bond h3 to B
+    /// (`DCM2_constrained_to(M, B, COINCIDENT)`, 0x8c6030), M not perpendicular to L, and
+    /// `allowed_implication(L, M)`: `make_constraint(L, PERPENDICULAR, M, list, null, null, NOT_SPECIFIED, false,
+    /// true)` (0x5f12d0, [`Self::make_pp_constraint`]), with `collect_constraint_loops(0)` the loop "imply_ed_case_3"
+    /// (the d nodes of i, j, h1, h2, and h3, the paths of the positions and of the lines, and the new d node as the
+    /// implied member), and slot 58 (`prune(14)`) of the d node of j.
+    ///
+    /// Measured with `gdb` in the `matrix` seeds 350 and 3373: the rule prunes internal distances in
+    /// `prune_overconstrained` (`DCM2_d_node::prune` from `imply_ed_case_3`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_pp_constraint`] and [`Self::class_number`].
+    fn imply_ed_case_3(&mut self, p: Id<Partition>, a: Id<GNode>, list: Id<NodeList<DNode>>) -> bool {
+        let distances = self.active_stack(a, ConstraintKind::DISTANCE);
+        if distances.len() <= 1 {
+            return false;
+        }
+        let mut result = false;
+        for (i, &hi) in distances.iter().enumerate() {
+            let di = self.bonds[hi].d_node;
+            let b = self.other_node(hi);
+            if !self.an_internal_equal_distance(di) || self.geometry(b).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some((l, h1, h2)) = self.line_through_points_bonds(a, b) else {
+                continue;
+            };
+            for (j, &hj) in distances.iter().enumerate() {
+                if j == i || self.bonds[hj].passive {
+                    continue;
+                }
+                let dj = self.bonds[hj].d_node;
+                if !self.an_internal_equal_distance(dj) || self.class_number(di) != self.class_number(dj) {
+                    continue;
+                }
+                let m = self.other_node(hj);
+                if self.geometry(m).kind != GeometryKind::LINE {
+                    continue;
+                }
+                let class = self.g_nodes[b].identity_class;
+                let Some(h3) = self.active_stack(m, ConstraintKind::COINCIDENT).into_iter().find(|&h| {
+                    let c = self.g_nodes[self.other_node(h)].identity_class;
+                    c > 0 && c == class
+                }) else {
+                    continue;
+                };
+                if self.perpendicular(m, l) || !self.allowed_implication(l, m) {
+                    continue;
+                }
+                let made = self.make_pp_constraint(p, list, l, m, false);
+                if self.collect_constraint_loops(p, 0) {
+                    let pair = |s: &Self, h: Id<Bond>| s.bonds[h].pair.expect("a bond of a d node has a pair");
+                    let mut members = vec![
+                        di,
+                        dj,
+                        self.bonds[h1].d_node,
+                        self.bonds[h2].d_node,
+                        self.bonds[h3].d_node,
+                    ];
+                    members.extend(self.equivalence_path(
+                        self.bonds[hi].g_node,
+                        self.bonds[hj].g_node,
+                        GComp::POSITION,
+                    ));
+                    members.extend(self.equivalence_path(a, self.bonds[h1].g_node, GComp::POSITION));
+                    members.extend(self.equivalence_path(b, self.bonds[h2].g_node, GComp::POSITION));
+                    let (l1, l2) = (self.bonds[pair(self, h1)].g_node, self.bonds[pair(self, h2)].g_node);
+                    members.extend(self.equivalence_path(l1, l2, GComp::LINE_OFFSET));
+                    members.extend(self.equivalence_path(m, self.bonds[h3].g_node, GComp::LINE_OFFSET));
+                    members.push(made);
+                    self.partitions[p].plan.zero_triangle_loops.push(members);
+                }
+                let _ = self.prune_d_node(dj, crate::model::status::NodeStatus::Pruned);
+                result = true;
             }
         }
         result

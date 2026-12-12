@@ -291,12 +291,39 @@ impl<F: Application> System<F> {
         for d in handler.flagged.clone().into_iter().rev() {
             self.d_set_not_resolvable(d);
             let g1 = self.pp_ends(d)[0];
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
-                let e = self.bonds[h].d_node;
-                if self.d_nodes[e].kind.0 == 0 {
-                    self.d_set_not_resolvable(e);
-                }
+            self.distances_set_not_resolvable(g1);
+        }
+    }
+
+    /// The loop of the bond list of the first end `g` in `free_stage` (0x85de10, decompiled lines 31 thru 50): each
+    /// DISTANCE (the type 0) gets `DCM2_d_node_util::set_not_resolvable` ([`Self::d_set_not_resolvable`]). O(b) in
+    /// the bonds of `g`.
+    ///
+    /// The walk keeps the head of the list at its start as the end mark, and goes to the next bond (+16) after each
+    /// call. `set_not_resolvable` can unprune the d node, and `DCM2_h_node::activate` (0x61dbf0) moves a passive bond
+    /// to the head of its list ([`Self::activate_bond`]). Thus the next bond of a moved bond is the old head, and the
+    /// walk stops after the first bond that the call moves. Measured with `gdb` in the `matrix` seed 1164 (the first
+    /// evaluate): the walk of the line 1 unprunes the internal distance of the lines 1 and 9 that `make_eqd_and_merge`
+    /// (0x465f10) pruned, and stops. The internal distances of the lines 1 and 9 and of the lines 1 and 10 that
+    /// `equal_bond_pruned` (0x488d50) pruned stay passive.
+    fn distances_set_not_resolvable(&mut self, g: Id<GNode>) {
+        let Some(start) = self.bond_lists[self.g_nodes[g].bonds].head() else {
+            return;
+        };
+        let mut h = start;
+        loop {
+            let e = self.bonds[h].d_node;
+            if self.d_nodes[e].kind.0 == 0 {
+                self.d_set_not_resolvable(e);
             }
+            let next = self.bonds[h]
+                .links
+                .next()
+                .expect("a bond of the bond list of free_stage (0x85de10) is in the list");
+            if next == start {
+                return;
+            }
+            h = next;
         }
     }
 
@@ -866,6 +893,40 @@ mod tests {
         }
         assert!(s.pp_order(perpendicular, parallel));
         assert!(!s.pp_order(parallel, perpendicular));
+    }
+
+    /// The point 1 with a DISTANCE to each of the points 2, 3, and 4. The DISTANCEs to 3 and 4 are passive. The walk
+    /// of the free stage unprunes the first passive DISTANCE of the bond list, which then goes to the head of the list.
+    /// Its next bond is the old head, thus the walk stops, and the second passive DISTANCE stays passive (the walk of
+    /// 0x85de10, measured in the `matrix` seed 1164).
+    #[test]
+    fn the_walk_of_the_free_stage_stops_after_the_first_bond_that_it_activates() {
+        let mut app = TestApp::default();
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, 2.0), (4, 3.0)] {
+            app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        for a in [10, 11, 12] {
+            app.dimensions.insert(a, (DType::Distance, 1.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        let d =
+            [(10, 1), (11, 2), (12, 3)].map(|(a, i)| s.add_d(AppPtr::from_addr(a), g[0], g[i]).expect("a distance"));
+        s.make_passive(d[1]);
+        s.make_passive(d[2]);
+        let passive: Vec<Id<DNode>> = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[0]].bonds)
+            .into_iter()
+            .filter(|&h| s.bonds[h].passive)
+            .map(|h| s.bonds[h].d_node)
+            .collect();
+        assert_eq!(passive.len(), 2);
+        s.distances_set_not_resolvable(g[0]);
+        let active = |s: &System<TestApp>, x: Id<DNode>| s.d_nodes[x].bonds.iter().all(|&h| !s.bonds[h].passive);
+        assert!(active(&s, d[0]));
+        assert!(active(&s, passive[0]));
+        assert!(s.d_nodes[passive[1]].bonds.iter().all(|&h| s.bonds[h].passive));
+        assert_eq!(s.d_status(passive[0]), NOT_RESOLVABLE);
+        assert_ne!(s.d_status(passive[1]), NOT_RESOLVABLE);
     }
 
     #[test]

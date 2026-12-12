@@ -614,10 +614,16 @@ impl<F: Application> System<F> {
     ///    and for a type class of `this` or of `a1` with a contradiction (if `this` has a type class).
     /// 2. If the two sizes are unmovable (slot 94), `false` if their sizes (slot 377) differ by more than the linear
     ///    resolution.
-    /// 3. For each active hes node X of `a1` (`DCM2_equal_size_util::get_next_hes`, from the head) and each active hes
-    ///    node Y of `this`: `calculate_relative_measuring_definition(X, &state, a2, 0, null)` of the handler of Y
+    /// 3. For each hes node X of `a1` and each hes node Y of `this`, each list from its head:
+    ///    `calculate_relative_measuring_definition(X, &state, a2, 0, null)` of the handler of Y
     ///    ([`Self::calculate_relative_measuring_definition`]). The codes 1, 4, and 6 push X onto the stack (if there
     ///    is one) and set the result `true`. The codes 2 and 5 go to the next pair. Each other code gives `false`.
+    ///
+    /// The two walks are the inline code of `DCM2_equal_size_util::get_next_hes_all` (0x488e20): they read each hes
+    /// node, also a passive one (+52 is 1), and not only the active hes nodes of `get_next_hes` (0x488c80). Measured
+    /// with `gdb` in the `matrix` seed 4307 (the first `re_evaluate`): `DCM2_merge_equal_distance` merges the equal size
+    /// of two passive internal distances (the lines 1 and 4 to the point 8) into the size of the lines 1 and 4 to
+    /// the circle 11 and the point 6.
     ///
     /// # Panics
     ///
@@ -651,11 +657,7 @@ impl<F: Application> System<F> {
             return false;
         }
         let _ = (self.equal_size_util_counts(this), self.equal_size_util_counts(a1));
-        let active = |s: &Self, g: Id<GNode>| {
-            let es = s.equal_size(g);
-            es.hes.iter().take(es.active).copied().collect::<Vec<_>>()
-        };
-        let (own, other) = (active(self, this), active(self, a1));
+        let (own, other) = (self.equal_size(this).hes.clone(), self.equal_size(a1).hes.clone());
         let mut result = false;
         for &x in &other {
             for &y in &own {
