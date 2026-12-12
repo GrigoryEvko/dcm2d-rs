@@ -352,12 +352,26 @@ impl<F: Application + Automatic> System<F> {
     ///
     /// # Panics
     ///
-    /// For EQUAL_DISTANCE and NORMAL (task C.1fl). The NORMAL d node (`DCM2_normal_d_node(dimension, g1, g2, list,
-    /// null, false)`, 0x73ea00: +312 null, +320 the node itself, and the alignment +84 of `norm_alignment`, 3) was
-    /// measured: the 33 api seeds of the stop went to later stops (`DCM2_normal_d_node::support`, the erase of a
-    /// NORMAL with its support d nodes, `DCM2_st_same_normal`), and the seeds 1490 and 3479 to the difference of
-    /// the residual of a non-linear equation row of `solve_constraints` (as the seeds 1274 and 1730). Thus the stop
-    /// stays until that row has a port.
+    /// A NORMAL gets `DCM2_normal_d_node(dimension, g1, g2, list, null, false)` (0x73ea00): +312 is null, +320 is
+    /// the node itself, and the dimension data +84 gets slot 26 of the `DCM2_dimension`
+    /// (`DCM2_dimension::norm_alignment`, 0x388de0): 3. Then the steps of a plain d node. The port of the NORMAL
+    /// stays behind the named stop:
+    ///
+    /// Measured by task C.1pf (main 9ed43db2 and the fill of a public variable): without the stop, 34 api seeds go
+    /// to later stops (14 `DCM2_normal_d_node::support` with a different d node at +320, 11 the erase of a NORMAL with
+    /// its support d nodes, 8 `DCM2_st_same_normal`, 1 `DCM2_find_path` of `radius_implies_pp_distance`), and the
+    /// seeds 1490 and 3479 to a difference. In 1490 (entry 8921), the original computes six `equation_residual`
+    /// callbacks more: in the `resolve_more` of `autocon_evaluate`, `resolve_level` of the circle 92 (a g node term of
+    /// the non-linear equation 100) gets the code 23, and `DCM2_local_subdiagram::mark_resolved` (0x683c90) makes
+    /// the rank test with the finite differences of the three components of the circle
+    /// (`DCM2_nl_equation_row::write_derivative`, `DCM2_cf_node::derivative_value`, 0x2d4eb0). The port gives the
+    /// code 0 to the circle 92 there (`g_node_resolvable`), then goes to `calculate_s_index`. In 3479 (entry 7232),
+    /// the value of an `equation_residual` differs (-0.010283038949222778 in the original, -0.010488699728207429 in
+    /// the port), with no cause found yet.
+    ///
+    /// # Panics
+    ///
+    /// For EQUAL_DISTANCE and NORMAL (task C.1fl).
     fn add_candidate_constraint(&mut self, c: &Candidate, list: Id<crate::model::list::NodeList<DNode>>) -> Id<DNode> {
         if matches!(c.kind, 13 | 18) {
             not_ported("add_constraint of an EQUAL_DISTANCE or a NORMAL candidate", 0x2a_29f0);
@@ -365,6 +379,10 @@ impl<F: Application + Automatic> System<F> {
         let [g1, g2, g3, _] = c.nodes;
         let (g1, g2) = (g1.expect("a first node"), g2.expect("a second node"));
         let d = self.construct_internal_d_node(g1, g2, ConstraintKind(c.kind), list, Some(0.0));
+        if c.kind == ConstraintKind::NORMAL.0 {
+            self.d_nodes[d].normal = Some(crate::system::normal::NormalPart::Normal(Default::default()));
+            self.d_nodes[d].data.alignments[3] = 3;
+        }
         if c.kind == ConstraintKind::SYMMETRIC.0 {
             self.d_nodes[d].extra[0] = Some(g3.expect("a SYMMETRIC candidate has its axis"));
             self.just_constructed(d);

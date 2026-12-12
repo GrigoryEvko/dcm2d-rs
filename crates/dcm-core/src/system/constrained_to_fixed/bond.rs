@@ -189,9 +189,10 @@ impl<F: Application> System<F> {
         let number = self.g_nodes[g].number;
         match self.geometry(g).kind.0 {
             0 => {
-                // With "use best code" (or a t node of the other bond, +80, which the port does not have): a curve o
-                // (the type bits 0xF0078) with a fixed and constant parameter moves the point, else the result is 6.
-                if self.globals.use_best_code {
+                // With "use best code" (the byte +19), or a t node of the other bond (+80): a curve o (the type bits
+                // 0xF0078) with a fixed and constant parameter moves the point, else the result is 6.
+                let pair_t = self.bonds[h].pair.and_then(|pair| self.bonds[pair].t_node);
+                if self.globals.use_best_code || pair_t.is_some() {
                     if self.geometry(o).type_bit & 0xF_0078 != 0 && self.ctf_pair_has_fixed_parameter(h) {
                         not_ported(
                             "a point on a curve with a constant fixed parameter in analyse_coincident with \
@@ -236,13 +237,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the other bond of `h` (h +64): the t node (+80) is null in
-    /// the port, thus `true` only for a p node (+88) with the fixed state 0 (+248). O(1).
+    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the other bond of `h` (h +64): refer to
+    /// [`Self::has_fixed_parameter`]. O(1).
     fn ctf_pair_has_fixed_parameter(&self, h: Id<Bond>) -> bool {
-        self.bonds[h]
-            .pair
-            .and_then(|pair| self.p_nodes.by_bond.get(&pair))
-            .is_some_and(|&p| self.p_nodes.nodes[p].fixed == crate::system::nodes::FixedState::FIXED)
+        self.bonds[h].pair.is_some_and(|pair| self.has_fixed_parameter(pair))
     }
 
     /// The ellipse case of `analyse_coincident` (LABEL_18, the decompiled lines 191 thru 319): the ellipse `g` that is
