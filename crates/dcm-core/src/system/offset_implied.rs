@@ -29,7 +29,7 @@ use crate::model::status::NodeStatus;
 const D_IDENTITY: u32 = 1;
 
 /// `true` for the circle types 2 and 12.
-const fn is_circle(kind: GeometryKind) -> bool {
+pub(super) const fn is_circle(kind: GeometryKind) -> bool {
     matches!(kind.0, 2 | 12)
 }
 
@@ -48,26 +48,34 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::gather_offset_tree(stack, true, false)` (0x76aa90) of `g`: the trees of the offsets of the list
     /// +192 from its head (the newest offset first), then `g`. The result holds the pushes in their sequence, thus the
     /// top of the stack is the last item. O(n) in the tree.
-    fn gather_offset_tree_with_root(&self, g: Id<GNode>, tree: &mut Vec<Id<GNode>>) {
+    pub(super) fn gather_offset_tree_with_root(&self, g: Id<GNode>, tree: &mut Vec<Id<GNode>>) {
         for &o in self.g_nodes[g].offsets.iter().rev() {
             self.gather_offset_tree_with_root(o, tree);
         }
         tree.push(g);
     }
 
-    /// Slot 36 of the node data of `g` with `true` (`set_flag_on_dependees(F, true)`), as slot 128 of the g node
-    /// (`DCM2_g_node::set_flag_on_dependees`, 0x277310) calls it. Each flag goes to the node and to its identicals
-    /// (`set_flag_on_identicals`, 0x5efc50). O(b) in the bonds of `g` and of the identicals.
+    /// Slot 36 of the node data of `g` (`set_flag_on_dependees(F, identicals)`), as slot 128 of the g node
+    /// (`DCM2_g_node::set_flag_on_dependees`, 0x277310) calls it. With `identicals`, each flag goes to the node and to
+    /// its identicals (`set_flag_on_identicals`, 0x5efc50). Without it, each flag goes to the node only (slot 18,
+    /// `set_flag`). O(b) in the bonds of `g` and of the identicals.
     ///
-    /// - The conic node data (0x309b30): each control g node that is not null, with its identicals, then the rho
-    ///   variable (node data +40) if it is not fixed (+140 is not 0), with no identicals (slot 18, `set_flag`).
+    /// - The conic node data (0x309b30): each control g node that is not null, then the rho variable (node data +40)
+    ///   if it is not fixed (+140 is not 0), with no identicals in both modes.
     /// - The base function (0x795ff0): for a geometry of the type 4 to 6, each bond of the bond list (+168) from the
     ///   head whose d node has the type 15 or 24 and whose first bond (+120) is on `g` flags the g node of the pair of
-    ///   that first bond, with its identicals.
-    fn flag_dependees_with_identicals(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>) {
+    ///   that first bond.
+    pub(super) fn flag_dependees(&self, g: Id<GNode>, identicals: bool, flag: &mut HashSet<Id<GNode>>) {
+        let set = |x: Id<GNode>, flag: &mut HashSet<Id<GNode>>| {
+            if identicals {
+                self.flag_identicals(x, flag);
+            } else {
+                flag.insert(x);
+            }
+        };
         if let Some(conic) = self.geometry(g).conic.as_deref() {
             for &cp in conic.control_nodes.iter().flatten() {
-                self.flag_identicals(cp, flag);
+                set(cp, flag);
             }
             if let Some(v) = conic.rho_variable
                 && self.g_nodes[v].fixed != super::nodes::FixedState::FIXED
@@ -85,8 +93,7 @@ impl<F: Application> System<F> {
             }
             let first = d.bonds[0];
             if self.bonds[first].g_node == g {
-                let dependee = self.other_node(first);
-                self.flag_identicals(dependee, flag);
+                set(self.other_node(first), flag);
             }
         }
     }
@@ -121,7 +128,7 @@ impl<F: Application> System<F> {
     ///    parallel class +148): L goes to A, M to B, and the d node of the bond of P to M to C.
     fn stack_nodes_for_offset_case_1(&self, g: Id<GNode>) -> Vec<Case1Entry> {
         let mut flag = HashSet::new();
-        self.flag_dependees_with_identicals(g, &mut flag);
+        self.flag_dependees(g, true, &mut flag);
         let mut tangents = Vec::new();
         self.store_all_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
         let mut out = Vec::new();
@@ -463,7 +470,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For two t nodes: `t_identical` has no port (task C.1ew).
-    fn h_node_equal_parameter(&self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+    pub(super) fn h_node_equal_parameter(&self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> bool {
         if self.bonds[h1].t_node.is_some() || self.use_t_nodes(p) {
             assert!(
                 self.bonds[h1].t_node.is_none() || self.bonds[h2].t_node.is_none(),
@@ -578,8 +585,8 @@ impl<F: Application> System<F> {
         let steps: [fn(&mut Self, Id<GNode>) -> bool; 4] = [
             Self::case4_process,
             Self::prune_offsets_case_1,
-            Self::prune_offsets_case_3,
-            Self::prune_offsets_case_4,
+            Self::prune_offsets_case_3_behind_stop,
+            Self::prune_offsets_case_4_behind_stop,
         ];
         let mut acted = self.imply_prune_from_offsets_case_3(p, g, false) || c1;
         for (i, step) in steps.into_iter().enumerate() {

@@ -149,22 +149,11 @@ impl<F: Application> System<F> {
     /// `DCM2_gm_intersection_point` with the two help points as the outputs. Without it, `DCM2_gm_normal_np`
     /// ([`curve_line_normal_np`]).
     ///
-    /// The `nr_info` of the original gives no discontinuity for the curves of the port. The result of the original
-    /// (0 for a failed solve) is in [`Self::curve_normal_help_points_with_result`]: `prepare_for_resolve` (0x743750)
-    /// does not read it.
+    /// The `nr_info` of the original gives no discontinuity for the curves of the port.
     ///
-    /// # Panics
-    ///
-    /// - For a line end with a help object (`dm_help_point` of a line, task B.3).
-    /// - For the near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
-    /// - For the panics of [`Self::relax_normal_curve`], [`curve_line_normal_tp`], and [`curve_line_normal_np`].
-    pub(super) fn curve_normal_help_points(&self, d: Id<DNode>, relax: bool) -> [EndHelp; 2] {
-        self.curve_normal_help_points_with_result(d, relax).0
-    }
-
-    /// [`Self::curve_normal_help_points`] with the result of `get_help_points` (0x73fa20), or `None` for the paths
-    /// of `relax_normal_parameters` and `DCM2_gm_intersection_point` (only `relax` takes them). O(k) in the
-    /// iterations of the solve.
+    /// The second result is the result of `get_help_points` (0x73fa20), or `None` for the paths of
+    /// `relax_normal_parameters` and `DCM2_gm_intersection_point` (only `relax` takes them). `prepare_for_resolve`
+    /// (0x743750) does not read it.
     ///
     /// - A line first with a side of the p node that is not 2 gives 1 with no `DCM2_gm_normal_tp`.
     /// - `DCM2_gm_normal_tp` gives its result: 1 for an ellipse (the line case of `DCM2_ellipse_normal_tp`, 0x4485a0,
@@ -173,7 +162,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::curve_normal_help_points`].
+    /// - For a line end with a help object (`dm_help_point` of a line, task B.3).
+    /// - For the near point (`DCM2_gm_near_point`, 0x5ccef0) of a failed intersection with no help object (task B.3).
+    /// - For the panics of [`Self::relax_normal_curve`], [`curve_line_normal_tp`], and [`curve_line_normal_np`].
     pub(super) fn curve_normal_help_points_with_result(
         &self,
         d: Id<DNode>,
@@ -318,18 +309,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_normal_d_node::relax_help_points(false, h1, h2)` (0x740240) of `satisfied` (0x741280) for a NORMAL `d`
-    /// between a line and a parametric curve: the local help points of the two ends, in the sequence of the bonds, or
-    /// `None` for an end with no help object (`help_point_available`), as `satisfied` gives a null pointer. The
-    /// function writes nothing into the dimension data. O(k) in the iterations of the solve.
+    /// between a line and a parametric curve, or between two circles: the local help points of the two ends, in the
+    /// sequence of the bonds, or `None` for an end with no help object (`help_point_available`), as `satisfied` gives
+    /// a null pointer. The function writes nothing into the dimension data. O(k) in the iterations of the solve.
     ///
     /// For the first end, then the second end, with a help object: a support d node (`support(2)` or `support(3)`)
     /// whose `support_help_point` (slot 260) gives a help point writes it into the local help point (slot 28,
     /// `set_value`). Else the first such end calls `get_help_points(h1, h2, null, false)` (0x73fa20,
-    /// [`Self::curve_normal_help_points`]), which writes the two local help points.
+    /// [`Self::normal_get_help_points`]), which writes the two local help points.
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::support_help_point`] and of [`Self::curve_normal_help_points`].
+    /// For the panics of [`Self::support_help_point`] and of [`Self::normal_get_help_points`].
     pub(super) fn normal_local_help_points(&self, d: Id<DNode>) -> [Option<EndHelp>; 2] {
         let supports = self.normal_supports(d);
         let available = self.d_nodes[d].data.help_points;
@@ -354,7 +345,7 @@ impl<F: Application> System<F> {
                 });
             } else {
                 if !computed {
-                    help = self.curve_normal_help_points(d, false).map(Some);
+                    help = self.normal_get_help_points(d, false).map(Some);
                 }
                 computed = true;
             }

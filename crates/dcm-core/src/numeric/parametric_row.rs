@@ -1116,8 +1116,9 @@ impl<F: Application> System<F> {
             let t = p.numeric.value;
             let bounds = self.help_parameter_bounds(g);
             let factor = super::parameter_bounds::step_factor(t, x, bounds, relative);
-            // No handler gives the factor 2.0, which does not test the limits.
-            let Some(bounds) = bounds else {
+            // No handler gives the factor 2.0, which does not test the limits. A curve with no limits has a
+            // `DCM2_period_limits`, and slot 69 gives no limits: no test either.
+            let Some(super::parameter_bounds::ParameterHandler::Limits(bounds)) = bounds else {
                 return factor;
             };
             if p.numeric.allow_fixed || crate::branch::jb(1.0, factor) || !limits.limited {
@@ -1134,32 +1135,33 @@ impl<F: Application> System<F> {
         if first < second { first } else { second }
     }
 
-    /// The bound handler of the geometry of a help parameter (slot 199, `bounds_handler`) as the limits of a
-    /// `DCM2_para_limits`, or `None` for no handler. O(k) in the knots of a spline.
+    /// The bound handler of the geometry of a help parameter (slot 199, `bounds_handler`), or `None` for no handler.
+    /// O(k) in the knots of a spline.
     ///
     /// An ellipse has no handler (measured in task N.3). A spline with limits has a `DCM2_para_limits` with its
-    /// limits (+408 and +416) and its parameter accuracy (+440, [`ParametricLimits::accuracy`]).
+    /// limits (+408 and +416) and its parameter accuracy (+440, [`ParametricLimits::accuracy`]). A periodic spline has
+    /// a `DCM2_period_limits` with the same two values and its period (+432, hi − lo).
     ///
     /// # Panics
     ///
-    /// For a spline with no limits (a `DCM2_period_limits`, task N.3), and for the panics of
-    /// [`Self::help_parameter_limits`].
+    /// For the panics of [`Self::help_parameter_limits`].
     #[must_use]
-    pub fn help_parameter_bounds(&self, g: Id<GNode>) -> Option<super::parameter_bounds::ParaLimits> {
+    pub fn help_parameter_bounds(&self, g: Id<GNode>) -> Option<super::parameter_bounds::ParameterHandler> {
+        use super::parameter_bounds::{ParaLimits, ParameterHandler};
         if self.geometry(g).kind != GeometryKind::SPLINE {
             return None;
         }
         let limits = self.help_parameter_limits(g, "DCM2_parameter_bounds (0x794790)");
-        assert!(
-            limits.limited,
-            "DCM2_period_limits of a periodic spline in DCM2_parameter_bounds::step_factor (0x7949a0) comes with task \
-             N.3"
-        );
-        Some(super::parameter_bounds::ParaLimits {
+        if !limits.limited {
+            return Some(ParameterHandler::Period(
+                crate::system::period_limits::PeriodLimits::new(limits.hi, limits.lo, limits.hi - limits.lo),
+            ));
+        }
+        Some(ParameterHandler::Limits(ParaLimits {
             hi: limits.hi,
             lo: limits.lo,
             accuracy: limits.accuracy(self.globals.resolutions.relative),
-        })
+        }))
     }
 
     /// `DCM2_subdiagram_parameter::peg_step(δ)` (0xad0060) of a help parameter with a column c ≥ 0, with the limits

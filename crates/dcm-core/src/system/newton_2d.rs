@@ -22,6 +22,7 @@
 use d3u::geom::Vec2;
 
 use super::newton_1d::{BOUND, Nr1Geometry, Nr1Limits, bracket_limits};
+use super::period_limits::PeriodLimits;
 use super::solve_statuses::{Stat, Write, record};
 use crate::model::help_parameter::ParametricLimits;
 
@@ -498,7 +499,7 @@ impl Newton2d {
         };
         self.active[1 - target] = None;
         let upper = self.active[target].expect("the action goes to an active bound");
-        self.step_to_bound(target, upper, direction, relative);
+        self.step_to_bound(si, target, upper, direction, relative);
         (6..=14).contains(&self.status)
     }
 
@@ -561,7 +562,7 @@ impl Newton2d {
         let direction = Vec2::new(self.step[0], self.step[1]).normalised();
         let i = usize::from(self.active[0].is_none());
         let upper = self.active[i].expect("the zero curvature step has an active bound");
-        self.step_to_bound(i, upper, direction, relative);
+        self.step_to_bound(si, i, upper, direction, relative);
         (6..=14).contains(&self.status)
     }
 
@@ -654,21 +655,29 @@ impl Newton2d {
             let Some(handler) = handler else {
                 return 0;
             };
-            let Nr1Limits::Curve { lo, hi } = handler else {
-                panic!(
+            match handler {
+                Nr1Limits::Curve { lo, hi } => {
+                    let (lo, hi) = (f64::from_bits(lo), f64::from_bits(hi));
+                    let accuracy = Self::parameter_accuracy(si, i, handler, relative);
+                    // `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00): t ≤ hi + accuracy and lo − accuracy ≤
+                    // t, each `comisd` with `jbe` (a NaN passes).
+                    let bracket = |t: f64| crate::branch::jbe(t, hi + accuracy) && crate::branch::jbe(lo - accuracy, t);
+                    if bracket(l - a) {
+                        lower = lo;
+                    }
+                    if bracket(h + a) {
+                        upper = hi;
+                    }
+                }
+                Nr1Limits::Period(p) => {
+                    // `DCM2_period_limits::BH_bracket_parameter` (0x2ba1c0) gives 1 with its two limits, and the
+                    // mapped parameter goes into a local.
+                    lower = p.lo();
+                    upper = p.hi();
+                }
+                _ => panic!(
                     "BH_bracket_parameter of the bound handler {handler:?} in zero_derivative_dir (0x746be0) comes with task B.3"
-                )
-            };
-            let (lo, hi) = (f64::from_bits(lo), f64::from_bits(hi));
-            let accuracy = Self::parameter_accuracy(si, i, handler, relative);
-            // `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00): t ≤ hi + accuracy and lo − accuracy ≤ t, each
-            // `comisd` with `jbe` (a NaN passes).
-            let bracket = |t: f64| crate::branch::jbe(t, hi + accuracy) && crate::branch::jbe(lo - accuracy, t);
-            if bracket(l - a) {
-                lower = lo;
-            }
-            if bracket(h + a) {
-                upper = hi;
+                ),
             }
             let last = walks == 1;
             walks -= 1;
@@ -710,7 +719,14 @@ impl Newton2d {
     /// `set_failure` 11 or 13 for i = u (the upper and the lower bound of u) and 11 or 12 for i = v, and the lower
     /// bound of j more than w gives 12 or 14 for i = u and 13 or 14 for i = v. The branch of the original for a step
     /// less than ε at the start (the sign of step·d) cannot occur after the test |step_i| > ε.
-    fn step_to_bound(&mut self, i: usize, upper: bool, direction: Vec2, relative: f64) {
+    ///
+    /// A `DCM2_periodic_limit` of a [`Nr1Limits::Period`] handler calls `DCM2_nr2_step::handle_periodic` (0x7447f0):
+    /// refer to [`Self::step_to_periodic_limit`].
+    fn step_to_bound(&mut self, si: &mut impl Nr2Interface, i: usize, upper: bool, direction: Vec2, relative: f64) {
+        if matches!(self.handlers[i], Nr1Limits::Period(_)) {
+            self.step_to_periodic_limit(si, i, upper, direction, relative);
+            return;
+        }
         let k = usize::from(upper);
         let j = 1 - i;
         let value = if upper { self.upper[i] } else { self.lower[i] };
@@ -740,6 +756,81 @@ impl Newton2d {
             let code = if i == 0 { 14 - 2 * upper_flag } else { 14 - upper_flag };
             (self.status, self.failure) = (code, 0);
         }
+    }
+
+    /// `DCM2_nr2_step::handle_periodic(limit, ε)` (0x7447f0) on the periodic limit `upper` of the variable `i`, with
+    /// the unit direction d of the step. O(1): one evaluation.
+    ///
+    /// 1. A limit in the state 1 gives `set_failure(18, i + 1)`: the failure kind is 1 for the active bound of u
+    ///    (+40), else 2.
+    /// 2. With the value b of the limit and the other variable j: w = b − x_i. If ε > |w| and ε > |d_i| (`comisd` with
+    ///    `jbe` to the division, thus a NaN divides), q = −1.0 for w·d_i < 0, else 1.0 (`cmpnltsd`, thus 1.0 for a
+    ///    NaN). Else q = w/d_i. The trial point has b for the variable i, and q·d_j + x_j for j.
+    /// 3. `NR2_data` at the trial point into local derivatives (its result is not read). `NR2_solved` of the local
+    ///    residuals makes x the trial point with `set_failure(2, 0)`. Else the step is the trial point minus x, and
+    ///    the state of the limit becomes 3.
+    fn step_to_periodic_limit(
+        &mut self,
+        si: &mut impl Nr2Interface,
+        i: usize,
+        upper: bool,
+        direction: Vec2,
+        relative: f64,
+    ) {
+        let Nr1Limits::Period(p) = self.handlers[i] else {
+            unreachable!("the step to a periodic limit has a DCM2_period_limits handler")
+        };
+        let k = usize::from(upper);
+        if self.bound_states[i][k] == 1 {
+            let kind = i32::try_from(i).expect("the variable is 0 or 1") + 1;
+            (self.status, self.failure) = (18, kind);
+            return;
+        }
+        let j = 1 - i;
+        let d = [direction.x, direction.y];
+        let value = p.value(upper);
+        let w = value - self.x[i];
+        let q = if relative > w.abs() && relative > d[i].abs() {
+            if w * d[i] < 0.0 { -1.0 } else { 1.0 }
+        } else {
+            w / d[i]
+        };
+        let mut trial = [0.0; 2];
+        trial[i] = value;
+        trial[j] = q * d[j] + self.x[j];
+        let mut local = Nr2Derivs::default();
+        let _ = si.data(&mut local, trial[0], trial[1]);
+        if si.solved(local.r1, local.r2) {
+            self.x = trial;
+            (self.status, self.failure) = (SOLVED, 0);
+            return;
+        }
+        self.step = [trial[0] - self.x[0], trial[1] - self.x[1]];
+        self.bound_states[i][k] = 3;
+    }
+
+    /// `DCM2_nr2_bounds::handle_periodic(limit, ε)` (0x744a90) on the periodic limit `upper` of the variable `i`.
+    /// O(1).
+    ///
+    /// With the value b of the limit: for the upper limit, x_i ≤ b − ε (`comisd` with `ja` to the next step, thus also
+    /// a NaN) gives the state 0 and no change. For the lower limit, b + ε ≤ x_i (`comisd` with `jbe`, thus also a
+    /// NaN) gives the same. Else `BH_next_higher` (upper) or `BH_next_lower` of `DCM2_period_limits` (0x2b9dc0) gives
+    /// the same two limits, which become the bounds of the variable again. Then x_i becomes `other_value` of the
+    /// limit (b − P for the upper limit, P + b for the lower limit), and the state becomes 0.
+    fn next_value_at_periodic_limit(&mut self, p: PeriodLimits, i: usize, upper: bool, relative: f64) {
+        let k = usize::from(upper);
+        let value = p.value(upper);
+        let x = self.x[i];
+        let stays = if upper {
+            crate::branch::jbe(x, value - relative)
+        } else {
+            crate::branch::jbe(value + relative, x)
+        };
+        if !stays {
+            (self.lower[i], self.upper[i]) = (p.lo(), p.hi());
+            self.x[i] = p.other_value(upper);
+        }
+        self.bound_states[i][k] = 0;
     }
 
     /// `DCM2_newtraph_2D::reduce_residual(g2)` (0x74bbc0): the step that decreases the residual. The result is `true`
@@ -798,22 +889,30 @@ impl Newton2d {
     /// 0xd97400): a `DCM2_function_bound` and a `DCM2_parametric_limit` call the empty base functions `handle_bnd`
     /// (0x2c2080) and `handle_plim` (0x2c20a0). A `DCM2_ellipse_limit` calls `DCM2_nr2_bounds::handle_elim(ε, bound)`
     /// (0x7445a0): a value x of the variable with |x| > 2π becomes `fmod(x, 2π)`, and then an x less than −ε increases
-    /// by 2π. Then that variable has no active bound (only one of the two in a call), and with a status 6 thru 14,
+    /// by 2π. A `DCM2_periodic_limit` calls `handle_periodic` (0x744a90): refer to
+    /// [`Self::next_value_at_periodic_limit`]. Then that variable has no active bound (only one of the two in a call), and with a status 6 thru 14,
     /// slot 0 of the interface (`NR2_data`) writes the residuals and the derivatives at x (its result is not read).
     fn update_bounds(&mut self, si: &mut impl Nr2Interface, relative: f64) -> bool {
         use core::f64::consts::TAU;
         let Some(i) = (0..2).find(|&i| self.active[i].is_some()) else {
             return (6..=14).contains(&self.status);
         };
-        if matches!(self.handlers[i], Nr1Limits::Ellipse { .. }) {
-            let mut v = self.x[i];
-            if v.abs() > TAU {
-                v %= TAU;
+        match self.handlers[i] {
+            Nr1Limits::Ellipse { .. } => {
+                let mut v = self.x[i];
+                if v.abs() > TAU {
+                    v %= TAU;
+                }
+                if -relative > v {
+                    v += TAU;
+                }
+                self.x[i] = v;
             }
-            if -relative > v {
-                v += TAU;
+            Nr1Limits::Period(p) => {
+                let upper = self.active[i].expect("the variable has an active bound");
+                self.next_value_at_periodic_limit(p, i, upper, relative);
             }
-            self.x[i] = v;
+            _ => {}
         }
         self.active[i] = None;
         if !(6..=14).contains(&self.status) {

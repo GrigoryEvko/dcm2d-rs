@@ -1211,6 +1211,12 @@ impl<F: Application> System<F> {
             }
             node.chains.clear();
             node.computing_object = None;
+            // 0x5fb440 deletes the drag data (+328) and writes null into it. Thus the next `partition()` does not see
+            // a node of the last drag as dragged (`being_dragged_directly` in `add_identicals`). Measured with a `gdb`
+            // watchpoint in the `matrix` session of the seed 575: the `DCM_erase_g` after two `DCM_dynamic_evaluateg`
+            // deletes the drag data (the status 6) of the dragged point 11 in this function, and the `partition()` of
+            // the next `re_evaluate` puts the point into "g_fixed".
+            node.drag = None;
             self.clean_up_p_nodes_of_g(g);
         }
     }

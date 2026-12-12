@@ -303,6 +303,22 @@ impl<F: Application> System<F> {
         })
     }
 
+    /// The three numbers that the first journal line of `DCM_enquire_spline` (0x39db60) writes after the g node, from
+    /// the spline node data of slot 59 of the node: `n_control_points` (slot 23, +328), `n_interp_conditions` (slot
+    /// 54), and the order of the spline (slot 140 with `false`) − 1. `None` if `g` is not a spline (slot 59 gives no
+    /// node data): the line then writes −1 three times. An application spline is not a split child, thus the
+    /// conditions are the conditions of its own list. O(1).
+    #[must_use]
+    pub fn enquiry_journal_counts(&self, g: Id<GNode>) -> Option<[i32; 3]> {
+        let spline = self.geometry(g).spline.as_deref()?;
+        let int = |value: usize| i32::try_from(value).expect("a count of a spline fits an int");
+        Some([
+            int(spline.control_nodes.len()),
+            int(spline.conditions.len()),
+            int(spline.curve.degree),
+        ])
+    }
+
     /// `DCM2_spline_g_node_data::external_interpolation_points()` (0x9903f0) of the spline `g`: `true` if the g node
     /// of a condition `ic_node(i)` is not null and not a system node (slot 55). The conditions of a split child come
     /// from its original. O(m) in the m conditions.

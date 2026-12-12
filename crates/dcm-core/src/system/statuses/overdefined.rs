@@ -351,6 +351,7 @@ impl<F: Application> System<F> {
             .chain(&plan.collapse_loops)
             .chain(&plan.conic_control_loops)
             .chain(&plan.singular_loops)
+            .chain(&plan.pattern_misc_loops)
         {
             let nodes = members
                 .iter()
