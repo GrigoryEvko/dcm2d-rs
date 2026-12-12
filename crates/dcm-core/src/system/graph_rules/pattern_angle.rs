@@ -220,7 +220,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_node::value_dimension(false)` (0x7a0550) of the pattern node `g`: the r node of the first radius
     /// bond (+176) whose r node has no variable (+128), in the walk from the head that stops at a passive bond. `None`
     /// with no radius bond list or no active radius bond. O(r) in the radius bonds.
-    fn pattern_value_dimension(&self, g: Id<GNode>) -> Option<Id<RNode>> {
+    pub(super) fn pattern_value_dimension(&self, g: Id<GNode>) -> Option<Id<RNode>> {
         let node = &self.g_nodes[g];
         let list = node.radius_bonds?;
         if node.radius_bond_counts.0[0] == 0 {

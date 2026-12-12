@@ -238,7 +238,7 @@ impl<F: Application> System<F> {
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
     /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_MAJOR_RADIUS (44), EQUAL_MINOR_RADIUS (45),
     /// EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15),
-    /// SIMPLE_DEPENDENCE (24), PATTERNED_2D (26) of two points, EQUAL_RELATIVE_TRANSFORM (30,
+    /// SIMPLE_DEPENDENCE (24), CURVE_LENGTH (25, `curve_length_satisfied`), PATTERNED_2D (26) of two points, EQUAL_RELATIVE_TRANSFORM (30,
     /// [`Self::equal_relative_transform_satisfied`]), the star d nodes of a symmetry star (40 and 41, [`Self::symmetry_star_satisfied`]), the
     /// pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]), DIRECTED_DISTANCE (43,
     /// [`Self::directed_vector_satisfied`]), PARAMETER_VALUE (46), the star d nodes
@@ -255,8 +255,8 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 26 | 30 | 40 | 41 | 42 | 43 | 44 | 45
-            | 46 | 47 | 48 | 63 | 66 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 18 | 24 | 25 | 26 | 30 | 40 | 41 | 42 | 43 | 44
+            | 45 | 46 | 47 | 48 | 63 | 66 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -408,6 +408,13 @@ impl<F: Application> System<F> {
                     "satisfied (0x40f150) of a DIRECTED_DISTANCE d node with a handler at +288 comes with task S.3"
                 );
                 return self.directed_vector_satisfied(d);
+            }
+            25 => {
+                assert!(
+                    node.equal.is_none(),
+                    "satisfied (0x40f150) of a curve length d node with a handler at +288 comes with task S.3"
+                );
+                return self.curve_length_satisfied(d);
             }
             42 => {
                 // The case 42 (decompiled line 1565) is in the first switch: the option, a2, and a3 have no effect.

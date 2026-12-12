@@ -55,7 +55,7 @@
 //! | 873 | `DCM2_pattern_implies_angle` (0x7e5ba0) | port (the module `graph_rules::pattern_angle`) of `pattern_implies_parallel` (the seed 705), of `imply_angles_from_closed_circular` (0x7d6e40, task C.1mf) with its pattern tree of the angular geometries and `parallel_alignment_sign` (0x3b9a30), and of `pattern_imply_prune_angle_case_one` (0x7e4f00) with `DCM2_g_node::patterned` (0x7c0660). The closed circular makes run in the seeds 87, 124, 255, 408, and 792: checked with `gdb` in the seed 87 (a PERPENDICULAR in 9 prunes, m = −1 of the count 4, the sign 1, and the root 4). The makes of `pattern_imply_prune_angle_case_one` (0x7e578d, 0x7e580f) do not run in the measure |
 //! | 1434 | `DCM2_imply_and_prune_conic_control_constraints` (0x3146b0) | port (the module `graph_rules::conic_controls`, task C.1mf) of the calls of the lines 1434 and 1802 with its four static functions. The result is `true` in 14 scenarios, with the makes of `process_tangent_lines` (0x313220, at 0x313825 and 0x313abd) and its calls of `DCM2_prune_repeated_constraint` (0x313977 and 0x313a5d). The body runs in the `api` models with a Bezier conic (for example `api_1038_30`). The walk of the TED star d nodes (the type 73) of the call with no list is a named stop |
 //! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | port with a line axis (the module `graph_rules::symmetry_q_classes`, task C.1og): `q_class_collect_cluster` runs in 106 scenarios, the result is `true` in 88 |
-//! | 1049 | `DCM2_imply_pattern_misc` (0x7f8160) | guard (`guard_imply_pattern_misc`) of the circular pattern branch: the result is `true` in 33 scenarios, and the COINCIDENT of 0x7fa85e runs in 32. Open: `imply_prune_pattern_misc_case_5` (0x7f43d0) makes a constraint or prunes a d node (slot 58) in 7 scenarios, with no guard |
+//! | 1049 | `DCM2_imply_pattern_misc` (0x7f8160) | port (the module `graph_rules::imply_pattern_misc`, task C.1pc) with `imply_pattern_misc_case_4` (0x7c72b0), `imply_prune_pattern_misc_case_5` (0x7f43d0), and `imply_concentric_hexagons` (0x7cf1b0): the result is `true` in 33 scenarios, and the COINCIDENT of 0x7fa85e runs in 32. The test of the centres in part C and `replace_by` of the hexagons are named stops |
 //! | 1073 | `DCM2_imply_conic_coi` (0xa06300) | guard (`guard_imply_conic_coi`): the result is `true` in the seed 471 |
 //! | 1085 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0) | port (the module `graph_rules::singular_rewrite`, task C.1mi) of the dispatch, of `process_point_case_2` (0x9260d0) with `replace_point_distances` (0x925650, the make, the prunes, the constraint loops, and `force_contradicted`), and of the walks of `process_point_case_1`, `process_point_case_3`, and the two circle cases up to their acts, which are named stops. Measured with `callgrind` on the 800 `matrix` scenarios of the seeds 0 thru 799: only the seed 74 gets to an act (the make 0x926018 and the prune 0x92584f of `replace_point_distances`). Checked with `gdb` in the seed 74: each call makes one DISTANCE of the two lines, prunes one DISTANCE (status 14), and makes the loop "(implied)". The body gets to `replace_point_distances` in no model of the eight profiles (a temporary probe). The rule reads the classes of the circular patterns (`sub_class` of the type 17) |
 //! | 1232 | `DCM2_prune_implied_circle_on_curve` (0x9f1920) | port (the module `graph_rules::circle_on_curve`) |
@@ -855,47 +855,6 @@ impl<F: Application> System<F> {
                 );
             }
         }
-    }
-
-    /// The guard of `DCM2_imply_pattern_misc(unknown_list, system_dimension_list)` (0x7f8160, decompiled line 1049 of
-    /// `prune_overconstrained`). O(n + d).
-    ///
-    /// The entry test: the PATTERNED count (global data +80) is not 0. Then the rule walks `unknown_list`, and makes a
-    /// pattern tree for each circular pattern (the type 17) and each linear pattern (the type 16). Measured with
-    /// `callgrind` on the 793 `matrix` scenarios of the seeds 0 thru 799 (task C.1lw): the result is `true` in 33
-    /// scenarios, and the only `make_constraint` of the rule that runs is the one at 0x7fa85e (32 scenarios, with
-    /// `make_concentric_point` in 3). It is in the circular pattern branch (decompiled lines 1105 thru 1250,
-    /// "imply_sym_axes_pat_centre"): a member of the pattern with the bond of a symmetry star (the type 40) whose axis
-    /// line goes through the centre of the pattern gets a COINCIDENT of the axis and the centre. The case functions
-    /// `imply_pattern_misc_case_4` (0x7c72b0) and `imply_prune_pattern_misc_case_5` (0x7f43d0) run in 260 scenarios.
-    ///
-    /// The guard reads only the first part of that branch: a circular pattern in `unknown_list`, and a SYMMETRIC d
-    /// node with a star and a line axis in the partition.
-    ///
-    /// # Panics
-    ///
-    /// For a circular pattern and a SYMMETRIC with a line axis in one partition: the rule comes with task B.4.
-    pub(crate) fn guard_imply_pattern_misc(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.patterned == 0 {
-            return;
-        }
-        let pattern = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
-            .into_iter()
-            .any(|g| self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN);
-        if !pattern {
-            return;
-        }
-        let axis = self.prune_d_nodes(p).into_iter().any(|d| {
-            let node = &self.d_nodes[d];
-            node.kind == ConstraintKind::SYMMETRIC
-                && node.star.is_some()
-                && node.extra[0].is_some_and(|a| self.geometry(a).kind == GeometryKind::LINE)
-        });
-        assert!(
-            !axis,
-            "DCM2_imply_pattern_misc (0x7f8160) for a circular pattern and the line axis of a SYMMETRIC comes with task \
-             B.4"
-        );
     }
 
     /// The identity class (+144) of `DCM2_h_node::star_partner` (0x61dd70, slot 277 of the d node) for the bond of

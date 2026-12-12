@@ -138,11 +138,13 @@ impl<'a> BondGeometry<'a> {
     /// (`parametric_limits`). O(1).
     ///
     /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80). A parametric curve
-    /// of the application gives the limits of `DCM2_parametric::parametric_limits` (0x770920).
+    /// of the application gives the limits of `DCM2_parametric::parametric_limits` (0x770920). An ellipse gives 2π,
+    /// 0.0, and `false` ([`ParametricLimits::ELLIPSE`]).
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::spline_curve`] for a geometry that is not a conic or a parametric curve.
+    /// For the panics of [`Self::spline_curve`] for a geometry that is not an ellipse, a conic, or a parametric
+    /// curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
         if is_offset_curve(self.kind) {
@@ -164,6 +166,10 @@ impl<'a> BondGeometry<'a> {
                 lo: 0.0,
             };
         }
+        if self.kind == GeometryKind::ELLIPSE {
+            // `DCM2_ellipse::parametric_limits` (0x43c250): 2π, 0.0, and `false`.
+            return ParametricLimits::ELLIPSE;
+        }
         self.spline_curve().limits
     }
 
@@ -171,12 +177,29 @@ impl<'a> BondGeometry<'a> {
     /// (`bounds_handler`) of the curve, here the limit handler of the limits of slot 66 ([`Self::spline_limits`]), or
     /// the `DCM2_gen_bound_handler` of a parametric curve with discontinuities ([`Nr1Limits::General`]). O(1).
     ///
+    /// `DCM2_parametric::new_bound_handler` (0x772110) and `DCM2_orig_offset_curve::new_bound_handler` (0x5d7250) make
+    /// the handler from slot 66: a `DCM2_para_limits` (0x2ba4a0, [`Nr1Limits::Curve`]) for a curve with limits, else
+    /// a `DCM2_period_limits` (0x2ba520, [`Nr1Limits::Period`]) with the two outputs of slot 66 and the period of
+    /// slot 71 ([`Self::parametric_period`]): a periodic spline, a periodic parametric curve with no discontinuity,
+    /// and an offset of an ellipse or of a periodic curve. A 2-D solve gets the same handler from this function.
+    ///
     /// # Panics
     ///
-    /// For a spline with no limits (a periodic spline): `DCM2_parametric::new_bound_handler` (0x772110) gives it a
-    /// `DCM2_period_limits` (0x2ba520) with two `DCM2_periodic_limit` bounds, which come with task C.1oh.
+    /// For an offset of a parametric curve with discontinuities (task C.1ew), and for the panics of
+    /// [`Self::spline_limits`] and [`Self::parametric_period`].
     #[must_use]
     pub fn nr1_curve_limits(&self) -> crate::system::newton_1d::Nr1Limits {
+        if self.kind == GeometryKind::OFFSET_ELLIPSE {
+            // `DCM2_orig_offset_curve::new_bound_handler` (0x5d7250): slot 584 gives no discontinuity, and slot 66 of
+            // the offset (`DCM2_offset_curve::parametric_limits`, 0x5d7e90) gives the limits of the base ellipse with
+            // no extension: `false` with 2π and 0.0. The period is 2π (slot 71 of the base).
+            let limits = ParametricLimits::ELLIPSE;
+            return Nr1Limits::Period(crate::system::period_limits::PeriodLimits::new(
+                limits.hi,
+                limits.lo,
+                core::f64::consts::TAU,
+            ));
+        }
         if is_offset_curve(self.kind) {
             let base = self.offset_base();
             assert!(
@@ -193,14 +216,53 @@ impl<'a> BondGeometry<'a> {
             return Nr1Limits::General;
         }
         let limits = self.spline_limits();
-        assert!(
-            limits.limited || self.kind != GeometryKind::SPLINE,
-            "the DCM2_period_limits (0x2ba520) of a periodic spline in a Newton solve comes with task C.1oh"
-        );
-        crate::system::newton_1d::Nr1Limits::Curve {
+        if !limits.limited {
+            return Nr1Limits::Period(crate::system::period_limits::PeriodLimits::new(
+                limits.hi,
+                limits.lo,
+                self.parametric_period(),
+            ));
+        }
+        Nr1Limits::Curve {
             lo: limits.lo.to_bits(),
             hi: limits.hi.to_bits(),
         }
+    }
+
+    /// Slot 71 (`parametric_period`) of the curve. O(1).
+    ///
+    /// - An offset curve (`DCM2_offset_curve::parametric_period`, 0x5d6c70) and a copy of a parametric curve
+    ///   (`DCM2_copy_parametric::parametric_period`, 0x5d2100) give slot 71 of the base or of the original.
+    /// - A parametric curve of the application gives the period +432 (`DCM2_parametric::parametric_period`, 0x770400,
+    ///   with the byte +146 of the manager globals clear).
+    /// - An ellipse gives 2π (`DCM2_ellipse::parametric_period`, 0x43c310).
+    /// - A spline gives +432 (`DCM2_spline::parametric_period`, 0x32ebd0), which `update_dcm_spline_geometry`
+    ///   (0x5db6f0) writes as the knot n − p − 1 minus the knot p: hi − lo of slot 66.
+    ///
+    /// # Panics
+    ///
+    /// For a conic (its period, 0x3056c0, is not ported: a conic has limits), and for the panics of
+    /// [`Self::spline_curve`].
+    #[must_use]
+    pub fn parametric_period(&self) -> f64 {
+        if is_offset_curve(self.kind) {
+            return self.offset_base().parametric_period();
+        }
+        if self.copy_parametric.is_some() {
+            return self.copy_original().parametric_period();
+        }
+        if let Some(curve) = self.parametric {
+            return curve.curve.period;
+        }
+        if matches!(self.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) {
+            return core::f64::consts::TAU;
+        }
+        assert!(
+            self.conic.is_none(),
+            "DCM2_conic::parametric_period (0x3056c0) comes with task B.3"
+        );
+        let limits = self.spline_curve().limits;
+        limits.hi - limits.lo
     }
 
     /// The evaluator of a conic: slot 61, `DCM2_conic::parametric_evaluator(t, P, P′, P″, null, transformed, side,
