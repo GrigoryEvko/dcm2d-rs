@@ -60,7 +60,7 @@ fn is_limited_curve(kind: GeometryKind) -> bool {
 
 /// The limits of slot 66 of the help parameter of a curve: the period of an ellipse or of an offset of an ellipse, else
 /// the limits of the curve. O(1).
-fn help_limits(g: &BondGeometry) -> ParametricLimits {
+pub(crate) fn help_limits(g: &BondGeometry) -> ParametricLimits {
     if is_limited_curve(g.kind) {
         g.spline_limits()
     } else {
@@ -702,7 +702,9 @@ fn help_parameter_point(g: &BondGeometry, h: &HelpParameter, globals: &BondGloba
 ///
 /// `DCM2_gm_turning_point(g1, v1, g2, v2, h1, h2, nr)` (0x5cf0e0) runs from `parameter(true)` of
 /// the two help points, and h1 and h2 get `new_parameter` of its two results. The `nr_info` only receives a copy of
-/// the info of the solve. The help points of a failure are not read by the callers of the port.
+/// the info of the solve. A failure with one or two ends with bit 0 keeps these help parameters. A failure of the label
+/// 42 gives h1 and h2 `new_value` (slot 6) of the two help points of the ends. `DCM2_dm_update_help_points` writes the
+/// help points of a failure into the ends.
 ///
 /// # Panics
 ///
@@ -754,6 +756,12 @@ pub fn curves_dimension_points(
     let [t1, t2] = help.map(|h| h.parameter(state, true));
     let r = curve_turning_point(g1, g2, t1, t2, globals);
     let (mut h1, mut h2) = (HelpParameter::new(false), HelpParameter::new(false));
+    if !r.ok && solved(0).is_none() && solved(1).is_none() {
+        // The label 42: a failed turning point gives h1 and h2 `new_value` (slot 6) of the two help points.
+        h1.new_value(&help[0], state);
+        h2.new_value(&help[1], state);
+        return (0, h1, h2);
+    }
     h1.new_parameter(r.out[0], help_limits(g1), globals.epsilon);
     h2.new_parameter(r.out[1], help_limits(g2), globals.epsilon);
     (if r.ok { 3 } else { 0 }, h1, h2)
@@ -768,15 +776,16 @@ pub fn curves_dimension_points(
 ///    `check_ends`. Else r is 3, thus the sign s is 1 (the result 2 gives −1).
 /// 2. With w = |w1 − w2|·s (w1 and w2 the points of h1 and h2, `vector(true)`): if L > |w − target|, the result is s.
 /// 3. The two curves have no radius (the type bits 0x404 are clear). If L > |−w − target|, the result is −s.
-/// 4. The near points of `DCM2_gm_near_point` need two types outside the mask 0xD0070, but each pair has a spline
-///    (0x20), a conic (0x40), a parametric curve (0x10), or an offset of an ellipse (0x80000), because two ellipses
-///    do not come here. Thus the result is `check_ends`, which gives 0 for two ends that are not points.
+/// 4. The near points of `DCM2_gm_near_point` need two types outside the mask 0xD0070: only two ellipses (0x8) have
+///    them, because a spline (0x20), a conic (0x40), a parametric curve (0x10), and an offset of an ellipse (0x80000)
+///    are in the mask. Refer to [`curves_correct_dimension_points_with_help`].
+/// 5. Else the result is `check_ends`, which gives 0 for two ends that are not points.
 ///
 /// Each compare with L (the linear resolution, manager globals +88) is `comisd` with `ja`: a NaN does not agree.
 ///
 /// # Panics
 ///
-/// For the panics of [`curves_dimension_points`] and of the evaluators.
+/// For the panics of [`curves_correct_dimension_points_with_help`].
 #[must_use]
 pub fn curves_correct_dimension_points(
     g1: &BondGeometry,
@@ -786,22 +795,62 @@ pub fn curves_correct_dimension_points(
     globals: &BondGlobals,
     linear: f64,
 ) -> i32 {
+    curves_correct_dimension_points_with_help(g1, g2, data, target, globals, linear).0
+}
+
+/// [`curves_correct_dimension_points`] with the help parameters h1 and h2 of the caller after the call: `Some` of the
+/// help parameters that the function writes, or `None` if the help points of the caller do not change. O(k) in the
+/// iterations of the turning point and of the near points.
+///
+/// - A result s or −s of the steps 2 and 3 writes the help parameters of [`curves_dimension_points`] (slot 6,
+///   `new_value`).
+/// - Step 4, for two ellipses with L > |target|: `DCM2_gm_near_point(&p, &q, g2, g1, &failed)` (0x5ccef0) gives p on
+///   g1 and q on g2. If the points do not fail and L > ||p − q| − target|, the result is 1, and h1 and h2 get
+///   `new_vector` (slot 7, `DCM2_help_parameter::new_vector`, 0x61a140) of p and q: the base parameter is
+///   `ellipse_parameter` of the point − centre, with no map into the period.
+/// - `check_ends` writes no help point of a curve.
+///
+/// # Panics
+///
+/// For the panics of [`curves_dimension_points`], of the near points, and of the evaluators.
+#[must_use]
+pub fn curves_correct_dimension_points_with_help(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    globals: &BondGlobals,
+    linear: f64,
+) -> (i32, Option<[HelpParameter; 2]>) {
     use crate::measure::correct_points::check_ends;
     let (result, h1, h2) = curves_dimension_points(g1, g2, data, globals);
     if result == 0 {
-        return check_ends(g1, g2, target, linear);
+        return (check_ends(g1, g2, target, linear), None);
     }
     let (sign, other) = if result == 2 { (-1, 1) } else { (1, -1) };
     let w1 = help_parameter_point(g1, &h1, globals);
     let w2 = help_parameter_point(g2, &h2, globals);
     let w = (w1 - w2).length() * f64::from(sign);
     if linear > (w - target).abs() {
-        return sign;
+        return (sign, Some([h1, h2]));
     }
     if linear > (-w - target).abs() {
-        return other;
+        return (other, Some([h1, h2]));
     }
-    check_ends(g1, g2, target, linear)
+    let ellipses = g1.kind == GeometryKind::ELLIPSE && g2.kind == GeometryKind::ELLIPSE;
+    if ellipses && linear > target.abs() {
+        let (p, q, failed) = crate::measure::dimension_points::gm_near_point_with_globals(g2, g1, linear, globals);
+        if !failed && linear > ((p - q).length() - target).abs() {
+            let ctx = &globals.view;
+            let near = |e: &BondGeometry, v: Vec2| {
+                let mut h = HelpParameter::new(false);
+                h.base = super::ellipse::ellipse_parameter(e, v - e.ellipse_centre(ctx, true), globals);
+                h
+            };
+            return (1, Some([near(g1, p), near(g2, q)]));
+        }
+    }
+    (check_ends(g1, g2, target, linear), None)
 }
 
 /// The measure of `DCM2_dm_distance(&m, g1, g2, data, root, false, …)` (0x395570) for two curves of
