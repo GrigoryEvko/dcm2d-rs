@@ -109,6 +109,77 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// `DCM2_t_star_d_node::satisfied(option, a2, a3)` (slot 107, 0xb2d620) of a star d node `d` of a t star:
+    /// `DCM2_t_star::satisfied(0x40000)` (0xb2d7f0) of its star. The result is the same for the three star d nodes of
+    /// one star. O(p²) in the degree of a spline, plus the relax of the parameter.
+    ///
+    /// With C the curve (the first star d node, `gact_node`), Q the other node (the second star d node, `goth_node`),
+    /// T the t node (the third star d node), and E the dim end of the bond of the star (+552, the bond of T):
+    ///
+    /// 1. s = `DCM2_dim_end::pn_discon_side` (0x389400) of E: 2 with the bit 0x10 of the flag word +36 clear, else 1
+    ///    with the bit 0x20 clear and 0 with it set.
+    /// 2. `DCM2_dim_end::help_parameter(&x)` (0x389800): with a help object, `frustum_dimension_parameter` (0x386340)
+    ///    gives bit 0 of the flag word +36 as the result, and x = `parameter(true)` of the help object (the manager
+    ///    globals byte +146 is clear). With that result and a T that is not fixed (+140 is not 0), step 4 follows.
+    /// 3. Else `DCM2_dim_end::dm_relax_parameter(&x, C, Q, null)` (0x392270, then `DCM2_dm_relax_parameter`,
+    ///    0x391ac0, [`crate::construct::ellipse::dm_relax_parameter`]) with the data of the d node of E and the first
+    ///    end flag of E. A failure gives `false`.
+    /// 4. `DCM2_t_node::value_equal_to(DCM2_parameter(s, x))` (0xb00850) of T.
+    ///
+    /// # Panics
+    ///
+    /// For a dim end with a help vector (its flag word +36 has no port), and for the panics of the relax and of
+    /// [`Self::parameters_within_resolution`].
+    pub(crate) fn t_star_satisfied(&self, d: Id<DNode>) -> bool {
+        let star = self.star_of_d(d).expect("a t star d node has its star");
+        let [first, second, third] = self.star_d_nodes(star);
+        let end_node = |x: Id<DNode>| self.bonds[self.d_nodes[x].bonds[0]].g_node;
+        let (curve, other, t) = (end_node(first), end_node(second), end_node(third));
+        let h = self.g_nodes[t]
+            .t_node
+            .as_deref()
+            .and_then(|x| x.bond)
+            .expect("the t node of a t star has its bond");
+        let dh = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[dh].bonds[0] != h);
+        let data = &self.d_nodes[dh].data;
+        if data.parameters[end].is_none() && data.vectors[end].is_some() {
+            super::t_node_stop(
+                "the flag word +36 of a help vector end in DCM2_t_star::satisfied",
+                0xb2_d7f0,
+            );
+        }
+        let mask = data.parameters[end].map_or(0, |e| e.mask);
+        let side = if mask & 0x10 == 0 {
+            2
+        } else {
+            i32::from(mask & 0x20 == 0)
+        };
+        let state = self.globals.apply_state;
+        let solved = data.parameters[end]
+            .filter(|e| e.mask & 1 != 0)
+            .map(|e| e.help.parameter(state, true));
+        let x = match solved {
+            Some(x) if self.g_nodes[t].fixed != FixedState::FIXED => x,
+            _ => {
+                let globals = self.bond_globals();
+                let (ok, x) = crate::construct::ellipse::dm_relax_parameter(
+                    data,
+                    end == 0,
+                    &self.bond_geometry(curve),
+                    &self.bond_geometry(other),
+                    &globals,
+                );
+                if !ok {
+                    return false;
+                }
+                x
+            }
+        };
+        let g = self.t_parametric(t).expect("a t node has its curve");
+        self.parameters_within_resolution(g, self.t_parameter(t), (x, side))
+    }
+
     /// `DCM2_t_node::initialise_after_constraints()` (slot 197, 0xafe380) of the t node `t`. O(1).
     ///
     /// With no start value (+544 is 0, as `initialise` leaves it), slot 367 (`initialise_value`, 0xafddd0): a node whose
@@ -281,30 +352,35 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The first part of `DCM2_application_equal_t_node::initialise(a1, a2, a3)` (slot 51, 0xaf79c0) of the d node `d`:
-    /// the test of the two t nodes (`tact` and `toth`). O(1).
+    /// The part of `DCM2_application_equal_t_node::initialise(a1, a2, a3)` (slot 51, 0xaf79c0) of the d node `d` after
+    /// the base `DCM2_d_node::initialise(false, true, false)` (0x414740): the t values of the two t nodes (`tact` and
+    /// `toth`, slot 279 of the g nodes of the two bonds). O(m·b) in the classes and the bonds, plus the caches.
     ///
-    /// The function runs the base `DCM2_d_node::initialise(false, true, false)` (0x414740). Then a t node that is not
-    /// fixed (+140 is not 0) gives +313 = 0 and `DCM2_t_node::make_equal_t_value(tact, toth, null)` (0xb04690), which
-    /// makes or merges the t value g nodes of the two t nodes. Two fixed t nodes give +312 = 1 and +313 = not
-    /// `DCM2_t_node::value_equal_to` (0xb007c0). At the end, slot 58 (`prune(14)`).
+    /// A t node that is not fixed (+140 is not 0) gives +313 = 0 and `DCM2_t_node::make_equal_t_value(tact, toth,
+    /// null)` (0xb04690, [`Self::make_equal_t_value`]), which makes or merges the t values of the two t nodes. Two
+    /// fixed t nodes give +312 = 1 and +313 = not `DCM2_t_node::value_equal_to` (0xb007c0, [`Self::t_value_equal_to`]).
+    /// At the end, slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0): the bonds of the d node have no t node (+80), thus
+    /// `prune_without_t_nodes(14)` (0x4144f0).
     ///
     /// # Panics
     ///
-    /// Always: the t value g nodes (`verify_t_value_g_node`, 0xb04590) and the parameter of a t node with a bond
-    /// (`DCM2_t_node::parameter`, 0xaff2e0) have no port.
-    pub(crate) fn initialise_application_equal_t(&self, d: Id<DNode>) {
-        let ends = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
-        if ends.iter().any(|&t| self.g_nodes[t].fixed != FixedState::FIXED) {
-            super::t_node_stop(
-                "DCM2_t_node::make_equal_t_value (the t value g nodes) of DCM2_application_equal_t_node::initialise",
-                0xb0_4690,
-            );
+    /// For the panics of [`Self::make_equal_t_value`] and of [`Self::t_value_equal_to`].
+    pub(crate) fn initialise_application_equal_t(&mut self, d: Id<DNode>) {
+        let [t1, t2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let fixed = |s: &Self, t: Id<GNode>| s.g_nodes[t].fixed == FixedState::FIXED;
+        if !fixed(self, t1) || !fixed(self, t2) {
+            if let Some(data) = self.d_nodes[d].app_equal_t.as_mut() {
+                data.values_differ = false;
+            }
+            let _ = self.make_equal_t_value(t1, t2, None);
+        } else {
+            let differ = !self.t_value_equal_to(t1, t2);
+            if let Some(data) = self.d_nodes[d].app_equal_t.as_mut() {
+                data.both_fixed = true;
+                data.values_differ = differ;
+            }
         }
-        super::t_node_stop(
-            "DCM2_t_node::value_equal_to of two fixed t nodes in DCM2_application_equal_t_node::initialise",
-            0xb0_07c0,
-        );
+        let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
     }
 
     /// `DCM2_t_equal_derivative_d_node::set_alignment(null)` (slot 258, 0xaf59a0) of the t d node `d`. O(1).

@@ -432,6 +432,12 @@ impl<F: Application> System<F> {
     ///
     /// The port keeps the satisfied cache of the d nodes ([`System::satisfied_cache`]), not the exciting cache: only
     /// `will_cause_motion` of the caller reads it.
+    pub(crate) fn d_set_satisfied_and_exciting_caches(&mut self, d: Id<DNode>) {
+        let _ = self.d_set_caches(d);
+    }
+
+    /// The body of [`Self::d_set_satisfied_and_exciting_caches`], with the two caches as its result. O(1), plus the
+    /// satisfied tests.
     fn d_set_caches(&mut self, d: Id<DNode>) -> Caches {
         if self.d_nodes[d].kind.0 != PARAMETER_VALUE {
             self.satisfied_cache.remove(&d);

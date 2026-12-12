@@ -225,6 +225,7 @@ pub mod undo;
 pub mod undo_dynamic;
 pub mod unresolvable_splits;
 pub mod update_help_points;
+pub mod value_nodes;
 pub mod variable_dimension;
 pub mod variable_output;
 pub mod variable_solve;

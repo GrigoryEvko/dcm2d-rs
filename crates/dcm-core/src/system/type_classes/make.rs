@@ -305,11 +305,14 @@ impl<F: Application> System<F> {
                 // application gets the same type class data (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0).
                 // `DCM2_t_node::verify_g_type_class_data` (0x615960) makes the same type class data (the vtable
                 // 0xd961d8) with the scalar type 2.
+                // `DCM2_scalar_value_g_node::verify_g_type_class_data` (0x615a00) of a value g node makes the same type
+                // class data with its scalar type (slot 335).
                 Some(comp)
                     if self.is_variable_g(g)
                         || self.is_external_equal_dist(g)
                         || self.is_equal_dist(g)
-                        || self.g_nodes[g].t_node.is_some() =>
+                        || self.g_nodes[g].t_node.is_some()
+                        || self.g_nodes[g].value_node.is_some() =>
                 {
                     self.make_new_scalar_type_class(p, g, comp, tt);
                 }
@@ -444,6 +447,9 @@ impl<F: Application> System<F> {
             // `DCM2_t_node::scalar_value` (0x769250): slot 382, `DCM2_t_node::value` (0xafde80), the value of the
             // scalar freedom in the apply state.
             crate::model::scalar_freedom::value(t.start, &t.transforms, self.globals.apply_state)
+        } else if self.g_nodes[g].value_node.is_some() {
+            // Slot 336 of a scalar value (0x31f1f0): slot 380, `DCM2_scalar_value_g_node::value` (0x952cb0).
+            self.scalar_value_of(g)
         } else {
             self.equal_scalar_size(g)
         };
@@ -511,6 +517,16 @@ impl<F: Application> System<F> {
         if node.t_node.is_some() {
             // `DCM2_t_node::scalar_type` (0xb049c0).
             return 2;
+        }
+        if let Some(value) = node.value_node.as_deref() {
+            // `DCM2_t_value_g_node::scalar_type` (0xb30140) gives 2. `DCM2_scalar_value_g_node::scalar_type`
+            // (0x9529a0): the dimension type 73 gives 1, the types 74 and 75 give 0, and each other type 3.
+            return match (value.kind, value.dimension_type.0) {
+                (crate::system::value_nodes::ValueKind::T, _) => 2,
+                (_, 73) => 1,
+                (_, 74 | 75) => 0,
+                _ => 3,
+            };
         }
         if let Some(rho) = node.rho_variable.as_deref() {
             // The constructor of a rho variable (0xb7da80 from 0x92cd90) writes 3.

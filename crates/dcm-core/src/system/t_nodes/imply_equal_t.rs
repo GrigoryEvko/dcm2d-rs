@@ -1,8 +1,8 @@
 //! The rules of `DCM2_imply_equal_t` (task C.1ml): `imply(list)` (0xb0aeb0) of `DCM2_make_t_node_implications`, with
 //! the equal t values of the fixed t nodes, of the identical bonds, and of the singular tangents.
 //!
-//! As in the module `implications`, each call that changes the graph is a named stop: the port makes no t value g
-//! node.
+//! As in the module `implications`, `make_equal_t_value` of the module [`crate::system::value_nodes`] makes the t
+//! value g nodes, and each call that makes a constraint is a named stop.
 
 use dcm_frustum::app::Application;
 
@@ -131,15 +131,17 @@ impl<F: Application> System<F> {
     /// 3. For each bond A of S from the top with a t node T whose class has a fixed member F (no contradiction), each
     ///    later bond B of S with a t node U that is not `t_identical` to T, whose class has a fixed member G: if the
     ///    values of the t nodes of F and G are equal (`DCM2_t_node::value_equal_to`, 0xb007c0) and
-    ///    `can_make_equal_t_value` is `true`, the original calls `make_equal_t_value`.
+    ///    `can_make_equal_t_value` is `true`, `make_equal_t_value(F, G, stack)` ([`Self::make_equal_t_value`]) with a
+    ///    local stack, and the result becomes `true`. The walk goes on with the classes that the call changed.
     ///
     /// Measured with `gdb` at the return of `value_equal_to` in the `feat` sessions of the seeds 193 (120 calls, each
     /// `false`), 489 (132 `false`, 6 `true`), and 3308 (28 `false`).
     ///
     /// # Panics
     ///
-    /// At the call of `make_equal_t_value` (0xb04690), and for the panics of [`Self::t_value_equal_to`]. For a bond of
-    /// S with no t node (the original reads a null pointer).
+    /// With `collect_constraint_loops(2)` after a call of `make_equal_t_value` (the constraint loop has no port). For
+    /// the panics of [`Self::t_value_equal_to`] and of [`Self::make_equal_t_value`]. For a bond of S with no t node
+    /// (the original reads a null pointer).
     fn imply_from_fixed_t(&mut self, g: Id<GNode>, a2: bool) -> bool {
         let nodes = if a2 {
             self.stack_identical_parametrics(g)
@@ -168,6 +170,8 @@ impl<F: Application> System<F> {
             );
             m
         };
+        let p = self.partition_of(g);
+        let mut result = false;
         for (i, &a) in stack.iter().enumerate() {
             let t10 = t_of(self, a);
             let Some(m35) = self.fixed_t_member(t10) else {
@@ -184,14 +188,20 @@ impl<F: Application> System<F> {
                 };
                 let t17 = member_t(self, m17);
                 if self.t_value_equal_to(t35, t17) && self.can_make_equal_t_value(t35, t17) {
-                    t_node_stop(
-                        "DCM2_t_node::make_equal_t_value of two fixed t nodes in DCM2_imply_equal_t::imply_from_fixed_t",
-                        0xb0_4690,
+                    // The stack of the new d nodes (v38) is local: only the constraint loop reads it.
+                    let mut made = Vec::new();
+                    let _ = self.make_equal_t_value(t35, t17, Some(&mut made));
+                    assert!(
+                        !self.collect_constraint_loops(p, 2),
+                        "the DCM2_constraint_loop \"imply_from_fixed_t\" of imply_from_fixed_t (0xb09210) comes with \
+                         task {}",
+                        crate::system::value_nodes::TASK
                     );
+                    result = true;
                 }
             }
         }
-        false
+        result
     }
 
     /// `DCM2_imply_equal_t::imply_from_singular_tangents_on_offsets()` (0xb0ac80) of the partition `p`: the walk of
