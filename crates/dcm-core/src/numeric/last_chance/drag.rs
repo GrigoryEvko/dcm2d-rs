@@ -82,25 +82,29 @@ impl<F: Application> System<F> {
     /// Then a drag partner (bit 21 of +488) gets `change_drag_partner_bond`, and each other node `add_drag_partner`.
     /// The byte `added` of the collect argument becomes 1, also for the result `false`.
     ///
+    /// A defect of the original: `DCM2_auto_reset_flag::examine` (0x330ad0) does not write the local `v14` (`[rsp+8]`)
+    /// for an index outside `fl_dragged`, and the function then reads it with no test. With no node written in this
+    /// call (the step 1 with no dragged node after `order_fl_dragged`, a step more than the count plus 1, or a step
+    /// that is not more than 0), the local holds no node. There is no node to change, thus the port gives `false`
+    /// with no change (the byte `added` stays). An index outside the list after a node of this call (the step 2 with
+    /// one dragged node) reads that node, which is defined.
+    ///
     /// # Panics
     ///
-    /// If `examine` gives no node and the original reads an uninitialised local (a step that is not more than 0, or
-    /// no dragged node after `order_fl_dragged`), and where the callees panic.
+    /// Where the callees panic.
     pub(super) fn lc_change_drag_configuration(&mut self, p: Id<Partition>, lc: &mut LastChance) -> bool {
         let step = lc.drag_step;
         let count = |lc: &LastChance| i32::try_from(lc.dragged.len()).expect("the count of fl_dragged fits an i32");
         let (index, previous) = if step == 1 {
             self.lc_order_fl_dragged(p, lc);
             (count(lc) - 1, None)
+        } else if step < 1 {
+            (count(lc) - step, None)
         } else {
             let index = count(lc) - step;
-            assert!(
-                step > 1,
-                "change_drag_configuration (0x66d1a0) with the step {step} reads an uninitialised node"
-            );
-            let previous = Self::lc_examine_dragged(lc, index + 1).unwrap_or_else(|| {
-                panic!("change_drag_configuration (0x66d1a0) with the step {step} reads an uninitialised node")
-            });
+            let Some(previous) = Self::lc_examine_dragged(lc, index + 1) else {
+                return false;
+            };
             let Some(md) = self.g_nodes[previous].drag.and_then(|data| data.md_config) else {
                 return false;
             };
@@ -114,9 +118,9 @@ impl<F: Application> System<F> {
             (index, Some(previous))
         };
         // With no node at the index, `examine` does not write the local, which keeps the node of the last step.
-        let g = Self::lc_examine_dragged(lc, index).or(previous).unwrap_or_else(|| {
-            panic!("change_drag_configuration (0x66d1a0) with no dragged node reads an uninitialised node")
-        });
+        let Some(g) = Self::lc_examine_dragged(lc, index).or(previous) else {
+            return false;
+        };
         let result = if self.g_nodes[g].flags & G_DRAG_PARTNER != 0 {
             self.lc_change_drag_partner_bond(lc, g)
         } else {
@@ -815,14 +819,21 @@ mod tests {
         assert_eq!(lc.dragged, [c]);
     }
 
-    /// A step that is not more than 0 reads an uninitialised node in the original.
+    /// With no node written in the call (the step 1 with no dragged node, or the step 0), the original reads an
+    /// unwritten local. There is no node to change: the result is `false`, and nothing changes.
     #[test]
-    #[should_panic(expected = "reads an uninitialised node")]
-    fn the_step_0_stops() {
+    fn a_step_with_no_dragged_node_changes_nothing() {
         let (mut s, _, c, _) = dragged_point();
         let p = s.partition_of(c);
+        let counts = s.g_nodes[c].bond_counts;
         let mut lc = LastChance::new(c);
+        lc.drag_step = 1;
+        assert!(!s.lc_change_drag_configuration(p, &mut lc));
+        assert!(lc.dragged.is_empty() && !lc.added && lc.new_g.is_empty() && lc.new_d.is_empty());
+        lc.drag_step = 0;
         lc.dragged.push(c);
-        s.lc_change_drag_configuration(p, &mut lc);
+        assert!(!s.lc_change_drag_configuration(p, &mut lc));
+        assert!(!lc.added && lc.new_g.is_empty() && lc.new_d.is_empty());
+        assert_eq!(s.g_nodes[c].bond_counts, counts);
     }
 }

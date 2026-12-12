@@ -345,12 +345,12 @@ impl<F: Application> System<F> {
         let measured = g != origin
             && self.geometry(g).type_bit & DISTANCE_MASK != 0
             && self.geometry(origin).type_bit & DISTANCE_MASK != 0;
-        self.g_nodes[g].heap_key = if measured {
+        if measured {
             let m = self.depth_distance(origin, g);
-            rc.map_or(m, |rc| self.best_depth_index(rc, g, m))
+            self.set_measured_depth_key(g, m, rc);
         } else {
-            0.0
-        };
+            self.g_nodes[g].heap_key = 0.0;
+        }
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
         for h in bonds {
             if self.user_abort(false) {
@@ -542,24 +542,35 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The key +264 of `g` after the measure `m` of `set_depth` (0x431690, the decompiled lines 80 and 82): m, or the
+    /// key of the node if the measure fails with no write (`None`, the `failed` flag of `DCM2_gm_near_point` with an
+    /// ellipse). The key keeps the value of the last `set_depth`, defined state of the node that `initialise`
+    /// (0x5fa9b0) and the constructor set to 0. Then [`Self::best_depth_index`] of `rc`, if there is one. O(1), or as
+    /// [`Self::best_depth_index`].
+    fn set_measured_depth_key(&mut self, g: Id<GNode>, m: Option<f64>, rc: Option<&RigidCollection>) {
+        let key = m.unwrap_or(self.g_nodes[g].heap_key);
+        self.g_nodes[g].heap_key = rc.map_or(key, |rc| self.best_depth_index(rc, g, key));
+    }
+
     /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
-    /// (two lines that are not parallel) writes 0.0. A circle measures from its centre (slot 169, `value(true)`), as a
+    /// of two lines that are not parallel writes 0.0. A circle measures from its centre (slot 169, `value(true)`), as a
     /// point does. A spline end uses `System::spline_measured_distance` of the module `spline_measure`, and an ellipse
-    /// end [`Self::ellipse_depth_distance`]. O(1), and O(k) for the projection onto an ellipse.
+    /// end [`Self::ellipse_depth_distance`]. `None` if the measure fails with no write of m (the `failed` flag of
+    /// `DCM2_gm_near_point` with an ellipse). O(1), and O(k) for the projection onto an ellipse.
     ///
     /// # Panics
     ///
     /// For a geometry that is not a point, a line, a circle, an ellipse, or a spline (task K.5), and for the panics of
     /// [`Self::ellipse_depth_distance`].
-    pub(crate) fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+    pub(crate) fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> Option<f64> {
         if let Some(m) = self.curve_depth_distance(origin, g) {
-            return m;
+            return Some(m);
         }
         if [origin, g]
             .iter()
             .any(|&x| self.geometry(x).kind == GeometryKind::SPLINE)
         {
-            return self.spline_measured_distance(origin, g);
+            return Some(self.spline_measured_distance(origin, g));
         }
         if [origin, g]
             .iter()
@@ -586,7 +597,7 @@ impl<F: Application> System<F> {
         };
         let angular = self.globals.resolutions.angular;
         self.measured_value_reads(ConstraintKind::DISTANCE, origin, g);
-        dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0)
+        Some(dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0))
     }
 
     /// The paths of `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) for an offset curve (the type bits
@@ -687,7 +698,7 @@ impl<F: Application> System<F> {
     ///
     /// For an `origin` that is not a point, a line, a circle, or an ellipse, and for a `g` that is not an ellipse
     /// (task K.5).
-    fn ellipse_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+    fn ellipse_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> Option<f64> {
         let (origin_kind, kind) = (self.geometry(origin).kind, self.geometry(g).kind);
         if origin_kind == GeometryKind::ELLIPSE && kind == GeometryKind::POINT {
             return self.point_ellipse_origin_distance(origin, g);
@@ -715,7 +726,7 @@ impl<F: Application> System<F> {
         if origin_kind == GeometryKind::POINT {
             let p = start.value(ctx);
             let (q, _) = ellipse_projected_point_of(p, &ellipse, &globals);
-            return (q - p).length();
+            return Some((q - p).length());
         }
         let d = start.line_direction(ctx, true, true);
         let base = start.line_base_point(ctx);
@@ -725,7 +736,7 @@ impl<F: Application> System<F> {
         let on_ellipse = help_parameter_point(&ellipse, &help, ctx);
         let mut vector = HelpVector::default();
         vector.new_vector(super::compute::ln_projected_point(on_ellipse, &start, ctx));
-        (vector.vector(ctx.state, true) - on_ellipse).length()
+        Some((vector.vector(ctx.state, true) - on_ellipse).length())
     }
 
     /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) of a circle and an ellipse, or of two ellipses.
@@ -736,13 +747,14 @@ impl<F: Application> System<F> {
     /// takes the case 3: the help points of the two geometries, and `DCM2_ellipse_near_point(e, x, he, hx, null)`
     /// (0x446980) with the ellipse e first, or with the ellipse `origin` first for two ellipses.
     /// [`ellipse_circle_near_point`] is its case 2, and [`ellipses_near_point`] its case 3. The result 0 sets
-    /// `failed`, thus the key stays 0.0. Else m = |p − q|, with the vectors of the two help points (slot 3 with
-    /// `true`). The two sequences give opposite vectors with the same length bits.
+    /// `failed`: `DCM2_dm_measured_value` gives `false` and does not write m, thus `None`. Else m = |p − q|, with the
+    /// vectors of the two help points (slot 3 with `true`). The two sequences give opposite vectors with the same
+    /// length bits.
     ///
     /// # Panics
     ///
     /// For the panics of [`ellipse_circle_near_point`] and [`ellipses_near_point`].
-    fn curve_ellipse_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+    fn curve_ellipse_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> Option<f64> {
         let globals = self.bond_globals();
         let ctx = &globals.view;
         let (a, b) = (self.bond_geometry(origin), self.bond_geometry(g));
@@ -750,9 +762,9 @@ impl<F: Application> System<F> {
         if a.kind == GeometryKind::ELLIPSE && b.kind == GeometryKind::ELLIPSE {
             let mut hg = HelpParameter::new(false);
             if ellipses_near_point(&a, &b, &mut he, &mut hg, &globals) == 0 {
-                return 0.0;
+                return None;
             }
-            return (help_parameter_point(&b, &hg, ctx) - help_parameter_point(&a, &he, ctx)).length();
+            return Some((help_parameter_point(&b, &hg, ctx) - help_parameter_point(&a, &he, ctx)).length());
         }
         let (ellipse, circle) = if a.kind == GeometryKind::ELLIPSE {
             (a, b)
@@ -761,9 +773,9 @@ impl<F: Application> System<F> {
         };
         let mut hc = HelpVector::default();
         if ellipse_circle_near_point(&ellipse, &circle, &mut he, &mut hc, &globals) == 0 {
-            return 0.0;
+            return None;
         }
-        (hc.vector(ctx.state, true) - help_parameter_point(&ellipse, &he, ctx)).length()
+        Some((hc.vector(ctx.state, true) - help_parameter_point(&ellipse, &he, ctx)).length())
     }
 
     /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with an ellipse `origin` and a point `g`. O(k)
@@ -776,23 +788,23 @@ impl<F: Application> System<F> {
     /// ellipse `new_parameter(t)` (slot 8) and the help vector of the point `new_vector(p)` (slot 7). Then m = |p′ −
     /// q|, with p′ the vector of the help vector and q the vector of the help parameter (slot 3 with `true`).
     ///
-    /// The status 0 sets `failed`: `DCM2_dm_measured_value` gives `false` and does not write m, thus the key stays
-    /// 0.0.
-    fn point_ellipse_origin_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+    /// The status 0 sets `failed`: `DCM2_dm_measured_value` gives `false` and does not write m, thus `None`, and
+    /// `set_depth` keeps the key of the node.
+    fn point_ellipse_origin_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> Option<f64> {
         let globals = self.bond_globals();
         let ctx = &globals.view;
         let (ellipse, point) = (self.bond_geometry(origin), self.bond_geometry(g));
         let p = point.value(ctx);
         let (t, status) = ellipse_near_projected_point(p, &ellipse, &globals);
         if status == 0 {
-            return 0.0;
+            return None;
         }
         let mut help = HelpParameter::new(false);
         help.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
         let q = help_parameter_point(&ellipse, &help, ctx);
         let mut vector = HelpVector::default();
         vector.new_vector(p);
-        (vector.vector(ctx.state, true) - q).length()
+        Some((vector.vector(ctx.state, true) - q).length())
     }
 
     /// `DCM2_d_node::equivalence()` (0x405fd0). O(1).
@@ -942,7 +954,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_rigid_collection::best_depth_index(g, m)` (0x930e60): for a point or a circle (the types 0, 2, and 12),
     /// the minimum (`minsd`) of `m` and the distance to each line of the collection that `g` is tangent
-    /// ([`Self::tangent_to`]) or coincident to. O(c·b) in the lines and the bonds of `g`.
+    /// ([`Self::tangent_to`]) or coincident to. A measure with the result `false` and no write is left out. O(c·b) in
+    /// the lines and the bonds of `g`.
     #[must_use]
     pub fn best_depth_index(&self, rc: &RigidCollection, g: Id<GNode>, m: f64) -> f64 {
         let kind = self.geometry(g).kind.0;
@@ -951,8 +964,9 @@ impl<F: Application> System<F> {
         }
         let mut best = m;
         for &line in &rc.lines {
-            if self.tangent_to(g, line) || self.coincident_to(g, line) {
-                let distance = self.depth_distance(line, g);
+            if (self.tangent_to(g, line) || self.coincident_to(g, line))
+                && let Some(distance) = self.depth_distance(line, g)
+            {
                 best = super::prepare::minsd(distance, best);
             }
         }
@@ -1382,7 +1396,28 @@ mod tests {
         // The key is the distance of the centre from the line (3), and a smaller key stays.
         assert_eq!(s.best_depth_index(&rc, g[1], 5.0), 3.0);
         assert_eq!(s.best_depth_index(&rc, g[1], 2.0), 2.0);
-        assert_eq!(s.depth_distance(g[1], g[0]), 3.0);
+        assert_eq!(s.depth_distance(g[1], g[0]), Some(3.0));
+    }
+
+    /// A measure that fails with no write (`DCM2_dm_measured_value`, 0x38aaa0, after the `failed` flag of
+    /// `DCM2_gm_near_point`) keeps the key +264 of the node, and a measure replaces it. The rigid collection then
+    /// takes the smaller distance to its tangent line in each case.
+    #[test]
+    fn a_failed_depth_measure_keeps_the_key_of_the_node() {
+        let (mut s, g) = model(
+            &[Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Circle([2.0, 3.0], 1.0)],
+            &[(3, DType::Tangent, 0.0, 0, 1)],
+            &[],
+        );
+        s.g_nodes[g[1]].heap_key = 7.5;
+        s.set_measured_depth_key(g[1], None, None);
+        assert_eq!(s.g_nodes[g[1]].heap_key, 7.5);
+        s.set_measured_depth_key(g[1], Some(4.0), None);
+        assert_eq!(s.g_nodes[g[1]].heap_key, 4.0);
+        s.g_nodes[g[0]].identity_class = 2;
+        let rc = RigidCollection { lines: vec![g[0]] };
+        s.set_measured_depth_key(g[1], None, Some(&rc));
+        assert_eq!(s.g_nodes[g[1]].heap_key, 3.0);
     }
 
     /// The point 1 is on the line 0 and on the line 2. `set_point_depths` of a flagged line gives the point the
