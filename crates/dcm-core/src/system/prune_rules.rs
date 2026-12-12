@@ -416,6 +416,28 @@
 //! - The `wide` profile: the gdb effect script ran on 663 of the 9,776 models after the first 10,222 (the 163 models
 //!   that differ on main and 500 other models). No rule with the state "none" acts there. The other call sites with a
 //!   change are rules with a port or a guard.
+//!
+//! The measure of task C.1pg (`gdb`, the `matrix` sessions of the recordings of 2026-12-10): three rules with the
+//! state "none" act, and each gives the first cause of a difference.
+//!
+//! - `DCM2_prune_from_zero_radii` (0xa0d0e0, lines 2172 to 2189), seed 4850: in each evaluate and re-evaluate,
+//!   `DCM2_d_node::prune(14)` of the application COINCIDENT of a point and a circle. The port keeps it active, thus
+//!   `count_constraints` (0x64ce10) counts 76 d nodes and 71 rows where the original counts 75 and 70, and
+//!   `DCM_constraint_balance` gives 53 in place of 52. The rule walks the type classes of the active tt (a class
+//!   with no contradiction, `internal_freedom(g, 0)` with the constrained value of the type 3 and a value less than
+//!   the linear resolution, then slot 320 `rigid_r_node(3)`), and prunes the COINCIDENT bonds of the items of the
+//!   class to the point class of the node, and the TANGENT bonds (7) of an item of the component 1025 or 514 that
+//!   slot 256 of the point class accepts.
+//! - `DCM2_prune_priority_offset_cases` (0x8c92a0, lines 1668 to 1675), seed 1340: `prune_eq_dist_from_eq_rad`
+//!   (0x8a8490, through `DCM2_prune_eq_dist_from_eq_rad`, 0x8a8eb0) makes an internal distance of an equal distance
+//!   passive (`DCM2_equal_dimension_handler::prune`). The port keeps it in the numeric subdiagram: the J of the
+//!   first Newton iteration (`full_pre_solve`) has 18 × 15 rows in the port and 17 × 15 in the original, with the
+//!   extra row of the internal distance between the concentric circles 0 and 6. The function also calls
+//!   `DCM2_prune_offset_case_1`, `_2`, and `_4`, and `DCM2_prune_over_rigid_offsets`, which have no port.
+//! - `DCM2_equal_distances_from_rigid_dimensions` (0x8b9040), seed 1398: in `prune_overconstrained` it makes an
+//!   internal EQUAL_DISTANCE (`create_dimension_for_equal_dist` and the constructor 0x463fa0 with a null dimension)
+//!   in the system dimension list, with its equal size g node and its two internal distances. The callbacks agree,
+//!   but at `DCM_journal_by_name` the journal of the original counts 47 g nodes and 87 d nodes, the port 46 and 84.
 
 use std::collections::HashSet;
 
