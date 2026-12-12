@@ -316,8 +316,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_set_g_node::erase()` (slot 21, 0x961d90) of the split child `g` of a set: the types tables, the direction
-    /// alignment table, and the passive repository have no state in the port. O(m) in the members.
+    /// `DCM2_set_g_node::erase()` (slot 21, 0x961d90) of the split child `g` of a set: the local types tables go first
+    /// ([`Self::erase_local_tables`]). The direction alignment table and the passive repository have no state in the
+    /// port. O(m) in the members.
     ///
     /// `remove_members_from_set` (0x72db10) calls `DCM2_g_node::remove_set` (0x5e73c0) of each member, which clears
     /// its set of the application. Then `DCM2_node_list::move_to_list` (0x730b20) moves each member, from the head,
@@ -325,6 +326,7 @@ impl<F: Application> System<F> {
     /// that `restore_set_members` (0x95d290) put there, and they take the position of `g` in their sequence, as for an
     /// internal set. Then the base erase ([`Self::erase_plain_g_node`]) and the member list.
     pub(super) fn erase_set_split_child(&mut self, g: Id<GNode>) {
+        self.erase_local_tables(g);
         let members = self.set_members_list(g);
         let list = self.g_nodes[g].links.list_field();
         for m in nodes_of(&self.g_nodes, &self.g_lists, members) {

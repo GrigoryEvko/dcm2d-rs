@@ -1059,14 +1059,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_type_class::type_class(comp)` (0xb33f30) of `c`: with `comp` a sub component of the kind of `c`, the
-    /// class of the type node of the first member of `c` for `comp`, else `None`. O(1).
+    /// class of the type node of the first member of `c` for `comp` in the active tt of its global data (+216), else
+    /// `None`. Thus a local class of a set (the tt 2) gives the class of its first member in the active tt. O(1).
     pub(crate) fn sub_class_of(&self, c: Id<TypeClass>, comp: GComp) -> Option<Id<TypeClass>> {
         let class = self.type_classes.class(c);
         if !class.kind().has_sub_component(comp) {
             return None;
         }
         let &first = class.members.first()?;
-        self.type_classes.type_class_unchecked(first, comp, class.tt)
+        let tt = self.active_tt(class.partition);
+        self.type_classes.type_class_unchecked(first, comp, tt)
     }
 
     /// `true` if the types tables of `p` and `tt` are complete: the make of the classes met no case that the port

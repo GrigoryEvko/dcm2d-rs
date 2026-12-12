@@ -631,8 +631,12 @@ impl<F: Application> System<F> {
     /// the members of "gext" and then the other members, each group in the sequence of L before the function.
     ///
     /// With `use_type_classes`, the two flags are `DCM2_local_type_class_cacher` objects: `hit` and `cache` read the
-    /// local type class of a member (`DCM2_g_node::local_type_class`). The port keeps no local type class of a set
-    /// member (refer to [`Self::add_to_set`]), thus `hit` gives `false` and each pair gets the test.
+    /// local type class of the full component of a member (`DCM2_g_node::local_type_class`, refer to the module
+    /// `type_classes/local.rs`). The first cacher holds the classes of the members of "gext" that the walk saw, and a
+    /// member with a class there gets no walk. The second cacher, new for each g, holds the classes of the partners
+    /// of g: a partner whose class is in one of the two cachers gets no test. Two members share a local class only
+    /// after a merge of `add_concentrics` or `add_angular_constraints` (refer to
+    /// [`Self::between_fixed_local_classes`]).
     ///
     /// # Panics
     ///
@@ -650,14 +654,29 @@ impl<F: Application> System<F> {
         };
         let outer = nodes_of(&self.g_nodes, &self.g_lists, ext);
         let others = nodes_of(&self.g_nodes, &self.g_lists, list);
+        // Without the type classes, the flags are on the nodes, and each walk sees a node one time: no hit.
+        let cachers = self.use_type_classes();
+        let mut outer_cache = HashSet::new();
         for (i, &g) in outer.iter().enumerate() {
-            for &h in &others {
-                if pair(kind(self, g), kind(self, h), 3) {
-                    self.set_member_make_coi(b, g, h);
+            if cachers {
+                if self.local_cacher_hit(&outer_cache, g) {
+                    continue;
                 }
+                self.local_cacher_cache(&mut outer_cache, g);
             }
-            for &h in &outer[i + 1..] {
-                if pair(kind(self, g), kind(self, h), 6) {
+            let mut inner_cache = HashSet::new();
+            for (&h, upper) in others
+                .iter()
+                .map(|h| (h, 3))
+                .chain(outer[i + 1..].iter().map(|h| (h, 6)))
+            {
+                if cachers {
+                    if self.local_cacher_hit(&outer_cache, h) || self.local_cacher_hit(&inner_cache, h) {
+                        continue;
+                    }
+                    self.local_cacher_cache(&mut inner_cache, h);
+                }
+                if pair(kind(self, g), kind(self, h), upper) {
                     self.set_member_make_coi(b, g, h);
                 }
             }
@@ -1480,8 +1499,8 @@ impl<F: Application> System<F> {
     ///    (0x5c35e0), h goes to A3 with no d node. Else, if g and h are concentric, h gets the d node and goes to A3.
     ///    Else h goes to "g_temp", which then goes back to A2.
     ///
-    /// The slice has no set, thus the set argument (`my_set` of the head of L) is null and
-    /// `add_to_local_type_classes` does not occur. An identical pair of `add_identicals` has an identity d node, thus
+    /// With A2 the member list of a set (`set`), the concentric pair then gets `add_to_local_type_classes(g, h, A2,
+    /// 512)` (0x257860, [`Self::between_fixed_local_classes`]). An identical pair of `add_identicals` has an identity d node, thus
     /// `add_equivalents` puts the second node into "gfil": the flag and the test `identical` act only on a pair that
     /// `add_identicals` did not join.
     ///
@@ -1522,6 +1541,9 @@ impl<F: Application> System<F> {
                 } else if geometries_concentric(&gg, &hg, linear, &globals.view) {
                     self.make_between_fixed(b, g, h, ConstraintKind::CONCENTRIC);
                     self.ph(h, a3);
+                    if let Some(s) = set {
+                        self.between_fixed_local_classes(b.in_partition, g, h, s, GComp::POSITION);
+                    }
                 } else {
                     self.ph(h, tmp);
                 }
@@ -1545,7 +1567,9 @@ impl<F: Application> System<F> {
     /// decompiled lines 128 to 158). Before the tests of a pair (g, h), h goes to "g_done" with no test if the global
     /// fixed state of g or of h is 1 (frozen), if g and h are fixed and L is the member list of a set S (`my_set` of
     /// the head of L), or if g is a line with an identity class (+144 more than 0) that h shares, with S (decompiled
-    /// lines 168 to 189). The two members of a set get no local type class (refer to `add_to_set`).
+    /// lines 168 to 189). In the member list of a set, a PARALLEL pair then gets `add_to_local_type_classes(g, h, L,
+    /// 1)` (0x257860, [`Self::between_fixed_local_classes`]), and a PERPENDICULAR pair `add_local_perpendicular`
+    /// (0x257aa0, [`Self::between_fixed_local_perpendicular`]).
     ///
     /// If S is a uni- or bi-scalable set (slot 117), a perpendicular pair gets the PERPENDICULAR only if the scale
     /// direction of S is parallel to g or to h (decompiled lines 218 to 227).
@@ -1609,6 +1633,9 @@ impl<F: Application> System<F> {
                 if angular > u.cross(v).abs() {
                     self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);
+                    if let Some(s) = set {
+                        self.between_fixed_local_classes(b.in_partition, g, h, s, GComp::DIRECTION);
+                    }
                 } else if ok
                     && {
                         reads(self);
@@ -1629,6 +1656,9 @@ impl<F: Application> System<F> {
                     self.make_between_fixed(b, g, h, ConstraintKind::PERPENDICULAR);
                     perpendicular_done.insert(g);
                     perpendicular_done.insert(h);
+                    if let Some(s) = set {
+                        self.between_fixed_local_perpendicular(b.in_partition, g, h, s);
+                    }
                     self.ph(h, temp);
                     ok = false;
                 } else {

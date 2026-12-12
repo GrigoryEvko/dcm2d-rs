@@ -14,7 +14,7 @@ use super::System;
 use super::nodes::GNode;
 use super::output::convert_not_changed;
 use super::spline::bits::*;
-use super::spline_interp::{equivalence_classes, remove_interpolation_conditions};
+use super::spline_interp::{ClassArgs, equivalence_classes, remove_interpolation_conditions};
 use super::spline_replace::missing_arrays;
 use super::spline_solver::SolverCondition;
 use crate::model::arena::Id;
@@ -366,8 +366,17 @@ impl<F: Application> System<F> {
                     skip: false,
                 })
                 .collect();
+            // The control points of slot 142 (`spline_control_point(i, false, true)`), the classes with the mask (+32),
+            // the order of slot 140, slot 70 is not 1 (periodic), and the linear resolution.
+            let points: Vec<[f64; 2]> = (0..n).map(|i| self.spline_control_point(g, i)).collect();
             let freedoms: Vec<i32> = (0..n).map(|i| self.control_point_freedom(g, i)).collect();
-            let classes = equivalence_classes(&spline.control_nodes);
+            let args = ClassArgs {
+                mask: spline.mask,
+                order: spline.curve.degree + 1,
+                periodic: spline.periodic,
+                linear_resolution: self.globals.resolutions.linear,
+            };
+            let classes = equivalence_classes(&args, &spline.control_nodes, &points, |c| self.split_original(c));
             let balance = remove_interpolation_conditions(&freedoms, &classes, &conditions);
             assert!(
                 balance >= 0,

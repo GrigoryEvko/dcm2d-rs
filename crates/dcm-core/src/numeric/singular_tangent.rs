@@ -15,6 +15,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::allow_fixed::subdiagram_contains;
 use super::singular_tangent_row::SingularRowState;
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -649,8 +650,8 @@ impl<F: Application> System<F> {
     ///    the data gets hp (+16, +56), g1, g2, the line, and ht (+64). If [`Self::tangent_corresponds`] gives `true`
     ///    and (with option 17403 on) [`Self::find_nodes_in_subdiagram`] gives `true`, the result is `true`. Else the
     ///    loop goes to the next TANGENT bond.
-    /// 3. For each DISTANCE bond of g2: an internal equal distance continues into more tests (decompiled lines 776
-    ///    to 937).
+    /// 3. For each DISTANCE bond of g2 (`store_all_bonds(0)`, from the top): an internal equal distance continues into
+    ///    more tests (decompiled lines 776 to 937, `internal_distance_tangent_nodes`).
     ///
     /// With no such case, the result is `false`.
     ///
@@ -660,8 +661,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a far node of hc that is a set, and for the case 3 (task N.3, part o). With "use best code" (manager
-    /// globals +19), the stacks come from [`Self::store_all_suitable_bonds`].
+    /// For a far node of hc that is a set (task N.3, part s), and for the case 3 with offset loop constraints (task
+    /// C.1mg). With "use best code" (manager globals +19), the stacks come from [`Self::store_all_suitable_bonds`].
     pub fn collect_coincident_nodes(&self, s: &Subdiagram, h: Id<Bond>, data: &mut SingTangData) -> bool {
         // With "use best code" (manager globals +19), the stacks come from `store_all_bonds_h_node_query`, which does
         // not test `ignore`.
@@ -738,12 +739,98 @@ impl<F: Application> System<F> {
             );
         }
         for &hd in distances.iter().rev() {
-            if self.an_internal_equal_distance(self.bonds[hd].d_node) {
+            if self.internal_distance_tangent_nodes(s, hd, [g1, g2], &coincidents, data) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The case 3 of `collect_nodes` (0x9783b0, decompiled lines 776 thru 937) for the DISTANCE bond `hd` of g2:
+    /// `true` for a singular tangent. `coincidents` is the stack of the COINCIDENT bonds of g1, in the sequence of the
+    /// pushes. O(t·b·c) in the TANGENT bonds of the far node, the DISTANCE bonds of their far nodes, and `coincidents`.
+    ///
+    /// 1. The d node D of `hd` must be an internal equal distance. A D with a passive bond also needs
+    ///    `within_set`, the bit 1 of +296, or `in_parallel_with_dependence(false)` (0x408ab0). The far node X of `hd`
+    ///    has the geometry type of g2, and the subdiagram contains D (`DCM2_subdiagram::contains`, 0xab0370).
+    /// 2. Each TANGENT bond ht of X (`store_all_bonds(7)`, from the top) that has an active bond, with the far node Y:
+    ///    each DISTANCE bond of Y (`store_all_bonds(0)`, from the top) with an active bond whose d node E is an
+    ///    internal equal distance of the equal size of D (slot 274) in the subdiagram. Its far node Z must not be in
+    ///    the identity class of g2 (+144, more than 0).
+    /// 3. Each COINCIDENT bond hc of g1, from the top, whose far node is in the identity class of Z (more than 0),
+    ///    gives the data hc (+16, +56), g1, g2, Z, and ht (+64). If [`Self::tangent_corresponds`] and
+    ///    [`Self::find_nodes_in_subdiagram`] give `true` (with no test of option 17403), the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a TANGENT with offset loop constraints (the byte +365, the slot 129 test of the bit 1 of +296): task C.1mg.
+    fn internal_distance_tangent_nodes(
+        &self,
+        s: &Subdiagram,
+        hd: Id<Bond>,
+        [g1, g2]: [Id<GNode>; 2],
+        coincidents: &[Id<Bond>],
+        data: &mut SingTangData,
+    ) -> bool {
+        let d = self.bonds[hd].d_node;
+        let [b1, b2] = self.d_nodes[d].bonds;
+        let passive = self.bonds[b1].passive || self.bonds[b2].passive;
+        let kept = self.within_set(d) || self.d_nodes[d].flags & 2 != 0 || self.in_parallel_with_dependence(d);
+        if (passive && !kept) || !self.an_internal_equal_distance(d) {
+            return false;
+        }
+        let x = self.far_end(hd);
+        if self.geometry(g2).kind != self.geometry(x).kind || !subdiagram_contains(s, self, d) {
+            return false;
+        }
+        let both_passive = |h: Id<Bond>| {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            self.bonds[h].passive && self.bonds[pair].passive
+        };
+        let size = self.equal_size_of_d(d);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let mut tangents = Vec::new();
+        self.store_all_bonds_of_kind(x, ConstraintKind::TANGENT, None, &mut tangents);
+        for &ht in tangents.iter().rev() {
+            if s.offset_loops {
                 not_ported(
-                    "the internal equal distance of collect_nodes",
+                    "the TANGENT walk of the internal equal distance of collect_nodes with offset loop constraints",
                     0x97_8c73,
-                    "N.3 (part o)",
+                    "C.1mg",
                 );
+            }
+            if both_passive(ht) {
+                continue;
+            }
+            let y = self.far_end(ht);
+            let mut others = Vec::new();
+            self.store_all_bonds_of_kind(y, ConstraintKind::DISTANCE, None, &mut others);
+            for &he in others.iter().rev() {
+                let e = self.bonds[he].d_node;
+                if both_passive(he)
+                    || !self.an_internal_equal_distance(e)
+                    || self.equal_size_of_d(e) != size
+                    || !subdiagram_contains(s, self, e)
+                {
+                    continue;
+                }
+                let z = self.far_end(he);
+                if class(z) > 0 && class(z) == class(g2) {
+                    continue;
+                }
+                for &hc in coincidents.iter().rev() {
+                    let c = class(self.far_end(hc));
+                    if c <= 0 || c != class(z) {
+                        continue;
+                    }
+                    data.hcoi2 = Some(hc);
+                    data.g = [Some(g1), Some(g2), Some(z)];
+                    data.other = Some(hc);
+                    data.tangent = Some(ht);
+                    if self.tangent_corresponds(s, data) && self.find_nodes_in_subdiagram(s, data) {
+                        return true;
+                    }
+                }
             }
         }
         false

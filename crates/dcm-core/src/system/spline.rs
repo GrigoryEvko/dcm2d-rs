@@ -286,6 +286,11 @@ pub struct SplineGeometry {
     /// The interpolation conditions: the `DCM2_ic_node` objects of the list +344, in the sequence of the list. Refer
     /// to [`super::spline_interp`].
     pub conditions: Vec<super::spline_interp::InterpCondition>,
+    /// The end of the period of a periodic interpolating spline (node data +368): the constructor (0x99f730) writes
+    /// 0, the chord length parameterisation (0x9a5a50) writes its last result, and `update_interpolation_conditions`
+    /// (0x98e670) writes the parameter `interp_n` of the data. The knots (0x98a7f0), the first control points
+    /// (0x98d060), and `load_spline_data` (0x9a48a0) read it
+    pub period: f64,
     /// The array +360: the indices of the conditions in the sequence of their types, from
     /// `order_interpolation_conditions` (0x98c950, refer to [`super::spline_interp::interpolation_order`]). The node
     /// data `clean_up` (0x988910) deletes it
@@ -326,6 +331,7 @@ impl SplineGeometry {
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
             control_bonds: Vec::new(),
             conditions: Vec::new(),
+            period: 0.0,
             condition_order: Vec::new(),
             fast_solver: None,
             computed: std::array::from_fn(|_| BsCurve::new(0, Vec::new(), Vec::new())),
