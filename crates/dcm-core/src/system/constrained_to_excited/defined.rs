@@ -1348,7 +1348,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a variable with no scalar class (the original reads +32 of null).
-    fn excited_exciting_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
+    pub(super) fn excited_exciting_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
         if let Some(size) = self.equal_size_of_d(d) {
             return self
                 .type_classes
@@ -2000,40 +2000,6 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_constrained_to_excited::solve_from(c, S1, S2, S3)` (0x4b7720), up to the first part that the port does
-    /// not have. O(n) in the constraints.
-    ///
-    /// A local stack L gets the constraints of S2 from the newest (up to a null one), then those of S1 from the
-    /// newest. An empty L of a class whose kind has no bit of 0x11E (no size) gives `false`. Else the original
-    /// collects the constraints of the sub classes (`collect_from_sub_classes`, 0x4b7580), adds the equivalence
-    /// constraints (`make_equivalence_concentric`, 0x4a9430, and `make_equivalence_parallel`, 0x4a9220), sorts L
-    /// (`sort_constraints`, 0x4a60e0), and solves (`solve_from_sub_set`, 0x4b2aa0).
-    ///
-    /// # Panics
-    ///
-    /// For an L with constraints, or a kind with a size (task K.5).
-    fn excited_solve_from(
-        &mut self,
-        x: &mut Excited,
-        c: Id<TypeClass>,
-        s1: &[CteConstraint],
-        s2: &[CteConstraint],
-    ) -> bool {
-        let _ = x;
-        let kind = self.type_classes.classes[c].kind();
-        let count = s1.len() + s2.len();
-        if count == 0 && kind.0 & 0x11E == 0 {
-            return false;
-        }
-        core_stop(
-            &format!(
-                "sort_constraints and solve_from_sub_set of solve_from of a class of the kind {} with {count} constraints",
-                kind.0
-            ),
-            0x4b_7720,
-        )
-    }
-
     /// `DCM2_constrained_to_excited::stack_rigidities_to_defined(c, S, defined)` (0x4b5b50): the constraints of the
     /// rigid sets of the members of `c` to the classes of +1104 (`defined`) or +2200 (not `defined`). O(s·k) for s
     /// sets and k local classes.
@@ -2047,7 +2013,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At a pair: the rigid constraints are not in the port (task K.5).
-    fn excited_stack_rigidities_to_defined(&self, x: &Excited, c: Id<TypeClass>, defined: bool) -> Vec<CteConstraint> {
+    pub(super) fn excited_stack_rigidities_to_defined(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        defined: bool,
+    ) -> Vec<CteConstraint> {
         let mut sets = HashSet::new();
         let members: Vec<Id<GNode>> = self.type_classes.classes[c]
             .members

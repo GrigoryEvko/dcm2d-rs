@@ -184,6 +184,8 @@ use crate::resolve::s_index::{LOW_S_INDEX, SIndexCase};
 
 mod constraints;
 mod defined;
+mod heap;
+mod solve;
 
 /// The constraint types of the active bonds of `DCM2_g_node::currently_regenerating` (0x795300)
 const REGENERATING_TYPES: [i32; 2] = [15, 24];
