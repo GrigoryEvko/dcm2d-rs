@@ -35,6 +35,29 @@ const X2D_BEHAVIOUR: i32 = 1_038_100;
 /// The geometry type 17 (a circular pattern): `DCM2_r_node::an_angle` (0x93e9f0) of the type 27 reads it.
 const CIRCULAR_PATTERN: i32 = 17;
 
+/// The measured value that the port gives for a CURVE_LENGTH r node (the type 25) in slot 92
+/// (`DCM2_r_node::measured_value`, 0x93e1f0, [`System::removed_measured_value`]).
+///
+/// The switch of the original on the type (+236) has no case 25: the default case gives 1 and does not write the
+/// value. Thus the callers read a local that an earlier frame left: 0.0, a double of an earlier call, or a heap or stack
+/// pointer (a subnormal near 4.6e-310 or 6.95e-310). This is an undefined behaviour of the original, and the pointers
+/// change with the heap state. The port gives NaN, a defined value that fails each compare of the callers (`comisd`
+/// with `ja`):
+///
+/// - `presolve_without_dimensions` (0x870d70, the call at 0x871146): `linear > |m|` is false, and the walk goes on
+/// - `DCM2_scalable_search::r_hit` (0x26be10, the call at 0x26be9e): `tolerance > |m|` is false, and the search stays
+///   valid.
+///
+/// Measured with `gdb` (C.1pd, profile matrix, 13 seeds): in the seeds 216, 2439, 3636, 4276, and 4329 no read changes
+/// a decision, and NaN gives the result of the original. In the seeds 804, 1174, 1482, 1596, 2089, 2197, 4319, and
+/// 4918 the unwritten value (a heap pointer, or a stale 0.0) changes a decision of the original: `r_hit` makes the
+/// search not valid, or the pre-solve fails. No defined value gives these results. With NaN, the 13 sessions go to
+/// later named stops (task C.1ph), thus no session differs from the original, and `ORIGINAL_UB` of `dcm-oracle` has no
+/// row for them. A session whose first difference comes from that decision gets a row there. Slot 107 of an r node
+/// (`DCM2_r_node::satisfied`, 0x93fc50) keeps its own emulation of the local, `CURVE_LENGTH_MEASURE` of the satisfied
+/// module.
+pub const CURVE_LENGTH_R_MEASURE: f64 = f64::NAN;
+
 /// The mode 0 (+40): `execute` calls `full_pre_solve`.
 pub const MODE_FULL: i32 = 0;
 
@@ -314,13 +337,14 @@ impl<F: Application> System<F> {
     ///   of a circle, this is the transformed radius. For the MAJOR_RADIUS (10) and the MINOR_RADIUS (11) of an
     ///   ellipse, it is the transformed radius of the ellipse. A PATTERN_VALUE (27) gives `pattern_sense ·
     ///   pattern_value` of its pattern node (slot 96 is the integer +424 of a circular pattern, and 1 for a linear
-    ///   pattern), and the type 61 gives 1.0.
+    ///   pattern), and the type 61 gives 1.0. A CURVE_LENGTH (25) gives [`CURVE_LENGTH_R_MEASURE`] (NaN).
     /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0), refer to
     ///   [`Self::presolve_measure_dimension`].
     ///
     /// # Panics
     ///
-    /// For an r node that is not the radius of a circle, a radius of an ellipse, or a pattern value, and for the
+    /// For an r node that is not the radius of a circle, a radius of an ellipse, a pattern value, a size value, or a
+    /// curve length, and for the
     /// panics of [`Self::presolve_measure_dimension`].
     #[must_use]
     pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
@@ -348,6 +372,9 @@ impl<F: Application> System<F> {
                     (61, _) => Some(1.0),
                     // DISTANCE_SIZE_VALUE: slot 268 of the size (the node itself), then slot 377 (`size`).
                     (39, 11) => Some(self.equal_scalar_size(g)),
+                    // CURVE_LENGTH: the original does not write the value (original UB), refer to
+                    // `CURVE_LENGTH_R_MEASURE`.
+                    (25, _) => Some(CURVE_LENGTH_R_MEASURE),
                     _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
                 }
             }
