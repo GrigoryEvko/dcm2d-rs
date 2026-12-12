@@ -378,16 +378,21 @@ impl<F: Application> System<F> {
     ///   the relax of the end 0, a result of the end 0 and none of the end 1 the relax of the end 1, and no result
     ///   the two.
     pub(crate) fn curve_length_help_parameters(&self, d: Id<DNode>) -> Option<[f64; 2]> {
+        let (ok, t) = self.curve_length_help_parameters_raw(d);
+        ok.then_some(t)
+    }
+
+    /// [`Self::curve_length_help_parameters`] with the result and the two parameters that the function writes, also
+    /// for a failure (the start parameters of a failed relax, or the parameter of a locked end). O(k) in the
+    /// iterations of the relax.
+    pub(crate) fn curve_length_help_parameters_raw(&self, d: Id<DNode>) -> (bool, [f64; 2]) {
         let state = self.globals.apply_state;
         let end = |i: usize| {
             self.d_nodes[d].data.parameters[i].expect("each end of a curve length d node has a help parameter")
         };
         let locked = |i: usize| end(i).help.locked();
         let read = |i: usize| (end(i).mask & 1 != 0, end(i).help.parameter(state, true));
-        let both = || {
-            let (ok, t) = self.relax_curve_length_parameters(d);
-            ok.then_some(t)
-        };
+        let both = || self.relax_curve_length_parameters(d);
         let mut t = [0.0; 2];
         let (first_ok, second_ok) = match (locked(0), locked(1)) {
             (false, false) => return both(),
@@ -409,7 +414,7 @@ impl<F: Application> System<F> {
                 let (ok1, t1) = read(1);
                 t = [t0, t1];
                 if ok0 && ok1 {
-                    return Some(t);
+                    return (true, t);
                 }
                 (ok0, ok1)
             }
@@ -417,12 +422,12 @@ impl<F: Application> System<F> {
         if first_ok && !second_ok {
             let (ok, t1) = self.relax_curve_length_parameter(d, false);
             t[1] = t1;
-            return ok.then_some(t);
+            return (ok, t);
         }
         if second_ok {
             let (ok, t0) = self.relax_curve_length_parameter(d, true);
             t[0] = t0;
-            return ok.then_some(t);
+            return (ok, t);
         }
         both()
     }

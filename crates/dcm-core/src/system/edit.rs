@@ -253,6 +253,16 @@ impl<F: Application> System<F> {
     /// child of a parent in each partition. The cache status 2 goes to the partition of the node that reads
     /// ([`Self::update_node_cache_status`]).
     pub(crate) fn update_g_cache(&mut self, node: Id<GNode>, all: bool, opts: u32) {
+        self.update_g_cache_tree(node, true, all, opts);
+    }
+
+    /// `DCM2_g_node::update_cache(read_tree, true, all, opts)` (0x5e41e0): [`Self::update_g_cache`], whose first
+    /// argument is `read_tree`. O(n) in the offset tree.
+    ///
+    /// With `read_tree` false, `update_cache_for_tree(all, false, true, opts)` (0x5e3fd0) gives each offset and copy
+    /// of the tree slot 200 of its geometry (`update_bounds`), which reads no callback and has no state in the port,
+    /// in place of the read of [`Self::update_offset_tree_cache`].
+    pub(crate) fn update_g_cache_tree(&mut self, node: Id<GNode>, read_tree: bool, all: bool, opts: u32) {
         if self.g_nodes[node].pattern.is_some() {
             // Slot 45 of a pattern node is its own function (0x79dc60, 0x79f130).
             self.update_pattern_cache(node, all);
@@ -281,7 +291,7 @@ impl<F: Application> System<F> {
             return;
         }
         if let Some(parent) = self.g_nodes[node].part_parent {
-            self.update_g_cache(parent, all, opts);
+            self.update_g_cache_tree(parent, read_tree, all, opts);
             return;
         }
         // `can_update` (0x63b2e0): the optimal strategy of the cache optimiser updates each creation number once.
@@ -309,7 +319,7 @@ impl<F: Application> System<F> {
             self.cache_geometry_position(node, &mut caches);
             self.pgm.positions = Some(caches);
         }
-        if !self.g_nodes[node].offsets.is_empty() || !self.g_nodes[node].copies.is_empty() {
+        if read_tree && (!self.g_nodes[node].offsets.is_empty() || !self.g_nodes[node].copies.is_empty()) {
             self.update_offset_tree_cache(node, all, opts);
         }
     }
