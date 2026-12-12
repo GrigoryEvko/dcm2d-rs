@@ -161,7 +161,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::p_node_parameter_value`] and [`Self::parameter_values_equal`].
-    fn implied_coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> (bool, Option<Id<DNode>>) {
+    pub(crate) fn implied_coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> (bool, Option<Id<DNode>>) {
         if let Some(d) = self.coincident_d_node(a, g) {
             return (true, Some(d));
         }

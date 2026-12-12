@@ -119,6 +119,7 @@ mod normal_construct;
 mod normal_help;
 mod normal_rules;
 pub mod offset;
+mod offset_eqd;
 mod offset_implied;
 mod offset_rules;
 pub mod old_transform;

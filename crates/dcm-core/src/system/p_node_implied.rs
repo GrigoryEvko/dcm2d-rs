@@ -393,7 +393,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a curve that is not a spline or an ellipse: the port reads the accuracy only from these limits.
-    fn parametric_accuracy(&self, g: Id<GNode>) -> f64 {
+    pub(crate) fn parametric_accuracy(&self, g: Id<GNode>) -> f64 {
         let relative = self.globals.resolutions.relative;
         match self.geometry(g).kind {
             GeometryKind::SPLINE => self.spline(g).limits.accuracy(relative),

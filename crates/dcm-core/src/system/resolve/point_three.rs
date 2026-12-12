@@ -257,16 +257,34 @@ impl<F: Application> System<F> {
     ///
     /// The two stacks come from `store_all_active(6)` (0x5ea880). The walk reads each stack from its top.
     pub(crate) fn line_through_points(&self, p: Id<GNode>, q: Id<GNode>) -> Option<Id<GNode>> {
+        self.line_through_points_bonds(p, q).map(|(line, _, _)| line)
+    }
+
+    /// `DCM2_g_node::line_through_points(q, &a2, &a3, true)` (0x5f18d0) of the point `p`: the line of
+    /// [`Self::line_through_points`], with the bond of `p` to the line (written into `a2`) and the first bond of `q`,
+    /// from the top of its stack, to a node of the class of the line (written into `a3`). O(m·n) in the COINCIDENT
+    /// bonds of the two points.
+    pub(crate) fn line_through_points_bonds(
+        &self,
+        p: Id<GNode>,
+        q: Id<GNode>,
+    ) -> Option<(
+        Id<GNode>,
+        Id<crate::system::nodes::Bond>,
+        Id<crate::system::nodes::Bond>,
+    )> {
         let first = self.active_stack(p, ConstraintKind::COINCIDENT);
         let second = self.active_stack(q, ConstraintKind::COINCIDENT);
-        first.iter().map(|&h| self.other_node(h)).find(|&line| {
+        first.iter().find_map(|&h| {
+            let line = self.other_node(h);
             let class = self.g_nodes[line].identity_class;
-            self.geometry(line).kind == GeometryKind::LINE
-                && !second.is_empty()
-                && class > 0
-                && second
-                    .iter()
-                    .any(|&k| self.g_nodes[self.other_node(k)].identity_class == class)
+            if self.geometry(line).kind != GeometryKind::LINE || class <= 0 {
+                return None;
+            }
+            let k = second
+                .iter()
+                .find(|&&k| self.g_nodes[self.other_node(k)].identity_class == class)?;
+            Some((line, h, *k))
         })
     }
 
