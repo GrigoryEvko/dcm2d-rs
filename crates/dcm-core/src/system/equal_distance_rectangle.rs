@@ -338,6 +338,20 @@ impl<F: Application> System<F> {
     /// 3. `make_constraint(L, a1, COINCIDENT, null, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0) at
     ///    the head of the system dimension list, then the same for `a2`.
     fn make_line_through_points(&mut self, p: Id<Partition>, a1: Id<GNode>, a2: Id<GNode>) -> [Id<Bond>; 2] {
+        let line = self.new_internal_pp_line(p, a1, a2);
+        let list = self.partitions[p].system_dimensions;
+        [a1, a2].map(|point| {
+            let d = self.make_constraint(line, point, ConstraintKind::COINCIDENT, list);
+            self.update_type_classes_of_new_d(p, d);
+            self.d_nodes[d].bonds[1]
+        })
+    }
+
+    /// The steps 1 and 2 of [`Self::make_line_through_points`] for the points `a1` and `a2` of the partition `p`:
+    /// `DCM2_new_internal_pp_line(a1, a2, depth of a1, unknown list)` (0x662b50), then the identity class (+2508 + 1)
+    /// and the parallel class (+2512 + 1) of the new line. The result is the line. O(n) in the members of the new
+    /// classes.
+    pub(crate) fn new_internal_pp_line(&mut self, p: Id<Partition>, a1: Id<GNode>, a2: Id<GNode>) -> Id<GNode> {
         let view = self.bond_globals().view;
         let p1 = self.bond_geometry(a1).value(&view);
         let p2 = self.bond_geometry(a2).value(&view);
@@ -355,12 +369,7 @@ impl<F: Application> System<F> {
         let (identity, parallel) = (plan.identity_count, plan.class_counts.0);
         self.g_nodes[line].identity_class = identity;
         self.g_nodes[line].classes[0] = parallel;
-        let list = self.partitions[p].system_dimensions;
-        [a1, a2].map(|point| {
-            let d = self.make_constraint(line, point, ConstraintKind::COINCIDENT, list);
-            self.update_type_classes_of_new_d(p, d);
-            self.d_nodes[d].bonds[1]
-        })
+        line
     }
 
     /// `DCM2_ig_pp_line::update_geometry(geometry)` (0x661e60) of the line `line` with the points `points`: if bit 5
