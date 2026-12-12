@@ -394,7 +394,7 @@
 //! | 2136 | `DCM2_transfer_patt_dist_to_val` (0x7fc970) | 49 | 0 | 5 | port (`patterns::transfer`) |
 //! | 2140 to 2164 | `prune_simple_concentric_patterns` (0x7d7960), `concentric_pins` (0x847d10), `patterned_eq_dist` (0x7e6080), `prune_between_set_members_bonds` (0x73a9a0), `mark_singular_geometries` (0x750fa0), `prune_interpolation_conditions2` (0x6261b0), `imply_spline_interp_point_constraints(.., null)` (0x9a8550) | 0 | 0 | 0 | none |
 //! | 2168 | `DCM2_process_equal_para_fixed_norm` (0x46c510) | 0 | 0 | 0 | port |
-//! | 2172 to 2189 | `prune_implied_by_midstars` (0x6ec550), `prune_patterned_symmetries` (0x80abf0), `prune_patterned_rigid_sets(.., 1, 0)` (0x7ef420), `prune_patterned_rigid_sets_general` (0x8082f0), `prune_offset_t_nodes` (0xb13260), `prune_from_zero_radii` (0xa0d0e0) | 0 | 0 | 0 | none |
+//! | 2172 to 2189 | `prune_implied_by_midstars` (0x6ec550), `prune_patterned_symmetries` (0x80abf0), `prune_patterned_rigid_sets(.., 1, 0)` (0x7ef420), `prune_patterned_rigid_sets_general` (0x8082f0), `prune_offset_t_nodes` (0xb13260), `prune_from_zero_radii` (0xa0d0e0) | 0 | 0 | 0 | none, except `prune_from_zero_radii` (a port in the module `zero_radius_circles`, task C.1pg) |
 //! | 2193 to 2240 | the loops of the regenerated parametrics, the `dependee` d nodes, and `mark_not_resolvable_degenerate_conic` (0x30dc80) | 0 | 0 | 0 | none |
 //! | 2226 | `DCM2_mark_not_resolvable_offsets` (0x76ac50) | 0 | 0 | 0 | port |
 //! | 2246 to 2255 | `post_process_bf_bonds`, the moves of "d_fixed_eq" and "d_fixed_ne", `DCM2_internal_freedom_list::prune` | 5,081 and 39,964 | 0 and 7,181 | 8,787 and off | port |
@@ -427,7 +427,8 @@
 //!   with no contradiction, `internal_freedom(g, 0)` with the constrained value of the type 3 and a value less than
 //!   the linear resolution, then slot 320 `rigid_r_node(3)`), and prunes the COINCIDENT bonds of the items of the
 //!   class to the point class of the node, and the TANGENT bonds (7) of an item of the component 1025 or 514 that
-//!   slot 256 of the point class accepts.
+//!   slot 256 of the point class accepts. It also acts in 563, 1304, and 4377. The rule has a port
+//!   (`System::prune_from_zero_radii`), with a named stop at the TANGENT branch.
 //! - `DCM2_prune_priority_offset_cases` (0x8c92a0, lines 1668 to 1675), seed 1340: `prune_eq_dist_from_eq_rad`
 //!   (0x8a8490, through `DCM2_prune_eq_dist_from_eq_rad`, 0x8a8eb0) makes an internal distance of an equal distance
 //!   passive (`DCM2_equal_dimension_handler::prune`). The port keeps it in the numeric subdiagram: the J of the
