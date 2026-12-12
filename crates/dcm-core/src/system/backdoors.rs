@@ -582,24 +582,12 @@ impl<F: Application> System<F> {
     /// scaling fix, the occurrence rank, the tangent diag row, the singular tangent data, the parametric rows, the
     /// fixed help points, the star passify, `unfix_parameters`, and `not_resolvable`).
     ///
-    /// # Panics
-    ///
-    /// With the manager globals byte +16 (the t nodes). Finding of task C.1pj: with this stop removed, 22 feat
-    /// sessions give differences (for example the seeds 62, 114, 1219, 2903, and 3256). In the seed 1219 (the first
-    /// `DCM_dynamic_evaluateg`, log index 64), the original resolves the subdiagram of two points with a fixed line
-    /// (`fix_translational_freedom`, `fix_rotational_freedom`, and `correct_fix_scaling_freedom` give 1) and computes
-    /// it two times. The port gives the same results of these three steps, but its `resolvable` (0xaca400) rejects
-    /// the subdiagram after `process_for_resolve`, and two subdiagrams of one point follow. The point app#4 then gets
-    /// `new_underdefined_status` in place of `transform`. The cause is a reader of the byte or of `use_t_nodes`
-    /// between `process_for_resolve` and the end of `resolvable` that the port does not have yet.
+    /// Task C.1pm found the two causes of the differences of the feat sessions with t nodes and this constructor:
+    /// the status 11 of the isolated dragged nodes of `resolve_geometries` with `DCM2_set_all_numerical` (the seed
+    /// 1219, where the drag of a line then made a drag partner), and `a_support_resolvable` (0x6843d0) of the level
+    /// of a local subdiagram with t nodes (the seed 62, where the order of the resolved list then differed).
     #[must_use]
-    pub fn simplex(&self) -> bool {
-        if self.create_t_nodes() {
-            super::t_nodes::t_node_stop(
-                "DCM2_subdiagram::DCM2_subdiagram (the byte +376, use_t_nodes)",
-                0xab_d7d0,
-            );
-        }
+    pub const fn simplex(&self) -> bool {
         self.globals.backdoor.simplex_for_inequalities
     }
 
