@@ -434,6 +434,8 @@ impl<F: Application> System<F> {
         if self.abort_tests(3) {
             return false;
         }
+        // `DCM2_prune_priority_offset_cases` (line 1675, the module `priority_offset_cases`).
+        let _ = self.prune_priority_offset_cases(p);
         let _ = self.prune_overconstrained_circle_cases(p);
         if self.abort_tests(1) {
             return false;
