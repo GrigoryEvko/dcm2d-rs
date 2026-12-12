@@ -287,7 +287,7 @@ impl<F: Application> System<F> {
     pub(crate) fn copies_identical(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         if let (Some(u), Some(v)) = (classes[this].scalar_value, classes[a1].scalar_value) {
-            return Ok(self.scalar_values_identical(this, u, v));
+            return Ok(self.scalar_values_identical(this, u[0], v[0]));
         }
         let kind = classes[this].kind();
         if classes[a1].kind() != kind {
