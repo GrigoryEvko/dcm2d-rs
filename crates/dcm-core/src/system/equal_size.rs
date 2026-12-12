@@ -718,13 +718,20 @@ impl<F: Application> System<F> {
     /// Slot 93 of an internal distance `x` with the sign of `measure_undirected_distance(&m, correct, true, false,
     /// null, null)` (0x40a310). O(1).
     ///
-    /// 1. With `correct`, slot 95 (`solved_value`) is called, and its result is not used.
-    /// 2. m is `DCM2_dm_distance(&m, g1, g2, data, circle_root(1), correct, 0.0)` of the bond geometries, with the data
+    /// 1. With `correct`, slot 95 (`solved_value`) gives the target t. Else t is 0.0. The decompiled text shows the
+    ///    target 0.0, but xmm0 keeps the result of slot 95 from 0x40a33c to the store at 0x40a372.
+    /// 2. m is `DCM2_dm_distance(&m, g1, g2, data, circle_root(1), correct, t)` of the bond geometries, with the data
     ///    of slot 170. A flag `false` keeps the measure of the call.
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 4350 (the first `distance_delta` with `correct`): the
+    /// internal distance of the point 1 and the circle 2 with the root 6 gives m = 2.5950881036793274, the target (the
+    /// far side of the circle). Without `correct`, the same internal distance gives 2.4115579165478791 (the near side).
     /// 3. With a circle end (the type 2 or 12): a minimum-distance root r (+244) gives |m|. If r is a minimum-distance
     ///    root that is not 0 and not the measured root r0 (`DCM2_dimension_data::dm_circle_root(0)`), with the circle
     ///    signs (s1, s2) of r and (t1, t2) of r0: if each circle end k has sk + tk = 0, m changes its sign.
-    /// 4. With no circle end: |m|. Two lines take the root test of slot 60 (task B.4). Else, if
+    /// 4. With no circle end: |m|. Two lines take the root test of slot 60: with the roots kept
+    ///    (`DCM2_preserve_full_root_information`), m changes its sign if `set_root_number(1)` changes `root(1)` of the
+    ///    data (the root of `DCM2_rigid_set_g_root` of the first bond, [`Self::rigid_set_g_root_data`]). Else, if
     ///    `DCM2_dimension_root_changed(g1, g2, data, 1)` (0x2b8580, [`super::dynamic_root::dimension_root_changed`]),
     ///    m changes its sign.
     /// 5. If `DCM2_dm_factorisable_chirality` (0x38d890) is false (two points) and the data has the flag 0x10000, m
@@ -732,8 +739,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two lines (`set_root_number(1)` of slot 60 with `DCM2_preserve_full_root_information`, task B.4), and for
-    /// the panics of the measure and of the root test.
+    /// For two lines of an offset tree (task B.4), and for the panics of the measure and of the root test.
     #[must_use]
     pub fn internal_distance_signed_measure(&self, x: Id<DNode>, correct: bool) -> f64 {
         self.internal_distance_signed_measure_flag(x, correct).1
@@ -746,9 +752,10 @@ impl<F: Application> System<F> {
     /// As [`Self::internal_distance_signed_measure`].
     #[must_use]
     pub fn internal_distance_signed_measure_flag(&self, x: Id<DNode>, correct: bool) -> (bool, f64) {
-        if correct {
-            let _ = self.solved_value(x);
-        }
+        // `pxor xmm0` at 0x40a312, then slot 95 at 0x40a33c: xmm0 keeps the result of slot 95 until the store at
+        // 0x40a372, which gives the target of `DCM2_dm_distance`. Thus the target is the solved value with `correct`,
+        // else 0.0.
+        let target = if correct { self.solved_value(x) } else { 0.0 };
         let node = &self.d_nodes[x];
         let [e1, e2] = self.equal_ends_of(x);
         let (b1, b2) = (self.bond_geometry(e1), self.bond_geometry(e2));
@@ -760,7 +767,7 @@ impl<F: Application> System<F> {
             &node.data,
             root,
             correct,
-            0.0,
+            target,
             &globals,
             self.point_tolerances(),
         );
@@ -781,12 +788,25 @@ impl<F: Application> System<F> {
             }
         } else {
             m = m.abs();
-            assert!(
-                !(k1 == 1 && k2 == 1),
-                "the root test of two lines in measure_undirected_distance (0x40a310) of an internal distance comes \
-                 with task B.4"
-            );
-            if super::dynamic_root::dimension_root_changed(&b1, &b2, &node.data, 1, globals) {
+            let changed = if k1 == 1 && k2 == 1 {
+                // `DCM2_preserve_full_root_information` keeps the roots, `root(1)` of the data before and after slot
+                // 60 (`set_root_number(1)`, 0x4013c0: the reference 1 keeps the apply state, then `DCM2_g_g_root`
+                // of the first bond), and the destructor writes the kept roots back. A DISTANCE of an offset tree
+                // takes the other path of `DCM2_g_g_root`.
+                assert!(
+                    node.flags & 4 == 0,
+                    "the root test of two lines of an offset internal distance in measure_undirected_distance \
+                     (0x40a310) comes with task B.4"
+                );
+                let before = node.data.root(1);
+                let after = self
+                    .rigid_set_g_root_data(node.bonds[0])
+                    .map_or(before, |data| data.root(1));
+                before != after
+            } else {
+                super::dynamic_root::dimension_root_changed(&b1, &b2, &node.data, 1, globals)
+            };
+            if changed {
                 m = -m;
             }
         }
@@ -1683,6 +1703,57 @@ pub(crate) mod tests {
         let internal_bonds = u.bonds.iter().filter(|&&h| internal.contains(&s.bonds[h].d_node));
         assert_eq!(internal_bonds.count(), 1);
         assert_eq!(u.v, 1);
+    }
+
+    /// The internal distance of a point and a circle with the root 6 of the `matrix` session 4350 (the first
+    /// `distance_delta` with `correct`, measured with `gdb`): the point (0xbf843e5afea9c6a8, 0x400cbad7697a4c8e), the
+    /// circle with the centre (−0.0, 3.5) and the radius 2.5033230101136033, and the size 2.5950881036793274 (the
+    /// length of the other pair). With `correct`, the target of `DCM2_dm_distance` is the solved value (xmm0 of slot
+    /// 95), and the measure is the target 0x4004c2bd8d3c54b9 (the far side). Without it, the measure is
+    /// 0x40034adee07fdd43 (the near side).
+    #[test]
+    fn the_corrected_measure_of_a_point_and_a_circle_takes_the_solved_value_as_the_target() {
+        use crate::system::test_app::Shape;
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let point = [
+            f64::from_bits(0xbf84_3e5a_fea9_c6a8),
+            f64::from_bits(0x400c_bad7_697a_4c8e),
+        ];
+        s.app.shapes.insert(1, Shape::Point(point));
+        s.app
+            .shapes
+            .insert(2, Shape::Circle([-0.0, 3.5], 2.503_323_010_113_603_3));
+        let p3 = [
+            f64::from_bits(0xc004_6478_f4d3_45c2),
+            f64::from_bits(0x400b_fee2_9dcf_1f7e),
+        ];
+        let p4 = [
+            f64::from_bits(0xbff3_c19a_15ab_ccd8),
+            f64::from_bits(0x3ff4_3051_ee99_d167),
+        ];
+        s.app.shapes.insert(3, Shape::Point(p3));
+        s.app.shapes.insert(4, Shape::Point(p4));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(11, (DType::EqualDistance, 0.0));
+        let d = s
+            .add_d4(AppPtr::from_addr(11), g[0], g[1], g[2], g[3])
+            .expect("an equal distance");
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { size, internal }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        let target = f64::from_bits(0x4004_c2bd_8d3c_54b9);
+        s.equal_size_mut(size).size = target;
+        s.d_nodes[internal[0]].circle_roots[1] = 6;
+        let (ok, far) = s.internal_distance_signed_measure_flag(internal[0], true);
+        assert!(ok);
+        assert_eq!(far.abs().to_bits(), target.to_bits());
+        let (ok, near) = s.internal_distance_signed_measure_flag(internal[0], false);
+        assert!(ok);
+        assert_eq!(near.abs().to_bits(), 0x4003_4ade_e07f_dd43);
     }
 
     /// The equal size of an EQUAL_DISTANCE, as a fixed neighbour, is not a `DCM2_external_equal_dist`: the walk of

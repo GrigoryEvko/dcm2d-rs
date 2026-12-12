@@ -90,10 +90,13 @@
 //! `stack_two_aways`, `initialise_internal_freedoms`, `detect_contradictions`, and
 //! `set_partially_excited_by_line_intersections`. The path is on: each callee that the port does not have is a named
 //! stop at its entry (refer to the module doc of `defined`). A model whose entries find no defined class and no
-//! internal freedom runs the whole analysis. The next parts in the order of the `feat` model 1699 are
-//! `stack_one_aways`, `propagate_fully_defining`, `class_defined` (with `stack_rigidities_to_defined`,
-//! `stack_constraints_to_excited`, `stack_constraints_to_fixed`, and `solve_from`), and
-//! `equal_dist_class_defined_by_distances`.
+//! internal freedom runs the whole analysis. Task C.1oq added `stack_one_aways`, and task C.1pa the local types tables
+//! of the sets (the module `type_classes/local.rs`), `stack_from_sets`, and the layer of `propagate_fully_defining`
+//! with `fully_defining`, `propagate_to_sub_class` of a fixed class, and the walks of the linear pattern members, the
+//! point members with a size, and the rigidity of the lines of a set up to their acts. The next parts are
+//! `stack_constraints_to_fixed` with `DCM2_cte_constraint::unsatisfied` (the first stop of 121 `feat` models after
+//! C.1pa), `class_defined` (with `stack_rigidities_to_defined`, `stack_constraints_to_excited`, and `solve_from`),
+//! `propagate_from_set` with the three copies of a defined class, and `equal_dist_class_defined_by_distances`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
@@ -248,6 +251,8 @@ impl<T> Flagged<T> {
 pub(super) struct Excited {
     /// The mode (+40): the `DCM2_cte_process_timing` of `process_defined_classes`, or 5 for `process_new_star`
     mode: i32,
+    /// The active tt of the global data of the object (+8 → +216)
+    tt: u8,
     /// The flagged nodes +1104: the classes in the state 2
     defined: Flagged<TypeClass>,
     /// The flagged nodes +2200: the classes in the state 3
@@ -267,12 +272,13 @@ pub(super) struct Excited {
 }
 
 impl Excited {
-    /// The constructor (0x49aed0) with the mode `mode`: empty flagged nodes and stacks, and the bytes +13976 thru
-    /// +14010 at 0. `process_defined_classes` writes `timing <= 3` into the byte +14011, which no ported function
-    /// reads. O(1).
-    fn new(mode: i32) -> Self {
+    /// The constructor (0x49aed0) with the mode `mode` for the active tt `tt`: empty flagged nodes and stacks, and the
+    /// bytes +13976 thru +14010 at 0. `process_defined_classes` writes `timing <= 3` into the byte +14011, which no
+    /// ported function reads. O(1).
+    fn new(mode: i32, tt: u8) -> Self {
         Self {
             mode,
+            tt,
             defined: Flagged::default(),
             fixed: Flagged::default(),
             intf_defined: Flagged::default(),
@@ -418,7 +424,7 @@ impl<F: Application> System<F> {
         if !matches!(sa, FcState::Defined | FcState::Fixed) || so == FcState::Frozen {
             return;
         }
-        let mut x = Excited::new(5);
+        let mut x = Excited::new(5, tt);
         x.class_now_defined(a, sa);
         x.class_now_defined(o, so);
         let first = self.star_d_nodes(star)[0];
@@ -1020,8 +1026,11 @@ fn rigid_freedoms(kind: GComp, g: &BondGeometry, view: &ViewContext) -> RigidFre
     }
 }
 
-/// `DCM2_rigid_freedoms::mating_transform(other, &M)` (0x92df70) of two freedoms of the type 3 (a position and a
-/// direction): M moves `other` onto `this`. `None` for two different types (the result 0). O(1).
+/// `DCM2_rigid_freedoms::mating_transform(other, &M)` (0x92df70) of two freedoms of the same type: M moves `other`
+/// onto `this`. `None` for two different types (the result 0). O(1).
+///
+/// The type 1 (a direction) gives the rotation of step 1 about (0, 0), and the type 2 (a position) gives
+/// `then_translate(b − q)` with the positions b of `this` and q of `other`. The type 3 (a position and a direction):
 ///
 /// 1. M is the identity. With d and e the directions of `this` and of `other`: `then_rotate(q, d * e, d % e, L, A,
 ///    E)` (0xb199c0, [`Transform2d::then_rotate_composed`]) about the position q of `other`, with the linear and the
@@ -1042,13 +1051,29 @@ fn mating_transform(
     if this.kind != other.kind {
         return None;
     }
-    assert!(
-        this.kind == 3,
-        "DCM2_rigid_freedoms::mating_transform (0x92df70) of the type {} comes with task B.4",
-        this.kind
-    );
     let mut m = Transform2d::IDENTITY;
     let (d, e) = (this.direction, other.direction);
+    match this.kind {
+        // A direction: `then_rotate((0, 0), d * e, d % e, L, A, E)`.
+        1 => {
+            m.then_rotate_composed(
+                Vec2::new(0.0, 0.0),
+                d.cross(e),
+                d.dot(e),
+                r.linear,
+                r.angular,
+                r.relative,
+            );
+            return Some(m);
+        }
+        // A position: `then_translate(b − q)` with b of `this` and q of `other`.
+        2 => {
+            m.then_translate(this.position - other.position);
+            return Some(m);
+        }
+        3 => {}
+        kind => panic!("DCM2_rigid_freedoms::mating_transform (0x92df70) of the type {kind} comes with task B.4"),
+    }
     let cos = d.dot(e);
     let sin = d.cross(e);
     let q = other.position;
@@ -1110,5 +1135,34 @@ mod tests {
         assert_eq!(m.apply(other.position), Vec2::new(2.0, 1.0));
         let point = RigidFreedoms { kind: 2, ..other };
         assert!(mating_transform(&this, &point, &resolutions()).is_none());
+    }
+
+    /// The type 1 (a direction) turns about (0, 0), and the type 2 (a position) moves by the difference of the two
+    /// positions (`DCM2_rigid_freedoms::mating_transform`, 0x92df70).
+    #[test]
+    fn the_mating_transform_of_a_direction_turns_and_of_a_position_moves() {
+        let zero = Vec2::new(0.0, 0.0);
+        let this = RigidFreedoms {
+            kind: 1,
+            position: zero,
+            direction: Vec2::new(1.0, 0.0),
+        };
+        let other = RigidFreedoms {
+            direction: Vec2::new(1.0, 0.0),
+            ..this
+        };
+        let m = mating_transform(&this, &other, &resolutions()).expect("the same type");
+        assert_eq!(m.apply(Vec2::new(3.0, -4.0)), Vec2::new(3.0, -4.0));
+        let a = RigidFreedoms {
+            kind: 2,
+            position: Vec2::new(1.0, 2.0),
+            direction: zero,
+        };
+        let b = RigidFreedoms {
+            position: Vec2::new(4.0, -1.0),
+            ..a
+        };
+        let m = mating_transform(&a, &b, &resolutions()).expect("the same type");
+        assert_eq!(m.apply(b.position), a.position);
     }
 }

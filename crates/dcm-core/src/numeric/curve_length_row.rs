@@ -47,7 +47,7 @@ use crate::model::help_parameter::{ParametricLimits, map_to_period};
 use crate::model::kinds::GeometryKind;
 use crate::pgm::integrals::gl_table;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, FixedState};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 
 /// The type of a curve length row: slot 416 (`type`, 0x6cf0c0) gives 49.
 pub const CURVE_LENGTH_ROW_TYPE: i32 = 49;
@@ -616,7 +616,8 @@ impl<F: Application> System<F> {
     /// lengths.
     ///
     /// 1. The record of the curve gets `zero_derivatives(L, A)`: the derivatives of the curve components stay 0.0.
-    ///    An ellipse (the type 3) and a curve with a scaling freedom have more steps (task C.1nd).
+    ///    An ellipse (the type 3) gets the derivatives of its two radii from finite differences
+    ///    ([`Self::ellipse_length_radius_derivatives`]). A curve with a scaling freedom has more steps (task C.1nd).
     /// 2. `write_derivative_terms` of the curve for the row number.
     /// 3. A numeric parameter that is not fixed (+52 is not 1) and not locked (+24): with P′ (slot 61 with
     ///    `transformed` and the side 2) at its value, the column gets −|P′|/S (the first end) or +|P′|/S (the second
@@ -626,23 +627,32 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the row has no active row number or the curve has no record, for an ellipse, a scaling freedom, and a
-    /// record in a numerical set (task C.1nd), and for the panics of the evaluators.
-    pub fn curve_length_write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+    /// If the row has no active row number or the curve has no record, for a scaling freedom and a record in a
+    /// numerical set (task C.1nd), and for the panics of the evaluators.
+    pub fn curve_length_write_derivative(
+        &mut self,
+        s: &Subdiagram,
+        row: &MatrixRow,
+        j: &mut Matrix,
+        limits: &mut [f64],
+    ) {
         let c = row.curve_length.as_deref().expect("a curve length row");
         let number = usize::try_from(row.numbers[0]).expect("the curve length row has an active row number");
         let g = self.d_ends(c.d)[0];
         let record = Self::numeric_record(s, g).expect("the curve of a curve length row has a record (numeric_geom)");
+        let mut values = [0.0; COMPONENTS];
+        if self.geometry(g).kind == GeometryKind::ELLIPSE {
+            let ends = c.parameters.map(|p| p.numeric.value);
+            let [d3, d4] = self.ellipse_length_radius_derivatives(c.d, g, ends);
+            values[3] = d3;
+            values[4] = d4;
+        } else {
+            assert!(
+                !self.has_scaling_freedom(s, g),
+                "the scaling freedom of DCM2_curve_length_row::write_derivative (0x714c90) comes with task C.1nd"
+            );
+        }
         let (b, globals) = self.curve_length_curve(c.d);
-        assert!(
-            b.kind != GeometryKind::ELLIPSE,
-            "the radius derivatives (then_offset_1 and then_offset_2) of DCM2_curve_length_row::write_derivative \
-             (0x714c90) of an ellipse come with task C.1nd"
-        );
-        assert!(
-            !self.has_scaling_freedom(s, g),
-            "the scaling freedom of DCM2_curve_length_row::write_derivative (0x714c90) comes with task C.1nd"
-        );
         assert!(
             !(7..=10).contains(&self.geometry(record.node).kind.0),
             "convert_to_set_derivatives of DCM2_curve_length_row::write_derivative (0x714c90) comes with task C.1nd"
@@ -653,10 +663,7 @@ impl<F: Application> System<F> {
         if matches!(b.kind.0, 3 | 5) {
             step_limits[2] = core::f64::consts::FRAC_PI_8 * record.angle_scale;
         }
-        let derivatives = GeometryDerivatives {
-            values: [0.0; COMPONENTS],
-            step_limits,
-        };
+        let derivatives = GeometryDerivatives { values, step_limits };
         self.write_derivative_terms(s, record, number, &derivatives, j, limits);
         let scale = record.parameter_scale;
         for (i, p) in c.parameters.iter().enumerate() {
@@ -680,6 +687,54 @@ impl<F: Application> System<F> {
             }
         }
         self.write_variable_derivative(s, self.v_variable_g(crate::system::nodes::VNode::D(c.d)), number, j);
+    }
+
+    /// The radius derivatives of the curve length of an ellipse in `DCM2_curve_length_row::write_derivative`
+    /// (0x714c90, the decompiled lines 99 thru 141): the derivatives of the length L from `ends[0]` to `ends[1]`
+    /// (`total_curve_length`, slot 83) by the major radius (the component 3) and by the minor radius (the component 4),
+    /// as finite differences with the step of the linear resolution δ (manager globals +88). O(2^d) in the depth of
+    /// the halves of the three lengths.
+    ///
+    /// 1. The radii r1 and r2 (slots 57 and 58 with `true`), then L0.
+    /// 2. `then_offset_1((r1 + δ) − r1′)` (0x5bad50, with the radius r1′ read again), then L1, then
+    ///    `then_offset_1(r1 − r1″)` with the radius r1″ read again.
+    /// 3. The same with `then_offset_2` and the minor radius: L2.
+    /// 4. The results (L1 − L0)/δ and (L2 − L0)/δ.
+    ///
+    /// The offsets change the transform of the apply state of the ellipse. The two steps back do not always give the
+    /// bits of the old offsets, and the original keeps the result, as the port does.
+    ///
+    /// `gdb` measured the `feat` seed 3215: δ = 0x3eb0c6f7a0b5ed8d, and for example L0 = 0x4022b85f65b63385, L1 =
+    /// 0x4022b85fd519bf29, and L2 = 0x4022b85fb0d9b5b6.
+    ///
+    /// # Panics
+    ///
+    /// If a length fails: the original then reads a local that it did not write.
+    pub fn ellipse_length_radius_derivatives(&mut self, d: Id<DNode>, g: Id<GNode>, ends: [f64; 2]) -> [f64; 2] {
+        let step = self.globals.resolutions.linear;
+        let length = |s: &Self| {
+            let (b, globals) = s.curve_length_curve(d);
+            total_curve_length(&b, &globals, ends[0], ends[1]).expect(
+                "a failed length in the radius derivatives of DCM2_curve_length_row::write_derivative (0x714c90) \
+                 reads a local that the original did not write",
+            )
+        };
+        let major = self.ellipse_major_radius(g, true);
+        let minor = self.ellipse_minor_radius(g, true);
+        let l0 = length(self);
+        let up = major + step;
+        let delta = up - self.ellipse_major_radius(g, true);
+        self.then_offset_1(g, delta);
+        let l1 = length(self);
+        let delta = major - self.ellipse_major_radius(g, true);
+        self.then_offset_1(g, delta);
+        let up = minor + step;
+        let delta = up - self.ellipse_minor_radius(g, true);
+        self.then_offset_2(g, delta);
+        let l2 = length(self);
+        let delta = minor - self.ellipse_minor_radius(g, true);
+        self.then_offset_2(g, delta);
+        [(l1 - l0) / step, (l2 - l0) / step]
     }
 
     /// `DCM2_curve_length_row::update_variables(v)` (slot 352, 0x6d0b40) of the row `index` of `s`. O(1).

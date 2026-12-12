@@ -26,6 +26,7 @@ pub(crate) mod coincident;
 pub(crate) mod contradiction;
 pub(crate) mod equivalent;
 pub(crate) mod internal_freedom;
+pub(crate) mod local;
 pub(crate) mod make;
 pub(crate) mod merge;
 pub(crate) mod symmetric_about;
@@ -428,6 +429,9 @@ pub struct TypeClasses {
     /// The internal freedom of the equal intf node of each g node, tt, and index: the record of the g type class data
     /// (slots 15 and 17, `equal_intf_node` and `set_equal_intf_node`, 0x6147f0 and 0x614830)
     pub(crate) intf_nodes: HashMap<(Id<GNode>, u8, usize), Id<InternalFreedom>>,
+    /// The local types tables of each set (set +616, the tt 2): refer to the module `type_classes/local.rs`. The type
+    /// nodes of the local classes are the entries of the tt 2 in [`Self::type_nodes`].
+    pub(crate) local_tables: HashMap<Id<GNode>, local::LocalTables>,
 }
 
 impl TypeClasses {

@@ -392,6 +392,57 @@ impl LuSolver {
     }
 }
 
+/// The tolerance of the check of [`inverse`]: `qword_BA01A0` (0x3e694c583ada5b53, about 4.71e-8).
+pub const INVERSE_CHECK: f64 = f64::from_bits(0x3e69_4c58_3ada_5b53);
+
+/// `matrix::inverse(out, check)` (0x6bdab0): the inverse of a square matrix in `out`, column by column. Return
+/// `false` if [`LuSolver::initialise`] fails, or if `check` is set and the product of the matrix and the inverse is
+/// not the identity. O(n³).
+///
+/// 1. A [`LuSolver`] of the matrix. A failure of its initialise returns `false` and leaves `out` as it is.
+/// 2. For each column j: the side −e_j (each value 0.0, and −1.0 at j), which [`LuSolver::solve`] turns into the
+///    column j of the inverse. The column goes into the column j of `out`, with the rows of `out` as its stride.
+/// 3. With `check`: for each row r of the matrix and each column i of `out`, the sum from 0.0 of the products of the
+///    row and the column must be in [`INVERSE_CHECK`] of 1.0 if i = r, else of 0.0 (`comisd` with `ja`).
+///
+/// The size is the number of rows of the matrix.
+///
+/// # Panics
+///
+/// If the matrix is not square, or if `out` has fewer than n columns of n values.
+#[must_use]
+pub fn inverse(matrix: &Matrix, out: &mut Matrix, check: bool) -> bool {
+    let n = matrix.rows();
+    let mut lu = LuSolver::new(matrix);
+    if !lu.initialise() {
+        return false;
+    }
+    let ld = out.rows;
+    let mut column = vec![0.0; n];
+    for j in 0..n {
+        column.fill(0.0);
+        column[j] = -1.0;
+        lu.solve(&mut column);
+        out.data[j * ld..j * ld + n].copy_from_slice(&column);
+    }
+    if !check {
+        return true;
+    }
+    for r in 0..n {
+        for i in 0..n {
+            let mut sum = 0.0;
+            for k in 0..n {
+                sum += matrix.data[r + k * n] * out.data[i * ld + k];
+            }
+            let target = if i == r { (sum - 1.0).abs() } else { sum.abs() };
+            if target > INVERSE_CHECK {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

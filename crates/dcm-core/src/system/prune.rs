@@ -419,10 +419,15 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_splits(p);
-        // The tests of the lines 1654 and 1658, `DCM2_prune_symmetric_circles` (line 1656, no change in the measure),
-        // `DCM2_process_ellipse_cardinal_points` in its prune form (line 1660, the module
-        // `graph_rules::ellipse_cardinal`), and the tests of the lines 1662 to 1672. The caller reads no result.
-        if self.abort_tests(2) {
+        // The tests of the lines 1654 and 1658, `DCM2_prune_symmetric_circles` (line 1656, the module
+        // `graph_rules::symmetry_implies_identical`), `DCM2_process_ellipse_cardinal_points` in its prune form (line
+        // 1660, the module `graph_rules::ellipse_cardinal`), and the tests of the lines 1662 to 1672. The caller reads
+        // no result.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.prune_symmetric_circles(p);
+        if self.abort_tests(1) {
             return false;
         }
         let _ = self.process_ellipse_cardinal_points(p, false);
