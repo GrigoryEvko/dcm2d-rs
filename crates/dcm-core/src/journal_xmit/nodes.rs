@@ -2964,34 +2964,21 @@ impl<F: Application> Writer<'_, '_, F> {
             self.lines.entry_text("TEXT_LABEL", &text);
         }
         let bounds = equation.bounds;
-        // `DCM2_inequality_e_node::minimum` (0x65b920) gives the double of its stack frame, which only the callback
-        // writes. A callback with the result 0 leaves that double uninitialised, thus the port stops there.
-        let uninitialised = |name: &str| -> ! {
-            panic!(
-                "the debug transmit file of an inequality whose callback {name} gives no bound: \
-                 DCM2_inequality_e_node::minimum (0x65b920) and maximum (0x65b950) write an uninitialised stack \
-                 value (write_inequality, 0x3445d0)"
-            )
-        };
         let minimum = || {
             if !self.asks() {
                 return bounds.minimum;
             }
             let mut value = bounds.minimum;
-            if self.s.app.inequality_minimum(equation.app, &mut value) == 0 {
-                uninitialised("DCM_inequality_minimum");
-            }
-            value
+            let result = self.s.app.inequality_minimum(equation.app, &mut value);
+            asked_bound(result, value, bounds.minimum)
         };
         let maximum = || {
             if !self.asks() {
                 return bounds.maximum;
             }
             let mut value = bounds.maximum;
-            if self.s.app.inequality_maximum(equation.app, &mut value) == 0 {
-                uninitialised("DCM_inequality_maximum");
-            }
-            value
+            let result = self.s.app.inequality_maximum(equation.app, &mut value);
+            asked_bound(result, value, bounds.maximum)
         };
         let mut text = String::new();
         let variable = first.filter(|&v| self.s.is_variable_g(v) && !self.s.system_node(v));
@@ -3307,6 +3294,18 @@ struct Expression {
     given: String,
 }
 
+/// The bound of `DCM2_inequality_e_node::minimum` (0x65b920) or `maximum` (0x65b950) after the callback
+/// `inequality_minimum` or `inequality_maximum` with the result `result` and the written `value`: `value`, or the
+/// cached bound (+48 for the minimum, +56 for the maximum) for the result 0. O(1).
+///
+/// A defect of the original: the two functions return the double of their stack frame (`[rsp+8]`), which only the
+/// callback writes, and they do not read the result. A callback with the result 0 (no bound) thus leaves the
+/// returned double unwritten, though the cached flag (+40 or +41, slots 17 and 18) of `write_inequality` (0x3445d0)
+/// says that the bound exists. The port gives the cached bound, the value that the system solved with.
+fn asked_bound(result: i32, value: f64, cached: f64) -> f64 {
+    if result == 0 { cached } else { value }
+}
+
 /// `DCM2_enum_to_string(DCM_underdefined_g_status)` of the library: the name of one bit. The library has names for
 /// the bits 0x10000 and 0x40000 thru 0x400000, which the header gives no text in `texts`.
 ///
@@ -3361,6 +3360,13 @@ pub fn underdefined_text(bits: i32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A callback with the result 0 gives the cached bound, where the original returns an unwritten stack double.
+    #[test]
+    fn an_inequality_callback_with_no_bound_gives_the_cached_bound() {
+        assert_eq!(asked_bound(1, 2.5, -1.0), 2.5);
+        assert_eq!(asked_bound(0, f64::NAN, -1.0), -1.0);
+    }
 
     #[test]
     fn the_short_status_texts_agree_with_the_original() {

@@ -201,11 +201,9 @@ impl<F: Application> System<F> {
     ///
     /// The tests of slot 165 ([`Self::pgm_interpolation_help_parameter`]), with `get_g_of_d(d, 1)` that gives 1 and
     /// `DCM2_is_interpolation_point` of the geometry of `g` two times. Then `DCM2_idim_sys_manager::help_parameters(d,
-    /// values)` (0x692b90) writes the two values ([`Self::help_parameters`]).
-    ///
-    /// # Panics
-    ///
-    /// For an end with no help object: the original then writes an unset stack value.
+    /// values)` (0x692b90) writes the two values ([`Self::defined_help_parameters`]). For an end with no help object,
+    /// the original writes the unset local of `DCM2_dimension_data::dimension_parameter` (0x384810), and the port
+    /// writes [`crate::system::curves::DEFINED_HELP_PARAMETER`].
     pub fn pgm_interpolation_help_parameters(&self, g: Id<GNode>, d: Id<DNode>) -> Option<[f64; 2]> {
         let kind = self.geometry(g).kind.0;
         if !(matches!(kind, 4 | 5) || (18..=21).contains(&kind)) {
@@ -220,14 +218,10 @@ impl<F: Application> System<F> {
         if !is_interpolation_point(kind, self.d_nodes[d].data.kind.0, kind) {
             return None;
         }
-        let (_, values) = self.help_parameters(crate::system::curves::HelpDimension::D(d));
-        match values {
-            [Some(first), Some(second)] => Some([first, second]),
-            _ => not_ported(
-                "has_interpolation_help_parameters with an end with no help object (an unset stack value)",
-                0x81_4e50,
-            ),
-        }
+        Some(
+            self.defined_help_parameters(crate::system::curves::HelpDimension::D(d))
+                .1,
+        )
     }
 
     /// The test of the slots 165 and 166 on the dimension data of `d`: slot 16 (`enquire_help_point(geometry)`,
