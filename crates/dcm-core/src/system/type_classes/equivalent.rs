@@ -377,7 +377,7 @@ impl GeoView {
     }
 
     /// Slot 26 (`inverted`) of the view: the flag +56 of a circle (0x4bb570), else `false`. O(1).
-    const fn inverted(&self) -> bool {
+    pub(crate) const fn inverted(&self) -> bool {
         matches!(self.geo, Geo2d::Cir { inverted: true, .. })
     }
 
