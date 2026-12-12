@@ -33,6 +33,7 @@ use crate::model::status::NodeStatus;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::pattern_star::PATTERN_STAR_D;
+use crate::system::type_classes::{GComp, TypeClass};
 
 /// The `DCM_bs_dependence` value of an interpolation spline: slot 52 of the node data
 /// (`an_interp_dependent_spline`) is true for it.
@@ -73,10 +74,9 @@ impl<F: Application> System<F> {
         if !interp && self.my_set(g).is_some() {
             return false;
         }
-        assert!(
-            !self.use_t_nodes(self.partition_of(g)),
-            "imply_tan (0x9a9a00) with t nodes comes with task B.3"
-        );
+        if self.use_t_nodes(self.partition_of(g)) {
+            return self.imply_tan_with_t_nodes(g, (first, second), t, a6);
+        }
         let a = self.control_point_at(g, first);
         let b = self.control_point_at(g, second);
         assert!(
@@ -117,6 +117,116 @@ impl<F: Application> System<F> {
             }
         }
         result
+    }
+
+    /// The branch of `imply_tan` (0x9a9a00, the decompiled lines 120 thru 299) with `use_t_nodes`, for the spline `g`
+    /// with the control points `first` (A) and `second` (B) at the end knot `t`. The result is `true` if the function
+    /// made a COINCIDENT. O(b·i) in the bonds of `g` and the bond items of the line classes, plus the callees.
+    ///
+    /// 1. A null A or B gives `false` (a null A with a B reads `get_interpolation_point`, task B.3). CA and CB are the
+    ///    point classes of A and B (`DCM2_g_node::point_class`, 0xb37380).
+    /// 2. Each active TANGENT bond h of `g` (`store_all_active`, from the top of the stack) to a line L, with the d
+    ///    node T of h and the line class LC of L (`DCM2_g_node::line_class`, 0xb373e0):
+    ///    - With `a6`: if `LC.coincident(CB, true, &D, null)` (slot 256, `DCM2_pos_type_class::coincident`,
+    ///      0xb30240, [`Self::class_coincident`]) gives `true`: T gets `prune_with_t_nodes(1, PRUNED)` if
+    ///      `LC.coincident(CA, true)` is also `true` and T has no specified alignment (the flag 0x40 of its
+    ///      dimension data, slot 40). Else, if h has a fixed parameter and `LC.coincident(CA, false)` is `true`, D
+    ///      gets slot 58 (`prune`) with the status 14.
+    ///    - Without `a6`: `effectively_coi(A, L)` must be `true`. With a parameter of h (`has_parameter`),
+    ///      `parameter_at(h, t)` must be `true`. Without one, the help parameter of the end of h on `g` must be at
+    ///      `t` ([`Self::tangent_at_knot`]). Then (`LABEL_77`) the COINCIDENT of B and L
+    ///      ([`Self::implied_line_coincident`]) in the system dimension list of the partition of L (the list argument
+    ///      of `make_constraint` is null). A new COINCIDENT gives the result `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a line with no line class (the original calls slot 256 of a null pointer), for the loop
+    /// "imply_from_tangent" of `collect_constraint_loops(2)`, and for the panics of the callees.
+    fn imply_tan_with_t_nodes(&mut self, g: Id<GNode>, (first, second): (i32, i32), t: f64, a6: bool) -> bool {
+        let a = self.control_point_at(g, first);
+        let b = self.control_point_at(g, second);
+        assert!(
+            a.is_some() || b.is_none(),
+            "get_interpolation_point in imply_tan (0x9a9a00) with t nodes comes with task B.3"
+        );
+        let (Some(a), Some(b)) = (a, b) else {
+            return false;
+        };
+        let (class_a, class_b) = (self.point_class(a), self.point_class(b));
+        let mut tangents = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
+        let mut result = false;
+        for &h in tangents.iter().rev() {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let tangent = self.bonds[h].d_node;
+            let line_class = self.node_class(line, GComp::LINE).expect(
+                "the line of a TANGENT in imply_tan (0x9a9a00) has a line class: the original calls its slot 256",
+            );
+            if a6 {
+                let Some(found) = self.class_coincident(line_class, class_b, true) else {
+                    continue;
+                };
+                let aligned = self.d_nodes[tangent].data.flags & ALIGNMENT_SPECIFIED != 0;
+                if self.class_coincident(line_class, class_a, true).is_some() && !aligned {
+                    let _ = self.prune_with_t_nodes(tangent, NodeStatus::Pruned);
+                } else if self.has_fixed_parameter(h) && self.class_coincident(line_class, class_a, false).is_some() {
+                    let _ = self.prune_d_node(found, NodeStatus::Pruned);
+                }
+                continue;
+            }
+            if !self.effectively_coi(a, line) {
+                continue;
+            }
+            let at_knot = if self.has_parameter(h) {
+                self.parameter_at(h, t)
+            } else {
+                self.tangent_at_knot(g, h, t)
+            };
+            if !at_knot {
+                continue;
+            }
+            let list = self.partitions[self.partition_of(line)].system_dimensions;
+            if self.implied_line_coincident(b, line, list, false) {
+                assert!(
+                    !self.collect_constraint_loops(self.partition_of(line), 2),
+                    "the DCM2_constraint_loop \"imply_from_tangent\" of imply_tan (0x9a9a00) comes with task {}",
+                    crate::system::value_nodes::TASK
+                );
+                result = true;
+            }
+        }
+        result
+    }
+
+    /// `DCM2_pos_type_class::coincident(other, active, &d, null)` (slot 256, 0xb30240) of the class `class`: the d node
+    /// of the first bond item of `class` (the list +104, from the head) whose other item (+80) is in the class
+    /// `other` and whose bond (+64) has a COINCIDENT d node. With `active`, the walk stops at the first passive item
+    /// (+52 is 1) with no result. `None` for no such item, also for a null `other`. O(i) for i items of the class.
+    ///
+    /// Each class of the kinds other than the direction (1) is a `DCM2_pos_type_class`
+    /// (`make_new_type_class`, 0x614a70). The base `DCM2_type_class::coincident` (0xb301e0) gives 0.
+    fn class_coincident(&self, class: Id<TypeClass>, other: Option<Id<TypeClass>>, active: bool) -> Option<Id<DNode>> {
+        let tc = &self.type_classes;
+        if tc.class(class).kind() == GComp::DIRECTION {
+            return None;
+        }
+        for &t in &tc.class(class).items {
+            let item = tc
+                .item(t)
+                .expect("an item of the list +104 of a type class is not erased");
+            if active && item.passive {
+                return None;
+            }
+            let partner = item.partner.and_then(|p| tc.item(p)).map(|p| p.class);
+            let d = self.bonds[item.bond].d_node;
+            if partner.is_some() && partner == other && self.d_nodes[d].kind == ConstraintKind::COINCIDENT {
+                return Some(d);
+            }
+        }
+        None
     }
 
     /// The test of `imply_tan` (0x9a9a00) that the TANGENT bond `h` of the spline `g` touches `g` at the knot `t`.
