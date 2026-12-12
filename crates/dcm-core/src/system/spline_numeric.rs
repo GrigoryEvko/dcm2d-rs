@@ -38,10 +38,11 @@ impl<F: Application> System<F> {
     /// min) if that is more than lo. The result is S·10 if hi − lo is not more than E (manager globals +104, `jbe`,
     /// thus also for a NaN), else S/(hi − lo).
     ///
+    /// A spline with no limits (a periodic spline) has no loop: hi is the period (slot 71, hi − lo) plus lo.
+    ///
     /// # Panics
     ///
-    /// For a spline that is not limited (a periodic spline, the period of slot 71), and for the panics of the
-    /// evaluator: task B.3.
+    /// For the panics of the evaluator: task B.3.
     ///
     /// A parametric curve of the application (the type 4, `DCM2_parametric`) takes the same steps with its limits (slot
     /// 66, [`crate::system::parametric::ParametricGeometry::limits`]), the snapped parameter of its discontinuity map
@@ -55,12 +56,14 @@ impl<F: Application> System<F> {
             self.spline(g).limits
         };
         if !limits.limited {
-            assert!(
-                parametric,
-                "set_parameter_scale (0xaad050) of a periodic spline comes with task B.3"
-            );
-            // Slot 568 (`parametric_period`) plus the second output of slot 66.
-            let range = (self.parametric_curve(g).period + limits.lo) - limits.lo;
+            // Slot 568 (`parametric_period`) plus the second output of slot 66. The period of a spline is +432
+            // (`DCM2_spline::parametric_period`, 0x32ebd0): hi − lo of `update_dcm_spline_geometry` (0x5db6f0).
+            let period = if parametric {
+                self.parametric_curve(g).period
+            } else {
+                limits.hi - limits.lo
+            };
+            let range = (period + limits.lo) - limits.lo;
             return if jbe(range, self.globals.resolutions.relative) {
                 size * 10.0
             } else {

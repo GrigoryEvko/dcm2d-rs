@@ -11,7 +11,7 @@ use dcm_frustum::app::Application;
 use crate::model::arena::Id;
 use crate::model::dimension::flags;
 use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{DNode, GNode};
 use crate::system::pp_alignment::PpAlignmentHandler;
 use crate::system::{Partition, System};
@@ -148,17 +148,7 @@ impl<F: Application> System<F> {
             contradicted = true;
         }
         let list = self.partitions[p].system_dimensions;
-        let kind = if parallel {
-            ConstraintKind::PARALLEL
-        } else {
-            ConstraintKind::PERPENDICULAR
-        };
-        let d = self.make_unpruned_constraint(g1, g2, kind, list);
-        self.set_alignment(d);
-        self.update_type_classes_of_new_d(p, d);
-        self.prune_new_identity(g1, g2, d);
-        let class = self.g_nodes[g1].classes[0];
-        self.update_parallel_class(p, g2, if parallel { class } else { class.wrapping_neg() });
+        let d = self.make_pp_constraint(p, list, g1, g2, parallel);
         let data = &mut self.d_nodes[d].data;
         data.flags |= SPECIFIED_AND_LOCKED;
         if sense {
@@ -173,5 +163,36 @@ impl<F: Application> System<F> {
             self.set_end_classes(d, handler);
         }
         (true, contradicted)
+    }
+
+    /// `DCM2_g_node::make_constraint(g1, PARALLEL or PERPENDICULAR, g2, list, null, null, NOT_SPECIFIED, false, true)`
+    /// (0x5f12d0) in the partition `p`: the new d node between `g1` and `g2`, at the head of `list`. O(c) in the
+    /// parallel class of `g2`.
+    ///
+    /// The steps: the plain d node, slot 258 (`set_alignment`), the type classes of the new d node, the prune of a new
+    /// identity, and the parallel class of `g2` (the class of `g1` for a PARALLEL, its negative class for a
+    /// PERPENDICULAR). The callers `DCM2_pp_alignment_handler::add_one` (0x85d390) and the two set functions of
+    /// `DCM2_par_or_perp_alignable_pair` (0x266bf0, 0x266ce0) give the system dimension list (+144) and then write
+    /// the alignment flags. `sym_sym_ladder` (0xa939f0) gives its list (a10).
+    pub(crate) fn make_pp_constraint(
+        &mut self,
+        p: Id<Partition>,
+        list: Id<NodeList<DNode>>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        parallel: bool,
+    ) -> Id<DNode> {
+        let kind = if parallel {
+            ConstraintKind::PARALLEL
+        } else {
+            ConstraintKind::PERPENDICULAR
+        };
+        let d = self.make_unpruned_constraint(g1, g2, kind, list);
+        self.set_alignment(d);
+        self.update_type_classes_of_new_d(p, d);
+        self.prune_new_identity(g1, g2, d);
+        let class = self.g_nodes[g1].classes[0];
+        self.update_parallel_class(p, g2, if parallel { class } else { class.wrapping_neg() });
+        d
     }
 }

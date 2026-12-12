@@ -341,8 +341,10 @@ impl<F: Application> System<F> {
     /// jiggle.
     ///
     /// 1. `DCM2_g_node_list::reset_transforms` (0x728a00) on the resolved list: slot 27 (`reset_transform(false)`,
-    ///    [`Self::reset_transform`]) of slot 20 (`geometry_freedom`) of the geometry of each node. The port has no
-    ///    member list (slot 26).
+    ///    [`Self::reset_transform`]) of slot 20 (`geometry_freedom`) of the geometry of each node, and after a node
+    ///    with a member list (slot 26, a set of the application) the same walk of that list ([`Self::g_list_tree`]).
+    ///    Measured with `gdb` in the `matrix` session of the seed 2121: in the `re_evaluate` after the edit of two
+    ///    DISTANCE values, each `reset_during_steps` resets the line 5, a member of a set (the walk calls itself).
     /// 2. `unlock_help_points_for_compute` (0x72e490) on the dimension list and the system dimension list:
     ///    `DCM2_dimension_data::unlock_for_compute` (0x3864a0) writes 0 into +32 of each help object.
     /// 3. In a state of [`Self::jiggled_geometries_compute`] (the evaluator +3280 is null):
@@ -359,7 +361,7 @@ impl<F: Application> System<F> {
     pub(crate) fn reset_during_steps(&mut self, p: Id<Partition>) {
         let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
         let epsilon = self.globals.resolutions.relative;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
+        for g in self.g_list_tree(self.partitions[p].resolved) {
             if let Some(size) = self.g_nodes[g].equal_size.as_deref_mut() {
                 let undo = size.undo_for_dynamic;
                 scalar_freedom::reset_transform(&mut size.transforms, state, false, undo, undone, epsilon);
