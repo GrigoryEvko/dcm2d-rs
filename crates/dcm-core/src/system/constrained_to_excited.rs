@@ -170,6 +170,7 @@ use std::collections::HashSet;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::e_node::ENode;
 use super::move_evaluate::{G_MOVE_TRANSFORM, G_MOVED};
 use super::nodes::{Bond, GNode, Geometry};
 use super::type_classes::equivalent::GeoView;
@@ -274,6 +275,9 @@ pub(super) struct Excited {
     intf_fixed: Flagged<InternalFreedom>,
     /// The flagged nodes +12880: the classes of `class_now_defined` while `solve_stack` runs (the byte +14009)
     partial: Flagged<TypeClass>,
+    /// The stack +8624: the e nodes that `propagate_equations` (0x4a9f20) used, each with the integer +48 at 1. The
+    /// destructor writes 0 into the integer +48 of each node of the stack.
+    used_equations: Vec<Id<ENode>>,
     /// The bytes +13976 thru +13979: a contradiction (+13976) and the other three stops of the analysis
     stops: [bool; 4],
     /// The byte +14008: `determine_defined_classes` of the direction classes
@@ -295,6 +299,7 @@ impl Excited {
             intf_defined: Flagged::default(),
             intf_fixed: Flagged::default(),
             partial: Flagged::default(),
+            used_equations: Vec::new(),
             stops: [false; 4],
             direction_only: false,
             solving_stack: false,
