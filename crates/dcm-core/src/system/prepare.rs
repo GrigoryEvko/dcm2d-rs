@@ -481,6 +481,11 @@ impl<F: Application> System<F> {
             self.initialise_t_node(p, g);
             return;
         }
+        if self.g_nodes[g].value_node.is_some() {
+            // Slot 194 of a scalar value and of a t value is `DCM2_scalar_value_g_node::initialise` (0x952a30).
+            self.initialise_value_g_node(p, g);
+            return;
+        }
         if let Some(data) = self.g_nodes[g].app_set.as_deref_mut() {
             // `DCM2_set_g_node::initialise` (0x961d80): +528 = 0, then the base function.
             data.unmovable = 0;
@@ -606,9 +611,21 @@ impl<F: Application> System<F> {
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
         if self.d_nodes[d].app_equal_t.is_some() {
-            // Slot 51 of `DCM2_application_equal_t_node` is its own function (0xaf79c0).
+            // Slot 51 of `DCM2_application_equal_t_node` is its own function (0xaf79c0): the base function with
+            // `(false, true, false)` first, then the t values and the prune.
+            self.initialise_base_d_node(d, Some(false));
             self.initialise_application_equal_t(d);
+            return;
         }
+        self.initialise_base_d_node(d, a1);
+    }
+
+    /// The base `DCM2_d_node::initialise(a1, true, false)` (0x414740) of [`Self::initialise_d_node_with`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::initialise_d_node_with`].
+    fn initialise_base_d_node(&mut self, d: Id<DNode>, a1: Option<bool>) {
         if let Some(class) = self.d_nodes[d].t_d.as_mut() {
             // Slot 51 of a `DCM2_t_curve_length_d_node` (0xaf1f30) writes null into +328 before the base function. A
             // `DCM2_t_equal_derivative_d_node` has the base slot 51.

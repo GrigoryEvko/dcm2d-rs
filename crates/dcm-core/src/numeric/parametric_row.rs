@@ -122,10 +122,14 @@ pub struct SubdiagramParameter {
 }
 
 impl SubdiagramParameter {
-    /// `DCM2_subdiagram_parameter::allocate_parameter_row()` (0xacf5b0) without t nodes: the fixed status of the
-    /// numeric parameter is not 1. O(1).
+    /// `DCM2_subdiagram_parameter::allocate_parameter_row()` (0xacf5b0). Without `use_t_nodes` (`t_nodes`): the fixed
+    /// status of the numeric parameter is not 1. With it: the byte +72 (the end is an alias parametric), because the
+    /// port has no t node at +48 and no t node at the bond (+80, refer to `make_subdiagram_parameter`). O(1).
     #[must_use]
-    pub const fn allocate_parameter_row(&self) -> bool {
+    pub const fn allocate_parameter_row(&self, t_nodes: bool) -> bool {
+        if t_nodes {
+            return self.alias;
+        }
         self.numeric.fixed != PARAMETER_FIXED
     }
 
@@ -253,8 +257,8 @@ impl<F: Application> System<F> {
     /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
     ///   4 to 6.
     ///
-    /// The bytes +368 and +376 (`use_t_nodes`) of the subdiagram are clear in the port: only the t nodes and the
-    /// first-order analysis (`process_for_foa`) write them. The byte +448 is [`Subdiagram::fixed_hp_pass`].
+    /// The byte +368 is [`Subdiagram::foa`], the byte +376 is `use_t_nodes` ([`Self::subdiagram_t_nodes`]), and the
+    /// byte +448 is [`Subdiagram::fixed_hp_pass`].
     ///
     /// Measured with `gdb` in the generated CAD model of seed 11949: the four tests run and give 0 for the COINCIDENT
     /// of a point and an ellipse.
@@ -283,8 +287,9 @@ impl<F: Application> System<F> {
             !self.fixed_sing_tang_gates(s, d),
             "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"
         );
+        // `possible_cp_parametric_row` gives 0 at once with the byte +376 (t nodes).
         assert!(
-            !s.fixed_hp_pass || node.flags & 0x20 != 0 || !regenerated(g1),
+            !s.fixed_hp_pass || node.flags & 0x20 != 0 || !regenerated(g1) || self.subdiagram_t_nodes(s),
             "the body of possible_cp_parametric_row (0xabe3c0) in the fixed help-point pass comes with task N.3"
         );
         false
@@ -345,7 +350,8 @@ impl<F: Application> System<F> {
         ];
         let mut count = 1;
         if !zero_curvature {
-            count += parameters.iter().filter(|p| p.allocate_parameter_row()).count();
+            let t_nodes = self.subdiagram_t_nodes(s);
+            count += parameters.iter().filter(|p| p.allocate_parameter_row(t_nodes)).count();
         }
         self.initialise_parameters(s, d, &mut parameters);
         self.process_fixed_end_tangent(d, &parameters);
@@ -442,7 +448,7 @@ impl<F: Application> System<F> {
     /// its d node. O(1).
     ///
     /// 1. +72 gets `an_alias_parametric` of the g node of the bond.
-    /// 2. With no t node (+80 of the bond, which the port does not have), `allow` is
+    /// 2. With no t node (+80 of the bond; a bond with a t node is a named stop), `allow` is
     ///    `DCM2_mr_util::allow_parameter_to_be_fixed(h, subdiagram)` (0x71f750,
     ///    [`Self::allow_parameter_to_be_fixed`]). The parameter is fixed if `allow` and `zero_curvature`, or if the
     ///    end is not an alias parametric.
@@ -451,7 +457,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the dimension data of a renormalised d node, and for the panics of
+    /// For the dimension data of a renormalised d node, for a bond with a t node, and for the panics of
     /// [`Self::allow_parameter_to_be_fixed`].
     pub fn make_subdiagram_parameter(
         &self,
@@ -465,6 +471,12 @@ impl<F: Application> System<F> {
         assert!(
             !self.split_nodes.renormalised.contains_key(&d),
             "slot 170 (dimension_data) of a renormalised d node in DCM2_subdiagram_parameter (0xacf030) comes with task B.5"
+        );
+        assert!(
+            self.bonds[h].t_node.is_none(),
+            "the t node of the bond (start_of_numerical_solve and temporary_t_node) in DCM2_subdiagram_parameter \
+             (0xacf030) comes with task {}",
+            crate::system::value_nodes::TASK
         );
         let alias = self.an_alias_parametric(g);
         let allow_fixed = self.allow_parameter_to_be_fixed(s, h);

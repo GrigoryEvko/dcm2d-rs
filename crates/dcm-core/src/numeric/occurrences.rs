@@ -237,8 +237,8 @@ impl<F: Application> System<F> {
     ///    [`matrix_rank_with_shifted_dependence`]) gives the rank r, the count c, and the values of a
     ///    `DCM2_row_dependence` (a failure gives the values of `zero_matrix`). e = m − r, and with `shift` e − c. An
     ///    e of 0 or less gives 0 with no change.
-    /// 3. With "use best code" (manager globals +19), with a row that has the byte +69, or with t nodes (+376), the
-    ///    dependence gets [`RowDependence::eliminate_weak_dependences`].
+    /// 3. With "use best code" (manager globals +19), with a row that has the byte +69, or with t nodes (+376,
+    ///    [`Self::subdiagram_t_nodes`]), the dependence gets [`RowDependence::eliminate_weak_dependences`].
     /// 4. The walk of the row numbers i from m − 1 down to 0, for each dependent i (`A > d_i` is false). For each row
     ///    from the head of the list +304 without the byte +69: a row with a count not more than e, the first number
     ///    i, slot 584 (`possible_occ_row(false)`, [`Self::possible_occ_row`]), and only dependent numbers is the
@@ -290,7 +290,8 @@ impl<F: Application> System<F> {
             return 0;
         }
         let occ_rows = s.rows.iter().any(|row| row.occ);
-        if self.globals.use_best_code || occ_rows {
+        let t_nodes = self.subdiagram_t_nodes(s);
+        if self.globals.use_best_code || occ_rows || t_nodes {
             dependence.eliminate_weak_dependences();
         }
         let independent = |i: i32| usize::try_from(i).is_ok_and(|i| dependence.base_independent(i));
@@ -308,13 +309,13 @@ impl<F: Application> System<F> {
                 let count = i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
                 let whole = excess >= count
                     && row.numbers.first() == Some(&number)
-                    && self.possible_occ_row(row, false)
+                    && self.possible_occ_row(row, false, t_nodes)
                     && row.numbers.iter().all(|&x| x < 0 || !independent(x));
                 if whole {
                     chosen = Some((index, -1));
                     break 'numbers;
                 }
-                if second.is_none() && count != 1 && self.possible_occ_row(row, true) {
+                if second.is_none() && count != 1 && self.possible_occ_row(row, true, t_nodes) {
                     if let Some(k) = row.numbers.iter().position(|&x| x == number) {
                         second = Some((index, i32::try_from(k).unwrap_or(i32::MAX)));
                     }
@@ -360,14 +361,15 @@ impl<F: Application> System<F> {
     /// - A pp on l row (0x6d8770): `false` if one of its two points (+72 and +80) has the global fixed state 1. Else
     ///   the tests of its own slot 632, as [`Self::omit_from_solve_constraints`] without the level.
     /// - A parametric row (0x6cfe50) and a singular tangent row (0x6cfcc0): "use best code" (manager globals +19).
-    ///   The parametric row reads the t nodes (+376) first, which the port does not have.
+    ///   The parametric row reads the t nodes first (`t_nodes`, the byte +376 of the subdiagram): with one row
+    ///   number (+64), the result is `true`.
     /// - A pattern row (`DCM2_star_row::possible_occ_row`, 0x6d2960): `false` if `gact_node`, `goth_node`, or the g
     ///   node of the first bond of the third star d node (+544) of its star has the global fixed state 1.
     /// - An equal derivative row (0x6d3240): [`Self::equal_derivative_possible_occ_row`].
     /// - A parameter row (0x6d5f30, 0x6cfce0): [`Self::parameter_possible_occ_row`].
     /// - A scale row (0x6cfce0): `false`.
     #[must_use]
-    pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
+    pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool, t_nodes: bool) -> bool {
         // Slot 584 of a scale row is 0x6cfce0, which gives 0.
         if row.scale.is_some() {
             return false;
@@ -382,6 +384,11 @@ impl<F: Application> System<F> {
             && st.class != super::singular_tangent_row::SingularClass::Tangent
         {
             return false;
+        }
+        // `DCM2_parametric_row::possible_occ_row` (0x6cfe50): with t nodes (the byte +376 of the subdiagram of the
+        // row) and one row number (the count +64), the result is `true`.
+        if row.parametric.is_some() && row.numbers.len() == 1 && t_nodes {
+            return true;
         }
         if row.parametric.is_some() || row.singular.is_some() {
             return self.globals.use_best_code;

@@ -82,7 +82,9 @@
 //!   0x6a9350), and the curve of a t d node end as the geometry of its help object.
 //! - The walks of the rules of the equal t values of `DCM2_make_t_node_implications` (0xb0fb60, the submodules
 //!   `implications`, `imply_equal_t`, and `occ`): each rule reads the bonds, the classes, and the t nodes as the
-//!   original does, and each call that makes a t value g node or a constraint is a named stop.
+//!   original does. `make_equal_t_value` makes the t value g nodes ([`super::value_nodes`]), and each call that makes
+//!   a constraint is a named stop.
+//! - The satisfied test of a t star d node (`DCM2_t_star::satisfied`, 0xb2d7f0) and of an `EQUAL_T` d node.
 //!
 //! Each other function of the original that makes a t node, or that acts only on t nodes, is a named stop with its
 //! name and address (`t_node_stop` and `System::stop_with_t_nodes`), at the first point where the path of the
@@ -458,8 +460,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With `use_t_nodes`, for an offset curve in the partition (`DCM2_imply_from_offset_t_nodes` has no port), and
-    /// for the panics of [`Self::imply_equal_derivatives_of_list`].
+    /// With `use_t_nodes`, for an offset curve in the partition (`DCM2_imply_from_offset_t_nodes` has no port), for a
+    /// value g node in the unknown list, and for the panics of [`Self::imply_equal_derivatives_of_list`].
     pub(crate) fn imply_more_from_t_nodes(&self, p: Id<Partition>) -> bool {
         if !self.use_t_nodes(p) {
             return false;
@@ -471,9 +473,20 @@ impl<F: Application> System<F> {
             );
         }
         // `DCM2_equal_t_occ::imply_from_equal_derivatives()` (0xb0efa0): an empty `unknown_list` gives `false`. The
-        // walk of the value g nodes (slot 281) after the list form finds none: the port makes no `DCM2_value_g_node`
-        // (no scalar value, t value, or vec 2d value g node).
+        // point branch of the list form reads the t values of the t nodes (`my_t_value`), and the walk of the value g
+        // nodes (slot 281, the slots 372 thru 374) follows the list form: with a value g node in the list, these walks
+        // have no port.
         let unknown = self.partitions[p].unknown;
+        if nodes_of(&self.g_nodes, &self.g_lists, unknown)
+            .into_iter()
+            .any(|g| self.g_nodes[g].value_node.is_some())
+        {
+            t_node_stop(
+                "DCM2_equal_t_occ::imply_from_equal_derivatives with a value g node (verify, prune, and \
+                 imply_equivalences of the value g nodes)",
+                0xb0_efa0,
+            );
+        }
         self.imply_equal_derivatives_of_list(unknown)
     }
 
@@ -484,8 +497,8 @@ impl<F: Application> System<F> {
     ///   first +16 bonds, from the head) with a d node of the type 75 (`T_CURVATURE`). The second such bond merges the
     ///   scalar value g nodes at the other ends and prunes the d nodes.
     /// - A point (the type 0) gets `imply_equal_direction_on_singular_tangents` (0xb0e9d0) of its class. That walk
-    ///   needs the t value g node (`my_t_value`) of a t node at the other end of a COINCIDENT, which the port does not
-    ///   make: it does nothing.
+    ///   needs the t value g node (`my_t_value`) of a t node at the other end of a COINCIDENT. The caller stops for a
+    ///   value g node in the unknown list (the list of each t value g node), thus the walk does nothing here.
     /// - Each other node with a member list (slot 26, a set) gets the same walk of the list.
     ///
     /// # Panics

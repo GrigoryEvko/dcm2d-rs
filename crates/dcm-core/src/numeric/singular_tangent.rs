@@ -1088,9 +1088,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. [`Self::find_identical`] of the three g nodes must give three nodes.
     /// 2. The byte +376 of the subdiagram (`use_t_nodes`, written by the constructor 0xabd7d0) tests the types 3 to 6
-    ///    of the second and third node: a type 4 to 6 gives `false`, and an ellipse reads the t node +80 of the other
-    ///    bond of the COINCIDENT. With the byte clear, the step has no effect. `gdb` measured the byte 0 in 42 calls of
-    ///    eight `wide` sessions with an ellipse.
+    ///    of the second and third node: a type 4 to 6 gives `false`, and an ellipse gives `false` if the other bond of
+    ///    its COINCIDENT (+48 or +56) has a t node (+80). With the byte clear, the step has no effect. `gdb` measured
+    ///    the byte 0 in 42 calls of eight `wide` sessions with an ellipse.
     /// 3. [`Self::find_repeated_constraint`] of the COINCIDENT (+48) gives v20, which goes to `found_active_hcoi1`:
     ///    with "use best code" clear, +8 and +48 get v20. The TANGENT (+64) gives v21, which goes into +64, because
     ///    the bonds have no +80 and "use best code" is clear. The other COINCIDENT (+56) gives v22. If v22 is not
@@ -1104,8 +1104,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse with t nodes (the byte +376), for the panics of [`Self::find_identical`] and
-    /// [`Self::find_repeated_constraint`], and of [`Self::implied_in_subdiagram`].
+    /// For the panics of [`Self::find_identical`] and [`Self::find_repeated_constraint`], and of
+    /// [`Self::implied_in_subdiagram`].
     pub fn find_nodes_in_subdiagram(&self, s: &Subdiagram, data: &mut SingTangData) -> bool {
         let [g1, g2, g3] = data
             .g
@@ -1117,15 +1117,18 @@ impl<F: Application> System<F> {
         ) else {
             return false;
         };
-        // The byte +376 of the subdiagram is `use_t_nodes` of its partition (the constructor 0xabd7d0).
-        if self.use_t_nodes(self.subdiagram_partition(s)) {
-            for g in [i2, i3] {
+        // The byte +376 of the subdiagram is `use_t_nodes` of its partition (the constructor 0xabd7d0). An ellipse
+        // gives `false` if the pair of the COINCIDENT of the data (+48 for i2, +56 for i3) has a t node (+80).
+        if self.subdiagram_t_nodes(s) {
+            for (g, h) in [(i2, data.coincident), (i3, data.other)] {
                 match self.geometry(g).kind.0 {
-                    3 => not_ported(
-                        "the t node (+80) of the other bond of an ellipse in find_nodes_in_subdiagram",
-                        0x97_6200,
-                        "N.3 (part s)",
-                    ),
+                    3 => {
+                        let h = h.expect("find_nodes_in_subdiagram (0x976200) of a data with its two COINCIDENT bonds");
+                        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                        if self.bonds[pair].t_node.is_some() {
+                            return false;
+                        }
+                    }
                     4..=6 => return false,
                     _ => {}
                 }

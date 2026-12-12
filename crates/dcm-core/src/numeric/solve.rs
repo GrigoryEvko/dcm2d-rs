@@ -2392,14 +2392,38 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::unfix_parameters()` (0x75e760). The result is `true` if a component became free. O(m + n).
     ///
     /// Slot 512 of each row from the head (0x6cf240 for the other rows) gives 0, except for a parametric row
-    /// ([`Self::parametric_unfix_parameters`]). The members change only with t nodes (`use_t_nodes`), which the port
-    /// does not have.
+    /// ([`Self::parametric_unfix_parameters`]). The members change only with t nodes: refer to
+    /// `unfix_t_members`.
     #[must_use]
     pub fn unfix_parameters(&self, s: &mut Subdiagram) -> bool {
         let mut unfixed = false;
         for row in s.rows.iter_mut().rev() {
             if let Some(p) = row.parametric.as_deref_mut() {
                 unfixed |= Self::parametric_unfix_parameters(p);
+            }
+        }
+        self.unfix_t_members(s) || unfixed
+    }
+
+    /// The member loop of `DCM2_subdiagram::unfix_parameters()` (0x75e760): with `use_t_nodes` of the system (+32),
+    /// each member that is a t node (slot 279) or a t value g node (slot 287), whose component 0 has the fixed type 4
+    /// and a column that is not negative, gets the fixed type 0 in its component 0. The result is `true` if a member
+    /// changed. O(n) in the members.
+    pub(crate) fn unfix_t_members(&self, s: &mut Subdiagram) -> bool {
+        if !self.subdiagram_t_nodes(s) {
+            return false;
+        }
+        let mut unfixed = false;
+        for r in &mut s.g {
+            let node = &self.g_nodes[r.node];
+            let t_like = node.t_node.is_some()
+                || node
+                    .value_node
+                    .as_deref()
+                    .is_some_and(|v| v.kind == crate::system::value_nodes::ValueKind::T);
+            if t_like && r.fixed_type(0) == 4 && r.comp(0) >= 0 {
+                super::freedoms::set_fixed(r, 0, 0);
+                unfixed = true;
             }
         }
         unfixed

@@ -681,7 +681,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::resolve` (0x90f230). The result is `true`. O(n²) for the walk, and O(n + m) for the resolve.
     ///
     /// 1. A new local subdiagram of `g` (0x683910). With `currently_regenerating` and `use_t_nodes`, the word +3675
-    ///    gets 256: `use_t_nodes` is false in the port. An ellipse with more than five constraints
+    ///    gets 256 if `all_fixed_shapes_resolved`: a named stop. An ellipse with more than five constraints
     ///    (`n_constraints(true)`, slot 199) sets +3677, which `collect_members` (0x686440) and `locate_subdiagram`
     ///    (0x6873a0) read (`DCM2_collect_ellipse_sing_tan_subdiagram`).
     /// 2. `collect_members(null)` (slot 96) and `process_members(null)`.
@@ -694,7 +694,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse with more than five constraints (+3677), and for the panics of the steps.
+    /// For an ellipse with more than five constraints (+3677), for a regenerating node with t nodes, and for the
+    /// panics of the steps.
     pub fn locally_numerical_resolve(
         &mut self,
         p: Id<super::Partition>,
@@ -705,6 +706,12 @@ impl<F: Application> System<F> {
             self.geometry(g).kind.0 != 3 || self.n_constraints(g, true) <= 5,
             "the ellipse with more than five constraints (+3677, DCM2_collect_ellipse_sing_tan_subdiagram) of \
              locally_numerical_resolve (0x903b00) comes with task N.3"
+        );
+        assert!(
+            !(self.use_t_nodes(p) && self.currently_regenerating(g)),
+            "all_fixed_shapes_resolved and the word +3675 of locally_numerical_resolve (0x903b00) with t nodes come \
+             with task {}",
+            super::value_nodes::TASK
         );
         self.note_subdiagram();
         let mut s = new_local_subdiagram(g).with_simplex(self.simplex());
