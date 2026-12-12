@@ -183,18 +183,4 @@ impl<F: Application> System<F> {
         self.delete_type_nodes(fixed_set.point);
         self.erase_g_node(fixed_set.point);
     }
-
-    /// `DCM2_g_node::delete_type_nodes()` (`remove_from_type_classes`, 0x27e2b0): each type node of `g` goes, and the
-    /// node leaves the member list of its type class. O(t) in the type nodes.
-    fn delete_type_nodes(&mut self, g: Id<GNode>) {
-        let classes = &mut self.type_classes;
-        classes.type_nodes.retain(|&(node, _, _), &mut class| {
-            if node == g
-                && let Some(c) = classes.classes.get_mut(class)
-            {
-                c.members.retain(|&m| m != g);
-            }
-            node != g
-        });
-    }
 }
