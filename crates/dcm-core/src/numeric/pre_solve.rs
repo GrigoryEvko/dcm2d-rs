@@ -65,9 +65,13 @@ impl<F: Application> System<F> {
     ///   no trial solve.
     /// - The object at partition +3280 asks for it (slots 80 and 208). The port has no such object.
     /// - Option 1038100 is on (with no object at +3280).
-    /// - A member is a regenerated parametric (the types 4 to 6), or slot 104 of the subdiagram is true. Slot 104 is
-    ///   `contains_pp_symmetry` (0xaa34b0, which gives 0) for a plain subdiagram, and `local_subdiagram()` (0x683300,
-    ///   which gives 1) for a `DCM2_local_subdiagram` ([`Subdiagram::local`]).
+    /// - An end of a d node record is a regenerated parametric that is a member, or whose set is a member
+    ///   (`contains_a_regenerated_parametric`, 0xaaffd0, [`Self::contains_a_regenerated_parametric`]), or slot 104 of
+    ///   the subdiagram is true. Slot 104 is `contains_pp_symmetry` (0xaa34b0, which gives 0) for a plain subdiagram,
+    ///   and `local_subdiagram()` (0x683300, which gives 1) for a `DCM2_local_subdiagram` ([`Subdiagram::local`]). A
+    ///   spline member that is not a regenerated parametric does not block the pre-solve: measured with `gdb` in the
+    ///   api sessions of the seeds 1274 and 1730, `seek_numerical` runs `full_pre_solve` with the residuals of the
+    ///   equation first.
     /// - `with_cache` (the parameter byte 4) is clear.
     ///
     /// With the mode 0, the pre-solve makes its own [`StateCache`] of the present state.
@@ -76,7 +80,7 @@ impl<F: Application> System<F> {
     /// makes one state cache, the cache of `resolvable`. Thus the pre-solve has the mode 2 and no cache.
     #[must_use]
     pub fn pre_solve(&self, s: &Subdiagram, with_cache: bool) -> PreSolve {
-        let regenerated = s.g.iter().any(|r| (4..=6).contains(&self.geometry(r.node).kind.0));
+        let regenerated = self.contains_a_regenerated_parametric(s);
         let loop_row = s.rows.iter().any(|row| row.loop_row.is_some());
         let blocked = loop_row || self.globals.options.get(X2D_BEHAVIOUR) != 0 || regenerated || s.local;
         if blocked || !with_cache {
