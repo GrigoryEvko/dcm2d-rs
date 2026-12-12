@@ -91,18 +91,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the walk of the type classes in the prune form with t nodes (task B.2), and for the panics of the parts.
+    /// For the panics of the walk of the type classes in the prune form with t nodes
+    /// ([`Self::cardinal_class_walk`]), and for the panics of the parts.
     pub(crate) fn process_ellipse_cardinal_points(&mut self, p: Id<Partition>, imply: bool) -> bool {
         if self.partitions[p].global_data.ellipses == 0 {
             return false;
         }
         let list = imply.then(|| self.partitions[p].system_dimensions);
-        if list.is_none() && self.use_type_classes() {
-            self.stop_with_t_nodes(
-                p,
-                "the type class walk of DCM2_process_ellipse_cardinal_points",
-                0x45_4620,
-            );
+        if list.is_none() && self.use_type_classes() && self.use_t_nodes(p) {
+            self.cardinal_class_walk(p);
         }
         let mut count = 0;
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
@@ -115,6 +112,66 @@ impl<F: Application> System<F> {
             }
         }
         count > 0
+    }
+
+    /// The walk of the type classes of `DCM2_process_ellipse_cardinal_points` (0x454620, the decompiled lines 92 thru
+    /// 372) in the prune form, with the type classes and `use_t_nodes`. O(c·m·b) for c classes with m members and b
+    /// bonds.
+    ///
+    /// For each class E of the types table of the ellipses (the index 4) of the active tt, from the head, that is not
+    /// empty and has no contradiction: D is the direction class of E (`DCM2_type_class::type_class(1)`, 0xb33f30) and
+    /// R its perpendicular class (slot 30). If D or R has more than one member, the walk reads each member of E (the
+    /// list +80, from the head) and its bonds from the head, up to the first passive bond (+52). A d node of the type 40
+    /// (SYMMETRY) starts the rules `prune_equal_direction_at_tangency` and `prune_ell_ell_tan_at_tangency` of its
+    /// star (slot 221, then slot 288). Each other bond does nothing.
+    ///
+    /// Measured with `gdb` in the `feat` session of the seed 2952: `DCM2_star_node::gact_node` (the first call of the
+    /// two rules) does not occur, thus the walk changes nothing there.
+    ///
+    /// # Panics
+    ///
+    /// For a SYMMETRY bond of a member: the two rules (with `DCM2_t_node::my_ted_star_d`, the ted stars, and
+    /// `DCM2_symmetric_ellipse_parameters`) have no port. For an ellipse class with no direction class: the original
+    /// reads a null class there.
+    fn cardinal_class_walk(&self, p: Id<Partition>) {
+        use crate::system::type_classes::{GComp, TypeClass};
+        let tt = self.active_tt(p);
+        let tc = &self.type_classes;
+        let Some(tables) = tc.tables.get(&(p, tt)) else {
+            return;
+        };
+        let index = GComp::ELLIPSE.index().expect("the ellipses have a types table");
+        // `DCM2_type_class::type_class(comp)` (0xb33f30): the class of the first member for a sub component.
+        let sub = |c: Id<TypeClass>, comp: GComp| {
+            let class = tc.class(c);
+            let &first = class.members.first()?;
+            if !class.kind().has_sub_component(comp) {
+                return None;
+            }
+            tc.type_class_unchecked(first, comp, class.tt)
+        };
+        let many = |c: Id<TypeClass>| tc.class(c).members.len() > 1;
+        for &e in &tables.classes[index] {
+            let class = tc.class(e);
+            if class.members.is_empty() || class.includes_contradiction() {
+                continue;
+            }
+            let dir = sub(e, GComp::DIRECTION).expect("an ellipse class has a direction class");
+            if !many(dir) && !tc.class(dir).perpendicular.is_some_and(many) {
+                continue;
+            }
+            for &m in &class.members {
+                for h in self.active_bonds(m) {
+                    if self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::SYMMETRY {
+                        crate::system::t_nodes::t_node_stop(
+                            "prune_equal_direction_at_tangency and prune_ell_ell_tan_at_tangency (a SYMMETRY bond of \
+                             a member of an ellipse class) of DCM2_process_ellipse_cardinal_points",
+                            0x45_4620,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// The constructor of `DCM2_ellipse_cardinal(e, list)` (0x453570) with `collect_cardinal_points` (0x453140). O(b)
@@ -534,7 +591,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_h_node::equal_parameter(a1)` (0x85a9c0) of the bond `h` with no t node: the p nodes of the two bonds
+    /// `DCM2_h_node::equal_parameter(a1)` (0x85a9c0) of the bond `h`. A bond with a t node (+80), or a partition with
+    /// `use_t_nodes`, gives `DCM2_t_node::t_identical` of the two t nodes, or `false` if a bond has no t node. Else the
+    /// p nodes of the two bonds
     /// (`DCM2_g_node::parameter_node`), and `DCM2_p_node_util::equal_parameter_or_fixed` (0x856990) of them. O(b) in
     /// the bonds of the geometries of the two d nodes.
     ///
@@ -542,6 +601,13 @@ impl<F: Application> System<F> {
     /// on the two ends of the d node of each p node, with all the bonds). Else, if the two p nodes are fixed (+248 is
     /// 0), the result is slot 85 (`parameter_values_equal`) of the geometry of the first p node with the two values.
     pub(crate) fn h_equal_parameter(&self, h: Id<Bond>, other: Id<Bond>) -> bool {
+        // A t node of `h` (+80), or `use_t_nodes`: two t nodes that are `t_identical`, else `false`.
+        if self.bonds[h].t_node.is_some() || self.use_t_nodes(self.partition_of(self.bonds[h].g_node)) {
+            return match (self.bonds[h].t_node, self.bonds[other].t_node) {
+                (Some(a), Some(b)) => self.t_identical(a, b),
+                _ => false,
+            };
+        }
         let (Some(&a), Some(&b)) = (self.p_nodes.by_bond.get(&h), self.p_nodes.by_bond.get(&other)) else {
             return false;
         };

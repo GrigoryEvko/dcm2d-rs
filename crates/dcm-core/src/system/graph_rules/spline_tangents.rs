@@ -325,18 +325,29 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_h_node::has_parameter()` (0x859d40) of the bond `h` with no t node: `true` if the node of `h` has a p node
-    /// for `h` (`DCM2_g_node::parameter_node`). O(1).
+    /// `DCM2_h_node::has_parameter()` (0x859d40) of the bond `h`: with `use_t_nodes` (of the partition of the node of
+    /// `h`), `true` if `h` has a t node (+80). Else `true` if the node of `h` has a p node for `h`
+    /// (`DCM2_g_node::parameter_node`). O(1).
     pub(crate) fn has_parameter(&self, h: Id<Bond>) -> bool {
+        if self.use_t_nodes(self.partition_of(self.bonds[h].g_node)) {
+            return self.bonds[h].t_node.is_some();
+        }
         self.p_nodes.by_bond.contains_key(&h)
     }
 
-    /// `DCM2_h_node::parameter_at(t)` (0x85a170) of the bond `h` with no t node: `true` if `h` has a p node whose
-    /// parameter is equal to `t`. O(1).
+    /// `DCM2_h_node::parameter_at(t)` (0x85a170) of the bond `h`. O(1), and O(p²) in the degree of a spline with t
+    /// nodes.
     ///
-    /// The disassembly (0x85a228) gives slot 85 of the geometry of the node of `h` with `xmm0` the result of
-    /// `DCM2_p_node::parameter_value` and `xmm1` the argument `t`: [`Self::parameter_values_equal`].
+    /// With `use_t_nodes` (of the partition of the node of `h`): `false` with no t node (+80), else
+    /// `DCM2_t_node::value_equal_to(DCM2_parameter(2, t))` (0xb00850, [`Self::t_value_equal_to_value`]).
+    ///
+    /// Else `true` if `h` has a p node whose parameter is equal to `t`. The disassembly (0x85a228) gives slot 85 of
+    /// the geometry of the node of `h` with `xmm0` the result of `DCM2_p_node::parameter_value` and `xmm1` the
+    /// argument `t`: [`Self::parameter_values_equal`].
     pub(crate) fn parameter_at(&self, h: Id<Bond>, t: f64) -> bool {
+        if self.use_t_nodes(self.partition_of(self.bonds[h].g_node)) {
+            return self.bonds[h].t_node.is_some_and(|x| self.t_value_equal_to_value(x, t));
+        }
         let Some(&p) = self.p_nodes.by_bond.get(&h) else {
             return false;
         };

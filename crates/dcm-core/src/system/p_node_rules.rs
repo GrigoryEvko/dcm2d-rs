@@ -281,8 +281,10 @@ impl<F: Application> System<F> {
     /// 4. The COINCIDENT bonds of the node, also the passive ones (`store_all_bonds(6)`, 0x5ecc80). With no such bond,
     ///    the walk goes to the next node.
     /// 5. Else, for each TANGENT bond to a line (the geometry type 1) with a p node that `use_t_nodes` or
-    ///    `has_fixed_parameter` accepts, the walk looks for a symmetry with the same equal parameter. Then
-    ///    `DCM2_rigid_star_node::prune_centre_component` on the star of the symmetry bond.
+    ///    `has_fixed_parameter` accepts, the walk reads the active SYMMETRY bonds of the line (`store_all_active(40)`)
+    ///    and looks for a symmetry with the same equal parameter. Then `DCM2_rigid_star_node::prune_centre_component`
+    ///    on the star of the symmetry bond. A line with no active SYMMETRY bond does nothing (measured with `gdb` in
+    ///    the `feat` session of the seed 2952 with t nodes: `DCM2_h_node::star_partner` of the walk does not occur).
     /// 6. At the end, `reset_flag_on_identicals` on each node of the stack. The result is `true` if step 5 found a
     ///    symmetry.
     ///
@@ -294,7 +296,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the offset base of an offset curve (`DCM2_offset_g_node_data::offset_base`, 0x769730), and where step 5
-    /// can act: a TANGENT bond to a line with a fixed p node, or a partition that uses t nodes.
+    /// can act: a TANGENT bond to a line with an active SYMMETRY bond, with a fixed parameter or in a partition that
+    /// uses t nodes.
     pub fn prune_fixed_p_node_symmetries(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         let data = &q.global_data;
@@ -317,9 +320,16 @@ impl<F: Application> System<F> {
             if coincidents.is_empty() {
                 continue;
             }
+            // Step 5 reads the active SYMMETRY bonds of the line (`store_all_active(40)`): a line with none does nothing.
             let acts = tangents.iter().any(|&h| {
-                let line = self.geometry(self.other_node(h)).kind == GeometryKind::LINE;
-                line && (self.use_t_nodes(p) || self.has_fixed_parameter(h))
+                let line = self.other_node(h);
+                let mut symmetries = Vec::new();
+                if self.geometry(line).kind == GeometryKind::LINE
+                    && (self.use_t_nodes(p) || self.has_fixed_parameter(h))
+                {
+                    self.store_active_bonds_of_kind(line, ConstraintKind::SYMMETRY, None, &mut symmetries);
+                }
+                !symmetries.is_empty()
             });
             if acts {
                 not_ported(
@@ -338,11 +348,26 @@ impl<F: Application> System<F> {
         self.offset_root(g)
     }
 
-    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. The original first reads the t node of the
-    /// bond (+80): the port has no t node, thus the result is the test of the p node of the bond (+88). The result
-    /// is `true` if the bond has a p node with the fixed state 0. O(1).
+    /// `DCM2_h_node::has_fixed_parameter()` (0x859d90) of the bond `h`. O(1).
+    ///
+    /// 1. A bond with a t node (+80): `true` if the t node is not free (`DCM2_g_node::free`, 0x5e5510: the fixed state
+    ///    +140 is more than 1, an unsigned compare). Else `true` if the t node has a type class in the state 3
+    ///    (`fc_state`, fixed), and `false` with no class.
+    /// 2. Else a p node (+88) with the fixed state 0 (+248) gives `true`, and no p node gives `false`.
+    ///
+    /// Measured with `gdb` in the `feat` session of the seed 193: the two calls of `make_para_point_coi` (0x25f690)
+    /// of `DCM2_between_fixed` read the fixed t nodes of the two COINCIDENT constraints of the control points of the
+    /// Bezier conic (`add_control_point_coi_if_required`, 0x310170), and make no second bond.
     #[must_use]
     pub fn has_fixed_parameter(&self, h: Id<Bond>) -> bool {
+        if let Some(t) = self.bonds[h].t_node {
+            if (0..=1).contains(&self.g_nodes[t].fixed.0) {
+                return true;
+            }
+            return self
+                .own_type_class(t)
+                .is_some_and(|c| self.type_classes.class(c).state == crate::system::type_classes::FcState::Fixed);
+        }
         self.p_nodes
             .by_bond
             .get(&h)
@@ -1255,10 +1280,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the symmetry of a TANGENT to a line with a fixed parameter")]
-    fn a_tangent_with_a_fixed_p_node_stops_the_p_node_symmetries() {
+    fn a_tangent_with_a_fixed_p_node_to_a_line_with_no_symmetry_gives_no_p_node_symmetry() {
         let (s, p) = tangent_system(true);
-        let _ = s.prune_fixed_p_node_symmetries(p);
+        assert!(!s.prune_fixed_p_node_symmetries(p));
     }
 
     #[test]

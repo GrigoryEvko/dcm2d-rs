@@ -5,11 +5,14 @@
 //! stack gives it in the sequence of the pushes: the top is the last item. A walk of the original from the top reads
 //! the result with `.iter().rev()`.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
+use crate::system::type_classes::equivalent::{Geo2d, GeoView};
 use crate::system::type_classes::{FcState, GComp, TypeClass};
 
 /// The type COINCIDENT of a d node (+236)
@@ -21,6 +24,15 @@ pub(super) const TANGENT: i32 = 7;
 pub(super) const D_BIT_18: u32 = 0x4_0000;
 /// The status 11 of `DCM2_s_node::status` (0x5e45c0): an offset node with this status is not in its offset tree
 const STATUS_11: i32 = 11;
+
+/// A `DCM2_ray_2d` (the component 1025) with the base point `point` and the direction `direction`, which the ray
+/// keeps as it is. O(1).
+const fn ray_2d(point: Vec2, direction: Vec2) -> GeoView {
+    GeoView {
+        comp: GComp::LINE,
+        geo: Geo2d::Ray { point, direction },
+    }
+}
 
 impl<F: Application> System<F> {
     /// `DCM2_h_node::supports_t_node()` (0xafd9e0) of the bond `h`: the g node of the bond is an alias parametric
@@ -247,23 +259,51 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_t_node::value_equal_to(a1)` (0xb007c0) of the t nodes `a` and `a1`: `parameters_within_resolution`
-    /// (0x77ce30) of the curve of `a` (slot 377) with the parameters of `a` and of `a1` ([`Self::t_parameter`]).
-    /// O(p²) in the degree of a spline.
-    ///
-    /// `DCM2_geometry::parameters_within_resolution(p1, p2)`:
-    ///
-    /// 1. With the limits hi and lo of the curve (slot 66) and its parametric accuracy a (slot 187): a parameter
-    ///    less than lo − a or more than hi + a gives `false`, p1 first.
-    /// 2. The sides of `ensure_side`, then the points P1 and P2 of slot 61 (`transformed`) at the two parameters. If
-    ///    |P1 − P2| is more than the linear resolution (the globals +88), the result is `false`.
+    /// (0x77ce30, [`Self::parameters_within_resolution`]) of the curve of `a` (slot 377) with the parameters of `a`
+    /// and of `a1` ([`Self::t_parameter`]). O(p²) in the degree of a spline.
     ///
     /// # Panics
     ///
-    /// For two points within the resolution: the compare of the tangent rays (`tangent_ray` and
-    /// `DCM2_geo_2d::coincident`) has no port. For the panics of the evaluators.
+    /// For the panics of [`Self::parameters_within_resolution`].
     pub(super) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
         let g = self.t_parametric(a).expect("a t node has its curve");
         let (p2, p1) = (self.t_parameter(a1), self.t_parameter(a));
+        self.parameters_within_resolution(g, p1, p2)
+    }
+
+    /// `DCM2_t_node::value_equal_to(DCM2_parameter(2, x))` (0xb00850) of the t node `t`: `parameters_within_resolution`
+    /// of the curve of `t` with the parameter of `t` first and (x, the side 2) second. O(p²) in the degree of a
+    /// spline.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::parameters_within_resolution`].
+    pub(crate) fn t_value_equal_to_value(&self, t: Id<GNode>, x: f64) -> bool {
+        let g = self.t_parametric(t).expect("a t node has its curve");
+        self.parameters_within_resolution(g, self.t_parameter(t), (x, 2))
+    }
+
+    /// `DCM2_geometry::parameters_within_resolution(p1, p2)` (0x77ce30) of the curve `g` with the two parameters (the
+    /// value and the side of a `DCM2_parameter`). O(p²) in the degree of a spline.
+    ///
+    /// 1. With the limits hi and lo of the curve (slot 66) and its parametric accuracy a (slot 187): a parameter
+    ///    less than lo − a or more than hi + a gives `false`, p1 first.
+    /// 2. The sides of `ensure_side`, then the points P1, P2 and the derivatives D1, D2 of slot 61 (`transformed`) at
+    ///    the two parameters. If |P1 − P2| is more than the linear resolution L (the globals +88), the result is
+    ///    `false`.
+    /// 3. A derivative is long if L ≤ |D| and E / A ≤ |D| (E and A are the globals +104 and +96, each compare is
+    ///    `comisd` with `ja` to "short"). With two short derivatives, the result is |D1 − D2| ≤ L (`setbe`). Else
+    ///    each long derivative becomes its unit vector, and a short one stays as it is.
+    /// 4. The two rays of each parameter: at a discontinuity (the side 2 and `is_discon`), the tangent rays of the
+    ///    sides 1 and 0 ([`Self::tangent_ray`]). Else two copies of the ray (P, D). The result is `true` if a ray of
+    ///    the first parameter is `DCM2_geo_2d::coincident` (0x5660c0) with a ray of the second, in the sequence (1a,
+    ///    2a), (1a, 2b), (1b, 2a), (1b, 2b). For two rays, `coincident` is `DCM2_ray_2d::identical` (0x567460,
+    ///    slot 0 `identical_geo`, refer to [`GeoView::identical`](crate::system::type_classes::equivalent::GeoView)).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the evaluators and of [`Self::is_discon`].
+    pub(crate) fn parameters_within_resolution(&self, g: Id<GNode>, p1: (f64, i32), p2: (f64, i32)) -> bool {
         let globals = self.bond_globals();
         let curve = self.bond_geometry(g);
         let (limits, accuracy) = crate::construct::derivative_points::curve_limits(&curve, &globals);
@@ -275,15 +315,56 @@ impl<F: Application> System<F> {
         }
         let (s1, s2) = (self.ensured_side(g, p1.1), self.ensured_side(g, p2.1));
         let view = globals.view;
-        let (q1, _) = crate::construct::spline_root::parametric_point(&curve, &view, p1.0, s1);
-        let (q2, _) = crate::construct::spline_root::parametric_point(&curve, &view, p2.0, s2);
+        let (q1, d1) = crate::construct::spline_root::parametric_point(&curve, &view, p1.0, s1);
+        let (q2, d2) = crate::construct::spline_root::parametric_point(&curve, &view, p2.0, s2);
         if (q1 - q2).length() > globals.linear {
             return false;
         }
-        super::t_node_stop(
-            "the tangent rays of DCM2_geometry::parameters_within_resolution in DCM2_t_node::value_equal_to",
-            0x77_ce30,
-        )
+        let long = |d: Vec2| {
+            let length = d.length();
+            jbe(globals.linear, length) && jbe(globals.epsilon / globals.angular, length)
+        };
+        let (r1, r2) = if long(d1) {
+            (d1.normalised(), if long(d2) { d2.normalised() } else { d2 })
+        } else if long(d2) {
+            (d1, d2.normalised())
+        } else {
+            return jbe((d1 - d2).length(), globals.linear);
+        };
+        let rays = |t: f64, side: i32, point: Vec2, direction: Vec2| {
+            let discon = side == 2
+                && self
+                    .is_discon(g, "DCM2_geometry::parameters_within_resolution (0x77ce30)")
+                    .is_some();
+            if discon {
+                [1, 0].map(|s| self.tangent_ray(&curve, t, s))
+            } else {
+                [ray_2d(point, direction), ray_2d(point, direction)]
+            }
+        };
+        let first = rays(p1.0, s1, q1, r1);
+        let second = rays(p2.0, s2, q2, r2);
+        let coincident = |x: &GeoView, y: &GeoView| {
+            x.identical(y, globals.linear, globals.angular)
+                .expect("DCM2_ray_2d::identical (0x567460) compares two rays")
+        };
+        coincident(&first[0], &second[0])
+            || coincident(&first[0], &second[1])
+            || coincident(&first[1], &second[0])
+            || coincident(&first[1], &second[1])
+    }
+
+    /// `DCM2_geometry::tangent_ray(DCM2_parameter(side, t))` (0x5c9180) of the curve `curve`: the `DCM2_ray_2d` with
+    /// the point P and the unit vector of the derivative D of slot 61 (`transformed`) at t with the side `side`. O(p²)
+    /// in the degree of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the evaluators.
+    fn tangent_ray(&self, curve: &crate::construct::geometry::BondGeometry, t: f64, side: i32) -> GeoView {
+        let view = self.bond_globals().view;
+        let (point, derivative) = crate::construct::spline_root::parametric_point(curve, &view, t, side);
+        ray_2d(point, derivative.normalised())
     }
 
     /// `DCM2_h_node::on_discontinuity()` (0x85ab90) of the bond `h` with t nodes. O(k) in the knots of a spline.
@@ -475,12 +556,29 @@ mod tests {
         }
         assert!(!s.t_value_equal_to(t1, t2));
         assert!(!s.t_value_equal_to(t2, t1));
-        let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.t_value_equal_to(t1, t1)));
-        let text = same.expect_err("the compare of the tangent rays is a named stop");
-        assert!(
-            text.downcast_ref::<String>()
-                .is_some_and(|t| t.contains("parameters_within_resolution"))
+        assert!(s.t_value_equal_to(t1, t1), "one point with one tangent ray");
+    }
+
+    /// The rays of `parameters_within_resolution` (0x77ce30) with the values that `gdb` read in the `feat` session of
+    /// the seed 489 (a conic at the parameter 0 with the side 2, six calls, each `true`): P = (141.05, 26.31) and
+    /// D = (1.923, 1.458) for the two parameters. A unit vector of D gives two identical rays. A turned ray or a ray
+    /// moved off its line is not identical.
+    #[test]
+    fn two_rays_of_the_seed_489_are_identical() {
+        use super::ray_2d;
+        use d3u::geom::Vec2;
+        let (linear, angular) = (1.0e-8, 1.0e-11);
+        let p = Vec2::new(141.05, 26.31);
+        let d = Vec2::new(1.922_999_999_999_945, 1.457_999_999_999_998_4).normalised();
+        let ray = ray_2d(p, d);
+        assert_eq!(ray.identical(&ray_2d(p, d), linear, angular), Ok(true));
+        assert_eq!(ray.identical(&ray_2d(p + d * 3.0, -d), linear, angular), Ok(true));
+        assert_eq!(
+            ray.identical(&ray_2d(p, Vec2::new(d.x, -d.y)), linear, angular),
+            Ok(false)
         );
+        let off = Vec2::new(-d.y, d.x) * 1.0e-6;
+        assert_eq!(ray.identical(&ray_2d(p + off, d), linear, angular), Ok(false));
     }
 
     #[test]
