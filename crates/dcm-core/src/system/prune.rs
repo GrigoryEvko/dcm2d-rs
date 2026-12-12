@@ -769,10 +769,10 @@ impl<F: Application> System<F> {
         again(self.constraints_implied_by_pin(p, fixed_ne.list))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
-        // `DCM2_imply_pattern_misc` (line 1049) after the first test (a guard), and `DCM2_add_implied_parallels`
-        // (line 1055, no change in the measure) after the second.
+        // `DCM2_imply_pattern_misc` (line 1049, the module `graph_rules::imply_pattern_misc`) after the first test,
+        // and `DCM2_add_implied_parallels` (line 1055, no change in the measure) after the second.
         self.aborts(1)?;
-        self.guard_imply_pattern_misc(p);
+        again(self.imply_pattern_misc(p))?;
         self.aborts(2)?;
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
         again(self.imply_spline_control_constraints(unknown, system, false))?;
