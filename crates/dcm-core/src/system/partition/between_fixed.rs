@@ -697,14 +697,15 @@ impl<F: Application> System<F> {
     /// - An ellipse: `make_ellipse_point_coi(curve, point)` (0x25f8f0). The same test of an existing COINCIDENT, with
     ///   the fixed parameter of its pair bond. Then a point on the ellipse (`DCM2_ellipse_coincident_to_point`,
     ///   0x445eb0) makes a bond with help points.
-    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` and `DCM2_geometries_coincident` (0x5c4ab0). A point
-    ///   that is not on the curve gives no bond, thus the port does no test of an existing bond for it.
+    /// - The other curves: `existing_bond(a1, a2, COINCIDENT)` ([`Self::bf_existing_bond`]) and
+    ///   `DCM2_geometries_coincident` (0x5c4ab0). A point that is not on the curve gives no bond, thus the port does no
+    ///   test of an existing bond for it. With no existing bond, `make_constraint(a1, a2, COINCIDENT, +40, null,
+    ///   true, ...)` (0x5f0ff0, [`Self::make_constraint`]) and the bit 1 of +296 of the new d node.
     ///
     /// # Panics
     ///
-    /// For an ellipse or a curve of the types 1, 2, and 12 that gets a bond: the ellipse bond with help points and the
-    /// `existing_bond` test with the type classes come with task C.1gm. Also where [`Self::make_para_point_bond`]
-    /// panics.
+    /// For an ellipse that gets a bond: the ellipse bond with help points comes with task C.1gm. Also where
+    /// [`Self::make_para_point_bond`] and [`Self::make_constraint`] panic.
     fn set_member_make_coi(&mut self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>) {
         let (curve, point) = if self.geometry(a1).kind.0 == 0 {
             (a2, a1)
@@ -763,12 +764,53 @@ impl<F: Application> System<F> {
             }
             _ => point_on_curve(position, self.value(curve), linear),
         };
+        if !made {
+            return;
+        }
         assert!(
-            !made,
-            "DCM2_between_fixed::make_coi (0x25fa40) of a point on a curve of the geometry type {kind} in the members \
-             of a set (add_set_coincidents, 0x25fb80): the ellipse bond with help points or the existing_bond test \
-             comes with task C.1gm"
+            kind != 3,
+            "DCM2_between_fixed::make_coi (0x25fa40) of a point on an ellipse in the members of a set \
+             (add_set_coincidents, 0x25fb80): the ellipse bond with help points comes with task C.1gm"
         );
+        // `existing_bond` reads only the type classes, thus the port asks it after `DCM2_geometries_coincident`.
+        if self.bf_existing_bond(b, a1, a2, ConstraintKind::COINCIDENT) {
+            return;
+        }
+        let d = self.make_constraint(a1, a2, ConstraintKind::COINCIDENT, b.list);
+        self.d_nodes[d].flags |= BETWEEN_FIXED;
+    }
+
+    /// `DCM2_between_fixed::existing_bond(a1, a2, kind)` (0x25a760). O(b) in the items of the type class of `a1`.
+    ///
+    /// 1. With no type classes ([`Self::use_type_classes`]), or with the byte +32 (`in_partition`), the result is
+    ///    `false`.
+    /// 2. `DCM2_type_class::constrained(T2, kind, true, false, true)` (0xb34370) of the type class T1 of `a1`, with the
+    ///    type class T2 of `a2` (`DCM2_g_node::type_class`, 0xb39120): no bond gives `false`.
+    /// 3. With two fixed nodes (+140 is 0) and a d node D of the bond between fixed geometries (bit 1 of +296), the
+    ///    result is `true`. Else the result is `true` only if `a1` and `a2` have one set S (`my_set`) and S is the set
+    ///    of D (`DCM2_d_node::inside_set`, 0x40b1b0).
+    ///
+    /// # Panics
+    ///
+    /// For a node with no type class: the original reads the null class.
+    fn bf_existing_bond(&self, b: BetweenFixed, a1: Id<GNode>, a2: Id<GNode>, kind: ConstraintKind) -> bool {
+        if !self.use_type_classes() || b.in_partition {
+            return false;
+        }
+        let class = |g: Id<GNode>| {
+            self.node_type_class(g)
+                .unwrap_or_else(|| panic!("existing_bond (0x25a760) reads the null type class of a node"))
+        };
+        let Some(h) = self.type_class_constrained(class(a1), class(a2), kind.0, true, false, true) else {
+            return false;
+        };
+        let d = self.bonds[h].d_node;
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED;
+        if fixed(a1) && fixed(a2) && self.d_nodes[d].flags & BETWEEN_FIXED != 0 {
+            return true;
+        }
+        let set = self.my_set(a1);
+        set.is_some() && set == self.my_set(a2) && set == self.d_inside_set(d)
     }
 
     /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and
@@ -1234,7 +1276,7 @@ impl<F: Application> System<F> {
         }
         self.bulk(temp, unknown);
         for set in nodes_of(&self.g_nodes, &self.g_lists, sets) {
-            self.take_fixed_members_for_equivalents(set, fixed);
+            self.take_fixed_members_for_equivalents(set, fixed, trans_only);
         }
         let mut flagged = HashSet::new();
         while let Some(g) = self.g_lists[fixed].head() {
@@ -1270,26 +1312,55 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 510). O(m).
+    /// The loop of the members of the set `set` in `add_equivalents` (0x25d930, decompiled lines 466 thru 520). O(m).
+    ///
+    /// Each member goes from the head of the member list:
+    ///
+    /// 1. A fixed member (+140 is 0) gets the number −n of the set (+48), and goes to "g_fixed" (`LABEL_49`).
+    /// 2. A free member of a free set goes to "gt" (`LABEL_48`).
+    /// 3. A free member of a fixed set: if the set is not dragged directly (`being_dragged_directly(false)`), as step 1.
+    ///    A dragged set with the drag type 1 (a translation) gives the number −n and "g_trans_only_fixed". A dragged
+    ///    set with another drag type gives "gt".
+    ///
+    /// Then the members of "gt" go back to the member list.
     ///
     /// # Panics
     ///
-    /// For a free member of a fixed set: task C.1gm.
-    fn take_fixed_members_for_equivalents(&mut self, set: Id<GNode>, fixed: Id<NodeList<GNode>>) {
+    /// For a free member of a fixed set (the step 3): the path is ported, but a later step gives a difference in the
+    /// matrix session 4481 (task C.1gm).
+    fn take_fixed_members_for_equivalents(
+        &mut self,
+        set: Id<GNode>,
+        fixed: Id<NodeList<GNode>>,
+        trans_only: Id<NodeList<GNode>>,
+    ) {
         let members = self.set_members_list(set);
         let gt = self.temporary_list();
         let number = self.g_nodes[set].number;
+        let set_fixed = self.g_nodes[set].fixed == FixedState::FIXED;
+        let dragged = set_fixed && self.being_dragged_directly(set, false);
+        let translation = dragged && self.g_nodes[set].drag.map_or(7, |d| d.kind) == 1;
         while let Some(m) = self.g_lists[members].head() {
-            if self.g_nodes[m].fixed == FixedState::FIXED {
-                self.g_nodes[m].number = number.wrapping_neg();
-                self.ph(m, fixed);
-                continue;
-            }
+            // Measured in the matrix session 4481: with the steps 3 the walk goes on, and the first difference is a
+            // read in `prune_ellipse_rigid_distances` (0xa2aa60). Slot 107 of a line-line DISTANCE passes two help
+            // points to `DCM2_dm_distance` (0x395570), which calls `DCM2_dm_best_dimension_points` (0x390540) after
+            // `DCM2_m_1d`: the original reads the base point of the line 11 there, and the port reads its direction.
+            // The other 74 sessions of this stop go to later stops, and none agrees.
             assert!(
-                self.g_nodes[set].fixed != FixedState::FIXED,
-                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930) comes with task C.1gm"
+                self.g_nodes[m].fixed == FixedState::FIXED || !set_fixed,
+                "a free member of a fixed set in DCM2_between_fixed::add_equivalents (0x25d930): the port gives a \
+                 difference in the help points of the satisfied test of a line-line DISTANCE (0x390540), task C.1gm"
             );
-            self.ph(m, gt);
+            let target = if self.g_nodes[m].fixed == FixedState::FIXED || (set_fixed && !dragged) {
+                fixed
+            } else if translation {
+                trans_only
+            } else {
+                self.ph(m, gt);
+                continue;
+            };
+            self.g_nodes[m].number = number.wrapping_neg();
+            self.ph(m, target);
         }
         self.bulk(gt, members);
         self.drop_list(gt);

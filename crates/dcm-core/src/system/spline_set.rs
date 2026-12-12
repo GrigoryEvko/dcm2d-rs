@@ -60,7 +60,8 @@ impl<F: Application> System<F> {
     /// 2. A frozen g (+140 is 1) with no bit 3 of +492 freezes S (slot 91, `freeze(true)`). The bit 19 of +488 of g
     ///    goes to S.
     /// 3. Each control point (slot 23, `n_control_points`) that is in no set goes into S. A control point in S with
-    ///    `own` changes nothing. With no change, `own` stays `true`.
+    ///    `own` changes nothing. With no change, `own` stays `true`. An interpolation dependent spline (slot 52) gives
+    ///    each condition to [`Self::ic_move_to_set`] in place of its control points, and `own` becomes `false`.
     /// 4. If `own` is `false`: `update_contains_fixed` and slot 92 (`update_unmovable_status`) of S
     ///    ([`Self::set_initialise_after_constraints`]). Then [`Self::prune_set_bonds`] and
     ///    [`Self::internal_equal_derivatives_in_set`]. The manager globals +352 (a geometry positions cache, slot
@@ -68,9 +69,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the rigidities `UNI_SCALABLE` and `BI_SCALABLE`, for an interpolation dependent spline (`DCM2_ic_node::move_to_set`,
-    /// 0x6251f0), for a control point in a different set (a `DCM2_clone_g_node`, 0x2f5b40), for a spline with fixed
-    /// offsets (`gather_offset_tree`, 0x76aa90), and where the called functions panic: task C.1gm.
+    /// For the rigidities `UNI_SCALABLE` and `BI_SCALABLE`, for a control point in a different set (a
+    /// `DCM2_clone_g_node`, 0x2f5b40), for a spline with fixed offsets (`gather_offset_tree`, 0x76aa90), and where the
+    /// called functions panic: task C.1gm. Also for an interpolation dependent spline: [`Self::ic_move_to_set`] is
+    /// ported, but a later step gives a difference in the matrix session 4523.
     pub(crate) fn process_spline_and_set_stack(
         &mut self,
         stack: &[Id<GNode>],
@@ -102,13 +104,32 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].flags & G_BIT_19 != 0 {
                 self.g_nodes[set].flags |= G_BIT_19;
             }
-            assert!(
-                self.spline(g).dependence != INTERP,
-                "DCM2_ic_node::move_to_set (0x6251f0) of an interpolation dependent spline in \
-                 process_spline_and_set_stack (0x9a1ad0) comes with task C.1gm"
-            );
             let mut unchanged = true;
-            for i in 0..self.spline(g).control_nodes.len() {
+            // `spline_dependee(i, &ic)`: an interpolation dependent spline gives its conditions (`n_interp_conditions`),
+            // each spline else its control points (`n_control_points`).
+            let interp = self.spline(g).dependence == INTERP;
+            // Measured in the matrix session 4523: with `ic_move_to_set` the walk goes on, and the first difference is
+            // in `DCM2_prune_set_parallels` (0x4eae00) of `prune_overconstrained`. The original reads the direction of
+            // the line 26 in `DCM2_t_make_parallel` (from `DCM2_set_parallels_pruner::prune_loops`), where the port
+            // reads the base point of that line in its rule pass. The other 104 sessions of this stop go to later
+            // stops, and none agrees.
+            assert!(
+                !interp,
+                "DCM2_ic_node::move_to_set (0x6251f0) of an interpolation dependent spline in \
+                 process_spline_and_set_stack (0x9a1ad0): the port (ic_move_to_set) gives a difference in \
+                 DCM2_prune_set_parallels (0x4eae00), task C.1gm"
+            );
+            let count = if interp {
+                self.spline(g).conditions.len()
+            } else {
+                self.spline(g).control_nodes.len()
+            };
+            for i in 0..count {
+                if interp {
+                    unchanged = false;
+                    self.ic_move_to_set(g, i, set);
+                    continue;
+                }
                 let Some(cp) = self.control_point(g, i) else {
                     continue;
                 };
@@ -252,7 +273,8 @@ impl<F: Application> System<F> {
     ///
     /// The bonds of g (+168) whose d node has no bit 0 of +296 go on a stack from the head, and the walk takes them
     /// from the top. The walk runs in the apply state 0 (`DCM2_apply_transforms`). Before the first bond, a
-    /// `DCM2_auto_reset_flag` marks each control point (slot 33). For a bond to a marked node, its d node D with no
+    /// `DCM2_auto_reset_flag` marks each control point (slot 33), or for an interpolation dependent spline the g node of
+    /// each condition (`compute_gnode`). For a bond to a marked node, its d node D with no
     /// dimension type (`DCM2_v_node::a_dimension`), a status that is not 14, and no bit 0x20 or 0x40 of +296 goes:
     ///
     /// - A PARAMETER_VALUE (46) has a p node (`DCM2_g_node::parameter_node` of its first end): the d node of the bond
@@ -272,9 +294,19 @@ impl<F: Application> System<F> {
         }
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
-        let flagged: HashSet<Id<GNode>> = (0..self.spline(g).control_nodes.len())
-            .filter_map(|k| self.control_point(g, k))
-            .collect();
+        // An interpolation dependent spline marks the g node of each condition (`DCM2_ic_node::compute_gnode`,
+        // 0x6203d0: with a g node +104, the other end of the DEPENDENCE +152, else the g node).
+        let flagged: HashSet<Id<GNode>> = if self.spline(g).dependence == INTERP {
+            self.spline(g)
+                .conditions
+                .iter()
+                .filter_map(|c| c.g_node.map(|ic| c.dependence.map_or(ic, |h| self.other_node(h))))
+                .collect()
+        } else {
+            (0..self.spline(g).control_nodes.len())
+                .filter_map(|k| self.control_point(g, k))
+                .collect()
+        };
         let p = self.partition_of(g);
         for &h in bonds.iter().rev() {
             if !flagged.contains(&self.other_node(h)) {
@@ -302,6 +334,49 @@ impl<F: Application> System<F> {
             }
         }
         self.globals.apply_state = saved;
+    }
+
+    /// `DCM2_ic_node::move_to_set(set)` (0x6251f0) of the condition `i` of the interpolation dependent spline `g`.
+    /// O(1), plus the prune.
+    ///
+    /// 1. The dependee: the other end of the DEPENDENCE (+152), else the g node (+104). A dependee in no set goes into
+    ///    `set` (`add_to_set`). A dependee in `set` does not change.
+    /// 2. The types 2, 3, 4, and 6 fix their variables (`fix_variable`, the bonds +160 and +168). The port makes no
+    ///    such variable, thus the types `COI` (0) and `G_COI` (1) go to step 3 directly.
+    /// 3. The d nodes of the bonds +152, +160, and +168 get slot 58 (`prune(PRUNED)`, [`Self::prune_d_node`]) and the
+    ///    bit 1 of +296. The bonds +160 and +168 are null in the port.
+    /// 4. The t node (+184) and the ted star (+192) are null with no t nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a dependee in another set (a `DCM2_clone_g_node` with an IDENTICAL), for a condition of another type, and
+    /// with t nodes (task C.1gm).
+    fn ic_move_to_set(&mut self, g: Id<GNode>, i: usize, set: Id<GNode>) {
+        let c = self.spline(g).conditions[i];
+        assert!(
+            matches!(c.kind, 0 | 1),
+            "DCM2_ic_node::move_to_set (0x6251f0) of a condition of the type {} (fix_variable) comes with task C.1gm",
+            c.kind
+        );
+        assert!(
+            !self.use_t_nodes(self.partition_of(g)),
+            "DCM2_ic_node::move_to_set (0x6251f0) with t nodes (ensure_fixed of the t node +184) comes with task C.1gm"
+        );
+        if let Some(dependee) = c.dependence.map(|h| self.other_node(h)).or(c.g_node) {
+            match self.my_set(dependee) {
+                None => self.add_to_set(dependee, set),
+                Some(other) if other == set => {}
+                Some(_) => panic!(
+                    "the DCM2_clone_g_node (0x2f5b40) of the dependee of a condition in a different set in \
+                     DCM2_ic_node::move_to_set (0x6251f0) comes with task C.1gm"
+                ),
+            }
+        }
+        if let Some(h) = c.dependence {
+            let d = self.bonds[h].d_node;
+            let _ = self.prune_d_node(d, crate::model::status::NodeStatus::Pruned);
+            self.d_nodes[d].flags |= D_PRUNED;
+        }
     }
 
     /// The static `prune(D)` (0x9882e0) of the spline set file with no t nodes. O(1).

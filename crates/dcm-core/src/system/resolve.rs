@@ -2670,7 +2670,13 @@ impl<F: Application> System<F> {
     /// with the bit 2 at d +296 counts but does nothing. `move_dependent` (slot 63) does nothing without a variable,
     /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner (the graph node of the
     /// pair bond: the set of a set member) moves to U if it is resolvable now, and a concentric point of a circle
-    /// partner can follow it (`move_concentric_point`).
+    /// partner can follow it (`move_concentric_point`). Then, if the partner is an offset node or has offsets and does
+    /// not have the flag of the walk, the base of its offset tree goes to
+    /// [`Self::move_now_resolvable_tree_to_unknown_list`] (the set of the base to slot 177), and the partner gets the
+    /// flag (0x90e7e0 thru 0x90e8a0). Measured with `gdb` in the api session of the seed 587: `resolve` (0x90f571)
+    /// calls this function, which calls the tree walk (0x90ea33) 38 times with the base ellipse (type 3) of the offset
+    /// ellipse. Without the walk, the offset ellipse resolved after the circle 21, which then got the code 23 in place
+    /// of 4 (the api seeds 400 and 587).
     ///
     /// At the end, a parametric curve (the types 4 to 6) that is not a regenerated parametric gives its original
     /// (slot 62) to [`Self::move_regenerated_parametric`]. Measured with `gdb` in the CAD model of the seed 6870: the
@@ -2697,6 +2703,9 @@ impl<F: Application> System<F> {
         let mut h = self.bond_lists[list].head();
         let mut i = 0;
         let mut n = self.g_nodes[g].bond_counts.0[0];
+        // The partners with the `DCM2_flag` of the walk (the flag controller +140 of the global data). The function
+        // clears the flags at its end, thus a local list is equivalent.
+        let mut flagged: Vec<Id<GNode>> = Vec::new();
         while i < n {
             let Some(cur) = h else { break };
             h = self.bonds[cur].links.next();
@@ -2721,6 +2730,19 @@ impl<F: Application> System<F> {
             let partner = self.my_set(other).unwrap_or(other);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);
+            }
+            // A partner that is an offset node (slot 12 of its node data) or that has offsets, and that does not have
+            // the flag: the base of its offset tree (slot 13), or the set of the base, moves with its tree.
+            let offset_partner =
+                self.g_nodes[partner].offset_parent.is_some() || !self.g_nodes[partner].offsets.is_empty();
+            if offset_partner && !flagged.contains(&partner) {
+                let base = self.offset_root(partner);
+                if let Some(set) = self.my_set(base) {
+                    self.move_now_resolvable_to_unknown_list(p, set, unknown);
+                } else {
+                    self.move_now_resolvable_tree_to_unknown_list(p, base, unknown);
+                }
+                flagged.push(partner);
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
@@ -2838,6 +2860,31 @@ impl<F: Application> System<F> {
         }
         self.move_now_resolvable_dependents(p, node, unknown);
         Some(alt)
+    }
+
+    /// `DCM2_g_node::move_now_resolvable_tree_to_unknown_list(U)` (0x903850) of the node `g` of an offset tree. O(n) in
+    /// the tree, with a `resolvable` call for each node.
+    ///
+    /// First each offset of the offset list (+192, from its head: the newest offset first) that is not resolved
+    /// (`DCM2_s_node::resolved`, the statuses 6 thru 15) gives its graph node (the set of a set member) to this
+    /// function. Then, if `g` does not have the status 11 and is not in U, the graph node of `g` gets slot 177
+    /// ([`Self::move_now_resolvable_to_unknown_list`]).
+    pub fn move_now_resolvable_tree_to_unknown_list(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        for o in self.g_nodes[g].offsets.clone().into_iter().rev() {
+            if !self.g_resolved(o) {
+                let node = self.graph_node(o);
+                self.move_now_resolvable_tree_to_unknown_list(p, node, unknown);
+            }
+        }
+        if self.g_status(g) != RESOLVED && self.g_nodes[g].links.list() != Some(unknown) {
+            let node = self.graph_node(g);
+            self.move_now_resolvable_to_unknown_list(p, node, unknown);
+        }
     }
 
     /// `LABEL_5` of `move_now_resolvable_to_unknown_list` (0x909200, decompiled lines 139 thru 176): with

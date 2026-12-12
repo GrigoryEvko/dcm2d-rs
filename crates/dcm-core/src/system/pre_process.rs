@@ -20,6 +20,8 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
 
+/// The type bits of the set geometries (the mask 0x4000380 of `DCM2_d_node::within_set`, 0x400a40).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The bit of d node +296 for an identity (`set_identity`).
 const D_IDENTITY: u32 = 1;
 /// The bit of d node +296 for a between-fixed d node.
@@ -395,6 +397,7 @@ impl<F: Application> System<F> {
     /// type 46 does not change. Then a user abort test (option 10040) and slot 276 with the graph of slot 129
     /// (`system(false)`: 1 for `system_dimension_list`). For each result:
     ///
+    /// - 0 (the ends are in one set): refer to `between_set_members_status`.
     /// - 1 (all ends fixed): refer to `between_fixed_status`. In the modes 4 and 5, more tests (task K.5).
     /// - 2 (a frozen end): refer to `frozen_end_status`.
     /// - 3 (a lock fixes an end and no end is free or frozen): `REDUNDANT` for a satisfied d node (slot 107) that is
@@ -404,12 +407,14 @@ impl<F: Application> System<F> {
     ///
     /// With a status s: an EQUAL_RADIUS d node of `system_dimension_list` does not change. If a bond is active,
     /// `prune_with_t_nodes(1, PRUNED)` and the result `true`. Then slot 29 `set_status(s)`, `set_unusable_status(s)`,
-    /// and a second user abort test, which returns the result. The star node (slot 279) is null, and the type 25
-    /// part does not apply.
+    /// a CURVE_LENGTH with a solve object (slot 305) gets `set_root_number(−1)` and `resolve_common` of the solve object,
+    /// and a second user abort test returns the result. The status of the ext of a star (slot 369 of the star node,
+    /// for the third star d node: `DCM2_midpt_star::ext`, 0x599200, and `DCM2_pattern_star::ext`, 0x7a5a60) is not in
+    /// the port.
     ///
     /// # Panics
     ///
-    /// For the result 0 (sets, task B.4), and for the modes 4 and 5 (task K.5). For the result 4 with `a3`, refer to
+    /// For the modes 4 and 5 (task K.5). For the result 4 with `a3`, refer to
     /// `satisfied_free_end_state`, and for a satisfied star d node to [`Self::satisfied_star_states`].
     pub fn passify_unusable_dimensions(
         &mut self,
@@ -437,7 +442,27 @@ impl<F: Application> System<F> {
                  with task B.4"
             );
             let status = match state {
-                0 => not_in_slice("the result 0 (a set) of passify_unusable_dimensions", 0x63_05b0, "B.4"),
+                0 => {
+                    // Measured in the matrix session 538 after the merge of main f7e2e2b6 (the periodic paths of
+                    // task C.1ot): with this case, the bonds of the periodic spline 16 come to another sequence than
+                    // in the original (the DISTANCE 55 and the TANGENT 45 are in the other order), and the reads of
+                    // `dimension_parameter` in `update_parametric_help_data` (from `DCM2_dependence_row` of
+                    // `seek_numerical`) differ. Between the two, the original passifies bonds in `process_eq_der_list`
+                    // and in `DCM2_prune_constrained_to_fixed`. Thus a partition with a periodic spline stops here.
+                    let periodic = self
+                        .g_list_tree(self.partitions[p].unknown)
+                        .into_iter()
+                        .any(|g| self.geometry(g).kind == GeometryKind::SPLINE && !self.spline(g).limits.limited);
+                    assert!(
+                        !periodic,
+                        "the result 0 (a set) of passify_unusable_dimensions (0x6305b0) with a periodic spline in the \
+                         partition gives a difference in the bond sequence of the spline (task B.4)"
+                    );
+                    match self.between_set_members_status(p, d, graph, a3) {
+                        Some(status) => status,
+                        None => continue,
+                    }
+                }
                 1 => match self.between_fixed_status(d) {
                     Some(status) => status,
                     None => {
@@ -502,11 +527,66 @@ impl<F: Application> System<F> {
             }
             self.set_d_status(d, status as i32);
             self.set_unusable_status(d, status);
+            // A CURVE_LENGTH with a solve object (slot 305): `set_root_number(−1)` and `resolve_common` of the solve
+            // object, with the resolved list (+72) of its partition (slot 28).
+            if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH
+                && let Some(&solve) = self.curve_length_solve.of_d.get(&d)
+            {
+                self.set_root_number_all(solve, -1);
+                let owner = self.idim_sys(solve);
+                self.chain_resolve_common(owner, solve);
+            }
             if self.user_abort(false) {
                 return result;
             }
         }
         result
+    }
+
+    /// The case 0 (the ends are in one set) of the switch of `passify_unusable_dimensions` (0x6305b0, decompiled lines
+    /// 65 thru 96, `LABEL_31` thru `LABEL_36`). The status is `BETWEEN_FIXD|UNRESOLVED` (the value 5,
+    /// `BETWEEN_SET_MEMBERS`), or `None` if the d node does not change. O(1).
+    ///
+    /// 1. With `a3` and a d node that is not a system d node (slot 129, `system(false)`: the graph 0): the set of the
+    ///    d node (`DCM2_d_node::inside_set`, 0x40b1b0, [`Self::d_inside_set`]). A system set (slot 55,
+    ///    `system(false)`) of the type 10 (rigid) gives `None` if the d node has no fixed value (slot 75) or is not
+    ///    satisfied (slot 107, `satisfied(1, 0, 0)`).
+    /// 2. With `use_t_nodes`, a star d node (slot 279) of the type 25 gives `None` if the third star d node (the star
+    ///    +544) has no fixed value (slot 75).
+    fn between_set_members_status(&self, p: Id<Partition>, d: Id<DNode>, graph: i32, a3: bool) -> Option<NodeStatus> {
+        if a3
+            && graph == 0
+            && let Some(set) = self.d_inside_set(d)
+            && self.system_node(set)
+            && self.geometry(set).kind.0 == 10
+            && !(self.d_fixed_value(d) && self.d_node_satisfied_option(d, 1))
+        {
+            return None;
+        }
+        if self.use_t_nodes(p)
+            && self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH
+            && let Some(star) = self.star_of_d(d)
+        {
+            let third = self.star_data_of(star).d_nodes[2].expect("a star has its third d node (+544)");
+            if !self.d_fixed_value(third) {
+                return None;
+            }
+        }
+        Some(NodeStatus::BetweenSetMembers)
+    }
+
+    /// `DCM2_d_node::inside_set()` (0x40b1b0): if slot 263 (`within_set`) gives `true`, slot 228 (`set_gnode`) of the
+    /// graph node of the first bond (+120), which is the node itself only for a set. O(1).
+    ///
+    /// The port keeps the bonds on the members: the graph node (`DCM2_h_node::graph_node`) of a member is its set
+    /// (`my_set`). A star d node has its own slot 263: all its star nodes are in one set.
+    pub(crate) fn d_inside_set(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        if !self.lc_within_set(d) {
+            return None;
+        }
+        let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let graph = self.my_set(g).unwrap_or(g);
+        (self.geometry(graph).type_bit & SET_TYPE_BITS != 0).then_some(graph)
     }
 
     /// The two calls of slot 276 (`constraint_solvability_state`, 0x9cb1e0) for a satisfied star d node in the case 4
@@ -1247,6 +1327,22 @@ mod tests {
         let coincident = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a coincident");
         let distance = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a distance");
         (s, [coincident, distance])
+    }
+
+    /// The case 0 of the switch of `passify_unusable_dimensions` gives `BETWEEN_FIXD|UNRESOLVED`, the value 5. A d node
+    /// with no set and no t nodes takes no other test.
+    #[test]
+    fn the_case_0_of_passify_gives_the_status_5() {
+        let (s, [_, distance]) = fixed_coincident();
+        let main = s.main;
+        assert_eq!(NodeStatus::BetweenSetMembers as i32, 5);
+        assert_eq!(s.d_inside_set(distance), None);
+        for a3 in [false, true] {
+            assert_eq!(
+                s.between_set_members_status(main, distance, 0, a3),
+                Some(NodeStatus::BetweenSetMembers)
+            );
+        }
     }
 
     #[test]

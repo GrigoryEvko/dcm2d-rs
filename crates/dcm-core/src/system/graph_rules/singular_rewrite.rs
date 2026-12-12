@@ -309,6 +309,20 @@ impl<F: Application> System<F> {
             .is_some_and(|c| !self.type_classes.class(c).includes_contradiction())
     }
 
+    /// [`Self::singular_class_constrained`] for the callers outside of this rule (`existing_bond` of the between-fixed
+    /// bonds). O(b) for b items, plus the offset step.
+    pub(crate) fn type_class_constrained(
+        &self,
+        this: Id<TypeClass>,
+        a1: Id<TypeClass>,
+        kind: i32,
+        a3: bool,
+        a4: bool,
+        a5: bool,
+    ) -> Option<Id<Bond>> {
+        self.singular_class_constrained(this, a1, kind, a3, a4, a5)
+    }
+
     /// `DCM2_type_class::constrained(a1, kind, a3, a4, a5)` (0xb34370) of `this`: the bond of the first item from the
     /// head whose other end is `a1` and whose d node has the type `kind`. O(b) for b items, plus the offset step.
     ///
