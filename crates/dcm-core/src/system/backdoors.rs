@@ -577,11 +577,21 @@ impl<F: Application> System<F> {
     /// The manager globals byte +388 (`DCM2_toggle_simplex_for_inequalities`): the constructor of each subdiagram
     /// (0xabd7d0) reads it ([`crate::numeric::subdiagram::Subdiagram::with_simplex`]). O(1).
     ///
+    /// The constructor also writes `use_t_nodes` of its system into the byte +376: the readers of the port ask
+    /// [`System::subdiagram_t_nodes`] (task C.1pj ported the readers of the byte: the fixes of the rigid motions, the
+    /// scaling fix, the occurrence rank, the tangent diag row, the singular tangent data, the parametric rows, the
+    /// fixed help points, the star passify, `unfix_parameters`, and `not_resolvable`).
+    ///
     /// # Panics
     ///
-    /// With the manager globals byte +16 (the t nodes): the constructor writes `use_t_nodes` into the byte +376 of
-    /// the subdiagram, and the numeric solve reads it in many places. The port has no t node path of the numeric
-    /// solve (refer to [`super::t_nodes`]).
+    /// With the manager globals byte +16 (the t nodes). Finding of task C.1pj: with this stop removed, 22 feat
+    /// sessions give differences (for example the seeds 62, 114, 1219, 2903, and 3256). In the seed 1219 (the first
+    /// `DCM_dynamic_evaluateg`, log index 64), the original resolves the subdiagram of two points with a fixed line
+    /// (`fix_translational_freedom`, `fix_rotational_freedom`, and `correct_fix_scaling_freedom` give 1) and computes
+    /// it two times. The port gives the same results of these three steps, but its `resolvable` (0xaca400) rejects
+    /// the subdiagram after `process_for_resolve`, and two subdiagrams of one point follow. The point app#4 then gets
+    /// `new_underdefined_status` in place of `transform`. The cause is a reader of the byte or of `use_t_nodes`
+    /// between `process_for_resolve` and the end of `resolvable` that the port does not have yet.
     #[must_use]
     pub fn simplex(&self) -> bool {
         if self.create_t_nodes() {

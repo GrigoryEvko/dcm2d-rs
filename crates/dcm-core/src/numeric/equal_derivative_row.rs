@@ -334,8 +334,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_equal_derivative_row::variables_at_compute_success()` (slot 49, 0x6d3bb0). O(1).
     ///
-    /// The byte +376 of the subdiagram (the t nodes) is clear in the port, thus a help parameter that is not fixed
-    /// (+52 is not 1) gives its value t to two dimension data:
+    /// With the byte +376 of the subdiagram (the t nodes) clear, a help parameter that is not fixed (+52 is not 1)
+    /// gives its value t to two dimension data:
     ///
     /// 1. `DCM2_dm_set_help_parameter(g1, data, t, null)` (0x38c9b0) of the data of the internal d node: with a help
     ///    point at the end of g1 (`help_point_available`), `DCM2_dim_end::set_help_parameter(t, null)` (0x389860,
@@ -352,8 +352,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal derivative d node with one geometry at its two ends (task C.1fc).
+    /// For an equal derivative d node with one geometry at its two ends (task C.1fc). With the byte +376: slot 10 of
+    /// the subdiagram parameter has no port.
     pub fn equal_derivative_variables_at_compute_success(&mut self, e: &EqualDerivativeRow) {
+        // The byte +376 of the subdiagram is `use_t_nodes` of the partition of the d node of the row.
+        if self.use_t_nodes(self.partition_of_d(e.d)) {
+            crate::system::t_nodes::t_node_stop(
+                "slot 10 of the subdiagram parameter in DCM2_equal_derivative_row::variables_at_compute_success",
+                0x6d_3bb0,
+            );
+        }
         let p = &e.parameter;
         if p.numeric.fixed == PARAMETER_FIXED {
             return;
@@ -414,6 +422,10 @@ impl<F: Application> System<F> {
     ///
     /// With the bit 0x20 or 0x40 of +296 of the d node (the p nodes of the equal parameters, task C.1fc).
     pub fn equal_derivative_remove_row(&self, e: &EqualDerivativeRow) {
+        // With the byte +376 of the subdiagram (`use_t_nodes` of the partition of the d node), the tests do not run.
+        if self.use_t_nodes(self.partition_of_d(e.d)) {
+            return;
+        }
         assert!(
             self.d_nodes[e.d].flags & 0x60 == 0,
             "remove_over_defined_parameter_row (0x6cfda0) and remove_equal_pnodes (0x6d2be0) of an equal derivative \
