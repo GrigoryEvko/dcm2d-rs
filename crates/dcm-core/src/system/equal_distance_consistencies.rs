@@ -29,16 +29,17 @@
 //! | `DCM2_prune_equivalent_equal_distances` (0x8c5a60) | at the start | the `matrix` seed 106 (task C.1ne) | `prune_equivalent_equal_distances` (module `equal_distance_equivalent`) |
 //!
 //! The `gdb` probe of task C.1ne also found `_case_12` and `prune_eq_dist_from_eq_rad` active in the `matrix` seeds 70
-//! and 74. The port has no body for them. These models stop at named points before these rules (task C.1nh).
+//! and 74. `_case_12` has a port (`ed_case_12`, the module `equal_distance_case_12`): it prunes an internal distance
+//! in the `matrix` seed 331. `prune_eq_dist_from_eq_rad` has a port in the module `priority_offset_cases`.
 //!
 //! The rules that no measured model reaches with a change or a read, in the sequence of the function (the ported
 //! rules and the rules of the table are in the list also):
 //!
 //! - At the start: `DCM2_prune_equivalent_equal_distances` (0x8c5a60), `_case_26` (0x8977f0), and `_case_83`
 //!   (0x89d050).
-//! - `_case_12` (0x876520) for each g node whose slot 149 (`external_equal_dist`) is not null: a size of the
-//!   application. The guard of the sizes (`assert_measured_external_size` in the module `external_equal`) gives the
-//!   measure: no change of the graph.
+//! - With distance sizes (global data +212): `_case_12` (0x876520) for each g node whose slot 149
+//!   (`external_equal_dist`) is not null, a size of the application (ported). The measure of the guard of the sizes
+//!   (`assert_measured_external_size` in the module `external_equal`) finds no change of the graph there.
 //! - A point: the cases p3, p8, p9, p10, p38, p40, p41, p42, p44, p45, p59, p63, p74, p75, p81, p82, p92, p96, p97,
 //!   and p98.
 //! - A line with the stack S of its active COINCIDENT bonds: `_case_1` (0x8728f0), `_case_3`, and
@@ -59,7 +60,7 @@
 //!   `_29` (ported), `_35`, `_36`, `_67`, `_80`, `_89`, `_90`, `_99`, `_101`,
 //!   `DCM2_prune_equal_distance_on_tangent_circles`, and `_case_10` with four COINCIDENT bonds or more.
 //! - An ellipse: `_case_21` with four COINCIDENT bonds or more.
-//! - An equal size with no flag (the default type): `_case_12`.
+//! - An equal size with no flag (the default type): `_case_12` (ported).
 //! - After the walk: `_case_5` of the halves.
 //! - Each internal equal distance of `system_dimension_list` with an active first bond: `_case_13`, `_case_14` (with
 //!   no flag), `_case_30`, `_case_31`, and, if the first bond is not passive, `_case_33` of each bond, `_case_55`, and
@@ -125,6 +126,15 @@ impl<F: Application> System<F> {
         // `DCM2_prune_equivalent_equal_distances` (0x8c5a60) at the start. `_case_26` and `_case_83` come next: the
         // port has no body for them.
         let mut sum = self.prune_equivalent_equal_distances(p);
+        // With distance sizes (global data +212): `_case_12` of each size of the application (slot 149,
+        // `external_equal_dist`) of the unknown list, from the head (decompiled lines 369 thru 384).
+        if self.partitions[p].global_data.distance_sizes > 0 {
+            for &g in &unknown {
+                if self.g_nodes.contains(g) && self.is_external_equal_dist(g) {
+                    sum += self.ed_case_12(g);
+                }
+            }
+        }
         let mut flagged = HashSet::new();
         for &g in &unknown {
             if flagged.contains(&g) {
@@ -132,6 +142,9 @@ impl<F: Application> System<F> {
             }
             let kind = self.geometry(g).kind;
             if kind == GeometryKind::POINT {
+                // `_case_p3` is the first rule of a point (decompiled line 397). The rules between it and `_case_p96`
+                // have no port.
+                sum += self.ed_case_p3(g);
                 sum += self.ed_case_p96(g);
             } else if kind == GeometryKind::LINE {
                 let stack = self.active_stack(g, ConstraintKind::COINCIDENT);
@@ -149,8 +162,12 @@ impl<F: Application> System<F> {
                 && self.g_nodes[g].equal_size.is_some()
                 && !self.is_external_equal_dist(g)
             {
-                // The default type: slot 270 (`equal_dist`) is not null, and slot 149 is null.
+                // The default type: slot 270 (`equal_dist`) is not null, and slot 149 is null. The flag on the
+                // identicals, then `_case_12` (decompiled lines 907 thru 916).
                 self.flag_active_identicals(g, &mut flagged);
+                if self.is_equal_dist(g) {
+                    sum += self.ed_case_12(g);
+                }
             }
             if self.g_nodes[g].equal_size.is_none() {
                 self.flag_active_identicals(g, &mut flagged);
@@ -305,6 +322,59 @@ impl<F: Application> System<F> {
             let other = self.g_nodes[self.other_node(h)].identity_class;
             other > 0 && other == class
         })
+    }
+
+    /// `DCM2_prune_equal_distance_case_p3(point)` (0x876310) of the point A. The result is the count of the prunes.
+    /// O(e²·b) in the internal equal distances of A and the bonds of the tests.
+    ///
+    /// E is the stack of `store_all_active_equal_dist(null)` (0x5ead50) of A, read from its top, with two bonds or
+    /// more. For each bond i of E to a point X with a line L through A and X (`line_through_points`), each other
+    /// bond j of E that is active (+52 is not 1), whose d node has the class number of the d node of i, and that goes
+    /// to a line M with a COINCIDENT to X (`DCM2_constrained_to(M, X, COINCIDENT)`, 0x8c6030) and perpendicular to L
+    /// (`DCM2_g_node::perpendicular`, 0x48d0d0): slot 58 (`prune(14)`) of the d node of j.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 4069: the rule prunes an internal distance in the first evaluate
+    /// (`DCM2_d_node::prune` from 0x876505).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::class_number`] and the prune.
+    pub(crate) fn ed_case_p3(&mut self, a: Id<GNode>) -> i32 {
+        let mut e = Vec::new();
+        self.store_all_active_equal_dist(a, None, &mut e);
+        e.reverse();
+        if e.len() <= 1 {
+            return 0;
+        }
+        let mut count = 0;
+        for (i, &hi) in e.iter().enumerate() {
+            let x = self.other_node(hi);
+            if self.geometry(x).kind != GeometryKind::POINT {
+                continue;
+            }
+            let Some(l) = self.line_through_points(a, x) else {
+                continue;
+            };
+            let di = self.bonds[hi].d_node;
+            for (j, &hj) in e.iter().enumerate() {
+                if j == i || self.bonds[hj].passive {
+                    continue;
+                }
+                let dj = self.bonds[hj].d_node;
+                if self.class_number(di) != self.class_number(dj) {
+                    continue;
+                }
+                let m = self.other_node(hj);
+                if self.geometry(m).kind == GeometryKind::LINE
+                    && self.coincident_constrained_to(m, x)
+                    && self.perpendicular(m, l)
+                {
+                    count += 1;
+                    let _ = self.prune_d_node(dj, NodeStatus::Pruned);
+                }
+            }
+        }
+        count
     }
 
     /// `store_all_bonds(COINCIDENT, stack, null)` (0x5ecc80) of `g`, in the read order of the stack (the last push
