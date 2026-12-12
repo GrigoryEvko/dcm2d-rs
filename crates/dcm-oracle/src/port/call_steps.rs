@@ -738,8 +738,7 @@ fn journal_lines<'a>(name: &'static str, typed: &Args<'a>, s: &System<PortApp>) 
                     dcm_core::system::curves::HelpDimension::R(r),
                 ),
             };
-            let (result, values) = s.help_parameters(help);
-            let [first, second] = values.map(|v| v.unwrap_or(dcm_core::system::curves::DEFINED_HELP_PARAMETER));
+            let (result, [first, second]) = s.defined_help_parameters(help);
             let local = [0.0_f64; 2];
             let out = (&raw const local).addr();
             Lines {
