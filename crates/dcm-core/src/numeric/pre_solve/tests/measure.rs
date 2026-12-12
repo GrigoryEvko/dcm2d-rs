@@ -58,6 +58,26 @@ fn an_angle_of_two_lines_is_always_measured() {
     assert!((m - core::f64::consts::FRAC_PI_2).abs() < 1.0e-15);
 }
 
+/// The original does not write the value of a CURVE_LENGTH r node (original UB). The port gives the length of the
+/// curve: the perimeter of the ellipse with the radii 2 and 1 is 9.688448220547675.
+#[test]
+fn a_curve_length_r_node_gives_the_length_of_its_curve() {
+    let mut app = TestApp::default();
+    app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
+    app.dimensions.insert(10, (DType::MajorRadius, 2.0));
+    app.dimensions.insert(11, (DType::CurveLength, 2.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let c = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+    let radius = s.add_r(AppPtr::from_addr(10), c).expect("a major radius");
+    let length = s.add_r(AppPtr::from_addr(11), c).expect("a curve length");
+    s.globals.apply_state = ApplyState(4);
+    assert_eq!(s.removed_measured_value(VNode::R(radius)), Some(2.0));
+    let m = s
+        .removed_measured_value(VNode::R(length))
+        .expect("the length of an ellipse");
+    assert!((m - 9.688_448_220_547_675).abs() < 1.0e-9, "the length {m}");
+}
+
 #[test]
 #[should_panic(expected = "measure_offset_dimension (0x409e80)")]
 fn an_offset_distance_stops() {

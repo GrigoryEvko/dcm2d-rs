@@ -47,7 +47,7 @@ use crate::model::help_parameter::{ParametricLimits, map_to_period};
 use crate::model::kinds::GeometryKind;
 use crate::pgm::integrals::gl_table;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, FixedState, GNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode};
 
 /// The type of a curve length row: slot 416 (`type`, 0x6cf0c0) gives 49.
 pub const CURVE_LENGTH_ROW_TYPE: i32 = 49;
@@ -484,6 +484,47 @@ pub fn total_curve_length_with(
 }
 
 impl<F: Application> System<F> {
+    /// The measured value of a CURVE_LENGTH r node `r` (the type 25), for slot 92 (`DCM2_r_node::measured_value`,
+    /// 0x93e1f0) and slot 107 (`DCM2_r_node::satisfied`, 0x93fc50): the length of the whole curve, or `None` if the
+    /// measure fails. O(2^d) in the depth of the halves of the length.
+    ///
+    /// The original has a bug here. `DCM_add_r` (0x650d00) makes a plain `DCM2_r_node` for the type 25, and the
+    /// switch of slot 92 on the type (+236) has no case 25: the default case gives 1 and does not write the value.
+    /// Thus its callers read a local that an earlier frame left: 0.0, a double of an earlier call, or a heap or stack
+    /// pointer (a subnormal near 4.6e-310 or 6.95e-310), which changes from run to run. The callers are
+    /// `presolve_without_dimensions` (0x870d70), `DCM2_scalable_search::r_hit` (0x26be10), and slot 107.
+    ///
+    /// The port does not copy that undefined behaviour. It gives the intended value: the length of the curve now, as
+    /// the curve length d node measures it (`DCM2_curve_length_d_node::measured_value`, 0x2f4150, calls slot 83,
+    /// `total_curve_length(t1, t2, &l, true, true, true)`, [`total_curve_length`]). An r node has no help points,
+    /// thus t1 and t2 are the parametric limits of the curve (slot 66: 0 and 2π for an ellipse, the knot range for a
+    /// spline). The sessions where the garbage of the original gives another result are rows of `ORIGINAL_UB` in
+    /// `dcm-oracle` (task C.1ph, the proofs with `gdb` write this length into the local of the original).
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse, a spline, a conic, a parametric curve, a copy, or an offset curve (the
+    /// length of a circle or a line is not in the slice), and for the panics of [`total_curve_length`].
+    #[must_use]
+    pub fn curve_length_r_measure(&self, r: Id<RNode>) -> Option<f64> {
+        let curve = self.radius_bond_owner(r);
+        let b = self.bond_geometry(curve);
+        let has_curve = b.kind == GeometryKind::ELLIPSE
+            || b.spline.is_some()
+            || b.conic.is_some()
+            || b.parametric.is_some()
+            || b.copy_parametric.is_some()
+            || crate::construct::spline_root::is_offset_curve(b.kind);
+        assert!(
+            has_curve,
+            "the length of a CURVE_LENGTH r node (DCM2_r_node::measured_value, 0x93e1f0) on the geometry type {} is \
+             not in the slice",
+            b.kind.0
+        );
+        let limits = curve_limits(&b);
+        total_curve_length(&b, &self.bond_globals(), limits.lo, limits.hi)
+    }
+
     /// The case 25 of `DCM2_d_node::satisfied` (0x40f150, decompiled line 820) for the curve length d node `d`: slot
     /// 192 (`get_help_parameters`, [`Self::curve_length_help_parameters_raw`], its result not read) gives t1 and t2,
     /// then slot 83 of the geometry of the first bond (`total_curve_length(t1, t2, &l, false, true, false)`,

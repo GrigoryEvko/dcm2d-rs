@@ -1415,6 +1415,9 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].pgm_hub.is_some() {
             return 0;
         }
+        if self.curve_length_solve_d_node(g).is_some() {
+            return self.curve_length_solve_mark_resolved(g);
+        }
         // Measured with `gdb` in the API model of seed 7: `resolve_level` calls slot 178 of the relative transform
         // node, and `resolve_more` calls its slot 174 with `split_off_two_point` of the instance set.
         if self.g_nodes[g].relative_transform.is_some() {
@@ -1491,6 +1494,10 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::mark_resolved_with_alt`].
     pub fn mark_resolved_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> (i32, Id<GNode>) {
+        if self.curve_length_solve_d_node(g).is_some() {
+            // `DCM2_curve_length_solve_object::resolvable` (0x2f5470) writes the node into the alt.
+            return (self.curve_length_solve_mark_resolved(g), g);
+        }
         if self.is_radius_freedom(g) {
             return (self.radius_freedom_mark_resolved(g), g);
         }
