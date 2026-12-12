@@ -1117,6 +1117,12 @@ impl<F: Application> System<F> {
     /// For a geometry with a type bit of 0xA703800: slot 310 of the g node is not ported.
     pub(crate) fn creation_number(&self, g: Id<GNode>) -> Result<i32, String> {
         let geometry = self.geometry(g);
+        // Slot 310 (`variable_g`) of a t node (`DCM2_t_node`, `DCM2_llt_node`, and `DCM2_ic_t_node`) and of a value g
+        // node (`DCM2_t_value_g_node`, `DCM2_scalar_value_g_node`) is the base function (0x60e5f0), which gives null:
+        // the creation number is 0 (measured on the vtables with `gdb`, task C.1pr).
+        if self.g_nodes[g].t_node.is_some() || self.g_nodes[g].value_node.is_some() {
+            return Ok(0);
+        }
         if geometry.type_bit & NOT_PLAIN_CREATION != 0 {
             return Err("slot 310 of DCM2_g_node::creation_number (0x5e5290) (task B.5, part u)".to_owned());
         }

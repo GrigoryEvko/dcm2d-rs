@@ -169,6 +169,10 @@ pub struct Edge {
 /// The index of a component in [`Split::components`].
 pub type ComponentId = usize;
 
+/// The test of [`Split::merge_components`] with t nodes: `true` if the component of the split can split off
+/// (`one_point_splittable` or `two_point_splittable`).
+pub type TSplittable<'a> = &'a dyn Fn(&Split, ComponentId) -> bool;
+
 /// `DCM2_split_component` (0x470 bytes, the constructors are inline in `split_at_articulation` 0x9bdd40 and
 /// `split_articulation_pairs` 0x9bc4c0).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1181,11 +1185,14 @@ impl Split {
     ///    other component. Then, for the types 0 and 1 (`LABEL_39`), the merge occurs if [`Self::invalid_component`]
     ///    of one of the two components is `true`. For the type 0, the merge also occurs if
     ///    `dragged_parametric_point` of one of the two is `true`. Then (`LABEL_19`), with `use_t_nodes` false, the
-    ///    component stays.
+    ///    component stays. With `use_t_nodes`, a component of the type 0 or 1 merges if `t_splittable` gives `false`.
     ///
     /// `point_drag(g)` gives `None` if `g` is not a point, else `true` if the drag status of the point is not 0.
-    /// `regenerated(g)` is `DCM2_g_node::a_regenerated_parametric(g, false)` (0x7953c0). `t_nodes` is
-    /// `use_t_nodes` (0xaf7ca0) of the system of the split (+160).
+    /// `regenerated(g)` is `DCM2_g_node::a_regenerated_parametric(g, false)` (0x7953c0). `t_splittable` is `None`
+    /// without `use_t_nodes` (0xaf7ca0) of the system of the split (+160). Else it gives, for the split and a
+    /// component of the type 0 or 1, `DCM2_split_component::one_point_splittable` (0x9becd0) for the type 0 and
+    /// `two_point_splittable` (0x9bf4f0) for the type 1, with the result of slot 2 of the split (`translation_only`)
+    /// and the byte +4416 of the split, which the two functions do not read.
     ///
     /// Measured in step 62 of `c8_over_defined_rectangle`: the head of the type 2 and the tail of the type 0 with its
     /// father edge in the head. `invalid_component` of the tail is 0, and no merge occurs.
@@ -1199,12 +1206,12 @@ impl Split {
     ///
     /// # Panics
     ///
-    /// Where [`Self::merge`] panics, and with `t_nodes` for a component of the type 0 or 1 at `LABEL_19`.
+    /// Where [`Self::merge`] and `t_splittable` panic.
     pub fn merge_components(
         &mut self,
         point_drag: impl Fn(Id<GNode>) -> Option<bool>,
         regenerated: impl Fn(Id<GNode>) -> bool,
-        t_nodes: bool,
+        t_splittable: Option<TSplittable<'_>>,
     ) {
         let Some(&head) = self.component_list.first() else {
             return;
@@ -1256,19 +1263,13 @@ impl Split {
                 || (kind == 0
                     && (self.dragged_parametric_point(c, &point_drag, &regenerated)
                         || self.dragged_parametric_point(other, &point_drag, &regenerated)));
-            if merge {
-                self.merge(c);
-                head = self.component_list[0];
-                continue;
-            }
             // LABEL_19 with `use_t_nodes`: a component of the type 0 merges unless `one_point_splittable` (0x9becd0)
             // gives `true`, and a component of the type 1 unless `two_point_splittable` (0x9bf4f0) gives `true`.
-            assert!(
-                !t_nodes,
-                "one_point_splittable (0x9becd0) and two_point_splittable (0x9bf4f0) of DCM2_split::merge_components \
-                 (0x9bf850) with t nodes come with task {}",
-                super::value_nodes::TASK
-            );
+            let split_off = !merge && t_splittable.is_none_or(|splittable| splittable(self, c));
+            if !split_off {
+                self.merge(c);
+                head = self.component_list[0];
+            }
         }
     }
 
@@ -1526,16 +1527,14 @@ impl<F: Application> System<F> {
     /// `slot_204_angle`: a star d node of a rigid star has its own function) gives `false`. Measured with `gdb` in `x2_comsol_polygon` (step 538): a PARALLEL gives 0
     /// for a marker with the byte +528 and 1 for a marker without it.
     ///
+    /// With t nodes, slot 206 (`t_propagate_for_splitting`) takes the place of the type tests, as in
+    /// `split_walkable`.
+    ///
     /// # Panics
     ///
-    /// For the t nodes (slot 206, task B.5), and where [`Self::split_propagate_down`] panics.
+    /// Where [`Self::split_propagate_down`] panics.
     #[must_use]
     pub fn split_propagate_along(&self, d: Id<DNode>, angles: bool) -> bool {
-        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        assert!(
-            !self.use_t_nodes(self.partition_of(first)),
-            "propagate_along (0x9b81d0) with t nodes comes with task B.5"
-        );
         if !self.split_walkable(d) {
             return false;
         }
@@ -2054,10 +2053,18 @@ impl<F: Application> System<F> {
             s.edge_stack.clear();
             s.follow_copies();
             let t_nodes = self.use_t_nodes(self.partition_of(g));
+            let translation = s.kind != SplitKind::WithAngles;
+            let splittable = |split: &Split, c: ComponentId| {
+                if split.components[c].kind == 0 {
+                    self.split_one_point_splittable(split, c, translation)
+                } else {
+                    self.split_two_point_splittable(split, c, translation)
+                }
+            };
             s.merge_components(
                 |g| (self.geometry(g).kind.0 == 0).then(|| self.drag_status(g) != 0),
                 |g| self.a_regenerated_parametric(g, false),
-                t_nodes,
+                t_nodes.then_some(&splittable as TSplittable<'_>),
             );
             self.split_off_components(s, flags);
         }
@@ -2609,7 +2616,7 @@ mod tests {
         assert!(s.edges.iter().all(|e| e.component == Some(0)));
         assert!(s.vertices.iter().all(|v| v.degree == 0));
         assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
         // The one component is the head, thus no split-off occurs.
         assert!(s.split_off_order().is_empty());
         // The full split of the component gives the same result and removes the graph.
@@ -2779,7 +2786,7 @@ mod tests {
         let no_drag = |_| None;
         let mut s = split_of(&[1, 2, 3]);
         let tail = s.new_component(0);
-        s.merge_components(no_drag, |_| false, false);
+        s.merge_components(no_drag, |_| false, None);
         assert!(s.split_off_order().is_empty());
         let head = s.new_component(2);
         let (inner, father) = (s.new_edge(1, 2, None), s.new_edge(0, 1, None));
@@ -2787,23 +2794,23 @@ mod tests {
         s.add_edge_to_component(head, father);
         s.components[tail].father = Some(father);
         assert!(!s.invalid_component(tail) && !s.invalid_component(head));
-        s.merge_components(no_drag, |_| false, false);
+        s.merge_components(no_drag, |_| false, None);
         // A point at the end +72 of the top edge with no drag status does not merge.
-        s.merge_components(|_| Some(false), |_| true, false);
+        s.merge_components(|_| Some(false), |_| true, None);
         // The tail of the type 0 gets `split_off_one_point`, and the head gets no split-off.
         assert_eq!((s.split_off_order(), s.components[tail].kind), (vec![tail], 0));
         // A dragged point with no regenerated parametric end does not merge.
-        s.merge_components(|_| Some(true), |_| false, false);
+        s.merge_components(|_| Some(true), |_| false, None);
         assert_eq!(s.split_off_order(), [tail]);
         // A dragged point with a regenerated parametric end merges the tail into the head.
         let mut copy = s.clone();
-        copy.merge_components(|_| Some(true), |_| true, false);
+        copy.merge_components(|_| Some(true), |_| true, None);
         assert_eq!(copy.component_list, [head]);
         // An edge of a type that is not 0 makes the component invalid: the tail merges into the component of its
         // father edge. The edge of the tail goes below the edges of the head.
         s.edges[inner].kind = 1;
         assert!(s.invalid_component(tail));
-        s.merge_components(no_drag, |_| false, false);
+        s.merge_components(no_drag, |_| false, None);
         assert_eq!(s.component_list, [head]);
         let c = &s.components[head];
         assert_eq!(
@@ -3010,7 +3017,7 @@ mod tests {
         assert!(s.tstack.is_empty() && s.edge_stack.is_empty());
         // The polygon and the head stay (measured: no merge).
         s.follow_copies();
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
     }
 
     /// The walk of the free nodes of the second object in step 62 of `c8_over_defined_rectangle` (measured with
@@ -3044,7 +3051,7 @@ mod tests {
         assert_eq!(s.edges[copy].component, Some(s.component_list[2]));
         assert!(s.edge_stack.is_empty());
         assert!(s.vertices.iter().all(|v| v.degree >= 0));
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
     }
 
     /// The first walk of the first object in `c8_polygon` (measured with `gdb`): the frond from 7 to its father 6
@@ -3093,7 +3100,7 @@ mod tests {
             Some(Some(s.component_list[2]))
         );
         s.follow_copies();
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
     }
 
     /// The walk of the free nodes of the second object in the second `split_reducible` of step 62 of
@@ -3121,7 +3128,7 @@ mod tests {
             ]
         );
         assert!(s.edge_stack.is_empty());
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
     }
 
     /// Two fronds from 3 to 1, and 1 is not the father 2 of 3: the multiple bond gets the two fronds and a virtual
@@ -3179,7 +3186,7 @@ mod tests {
         assert_eq!(s.partner_component(bond), Some(head));
         let mut two = s.clone();
         // The bond merges into the head: the virtual pair goes, and the head has no edge.
-        s.merge_components(|_| None, |_| false, false);
+        s.merge_components(|_| None, |_| false, None);
         assert_eq!(s.component_list, [head]);
         let c = &s.components[head];
         assert!(c.edges.is_empty() && c.added == 0 && c.split_off == 2);

@@ -527,6 +527,34 @@ mod tests {
         assert_eq!(s.d_status(d), crate::model::status::NodeStatus::Pruned as i32);
     }
 
+    /// `DCM2_t_node::erase` (0xb02470) of a t node with a bond: the count of the global data goes down, the bond
+    /// loses its t node (+80), and the help object of the dim end gets the dword +28 = 0.
+    #[test]
+    fn the_erase_of_a_t_node_frees_its_bond_and_unlocks_the_help_parameter() {
+        let (mut s, g, [t1, _]) = two_t_parameter_nodes();
+        let h = s.g_nodes[t1].t_node.as_deref().and_then(|t| t.bond).expect("a bond");
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.t_nodes = 1;
+        let d = s.bonds[h].d_node;
+        let end = usize::from(s.d_nodes[d].bonds[0] != h);
+        let help = |s: &System<TestApp>| {
+            s.d_nodes[d].data.parameters[end]
+                .expect("a help parameter")
+                .help
+                .dword_28
+        };
+        s.d_nodes[d].data.parameters[end]
+            .as_mut()
+            .expect("a help parameter")
+            .help
+            .dword_28 = 1;
+        s.erase_t_node(t1);
+        assert_eq!(s.partitions[p].global_data.t_nodes, 0);
+        assert_eq!(s.bonds[h].t_node, None);
+        assert_eq!(help(&s), 0, "the help parameter is unlocked");
+        assert!(!s.g_nodes.contains(t1), "the t node goes");
+    }
+
     #[test]
     fn the_parameter_node_at_an_end_is_the_external_llt_node_and_its_fix_locks_the_help_parameter() {
         let (mut s, g) = ellipse_with_t_nodes();
@@ -553,6 +581,23 @@ mod tests {
             s.d_nodes[d].data.parameters[1].expect("a help parameter").help.dword_28,
             0
         );
+    }
+
+    /// `DCM2_t_node::discon_side` (0xb01310) of an llt node: `DCM2_t_d_node::discon_side(first)` (0xaf3270) reads the
+    /// flag word +36 of the dim end of the t d node on the node (`DCM2_dimension_data::pn_discon_side`, 0x37fff0).
+    #[test]
+    fn the_discontinuity_side_of_an_llt_node_comes_from_the_dim_end_of_its_t_d_node() {
+        let (mut s, g) = ellipse_with_t_nodes();
+        let d = s.add_d(AppPtr::from_addr(10), g, g).expect("a curve length");
+        let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        assert_eq!(ends.map(|t| s.t_discon_side(t)), [2, 2]);
+        for (end, mask) in [(0, 0x10), (1, 0x30)] {
+            s.d_nodes[d].data.parameters[end]
+                .as_mut()
+                .expect("a help parameter")
+                .mask |= mask;
+        }
+        assert_eq!(ends.map(|t| s.t_discon_side(t)), [1, 0]);
     }
 
     #[test]

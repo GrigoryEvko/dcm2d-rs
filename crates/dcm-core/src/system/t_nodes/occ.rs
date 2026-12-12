@@ -199,20 +199,23 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// Slot 381 of a t node (`DCM2_t_node::discon_side`, 0xb01310): for a node whose value comes from its own bond
-    /// (slot 375), `DCM2_dim_end::pn_discon_side` (0x389400) of the dim end of that bond (2 with the bit 0x10 of the
-    /// flag word +36 clear, else 1 with the bit 0x20 clear and 0 with it set). A node with no dim end gives 2. O(1).
+    /// Slot 381 of a t node (`DCM2_t_node::discon_side`, 0xb01310). O(1).
+    ///
+    /// - A node whose value comes from its own bond (slot 375): `DCM2_dim_end::pn_discon_side` (0x389400) of the dim
+    ///   end of that bond (2 with the bit 0x10 of the flag word +36 clear, else 1 with the bit 0x20 clear and 0 with it
+    ///   set). A node with no dim end gives 2.
+    /// - A node with the bond B of a t d node (+600): `DCM2_t_d_node::discon_side(first)` (0xaf3270) of the d node of
+    ///   B (slot 237, `t_d_node`), with `first` true if B is its first bond (+120). That is slot 11 of its dimension
+    ///   data (`DCM2_dimension_data::pn_discon_side(first)`, 0x37fff0): `pn_discon_side` of the dim end +32 for
+    ///   `first`, else +40, which is the same function of the dim end of B. An end with no dim end gives 2.
+    /// - Each other node gives 2.
     ///
     /// # Panics
     ///
-    /// For a node with the bond of a t d node (+600): `DCM2_t_d_node::discon_side` has no port. For a dim end with a
-    /// help vector: the port does not keep its flag word +36.
+    /// For a dim end with a help vector: the port does not keep its flag word +36.
     pub(super) fn t_discon_side(&self, t: Id<GNode>) -> i32 {
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
-        if !data.value_from_h() {
-            if data.t_d_bond.is_some() {
-                super::t_node_stop("DCM2_t_d_node::discon_side of DCM2_t_node::discon_side", 0xb0_1310);
-            }
+        if !data.value_from_h() && data.t_d_bond.is_none() {
             return 2;
         }
         let Some((d, end)) = self.t_dim_end(t) else {

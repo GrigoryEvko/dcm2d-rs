@@ -116,6 +116,8 @@ mod implications;
 mod imply_equal_t;
 mod lifecycle;
 mod occ;
+mod parallel;
+mod subdiagram;
 
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";
@@ -156,6 +158,16 @@ pub struct TNodeData {
     pub parametric_end: i32,
     /// The start value (+568): −1.0 from the constructors
     pub start_value: f64,
+    /// The byte +584: the node is the defined parameter of an interpolation condition (the ic node goes to +592). Only
+    /// `DCM2_ic_node::process_interp_dependent` (0x627ab0) writes 1, for a point whose bond has a defined parameter
+    /// (`has_defined_parameter`), a path that the port stops at. The constructors, `init_common` (0xafec00), and
+    /// `clean_up` (0xb026b0) write 0. `t_node_prune_in_parallel_with_dependence` (0xb144b0) and `prune_over_rigid`
+    /// (0xb008a0) read it.
+    pub interp_parameter: bool,
+    /// The interpolation condition (+592, a `DCM2_ic_node`): the spline and the index of the condition. The writers
+    /// are `process_interp_dependent` (0x627ab0, with the byte +584) and the constructor of a `DCM2_ic_t_node`
+    /// (0xb04040), two paths that the port stops at. `not_resolvable` (0xab9bb0) reads it.
+    pub interp_condition: Option<(Id<GNode>, usize)>,
     /// The start value of the scalar freedom (+56 of the geometry). The constructor writes 0.
     pub start: f64,
     /// The five transforms of the scalar freedom (+64 thru +96), refer to [`crate::model::scalar_freedom`]. The
@@ -181,6 +193,8 @@ impl TNodeData {
             value_set: false,
             parametric_end: 0,
             start_value: -1.0,
+            interp_parameter: false,
+            interp_condition: None,
             start: 0.0,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
