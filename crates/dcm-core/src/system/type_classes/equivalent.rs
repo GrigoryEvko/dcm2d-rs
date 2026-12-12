@@ -276,7 +276,11 @@ impl GeoView {
     /// (0x56b4c0). The reads have the sequence of the original. `inverted` is `DCM2_geometry::inverted` of the
     /// geometry. O(1).
     ///
-    /// - 1: slot 172 (`direction(true, true)`), then the `DCM2_dir_2d` constructor normalises it again.
+    /// - 1: slot 172 (`direction(true, true)`) of a line, an ellipse, or a conic, then the `DCM2_dir_2d` constructor
+    ///   normalises it again. Slot 172 of a conic is `DCM2_parametric::direction` (0x76d2e0), thus slot 65
+    ///   (`DCM2_conic::parametric_direction`, 0x305880): the axis direction, turned and normalised. Measured with `gdb`
+    ///   in the `feat` model of the seed 193 (size 12): `set_class_defined` adds the three copies of a direction class
+    ///   whose constrained geometry is a conic.
     /// - 512: slot 169 (`value(true)`): the position of a point, or the centre of a circle or an ellipse.
     /// - 514: slot 53 (`circle_centre(true)`, the value of a circle), then slot 54 (`circle_radius(true)`).
     /// - 1024 and 1025: slot 51 (`line_base_point(true)`), then slot 52 (`line_direction(true, true)`). The ray does
@@ -293,7 +297,7 @@ impl GeoView {
     pub(crate) fn make_from(comp: GComp, g: &BondGeometry, ctx: &ViewContext, inverted: bool) -> Result<Self, String> {
         let circle = matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
         let geo = match comp.0 {
-            1 if matches!(g.kind, GeometryKind::LINE | GeometryKind::ELLIPSE) => {
+            1 if matches!(g.kind, GeometryKind::LINE | GeometryKind::ELLIPSE | GeometryKind::CONIC) => {
                 Geo2d::Dir(g.direction(ctx).normalised())
             }
             512 if circle || matches!(g.kind, GeometryKind::POINT | GeometryKind::ELLIPSE) => Geo2d::Pos(g.value(ctx)),

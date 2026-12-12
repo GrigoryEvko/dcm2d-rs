@@ -334,7 +334,7 @@ impl<F: Application> System<F> {
             return false;
         }
         freedom.members.iter().any(|m| {
-            if self.unmovable(m.g) || self.my_set(m.g).is_some() {
+            if self.unmovable(m.g) || self.my_rigid_set(m.g).is_some() {
                 return true;
             }
             let Some(list) = self.g_nodes[m.g].radius_bonds else {

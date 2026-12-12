@@ -3,9 +3,8 @@
 //! `make_equivalence_parallel` 0x4a9220), `sort_constraints` (0x4a60e0) with `DCM2_basic_heap` and `compare`
 //! (0x4a5eb0), `solve_from_sub_set` (0x4b2aa0), `could_well_define` (0x4a8820), `could_partially_define`
 //! (0x4a0560), `allowed_case` (0x4a82c0), `freedoms` (0x49ea90), `internal_fc_state` (0x49dd90), `intf_excited`
-//! (0x4a2ae0), `occ_overcount` (0x49e320), the part of `solve_class` (0x4b1730) before its `compute`, and
-//! `compute` (0x4a2d80) up to `prepare_for_compute`, which stays behind the named stop of `solve_class` (refer to
-//! `excited_compute_stack`).
+//! (0x4a2ae0), `occ_overcount` (0x49e320), `solve_class` (0x4b1730) up to its `compute`, and `compute` (0x4a2d80)
+//! up to `prepare_for_compute`. A `prepare_for_compute` of 1 is a named stop (refer to `excited_compute_stack`).
 //!
 //! # The stacks
 //!
@@ -64,13 +63,13 @@ const RELATIVE_TRANSFORM: u32 = 0x8000;
 /// The mode 3 of the analysis (+40)
 const MODE_3: i32 = 3;
 /// The internal freedom type of the pattern value (`PATT2D_EXT|0x1`)
-const PATTERN_VALUE: i32 = 27;
+pub(super) const PATTERN_VALUE: i32 = 27;
 /// The internal freedom type of the radius of a circle
-const RADIUS: i32 = 3;
+pub(super) const RADIUS: i32 = 3;
 /// The internal freedom types of the two radii of an ellipse
-const MAJOR_RADIUS: i32 = 10;
+pub(super) const MAJOR_RADIUS: i32 = 10;
 /// The minor radius of an ellipse
-const MINOR_RADIUS: i32 = 11;
+pub(super) const MINOR_RADIUS: i32 = 11;
 
 /// The counts of `freedoms` (0x49ea90): the result and the five outputs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -119,7 +118,7 @@ const fn comp_geometry_type(comp: GComp) -> i32 {
 impl<F: Application> System<F> {
     /// `DCM2_g_node::my_set(true)` (0x5f3c90): the set of `g` if it is a rigid set (the type 10), else `None`. O(1).
     fn excited_rigid_set(&self, g: Id<GNode>) -> Option<Id<GNode>> {
-        self.my_set(g).filter(|&s| self.geometry(s).kind.0 == 10)
+        self.my_rigid_set(g)
     }
 
     /// `DCM2_constrained_to_excited::solve_from(c, S1, S2, S3)` (0x4b7720). The result is `true` if a subset of the
@@ -1008,7 +1007,7 @@ impl<F: Application> System<F> {
     ///
     /// For a flagged class (the three copies of its constrained geometry), and for a variable with a scalar class in
     /// the state 2 (task K.5).
-    fn excited_internal_fc_state(&self, x: &Excited, c: Id<TypeClass>, dim: i32) -> i32 {
+    pub(super) fn excited_internal_fc_state(&self, x: &Excited, c: Id<TypeClass>, dim: i32) -> i32 {
         if x.flagged(Some(c)) {
             core_stop("the copies of a flagged class in internal_fc_state", 0x49_dd90);
         }
@@ -1223,12 +1222,14 @@ impl<F: Application> System<F> {
     ///    (`root_curve_class`): two of them with one root curve class give `None`. The common set of the constraints
     ///    (slot 44), and the support g node (slot 37) of the last constraint of the effective type 0 whose support
     ///    class is fixed (the state 3) and has a position class, are the inputs of `solve`.
-    /// 2. The byte +14010 gets the negation of X, then `compute(S, c)`: a named stop. The port of the rest is
-    ///    [`Self::excited_solve_class_compute`], which stays behind the stop (refer to [`Self::excited_compute_stack`]).
+    /// 2. The byte +14010 gets the negation of X, then `compute(S, c)` ([`Self::excited_solve_class_compute`]). Only
+    ///    `load_compute_bond` with its last argument `true` reads the byte, which occurs after a `prepare_for_compute`
+    ///    of 1 (a named stop), thus the port keeps no byte. The set and the support g node are the inputs of `solve`
+    ///    after a `compute` of 1, which is also behind that stop.
     ///
     /// # Panics
     ///
-    /// At `root_curve_class` (0xb33…), and at `compute` (task K.5).
+    /// At `root_curve_class` (0xb33…), and for the panics of [`Self::excited_solve_class_compute`] (task K.5).
     fn excited_solve_class(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &[CteConstraint]) -> Option<bool> {
         let mut excited = self.excited_intf_excited(x, c);
         let mut set: Option<Id<GNode>> = None;
@@ -1254,20 +1255,8 @@ impl<F: Application> System<F> {
                 support_g = Some(self.cte_support_gnode(k));
             }
         }
-        // The port of `compute` ([`Self::excited_compute_stack`]) stays behind this stop: refer to its documentation
-        // for the session that it moves to a difference.
-        let kind = self.type_classes.classes[c].kind().0;
-        core_stop(
-            &format!(
-                "compute (0x4a2d80) of solve_class of a class of the kind {kind} with {} constraints (the byte +14010 \
-                 is {}, a common set {}, a fixed support {})",
-                s.len(),
-                u8::from(!excited),
-                u8::from(set.is_some()),
-                u8::from(support_g.is_some())
-            ),
-            0x4b_1730,
-        )
+        let _ = (set, support_g);
+        self.excited_solve_class_compute(x, c, s)
     }
 
     /// The part of `solve_class` (0x4b1730) from its `compute`: `compute(S, c)` ([`Self::excited_compute_stack`]),
@@ -1276,10 +1265,6 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// After a `compute` of 1: the tests of `unsatisfied` and `solve` (task K.5).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the port stays behind the named stop of solve_class")
-    )]
     fn excited_solve_class_compute(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &[CteConstraint]) -> Option<bool> {
         if !self.excited_compute_stack(x, s, c) {
             return None;
@@ -1327,21 +1312,18 @@ impl<F: Application> System<F> {
     /// and `prepare_for_compute` gives 0 at the first `load_compute_bond` (`transform_supports` gives 1, then the
     /// value of the non-rigid d node gives 0).
     ///
-    /// # The named stop
+    /// # The session of the seed 2491
     ///
-    /// `solve_class` keeps its stop at this call. With the port on (task C.1pk), the 145 `feat` sessions of that stop
-    /// (of 4982) go on: 144 to later stops, and the session of the seed 2491 (size 12) to a difference at the entry
-    /// 642 of step 120, `line_point(app#44)` in the original and `line_direction(app#44)` in the port. The analysis
-    /// agrees: the root of this function writes no dimension data that differs (the port with no write gives the same
-    /// difference). The cause is in the resolve after the analysis. Measured with `gdb` on the original
-    /// (`DCM2_application_frustum::line_point`): after the model box of `prepare_for_resolve`, `resolve_level` calls
-    /// `ensure_s_index_set` of a line whose geometry is a `DCM2_copy_geometry` of the part child app#44
-    /// (`DCM2_singular_index` reads `gm_value`, then `gm_direction`), and `resolve_best_level_1` calls `set_s_index`
-    /// and `DCM2_rigid_set_g_g_root` of that node. The resolve of the port has no such node: it goes on to
-    /// `compute_and_statuses`, whose `reset_for_compute` reads the direction of app#44 in
-    /// `dynamic_root_update_lists` (`r_p_l`), then stops in the compute of a scalable set (`find_scaling_from_internal_bond`).
-    /// The next agent has to find the node with the copy geometry (a split child or an identical node of app#44)
-    /// that the port does not make, then remove the stop.
+    /// The named stop of task C.1pk at this call moved the `feat` session of the seed 2491 (size 12) to a difference
+    /// at the entry 642 of step 120. Measured with `gdb` on the original: the one `compute` of the analysis of step
+    /// 120 gives 0 in the original and in the port, and the two `determine_defined_classes` give 1. The difference
+    /// came from the resolve: the original gives the level 0 to the line app#44 and to the two scalable sets, then
+    /// `subdiagram_decomposition` (`DCM2_scalable` 0, `DCM2_split_reducible` 1) splits a copy of app#44
+    /// (`make_split_child` of `split_off_one_point`). In the port, `DCM2_internal_freedom::prune` (0x65ed10) pruned
+    /// the EQUAL_RADIUS of the two circles of the scalable sets, and the sets got the level 1. The original reads
+    /// `my_set(true)` (a rigid set only) in `DCM2_internal_freedom::add`, `current_state`, `prune`, and
+    /// `directly_fixed`, thus the radius of a circle of a scalable set is not measured and its internal freedom has
+    /// the state 0 or 1 (refer to [`System::my_rigid_set`]).
     ///
     /// # Panics
     ///
