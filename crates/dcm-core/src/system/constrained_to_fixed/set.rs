@@ -92,8 +92,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a scalable set with a fixed member (`analyse_fixed_in_non_rigid_set`), with t nodes (`between_rigid`), for
-    /// the paths of [`Self::ctf_analyse_set_bond`], [`Self::ctf_solve_set_simultaneous_case`], and
+    /// For a scalable set with a fixed member (`analyse_fixed_in_non_rigid_set`), for the paths of [`Self::ctf_analyse_set_bond`], [`Self::ctf_solve_set_simultaneous_case`], and
     /// [`Self::ctf_solve_scalable_set_simultaneous_case`] that the port does not have, and for a star node at the
     /// other end of a bond of a member: task K.3.
     pub(super) fn ctf_analyse_set(
@@ -132,8 +131,9 @@ impl<F: Application> System<F> {
                 if (a_dimension(node.kind) && !(RIGID_DIMENSIONS && node.rigid)) || node.flags & D_SKIP != 0 {
                     continue;
                 }
-                if use_t_nodes {
-                    not_ported("between_rigid of a d node with t nodes in analyse_set", 0x4f_8780);
+                // With `use_t_nodes`, slot 147 of the d node (`between_rigid(false)`, 0x4f8802) skips the bond.
+                if use_t_nodes && self.foa_between_rigid(d) {
+                    continue;
                 }
                 if self.ctf_is_all_used(d) {
                     continue;

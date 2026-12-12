@@ -81,19 +81,50 @@ impl<F: Application> System<F> {
         for (kind, make, component) in EQUIVALENCES {
             self.ctf_matching_list(list, kind, make, component, a2);
         }
-        // `solve_parameter_values(list)`: a fixed node with slot 279 (`t_node`) or slot 287 (`t_value_g_node`)
-        // gets the values of its parameters. Only `DCM2_t_node` and `DCM2_t_value_g_node` have their own slots, and the
-        // base slots (`DCM2_g_node::t_node`, 0x2775c0, and `t_value_g_node`, 0x270bf0) give null: measured for points,
-        // lines, and circles in the generated models, for an ellipse in `b3_point_ellipse_distance`, for the fixed nodes
-        // of `e2_p_node_term` (no call at 0x4ef450), and for the fixed rho variable of a rigid conic in the `api`
-        // session of the seed 688. The port makes no `DCM2_t_value_g_node`, thus only a t node gets the stop.
+        // `solve_parameter_values(list)` (0x4ef410): a fixed node with slot 279 (`t_node`) or slot 287
+        // (`t_value_g_node`) gets the values of its parameters. Only `DCM2_t_node` and `DCM2_t_value_g_node` have their
+        // own slots, and the base slots (`DCM2_g_node::t_node`, 0x2775c0, and `t_value_g_node`, 0x270bf0) give null:
+        // measured for points, lines, and circles in the generated models, for an ellipse in
+        // `b3_point_ellipse_distance`, for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450), and for the fixed
+        // rho variable of a rigid conic in the `api` session of the seed 688. The port makes no `DCM2_t_value_g_node`,
+        // thus only a t node gets the walk. One flagged set serves all the nodes of the list.
+        let mut flagged = HashSet::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let geometry = self.geometry(g);
-            if self.g_nodes[g].fixed == FixedState::FIXED && geometry.kind == GeometryKind::T_NODE {
-                not_ported(
-                    "solve_parameter_values of a fixed node that is not a geometry",
-                    0x4e_f48c,
+            if self.g_nodes[g].fixed == FixedState::FIXED && geometry.kind == GeometryKind::T_NODE && flagged.insert(g)
+            {
+                self.ctf_solve_parameter_values(g, &mut flagged, 129);
+            }
+        }
+    }
+
+    /// `solve_parameter_values(g, flagged, a4)` (0x4d4f90, the part of 0x4d5410) of the fixed t node `g`. O(b) in the
+    /// bonds of the walk.
+    ///
+    /// 1. The integer +48 of `g` gets the bits `a4` (the object has no occ stacks, thus no `set_int`).
+    /// 2. Each of the active bonds of `g` (the first +16 bonds of the list +168, from the head) with a d node of the
+    ///    type 72 (EQUAL_T): if the node O at the other end is free (`DCM2_g_node::free`), `transforming(O)`, then
+    ///    slot 337 of O (`set_scalar_value`) with slot 336 of `g` (`scalar_value`). Then, if O is not flagged yet, the
+    ///    same walk from O.
+    ///
+    /// # Panics
+    ///
+    /// For a free node at the other end of an EQUAL_T: `set_scalar_value` of a t node has no port here (task C.1ml).
+    fn ctf_solve_parameter_values(&mut self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, a4: i32) {
+        self.g_nodes[g].number |= a4;
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::EQUAL_T {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !matches!(self.g_nodes[other].fixed.0, 0 | 1) {
+                crate::system::t_nodes::t_node_stop(
+                    "set_scalar_value of a free node at an EQUAL_T in DCM2_constrained_to_fixed::solve_parameter_values",
+                    0x4d_4f90,
                 );
+            }
+            if flagged.insert(other) {
+                self.ctf_solve_parameter_values(other, flagged, a4);
             }
         }
     }
@@ -264,21 +295,20 @@ impl<F: Application> System<F> {
     /// `appropriate_g_type(g, type)` (0x4d1f40, and the parts 0x4cdab0 and 0x4ccd20): `true` if the bond type can
     /// move the geometry of `g`. O(1).
     ///
-    /// A set node, and an unmovable node that the drag moves directly, give `false`. An equal size node gives `true`
-    /// only for the identity. Else the type bits 0xA703800 give `false`, and the bond type selects: 0 and the identity
-    /// give `true`, a CONCENTRIC needs a point, a circle, or an ellipse, the bond type 3 needs an angular geometry,
-    /// the equal radii need a circle, and the two equal ellipse radii need an ellipse.
-    ///
-    /// # Panics
-    ///
-    /// For a t node and for a t value node (slot 287): task K.3.
+    /// A set node, and an unmovable node that the drag moves directly, give `false`. A t node (the type 27) or a node
+    /// with a t value g node (slot 287) gives `true` only for the bond type 7. An equal size node gives `true` only for
+    /// the identity. Else the type bits 0xA703800 give `false`, and the bond type selects: 0 and the identity give
+    /// `true`, a CONCENTRIC needs a point, a circle, or an ellipse, the bond type 3 needs an angular geometry, the
+    /// equal radii need a circle, and the two equal ellipse radii need an ellipse.
     pub(super) fn ctf_appropriate_g_type(&self, g: Id<GNode>, kind: u32) -> bool {
         let geometry = self.geometry(g);
         if geometry.type_bit & SET_TYPE_BITS != 0 || (self.unmovable(g) && self.being_dragged_directly(g, false)) {
             return false;
         }
+        // A t node (the type 27), or a node with a t value g node (slot 287, none in the port), takes only the bond type
+        // 7, which no call of the port gives.
         if geometry.kind == GeometryKind::T_NODE {
-            not_ported("appropriate_g_type of a t node", 0x4d_1f8e);
+            return kind == bond_type::T_VALUE;
         }
         if self.g_nodes[g].equal_size.is_some() {
             return kind == bond_type::IDENTICAL;
