@@ -700,33 +700,7 @@ impl<F: Application> System<F> {
         let kind = self.geometry(curve).kind.0;
         let made = match kind {
             4..=6 => {
-                if self
-                    .bf_coincident(curve, point)
-                    .is_some_and(|h| self.has_fixed_parameter(h))
-                {
-                    return;
-                }
-                let geometry = self.bond_geometry(curve);
-                let limits = geometry.spline_limits();
-                if !limits.limited {
-                    return;
-                }
-                let at = |t: f64| {
-                    crate::construct::spline_root::curve_point(
-                        &geometry,
-                        &globals.view,
-                        t,
-                        crate::construct::spline_root::PN_DEFAULT,
-                    )
-                };
-                let t = if linear > (at(limits.lo) - position).length() {
-                    limits.lo
-                } else if linear > (at(limits.hi) - position).length() {
-                    limits.hi
-                } else {
-                    return;
-                };
-                self.make_para_point_bond(b, curve, point, position, t);
+                self.make_para_point_coi(b, curve, point);
                 return;
             }
             3 => {
@@ -746,6 +720,104 @@ impl<F: Application> System<F> {
              of a set (add_set_coincidents, 0x25fb80): the ellipse bond with help points or the existing_bond test \
              comes with task C.1gm"
         );
+    }
+
+    /// `DCM2_between_fixed::make_para_point_coi(curve, point)` (0x25f690) of the fixed point `point` on the fixed
+    /// parametric curve `curve`. The result (`true` for a curve with limits that makes or finds no bond) is not read
+    /// by the callers. O(b) in the COINCIDENT bonds of the curve, plus the evaluation of the curve.
+    ///
+    /// 1. An existing COINCIDENT of the pair ([`Self::bf_coincident`]) with a fixed parameter of its bond on the curve
+    ///    (`DCM2_h_node::has_fixed_parameter`, 0x859d90) gives no bond.
+    /// 2. The position P of the point (slot 400 with `true`), then the limits of the curve (slot 66): no limits give
+    ///    no bond.
+    /// 3. The points of the curve at the lower limit, then at the upper limit (slot 61 with `transformed` and the side
+    ///    2): the original evaluates the two before the compare. If L > |A − P| at the lower limit, its parameter, else
+    ///    if L > |B − P| at the upper limit, its parameter, goes to [`Self::make_para_point_bond`]. Else no bond.
+    fn make_para_point_coi(&mut self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>) {
+        if self
+            .bf_coincident(curve, point)
+            .is_some_and(|h| self.has_fixed_parameter(h))
+        {
+            return;
+        }
+        let GeometryValue::Point { position } = self.value(point) else {
+            unreachable!("make_para_point_coi (0x25f690) has a point")
+        };
+        let globals = self.bond_globals();
+        let geometry = self.bond_geometry(curve);
+        let limits = geometry.spline_limits();
+        if !limits.limited {
+            return;
+        }
+        let at = |t: f64| {
+            crate::construct::spline_root::curve_point(
+                &geometry,
+                &globals.view,
+                t,
+                crate::construct::spline_root::PN_DEFAULT,
+            )
+        };
+        let (low, high) = (at(limits.lo), at(limits.hi));
+        let t = if globals.linear > (low - position).length() {
+            limits.lo
+        } else if globals.linear > (high - position).length() {
+            limits.hi
+        } else {
+            return;
+        };
+        self.make_para_point_bond(b, curve, point, position, t);
+    }
+
+    /// `DCM2_between_fixed::duplicate_external_coi_on_para(curve, point)` (0x2619c0): `true` if the walk made a copy of
+    /// a COINCIDENT of `point` to a curve of the identity class of `curve`. O(b) in the bonds of the point.
+    ///
+    /// With the byte +32 (in the partition), the result is `false`. Else each bond of the point (all the bonds of the
+    /// list +168, from the head) that is passive (+52 is not 0), has a COINCIDENT d node with no bit 1 of +296 (not
+    /// between fixed), and whose pair is on a node of the identity class of `curve` (+144, more than 0) is a
+    /// candidate if `has_fixed_parameter` of the pair and slot 107 of the d node (`satisfied(true, false, false)`)
+    /// are `true`. Each candidate gets `duplicate_bond_with_parameters` (0x2617d0) and the `make_fixed_parameter` of
+    /// its copy, and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a candidate pair with a fixed parameter: the satisfied test and the copy of the bond have no port (task
+    /// C.1ml).
+    fn duplicate_external_coi_on_para(&self, b: BetweenFixed, curve: Id<GNode>, point: Id<GNode>) -> bool {
+        if b.in_partition {
+            return false;
+        }
+        let class = self.g_nodes[curve].identity_class;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[point].bonds) {
+            let d = self.bonds[h].d_node;
+            if !self.bonds[h].passive
+                || self.d_nodes[d].kind != ConstraintKind::COINCIDENT
+                || self.d_nodes[d].flags & BETWEEN_FIXED != 0
+            {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.g_nodes[self.bonds[pair].g_node].identity_class;
+            if other > 0 && other == class && self.has_fixed_parameter(pair) {
+                crate::system::t_nodes::t_node_stop(
+                    "the satisfied test and duplicate_bond_with_parameters (0x2617d0) of \
+                     DCM2_between_fixed::duplicate_external_coi_on_para",
+                    0x26_19c0,
+                );
+            }
+        }
+        false
+    }
+
+    /// `DCM2_between_fixed::point_para_coi_possible(point, curve)` (0x25ae90): `true` if a TANGENT of `curve`
+    /// (`store_all_active(7)`, read from the top) goes to a node that is not fixed (+140 is not 0) and is coincident
+    /// to `point` (`DCM2_g_node::coincident_to`). O(b) in the bonds of the curve and of the point.
+    fn point_para_coi_possible(&self, point: Id<GNode>, curve: Id<GNode>) -> bool {
+        let mut tangents = Vec::new();
+        self.store_active_bonds_of_kind(curve, ConstraintKind::TANGENT, None, &mut tangents);
+        tangents.iter().rev().any(|&h| {
+            let other = self.other_node(h);
+            self.g_nodes[other].fixed != FixedState::FIXED && self.coincident_to(point, other)
+        })
     }
 
     /// The bond of `make_para_point_coi` (0x25f690) at the parameter `t` of the curve `curve`, and
@@ -972,21 +1044,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With t nodes, for a parametric curve in X (`make_para_point_coi`), and for a point on an ellipse: the original
-    /// makes a bond with help points there (the decompiled lines 305 thru 340, task C.1ml).
+    /// With t nodes, for a point on an ellipse: the original makes a bond with help points there (the decompiled lines
+    /// 305 thru 340, task C.1ml). For the panics of [`Self::parametric_pair`].
     fn add_point_curve_coincidents(&mut self, b: BetweenFixed, points: &[Id<GNode>], curves: &[Id<GNode>]) {
         if curves.is_empty() {
             return;
         }
-        // With a curve of the types 4 thru 6 in X (decompiled lines 72 thru 104), each pair takes the parametric branch,
-        // and with t nodes that branch calls `make_para_point_coi` (0x25f690, line 182) first.
+        // With a curve of the types 4 thru 6 in X (decompiled lines 72 thru 104), each pair takes the parametric branch
+        // (refer to `parametric_pair`).
         let parametric = curves.iter().any(|&c| matches!(self.geometry(c).kind.0, 4..=6));
-        if parametric && !points.is_empty() && self.use_t_nodes(b.system) {
-            crate::system::t_nodes::t_node_stop(
-                "make_para_point_coi of DCM2_between_fixed::add_point_curve_coincidents with a parametric curve",
-                0x25_f690,
-            );
-        }
         let linear = self.globals.resolutions.linear;
         let mut flagged_points = HashSet::new();
         for &p in points {
@@ -1002,7 +1068,14 @@ impl<F: Application> System<F> {
             flagged_points.extend(identicals);
             let mut flagged_curves = HashSet::new();
             for &c in curves {
-                if flagged_curves.contains(&c) || (!open && self.no_really_active(c)) {
+                if flagged_curves.contains(&c) {
+                    continue;
+                }
+                if parametric {
+                    self.parametric_pair(b, p, c, open);
+                    continue;
+                }
+                if !open && self.no_really_active(c) {
                     continue;
                 }
                 // `DCM2_gm_distance_to_point` (0x5c2ec0) reads the direction of a line, then its base point.
@@ -1028,6 +1101,43 @@ impl<F: Application> System<F> {
                     open = true;
                 }
             }
+        }
+    }
+
+    /// The parametric branch of `add_point_curve_coincidents` (0x261c70, the decompiled lines 170 thru 255) for the
+    /// point `p` and the curve `c` of a list X with a curve of the types 4 thru 6, with the gate `open`. O(b) in the
+    /// bonds of the two nodes, plus the evaluation of the curve.
+    ///
+    /// 1. `duplicate_external_coi_on_para(c, p)` ([`Self::duplicate_external_coi_on_para`]): `true` ends the pair.
+    /// 2. A closed gate and `no_really_active(c)` end the pair.
+    /// 3. With `use_t_nodes`: `make_para_point_coi(c, p)` ([`Self::make_para_point_coi`]), whose result is not read.
+    /// 4. If `point_para_coi_possible(p, c)` ([`Self::point_para_coi_possible`]) is `true`, the original makes the
+    ///    help points of the dimensions of the point on the curve (`DCM2_gm_generate_dimensions(p, c, 5)`) and a
+    ///    COINCIDENT with help points at the first one within the linear resolution that has no existing bond. Else
+    ///    the pair ends with no change of the gate and of the flags.
+    ///
+    /// Measured with `gdb` in the `feat` session of the seed 1939 (with t nodes): two pairs with
+    /// `duplicate_external_coi_on_para`, `make_para_point_coi`, and `point_para_coi_possible`, and no
+    /// `make_bond_with_help_points`.
+    ///
+    /// # Panics
+    ///
+    /// At step 4 with `point_para_coi_possible`: `DCM2_gm_generate_dimensions` and the bond with help points have no
+    /// port here (task C.1ml). For the panics of [`Self::duplicate_external_coi_on_para`] and
+    /// [`Self::make_para_point_coi`].
+    fn parametric_pair(&mut self, b: BetweenFixed, p: Id<GNode>, c: Id<GNode>, open: bool) {
+        if self.duplicate_external_coi_on_para(b, c, p) || (!open && self.no_really_active(c)) {
+            return;
+        }
+        if self.use_t_nodes(b.system) {
+            self.make_para_point_coi(b, c, p);
+        }
+        if self.point_para_coi_possible(p, c) {
+            crate::system::t_nodes::t_node_stop(
+                "DCM2_gm_generate_dimensions and make_bond_with_help_points of a possible point on a parametric curve \
+                 in DCM2_between_fixed::add_point_curve_coincidents",
+                0x26_1c70,
+            );
         }
     }
 
