@@ -34,9 +34,10 @@ use dcm_frustum::app::Application;
 use super::Excited;
 use super::defined::core_stop;
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::view::TransformSlots;
 use crate::system::System;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::equivalent::GeoView;
 use crate::system::type_classes::{FcState, GComp, TcItem, TypeClass};
 
@@ -62,12 +63,64 @@ const KEPT_ROOT_BITS: u32 = 0x2_0000 | 0x4_0000 | 0x1_0000 | 0x10;
 pub(super) enum CteConstraint {
     /// A `DCM2_cte_tch_constraint` (0x4a8df0) of the bond item (+408)
     Tch(Id<TcItem>),
+    /// A `DCM2_cte_equivalence_constraint` (0x4a9140)
+    Equivalence(EquivalenceConstraint),
+}
+
+/// A `DCM2_cte_equivalence_constraint` (0x1b8 bytes, constructor 0x4a9140, vtable 0xdcd938) of
+/// `make_equivalence_concentric` (0x4a9430) or `make_equivalence_parallel` (0x4a9220).
+///
+/// The original keeps two type nodes: the compute node (+408) and the support node (+416). The constructor reads
+/// the support node from the compute node: the type node of the g node of the constrained geometry (+48) of the
+/// compute class, for the kind of the compute class. The analysis changes no class while it runs, thus the port
+/// keeps the g nodes and the classes of the two nodes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct EquivalenceConstraint {
+    /// The g node of the compute type node (+408 → +56)
+    pub(super) compute_g: Id<GNode>,
+    /// The class of the compute type node (`DCM2_type_node::type_class`)
+    pub(super) compute_class: Id<TypeClass>,
+    /// The g node of the support type node (+416 → +56)
+    pub(super) support_g: Id<GNode>,
+    /// The class of the support type node
+    pub(super) support_class: Id<TypeClass>,
+    /// The dimension type (+424): 2 for a concentric, 4 for a parallel
+    pub(super) kind: i32,
+    /// The value (+432): 0 or π
+    pub(super) value: f64,
+}
+
+impl PartialEq for EquivalenceConstraint {
+    fn eq(&self, other: &Self) -> bool {
+        self.compute_g == other.compute_g
+            && self.compute_class == other.compute_class
+            && self.support_g == other.support_g
+            && self.support_class == other.support_class
+            && self.kind == other.kind
+            && self.value.to_bits() == other.value.to_bits()
+    }
+}
+
+impl Eq for EquivalenceConstraint {}
+
+/// The four counts of `DCM2_cte_constraint::constraint_counts` (0x4a8120): the angular, the positional, and the
+/// internal freedom constraints of the indices 0 and 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) struct ConstraintCounts {
+    /// The angular constraints (d node slot 328, or `n_angular_constraints` 0x4a8050)
+    pub(super) angular: i32,
+    /// The positional constraints (d node slot 329, or `n_positional_constraints` 0x4a80b0)
+    pub(super) positional: i32,
+    /// The constraints of the internal freedom 0 (d node slot 330 with 0)
+    pub(super) internal_0: i32,
+    /// The constraints of the internal freedom 1 (d node slot 330 with 1)
+    pub(super) internal_1: i32,
 }
 
 /// The roots that `DCM2_preserve_full_root_information` (0x43a750) keeps: the two circle roots (+240 and +244), the two
 /// roots of the dimension data, and the bits [`KEPT_ROOT_BITS`] of its flag word.
 #[derive(Clone, Copy, Debug)]
-struct KeptRoots {
+pub(super) struct KeptRoots {
     /// The d node
     d: Id<DNode>,
     /// The circle roots of the chiralities 0 and 1
@@ -107,47 +160,119 @@ const fn satisfied_option_kind(kind: GComp) -> bool {
 }
 
 impl<F: Application> System<F> {
-    /// Slot 30 (`dnode`, 0x498f50) of a constraint: the d node of the bond of the item. O(1).
-    pub(super) fn cte_dnode(&self, k: CteConstraint) -> Id<DNode> {
-        let CteConstraint::Tch(item) = k;
-        self.bonds[self.type_classes.items[item].bond].d_node
+    /// Slot 30 (`dnode`): the d node of the bond of the item of a tch constraint (0x498f50), and null for an
+    /// equivalence constraint (the base 0x4bb5a0). O(1).
+    pub(super) fn cte_dnode(&self, k: CteConstraint) -> Option<Id<DNode>> {
+        match k {
+            CteConstraint::Tch(item) => Some(self.bonds[self.type_classes.items[item].bond].d_node),
+            CteConstraint::Equivalence(_) => None,
+        }
     }
 
-    /// Slot 34 (`compute_class`, 0x498f60): the class of the item. O(1).
+    /// Slot 29 (`hnode`): the bond of the item of a tch constraint (+408 → +64, 0x4bb590 of the tch class), and null
+    /// for an equivalence constraint (the base 0x4bb590). O(1).
+    pub(super) fn cte_hnode(&self, k: CteConstraint) -> Option<Id<Bond>> {
+        match k {
+            CteConstraint::Tch(item) => Some(self.type_classes.items[item].bond),
+            CteConstraint::Equivalence(_) => None,
+        }
+    }
+
+    /// The d node of a constraint whose class has one (a tch constraint): the reads of `unsatisfied` and of the
+    /// solve leaves. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an equivalence constraint: the case of `unsatisfied(i, g)` (0x4a6400) with no d node (task K.5).
+    fn cte_tch_dnode(&self, k: CteConstraint) -> Id<DNode> {
+        self.cte_dnode(k).unwrap_or_else(|| {
+            core_stop(
+                "DCM2_cte_constraint::unsatisfied of an equivalence constraint",
+                0x4a_6400,
+            )
+        })
+    }
+
+    /// Slot 31 (`type`): the type (+236) of the d node (0x498eb0), or the dimension type (+424) of an equivalence
+    /// constraint (0x498fe0). O(1).
+    pub(super) fn cte_type(&self, k: CteConstraint) -> i32 {
+        match k {
+            CteConstraint::Tch(item) => {
+                self.d_nodes[self.bonds[self.type_classes.items[item].bond].d_node]
+                    .kind
+                    .0
+            }
+            CteConstraint::Equivalence(e) => e.kind,
+        }
+    }
+
+    /// Slot 32 (`value`): `DCM2_d_node::value` (0x409e00, slot 95 `solved_value`) of the d node (0x4991e0), or the
+    /// value (+432) of an equivalence constraint (0x498ff0). O(1).
+    pub(super) fn cte_value(&self, k: CteConstraint) -> f64 {
+        match k {
+            CteConstraint::Tch(_) => self.solved_value(self.cte_tch_dnode(k)),
+            CteConstraint::Equivalence(e) => e.value,
+        }
+    }
+
+    /// Slot 33 (`equivalence`): `equivalence_constraining(false)` of the d node is not 0 (0x499130), and `true` for an
+    /// equivalence constraint (0x4bb5f0). O(1).
+    pub(super) fn cte_equivalence(&self, k: CteConstraint) -> bool {
+        match self.cte_dnode(k) {
+            Some(d) => self.equivalence_constraining(d, false).is_some_and(|g| g.0 != 0),
+            None => matches!(k, CteConstraint::Equivalence(_)),
+        }
+    }
+
+    /// Slot 34 (`compute_class`): the class of the item (0x498f60), or of the compute type node (0x4991a0). O(1).
     pub(super) fn cte_compute_class(&self, k: CteConstraint) -> Id<TypeClass> {
-        let CteConstraint::Tch(item) = k;
-        self.type_classes.items[item].class
+        match k {
+            CteConstraint::Tch(item) => self.type_classes.items[item].class,
+            CteConstraint::Equivalence(e) => e.compute_class,
+        }
     }
 
-    /// Slot 36 (`support_class`, 0x498f70): the class of the partner item (+80). O(1).
+    /// Slot 36 (`support_class`): the class of the partner item (+80, 0x498f70), or of the support type node
+    /// (0x4991b0). O(1).
     pub(super) fn cte_support_class(&self, k: CteConstraint) -> Id<TypeClass> {
-        let CteConstraint::Tch(item) = k;
-        self.excited_partner_class(item)
+        match k {
+            CteConstraint::Tch(item) => self.excited_partner_class(item),
+            CteConstraint::Equivalence(e) => e.support_class,
+        }
     }
 
-    /// Slot 35 (`compute_gnode`, 0x499970): the g node of the bond of the item. O(1).
-    fn cte_compute_gnode(&self, k: CteConstraint) -> Id<GNode> {
-        let CteConstraint::Tch(item) = k;
-        self.bonds[self.type_classes.items[item].bond].g_node
+    /// Slot 35 (`compute_gnode`): the g node of the bond of the item (0x499970), or of the compute type node
+    /// (0x499000). O(1).
+    pub(super) fn cte_compute_gnode(&self, k: CteConstraint) -> Id<GNode> {
+        match k {
+            CteConstraint::Tch(item) => self.bonds[self.type_classes.items[item].bond].g_node,
+            CteConstraint::Equivalence(e) => e.compute_g,
+        }
     }
 
-    /// Slot 37 (`support_gnode`, 0x4999c0): the g node of the bond of the partner item. O(1).
+    /// Slot 37 (`support_gnode`): the g node of the bond of the partner item (0x4999c0), or of the support type node
+    /// (0x499010). O(1).
     ///
     /// # Panics
     ///
     /// For an item with no partner.
-    fn cte_support_gnode(&self, k: CteConstraint) -> Id<GNode> {
-        let CteConstraint::Tch(item) = k;
-        let partner = self.type_classes.items[item]
-            .partner
-            .expect("support_gnode (0x4999c0) reads the partner item (+80)");
-        self.bonds[self.type_classes.items[partner].bond].g_node
+    pub(super) fn cte_support_gnode(&self, k: CteConstraint) -> Id<GNode> {
+        match k {
+            CteConstraint::Tch(item) => {
+                let partner = self.type_classes.items[item]
+                    .partner
+                    .expect("support_gnode (0x4999c0) reads the partner item (+80)");
+                self.bonds[self.type_classes.items[partner].bond].g_node
+            }
+            CteConstraint::Equivalence(e) => e.support_g,
+        }
     }
 
     /// Slot 39 (`support2_gnode`, 0x499d20): for a d node with a star (slot 279), the g node of the first bond (+120)
-    /// of the third star d node (+544), else `None`. O(1).
-    fn cte_support2_gnode(&self, k: CteConstraint) -> Option<Id<GNode>> {
-        let star = self.star_of_d(self.cte_dnode(k))?;
+    /// of the third star d node (+544), else `None`. The base (0x4bb5c0) of an equivalence constraint gives `None`.
+    /// O(1).
+    pub(super) fn cte_support2_gnode(&self, k: CteConstraint) -> Option<Id<GNode>> {
+        let star = self.star_of_d(self.cte_dnode(k)?)?;
         let third = self.star_d_nodes(star)[2];
         Some(self.bonds[self.d_nodes[third].bonds[0]].g_node)
     }
@@ -155,9 +280,10 @@ impl<F: Application> System<F> {
     /// Slot 38 (`support2_class`, 0x49ab90): for a d node with a star (slot 279), the class of the third node. A star
     /// with no rigid star (slot 131) gives `DCM2_h_node::type_class` of the first bond of the third star d node. A
     /// rigid star gives the class of the g node of that bond (slot 334) for `g_comp_third` in the modes 0 thru 5,
-    /// else for the component 0. A d node with no star gives `None`. O(1).
+    /// else for the component 0. A d node with no star gives `None`, and so does the base (0x4bb5b0) of an equivalence
+    /// constraint. O(1).
     pub(super) fn cte_support2_class(&self, x: &Excited, k: CteConstraint) -> Option<Id<TypeClass>> {
-        let star = self.star_of_d(self.cte_dnode(k))?;
+        let star = self.star_of_d(self.cte_dnode(k)?)?;
         let h3 = self.d_nodes[self.star_d_nodes(star)[2]].bonds[0];
         if self.g_nodes[star].rigid_star.is_none() {
             return self.bond_type_class(h3, x.tt);
@@ -168,6 +294,150 @@ impl<F: Application> System<F> {
             GComp::NONE
         };
         self.type_classes.type_class(self.bonds[h3].g_node, comp, x.tt)
+    }
+
+    /// Slot 40 (`DCM2_cte_constraint::to_excited`, 0x499600): `true` if the support class (slot 36) is in the flagged
+    /// nodes +1104 (the mask +2168), else if the support2 class (slot 38) exists and is in +1104. O(1).
+    pub(super) fn cte_to_excited(&self, x: &Excited, k: CteConstraint) -> bool {
+        if x.defined.contains(self.cte_support_class(k)) {
+            return true;
+        }
+        self.cte_support2_class(x, k).is_some_and(|c| x.defined.contains(c))
+    }
+
+    /// Slot 41 (`excited_value`): `DCM2_cte_tch_constraint::excited_value` (0x49adb0) of the d node of a tch
+    /// constraint, the same reads as `exciting_value` ([`Self::excited_exciting_value`]), and `false` for the base
+    /// (0x498f10) of an equivalence constraint. O(1).
+    pub(super) fn cte_excited_value(&self, x: &Excited, k: CteConstraint) -> bool {
+        self.cte_dnode(k)
+            .is_some_and(|d| self.excited_exciting_value(x, d, x.tt))
+    }
+
+    /// Slot 42 (`n_constraints`): the rows of the d node (slot 64, 0x499910), or for an equivalence constraint
+    /// (0x499aa0) 1 for the types 4 and 6, 2 for the type 2, else 0. O(1).
+    pub(super) fn cte_n_constraints(&self, k: CteConstraint) -> i32 {
+        match k {
+            CteConstraint::Tch(_) => self.d_rows(self.cte_tch_dnode(k)),
+            CteConstraint::Equivalence(e) => {
+                if e.kind & !2 == 4 {
+                    1
+                } else {
+                    2 * i32::from(e.kind == 2)
+                }
+            }
+        }
+    }
+
+    /// Slot 43 (`between_rigid`): slot 147 (`between_rigid(false)`) of the d node (0x498ed0), or for an equivalence
+    /// constraint (0x499b20) the two g nodes unmovable (slot 94), or in one set. O(1).
+    pub(super) fn cte_between_rigid(&self, k: CteConstraint) -> bool {
+        match k {
+            CteConstraint::Tch(_) => self.d_between_rigid(self.cte_tch_dnode(k), false),
+            CteConstraint::Equivalence(e) => {
+                if self.unmovable(e.compute_g) && self.unmovable(e.support_g) {
+                    return true;
+                }
+                let set = self.my_set(e.compute_g);
+                set.is_some() && set == self.my_set(e.support_g)
+            }
+        }
+    }
+
+    /// Slot 44 (`inside_set`): `DCM2_d_node::inside_set` of the d node (0x499380), or for an equivalence constraint
+    /// (0x499c00) the common set of its two g nodes. O(1).
+    pub(super) fn cte_inside_set(&self, k: CteConstraint) -> Option<Id<GNode>> {
+        match k {
+            CteConstraint::Tch(_) => self.d_inside_set(self.cte_tch_dnode(k)),
+            CteConstraint::Equivalence(e) => {
+                let set = self.my_set(e.compute_g)?;
+                (self.my_set(e.support_g) == Some(set)).then_some(set)
+            }
+        }
+    }
+
+    /// Slot 45 (`implies_parallel`): `DCM2_d_node::implies_parallel` (0x27b3a0) of the d node (0x499490), or for an
+    /// equivalence constraint (0x49a040) the types 2 and 6 with a compute class of the bit 0x1. O(1).
+    ///
+    /// The d node: with the bit 0 of +296, the geometry of the first bond is a line or an ellipse (the type AND ~2 is
+    /// 1). Else the type 0 with two lines.
+    pub(super) fn cte_implies_parallel(&self, k: CteConstraint) -> bool {
+        match k {
+            CteConstraint::Tch(_) => {
+                let d = self.cte_tch_dnode(k);
+                let node = &self.d_nodes[d];
+                let [h1, h2] = node.bonds;
+                let kind = |h: Id<Bond>| self.geometry(self.bonds[h].g_node).kind.0;
+                if node.flags & 1 != 0 {
+                    return kind(h1) & !2 == 1;
+                }
+                node.kind.0 == 0 && kind(h1) == 1 && kind(h2) == 1
+            }
+            CteConstraint::Equivalence(e) => {
+                e.kind & !4 == 2 && self.type_classes.classes[e.compute_class].kind().0 & 1 != 0
+            }
+        }
+    }
+
+    /// `DCM2_cte_constraint::an_angle()` (0x4a5930): slot 105 (`an_angle`) of the d node, or `effective_type` 1 of
+    /// the type of an equivalence constraint. O(1).
+    pub(super) fn cte_an_angle(&self, k: CteConstraint) -> bool {
+        match self.cte_dnode(k) {
+            Some(d) => self.d_an_angle(d),
+            None => crate::measure::residual::effective_type(ConstraintKind(self.cte_type(k))).0 == 1,
+        }
+    }
+
+    /// `DCM2_cte_constraint::constraint_counts(&a, &p, &i0, &i1)` (0x4a8120). O(1).
+    ///
+    /// With a d node: slots 328 thru 330 of the d node. The base `n_angular_constraints` (0x3fe360) is slot 204
+    /// (`angle(false)`), `n_positional_constraints` (0x401810) the rows less the angular count, and
+    /// `n_internal_freedom_constraints(i)` (0x4011e0): the type 44 and 12 give `i == 0`, the type 45 `i == 1`, and the
+    /// type 6 with the bit 0 of +296 reads the geometry type of the first bond: 2 and 12 give `i == 0`, 3 gives 1.
+    /// Each other d node gives 0. With no d node: `n_angular_constraints` (0x4a8050) is `n_constraints` for the types
+    /// 1, 4, and 5, `n_positional_constraints` (0x4a80b0) is `n_constraints` for the types 0, 2, and 6 (the bits of
+    /// 69), and the internal counts are 0.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node (slot 279): the overrides of the rigid star d nodes (`DCM2_rigid_star_d_node`, 0x9cb…) and
+    /// the midstar d node, and the change of the component of a rigid star (task K.5).
+    pub(super) fn cte_constraint_counts(&self, k: CteConstraint) -> ConstraintCounts {
+        let Some(d) = self.cte_dnode(k) else {
+            let kind = self.cte_type(k);
+            let n = self.cte_n_constraints(k);
+            return ConstraintCounts {
+                angular: if kind == 1 || (4..=5).contains(&kind) { n } else { 0 },
+                positional: if matches!(kind, 0 | 2 | 6) { n } else { 0 },
+                internal_0: 0,
+                internal_1: 0,
+            };
+        };
+        if self.star_of_d(d).is_some() {
+            core_stop(
+                "the constraint counts of a star d node in DCM2_cte_constraint::constraint_counts",
+                0x4a_8120,
+            );
+        }
+        let angular = i32::from(self.slot_204_angle(d));
+        let internal = |i: i32| -> i32 {
+            let node = &self.d_nodes[d];
+            match node.kind.0 {
+                44 | 12 => i32::from(i == 0),
+                45 => i32::from(i == 1),
+                6 if node.flags & 1 != 0 => match self.geometry(self.bonds[node.bonds[0]].g_node).kind.0 {
+                    2 | 12 => i32::from(i == 0),
+                    3 => 1,
+                    _ => 0,
+                },
+                _ => 0,
+            }
+        };
+        ConstraintCounts {
+            angular,
+            positional: self.d_rows(d) - angular,
+            internal_0: internal(0),
+            internal_1: internal(1),
+        }
     }
 
     /// `DCM2_cte_constraint::unsatisfied(g)` (0x4a7f80) of the constraint `k` with the component `g` of the class of
@@ -182,7 +452,7 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::cte_unsatisfied_copy`].
     pub(super) fn cte_unsatisfied(&mut self, x: &Excited, k: CteConstraint, g: GComp) -> i32 {
-        let d = self.cte_dnode(k);
+        let d = self.cte_tch_dnode(k);
         if self.d_directed(d) || UNMEASURED_TYPES.contains(&self.d_nodes[d].kind.0) {
             return 2;
         }
@@ -232,7 +502,7 @@ impl<F: Application> System<F> {
     /// an equal distance (`DCM2_cte_prepare_value::set_value`, 0x49ff60 and the equal size of 0x4a0030), for a rigid
     /// star, and for the errors of the moves and of the views (task K.5).
     fn cte_unsatisfied_copy(&mut self, x: &Excited, k: CteConstraint, i: usize, g: GComp) -> i32 {
-        let d = self.cte_dnode(k);
+        let d = self.cte_tch_dnode(k);
         if UNMEASURED_TYPES.contains(&self.d_nodes[d].kind.0) {
             return 2;
         }
@@ -312,7 +582,7 @@ impl<F: Application> System<F> {
         ends: [MovedEnd; 2],
         third: Option<MovedEnd>,
     ) -> i32 {
-        let d = self.cte_dnode(k);
+        let d = self.cte_tch_dnode(k);
         let [(g1, compute, v1), (g2, support, v2)] = ends;
         let r1 = self.cte_root(g1, compute);
         let r2 = self.cte_root(g2, support);
@@ -358,7 +628,7 @@ impl<F: Application> System<F> {
     ///
     /// For a d node with a variable or an equal distance, and for a rigid star (task K.5).
     fn cte_satisfied_with_value(&self, k: CteConstraint, i: usize, g: GComp, option: i32) -> i32 {
-        let d = self.cte_dnode(k);
+        let d = self.cte_tch_dnode(k);
         if self.variable_of_dimension(d).is_some() {
             core_stop(
                 &format!("DCM2_cte_prepare_value::set_value of a variable for the copy {i} in unsatisfied"),
@@ -423,7 +693,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the errors of [`Self::relative_alignment`].
-    fn cte_prepare_root(&mut self, x: &Excited, d: Id<DNode>) -> Option<KeptRoots> {
+    pub(super) fn cte_prepare_root(&mut self, x: &Excited, d: Id<DNode>) -> Option<KeptRoots> {
         if !matches!(self.d_nodes[d].kind.0, 4 | 5) || matches!(x.mode, 3 | 4) {
             return None;
         }
@@ -459,7 +729,7 @@ impl<F: Application> System<F> {
     /// The destructor of `DCM2_preserve_full_root_information` (0x43a7c0, and 0x2b6fd0 of its base): the circle roots
     /// of the chiralities 0 and 1 (`set_circle_root(r, b, ch)`, 0x405b40), the roots of the dimension data
     /// (`set_root`), then the kept bits. `b` is the byte g2 globals +138, which limits the writes. O(1).
-    fn restore_roots(&mut self, kept: &KeptRoots) {
+    pub(super) fn restore_roots(&mut self, kept: &KeptRoots) {
         let apply = self.globals.root_writes;
         self.set_circle_root_to(kept.d, kept.circle_roots[0], apply, 0);
         self.set_circle_root_to(kept.d, kept.circle_roots[1], apply, 1);
