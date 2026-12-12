@@ -885,6 +885,18 @@ impl<F: Application> System<F> {
         self.rigid_set_g_root_keep(h, None)
     }
 
+    /// The dimension data that [`Self::rigid_set_g_root`] of the bond `h` writes back to its d node, with no change of
+    /// the system: the root function works on the copies of the loader. O(1) plus the root.
+    #[must_use]
+    pub fn rigid_set_g_root_data(&self, h: Id<Bond>) -> Option<crate::model::dimension::DimensionData> {
+        let (b, _) = self.load_into_bond(h, false);
+        let mut solver = GeometrySolver::new(vec![b]);
+        solver.apply = true;
+        solver.translate_only = true;
+        let _ = root_with_flag(&mut solver, None);
+        solver.bonds[0].dimension
+    }
+
     /// [`Self::rigid_set_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).
     pub fn rigid_set_g_root_keep(&mut self, h: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let (b, _) = self.load_into_bond(h, false);

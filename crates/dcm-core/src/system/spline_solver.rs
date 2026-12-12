@@ -4,13 +4,14 @@
 //! The solver finds the control points of a spline that satisfy the interpolation conditions. Each condition gives a
 //! row (`DCM2_spline_solver_row`) of one or two equations. The unknowns are the (x, y) pairs of the control points
 //! that are free, one pair for each equivalence class. A square system with only the rows of the types 0 thru 3 goes
-//! into a banded matrix ([`dcm_matrix::banded::NonCyclicBanded`]). Then a Newton loop with a line search changes the
+//! into a banded matrix ([`dcm_matrix::banded::NonCyclicBanded`], or [`dcm_matrix::banded::CyclicBanded`] for a
+//! periodic spline). Then a Newton loop with a line search changes the
 //! unknowns until the step is less than the tolerance.
 //!
 //! `gdb` measured the add of the `InterpolationCurve` of `x2_comsol_spline`: four COI rows (0x2cd080), one banded
 //! matrix (7, 7, 8), four `write_derivative` calls (0x2cc7f0), two banded solves (0x2b3df0), and the result 0.
 
-use dcm_matrix::banded::NonCyclicBanded;
+use dcm_matrix::banded::{CyclicBanded, NonCyclicBanded};
 
 use crate::branch::{jb, jbe};
 use crate::model::spline::{BsCurve, Side};
@@ -95,16 +96,48 @@ pub struct Unknowns {
     pub count: usize,
 }
 
-/// The index map of `solve` (0x2cf930, the decompiled lines 343 thru 390). O(n) in the control points.
+/// The index map of `solve` (0x2cf930, the decompiled lines 343 thru 440). O(n) in the control points.
 ///
 /// The first control point of a class takes the next pair of unknowns if it is free, or no unknown if it is fixed.
 /// Each other control point of the class takes the unknowns of the first.
 ///
+/// A periodic spline then rotates each index of the map (also the −1 of a fixed control point): the index less s,
+/// plus the number of unknowns if the difference is negative, with s = (order − 2) rounded to an even number toward
+/// zero (the decompiled lines 392 thru 440). Thus a fixed control point of a periodic spline gets an index if the
+/// rotation makes it positive, as in the original.
+///
 /// # Panics
 ///
-/// For a freedom that is not 0 or 1: the original keeps the value of the last solve (task B.3).
+/// For a freedom that is not 0 or 1: the original keeps the value of the last solve (task B.3). For a rotated index
+/// that stays negative and is not −1: the original reads before its arrays.
 #[must_use]
-pub fn unknowns(freedoms: &[i32], classes: &[usize]) -> Unknowns {
+pub fn unknowns(freedoms: &[i32], classes: &[usize], periodic: bool, order: usize) -> Unknowns {
+    let mut unknowns = plain_unknowns(freedoms, classes);
+    if periodic {
+        let count = index(unknowns.count);
+        let d = index(order) - 2;
+        // `(d + (d >>> 31)) & ~1`: the division by 2 toward zero, times 2.
+        let shift = (d + i64::from(d < 0)) & !1;
+        for m in &mut unknowns.map {
+            let mut v = m.map_or(-1, index) - shift;
+            if v < 0 {
+                v += count;
+            }
+            *m = match usize::try_from(v) {
+                Ok(v) => Some(v),
+                Err(_) if v == -1 => None,
+                Err(_) => panic!(
+                    "the rotated index {v} of the unknowns of a periodic spline in DCM2_spline_solver::solve (0x2cf930) \
+                     reads before its arrays"
+                ),
+            };
+        }
+    }
+    unknowns
+}
+
+/// The index map of [`unknowns`] before the rotation of a periodic spline. O(n) in the control points.
+fn plain_unknowns(freedoms: &[i32], classes: &[usize]) -> Unknowns {
     let n = freedoms.len();
     let mut first: Vec<Option<usize>> = vec![None; n];
     let mut map = vec![None; n];
@@ -264,7 +297,7 @@ impl CoiRow {
 
     /// `DCM2_spline_solver_row::write_derivative(banded, map, accuracy, globals)` (0x2cc7f0): add the terms of each
     /// control point of the span that is not fixed to the columns of its unknowns. O(p²).
-    pub fn write_derivative(&self, curve: &BsCurve, matrix: &mut NonCyclicBanded, map: &[Option<usize>]) {
+    pub fn write_derivative(&self, curve: &BsCurve, matrix: &mut Banded, map: &[Option<usize>]) {
         let terms = self.derivative_terms(curve);
         for (j, col) in map[self.first..=self.span].iter().enumerate() {
             let Some(col) = *col else { continue };
@@ -290,11 +323,64 @@ impl CoiRow {
     /// The first and the last unknown of the row: the minimum and the maximum index of the control points of the
     /// span that are not fixed, and the maximum + 1 (the decompiled lines 677 thru 795). A span with no unknown
     /// gives −1 and 0. O(p).
-    fn columns(&self, map: &[Option<usize>]) -> (i64, i64) {
-        let cols = map[self.first..=self.span].iter().flatten().map(|&c| index(c));
+    ///
+    /// A periodic spline with `count` unknowns first moves each index c by ± `count` to the nearer side of the first
+    /// equation e of the row (the decompiled lines 726 thru 768): c − `count` if c > e and c − e > e − (c − `count`),
+    /// and c + `count` if c < e and e − c > `count` + c − e. Thus the band of a row can start before 0.
+    fn columns(&self, map: &[Option<usize>], periodic: bool, count: usize) -> (i64, i64) {
+        let (e, count) = (index(self.row), index(count));
+        let cols = map[self.first..=self.span].iter().flatten().map(|&c| {
+            let c = index(c);
+            if !periodic {
+                c
+            } else if c > e && c - e > e - (c - count) {
+                c - count
+            } else if c < e && e - c > count + c - e {
+                c + count
+            } else {
+                c
+            }
+        });
         let lo = cols.clone().min().unwrap_or(-1);
         let hi = cols.max().unwrap_or(-1) + 1;
         (lo, hi)
+    }
+}
+
+/// The banded matrix of a square solve with linear rows (the decompiled lines 1014 thru 1028): a
+/// `DCM2_matrix_non_cyclic_banded`, or a `DCM2_matrix_cyclic_banded` for a periodic spline. The solver calls the
+/// slots 2 (`operator()`), 3 (`factorise`), and 4 (`solve`) of its vtable.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Banded {
+    /// The matrix of a spline that is not periodic
+    NonCyclic(NonCyclicBanded),
+    /// The matrix of a periodic spline
+    Cyclic(CyclicBanded),
+}
+
+impl Banded {
+    /// Slot 2 (`operator()`, 0x2b5ba0 or 0x2b5bc0): the value at the row `i` and the column `j`. O(1).
+    pub fn entry_mut(&mut self, i: usize, j: usize) -> &mut f64 {
+        match self {
+            Self::NonCyclic(m) => m.entry_mut(i, j),
+            Self::Cyclic(m) => m.entry_mut(i, j),
+        }
+    }
+
+    /// Slot 3 (`factorise`, 0x2b3940 or 0x2b4e00). Return `false` for a failure.
+    pub fn factorise(&mut self) -> bool {
+        match self {
+            Self::NonCyclic(m) => m.factorise(),
+            Self::Cyclic(m) => m.factorise(),
+        }
+    }
+
+    /// Slot 4 (`solve`, 0x2b3df0 or 0x2b4230): the solution of `A x = −b` replaces `b`.
+    pub fn solve(&self, b: &mut [f64]) {
+        match self {
+            Self::NonCyclic(m) => m.solve(b),
+            Self::Cyclic(m) => m.solve(b),
+        }
     }
 }
 
@@ -317,17 +403,19 @@ fn curve(order: usize, knots: &[f64], points: &[[f64; 3]]) -> BsCurve {
     BsCurve::new(order - 1, knots.to_vec(), points.to_vec())
 }
 
-/// `DCM2_spline_solver::solve` (0x2cf930) for a spline that is not periodic, with the rows of the types `COI`,
-/// `G_COI`, `DERIV1`, and `DERIV2` ([`CoiRow`]). `points` holds the control points: the first points at the call, the result after a solve with the
+/// `DCM2_spline_solver::solve` (0x2cf930) with the rows of the types `COI`, `G_COI`, `DERIV1`, and `DERIV2`
+/// ([`CoiRow`]). `points` holds the control points: the first points at the call, the result after a solve with the
 /// result [`SOLVED`]. O(s m n²) for s Newton steps, m conditions, and n control points.
 ///
-/// 1. The unknowns ([`unknowns`]), and the curve with the points (w x, w y, w) of the first point of each class.
+/// 1. The unknowns ([`unknowns`], with the rotation of a periodic spline), and the curve with the points (w x, w y, w)
+///    of the first point of each class. The curve of a periodic spline is the plain curve of its n control points.
 /// 2. A row for each condition that is not skipped, with the next free equation index. No row gives [`SOLVED`].
 ///    More equations than unknowns give [`OVER_DEFINED`].
 /// 3. The scale values of the manager globals +296 and +304 ([`SolveOutcome::scale`]), and the tolerance of the
 ///    step: `maxsd(linear resolution, s0) × relative resolution`, with the largest side s0 of the box of the points
 ///    and the origin.
-/// 4. The bands of the rows, and a banded matrix (m1, m2, m).
+/// 4. The bands of the rows (the periodic form moves each column to the nearer side of the row), and a banded matrix
+///    (m1, m2, m): a [`CyclicBanded`] for a periodic spline, else a [`NonCyclicBanded`].
 /// 5. The Newton loop: the derivatives and the factorisation at the first step only (each row is linear), the
 ///    banded solve of the residuals, and a line search that halves the step until the sum of the squares of the
 ///    residuals decreases (10 tries). The loop stops when each value of the step is `jbe` the tolerance, or after
@@ -337,8 +425,8 @@ fn curve(order: usize, knots: &[f64], points: &[[f64; 3]]) -> BsCurve {
 ///
 /// # Panics
 ///
-/// For the branches that the measured adds do not reach (task B.3): a periodic spline, the rows of the types 4 thru 6,
-/// a system that is not square (`solve_general`), and no knots.
+/// For the branches that the measured adds do not reach (task B.3): the rows of the types 4 thru 6, a system that is
+/// not square (`solve_general`), and no knots.
 #[must_use]
 pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
     let outcome = |result| SolveOutcome { result, scale: None };
@@ -346,14 +434,10 @@ pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
         return outcome(SOLVED);
     }
     assert!(
-        !input.periodic,
-        "DCM2_spline_solver::solve (0x2cf930) of a periodic spline comes with task B.3"
-    );
-    assert!(
         !input.knots.is_empty(),
         "DCM2_spline_solver::solve (0x2cf930) with no knots comes with task B.3"
     );
-    let unknowns = unknowns(input.freedoms, input.classes);
+    let unknowns = unknowns(input.freedoms, input.classes, input.periodic, input.order);
     let map = &unknowns.map;
     let mut homogeneous: Vec<[f64; 3]> = (0..points.len())
         .map(|i| {
@@ -407,7 +491,7 @@ pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
     let mut lower = 0;
     let mut upper = 0;
     for row in &rows {
-        let (lo, hi) = row.columns(map);
+        let (lo, hi) = row.columns(map, input.periodic, unknowns.count);
         for e in (row.row..row.row + CoiRow::EQUATIONS).map(index) {
             if lo < e {
                 lower = lower.max(e - lo);
@@ -418,7 +502,12 @@ pub fn solve(input: &SolveInput<'_>, points: &mut [[f64; 2]]) -> SolveOutcome {
         }
     }
     let width = |w: i64| usize::try_from(w).expect("a band width is not negative");
-    let mut matrix = NonCyclicBanded::new(width(lower), width(upper), equations);
+    let (m1, m2) = (width(lower), width(upper));
+    let mut matrix = if input.periodic {
+        Banded::Cyclic(CyclicBanded::new(m1, m2, equations))
+    } else {
+        Banded::NonCyclic(NonCyclicBanded::new(m1, m2, equations))
+    };
     let mut x = vec![0.0; unknowns.count];
     for (i, point) in points.iter().enumerate() {
         if let Some(m) = map[i].filter(|_| unknowns.first[input.classes[i]] == i) {
@@ -545,7 +634,7 @@ mod tests {
 
     #[test]
     fn the_classes_share_their_unknowns_and_a_fixed_point_has_none() {
-        let u = unknowns(&[0, 1, 0, 0], &[0, 1, 0, 2]);
+        let u = unknowns(&[0, 1, 0, 0], &[0, 1, 0, 2], false, 4);
         assert_eq!(u.map, [Some(0), None, Some(0), Some(2)]);
         assert_eq!((u.first[0], u.first[2], u.count), (0, 3, 4));
     }

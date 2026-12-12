@@ -1889,16 +1889,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0). O(b) in the bonds.
     ///
-    /// A set (the type bits 0x4000380) gives `true`. The angle component gives `true`. Path B: a pattern node for the component `offset_1_component`
-    /// ([`Self::pattern_component_constrained`]), and an ellipse for its radii
+    /// A set (the type bits 0x4000380) gives `true`. The angle component gives `true`. Path B: a pattern node for the
+    /// component `offset_1_component` ([`Self::pattern_component_constrained`]), and an ellipse for its radii
     /// ([`Self::ellipse_component_constrained`]). For the other components, an active bond of the node with a d node of
-    /// the
-    /// effective type 0, 2, or 15 (the mask 0x8005) gives `true`, and the effective types from 40 go to
-    /// [`Self::star_bond_component_constrained`]. The node has no active constraint frame.
-    ///
-    /// # Panics
-    ///
-    /// For the effective types 16 to 39, which have their own tests.
+    /// the effective type 0, 2, or 15 (the mask 0x8005) gives `true`, and the effective types from 40 go to
+    /// [`Self::star_bond_component_constrained`]. A bond with an effective type of 16 thru 39 changes nothing. The node
+    /// has no active constraint frame.
     fn record_component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
         self.record_component_constrained_flagged(s, g, c, &mut Vec::new())
     }
@@ -1944,10 +1940,11 @@ impl<F: Application> System<F> {
                 }
                 continue;
             }
-            assert!(
-                kind <= 15,
-                "component_constrained (0xab5fc0) of the effective type {kind} is not in the slice"
-            );
+            // The effective types 16 thru 39 (for example the curve length, 25) are in neither test of the loop
+            // (`<= 0xF` and `- 40 <= 0x29`): the bond does not constrain the component.
+            if kind > 15 {
+                continue;
+            }
             if CONSTRAINING_TYPES & (1 << kind) != 0 {
                 return true;
             }

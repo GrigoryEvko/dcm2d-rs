@@ -406,8 +406,8 @@ impl<'a> BondGeometry<'a> {
     ///
     /// # Panics
     ///
-    /// For the scalabilities 2 and 3 (the port does not keep the scale direction +688), for the copy of step 4 with a
-    /// transform that is not exactly the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
+    /// For the scalabilities 2 and 3 (the port does not keep the scale direction +688), and for the panics of
+    /// [`spline_2d_direction`]. All are task B.3.
     #[must_use]
     pub fn spline_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
         if self.copy {
@@ -440,25 +440,39 @@ impl<'a> BondGeometry<'a> {
             let d = d.normalised();
             return if rotates { self.apply_rotation_to(d, ctx) } else { d };
         }
-        if transformed {
-            // The copy reads the control points with slot 142 (`transformed` true). An exact identity gives the
-            // same control points, thus the same direction.
-            let t = self.transform(ctx);
-            let identity = t.c == 1.0
-                && t.s == 0.0
-                && t.offset_1 == 0.0
-                && t.offset_2 == 0.0
-                && t.tx == 0.0
-                && t.ty == 0.0
-                && t.scale.kind() == 0;
-            assert!(
-                ctx.state.0 == 0 || identity,
-                "the copy \"for parametric_dir\" (0x9868a0) of a closed spline with a transform in \
-                 DCM2_spline::parametric_direction (0x5dddb0) comes with task B.3"
-            );
-        }
+        let d = if transformed {
+            // The copy `DCM2_spl_2d(spline, "for parametric_dir")` (0x9868a0, `DCM2_spl_2d::init(spline, true)`,
+            // 0x9856d0): the control points of slot 142 (transformed), the weights (slot 143), the knots (slot 144),
+            // the periodic flag (slot 70), and the scalability of the spline. Its direction replaces the direction.
+            let copy = transformed_spline_copy(self, spline.curve, ctx);
+            spline_2d_direction(SplineRef { curve: &copy, ..spline }).0
+        } else {
+            d
+        };
         if normalise { d.normalised() } else { d }
     }
+}
+
+/// The curve of the copy `DCM2_spl_2d(spline, "for parametric_dir")` (0x9868a0) of the spline `g` with the curve
+/// `curve`: each control point is slot 142 of the spline (`spline_control_point(i, false, true)`, 0x5db040), (w x, w
+/// y) / w for w > 0 (`divpd`) else (0, 0), with `apply_transform_to` (0x5b6f50) in an apply state that is not 0. The
+/// copy has the knots and the weights of the curve, thus its control points are (w x′, w y′, w). O(n) in the control
+/// points.
+fn transformed_spline_copy(g: &BondGeometry, curve: &BsCurve, ctx: &ViewContext) -> BsCurve {
+    let points = curve
+        .points
+        .iter()
+        .map(|&[wx, wy, w]| {
+            let plain = if w > 0.0 { Vec2::new(wx / w, wy / w) } else { Vec2::ZERO };
+            let p = if ctx.state.0 == 0 {
+                plain
+            } else {
+                g.apply_transform_to(plain, ctx)
+            };
+            [w * p.x, w * p.y, w]
+        })
+        .collect();
+    BsCurve::new(curve.degree, curve.knots.clone(), points)
 }
 
 /// `DCM2_spl_2d::parametric_direction(bool *open)` (0x9863c0) of the "app-spl": the direction and the flag `open`.
