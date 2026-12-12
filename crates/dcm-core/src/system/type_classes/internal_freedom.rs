@@ -740,8 +740,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. A member that is unmovable (slot 94, `unmovable(false)`) or in a rigid set (`my_set(true)`) gives its
     ///    measured value M (geometry slot 49, `measured_internal_freedom`, of the geometry with its present
-    ///    transform). The first value becomes V. Else, with `|M − V|` more than T (`jbe` at the compare), each member gets `force_contradicted`
-    ///    ([`Self::contradict_members`]), and the walk stops. Else a first rigid r node goes onto the stack, or with
+    ///    transform). The first value becomes V. Else, with `|M − V|` more than T (`jbe` at the compare), each member
+    ///    gets `force_contradicted` ([`Self::contradict_members`]), and the walk stops. Else a first rigid r node goes onto the stack, or with
     ///    a first measured member the equivalence path between the two members gets its equal radius pruned. Then V
     ///    becomes M.
     /// 2. For another member, each of its first (active count) radius bonds with an r node of the type of the member,

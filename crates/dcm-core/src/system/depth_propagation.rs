@@ -745,7 +745,8 @@ impl<F: Application> System<F> {
         if !measured(g) || !measured(prop.origin) || g == prop.origin {
             return 0.0;
         }
-        self.depth_distance(g, prop.origin)
+        // The local m starts at 0.0, thus a measure with no write gives 0.0.
+        self.depth_distance(g, prop.origin).unwrap_or(0.0)
     }
 
     /// `fixed(g)` of the propagation (0x60f8f0): slot 95 (`unmovable_without_dragged`) and no bit 27 of +488. O(1),

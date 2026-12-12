@@ -46,11 +46,16 @@ fn householder_sign(root: f64, f: f64) -> f64 {
 /// The body of `form_nr_svd`: `svdcmp` on the column data `a` of an `m x n` matrix.
 ///
 /// On success, `a` holds `U` if `want_u` is set, `w` holds the singular values, and `v` holds `V` in
-/// column order. Return `false` after 29 QR sweeps without convergence, or if `anorm` is 0 or NaN.
+/// column order. Return `false` after 29 QR sweeps without convergence, or for an `anorm` that is NaN or
+/// that is 0 with a NaN value.
 ///
-/// With such an `anorm`, the convergence test of the original reads `w[-1]` at `l = 0`. Then its cancellation
-/// loop starts at `l = -1` and writes `rv1[-1]`, before its heap array (the oracle saw "double free or
-/// corruption"). This port returns `false` at `l = 0` and changes no output. O(m n² + n³).
+/// `anorm` 0 with no NaN value means that each value of the bidiagonal form is 0 (each Householder scale
+/// is not more than [`TINY`]). The port then gives the converged zero decomposition: each singular value
+/// 0, and the accumulated U and V. A defect of the original: its relative test `|x| / anorm < 10ε` gives
+/// NaN for 0 / 0, thus the convergence test does not stop, reads `w[-1]` at `l = 0`, and the
+/// cancellation loop starts at `l = -1` and writes `rv1[-1]`, before its heap array (the oracle saw
+/// "double free or corruption"). The test `|x| + anorm == anorm` of Numerical Recipes converges there.
+/// For a NaN value the port returns `false` at `l = 0` and changes no output. O(m n² + n³).
 fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [f64]>, want_u: bool) -> bool {
     let at = |row: usize, col: usize| row + col * m;
     let vt = |row: usize, col: usize| row + col * n;
@@ -207,6 +212,12 @@ fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [
         }
     }
 
+    // A bidiagonal form of zeros is diagonal: the converged zero decomposition. `maxsd` leaves `anorm` at 0 also
+    // for a NaN value, thus the test reads each value.
+    if anorm == 0.0 && w.iter().chain(&rv1).all(|&x| x == 0.0) {
+        return true;
+    }
+
     // The diagonalisation of the bidiagonal form.
     for k in (0..n).rev() {
         let mut passes_left = QR_PASSES;
@@ -217,7 +228,8 @@ fn svdcmp(a: &mut [f64], m: usize, n: usize, w: &mut [f64], mut v: Option<&mut [
                     break false;
                 }
                 if l == 0 {
-                    // Only `anorm` 0 or NaN gets here. The original reads `w[-1]` and then writes `rv1[-1]`.
+                    // Only `anorm` 0 with a NaN value, or a NaN `anorm`, gets here. The original reads `w[-1]` and
+                    // then writes `rv1[-1]`.
                     return false;
                 }
                 if w[l - 1].abs() / anorm < ZERO_TOLERANCE {
@@ -440,10 +452,13 @@ pub fn solve_general_linear_from_nr_svd(u: &Matrix, w: &[f64], v: &Matrix, b: &[
 ///
 /// Because `previous` starts at 0.0, the first test always sets the index to `cols - 1` for a positive
 /// angular resolution. Thus the start value `rows - 1` has an effect only if the angular resolution is
-/// 0.0 or less. The function returns `None` if the index is outside `sorted`: the original then reads
-/// outside its array. O(cols).
+/// 0.0 or less.
+///
+/// If no test sets the index and `rows - 1` is outside `sorted` (or `rows` is 0), the result is
+/// `sorted.len()`: no singular value is truncated. A defect of the original: it then reads
+/// `sorted[rows - 1]`, outside its array, for the truncation limit. O(cols).
 #[must_use]
-pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resolution: f64) -> Option<usize> {
+pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resolution: f64) -> usize {
     let mut gap_limit = largest * 500.0;
     if rows <= 4 {
         gap_limit *= 100.0;
@@ -459,7 +474,7 @@ pub fn truncation_index(sorted: &[f64], rows: usize, largest: f64, angular_resol
         }
         previous = sorted[i];
     }
-    index.filter(|&i| i < sorted.len())
+    index.filter(|&i| i < sorted.len()).unwrap_or(sorted.len())
 }
 
 /// The number of values that the sort of the original sorts by insertion: 0x118 bytes.
@@ -646,13 +661,13 @@ pub fn solve_degenerate_linear(
     if angular_resolution > sorted[0] {
         return failed;
     }
-    let Some(index) = truncation_index(&sorted, m, largest, angular_resolution) else {
-        return failed;
-    };
-    let limit = 0.99 * sorted[index];
-    for value in &mut w {
-        if limit > *value {
-            *value = 0.0;
+    // An index after the last value truncates no singular value.
+    if let Some(&kept) = sorted.get(truncation_index(&sorted, m, largest, angular_resolution)) {
+        let limit = 0.99 * kept;
+        for value in &mut w {
+            if limit > *value {
+                *value = 0.0;
+            }
         }
     }
     let rhs: Vec<f64> = (0..u.rows()).map(|k| b.get(k).copied().unwrap_or(0.0)).collect();
@@ -736,11 +751,23 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_matrix_fails_where_the_original_reads_outside_its_arrays() {
+    fn a_zero_matrix_has_the_zero_decomposition_where_the_original_reads_outside_its_arrays() {
+        let (u, w, v) = decompose(&Matrix::zeros(2, 2));
+        assert_eq!(w, vec![0.0; 2]);
+        assert_eq!(u.to_row_major(), vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(v.to_row_major(), vec![1.0, 0.0, 0.0, 1.0]);
+        // A NaN value fails, and a failure does not change w.
         let mut w = vec![7.0; 2];
-        let outcome = form_nr_svd(&Matrix::zeros(2, 2), &mut w, None, None, None, None);
+        let outcome = form_nr_svd(
+            &Matrix::from_row_major(2, 2, &[f64::NAN; 4]),
+            &mut w,
+            None,
+            None,
+            None,
+            None,
+        );
         assert!(!outcome.solved);
-        assert_eq!(w, vec![7.0; 2], "a failure does not change w");
+        assert_eq!(w, vec![7.0; 2]);
     }
 
     #[test]
@@ -797,44 +824,44 @@ mod tests {
     #[test]
     fn the_rank_rule_cuts_below_the_angular_resolution() {
         // previous = 0 sets index 2. 1e-12 is less than the resolution: index 1. Then 5 > 1 stops.
-        assert_eq!(truncation_index(&[10.0, 5.0, 1e-12], 3, 10.0, 1e-8), Some(1));
+        assert_eq!(truncation_index(&[10.0, 5.0, 1e-12], 3, 10.0, 1e-8), 1);
         // No value below the resolution and no gap: the index stays at the smallest value.
-        assert_eq!(truncation_index(&[10.0, 5.0, 2.0], 3, 10.0, 1e-8), Some(2));
+        assert_eq!(truncation_index(&[10.0, 5.0, 2.0], 3, 10.0, 1e-8), 2);
     }
 
     #[test]
     fn the_rank_rule_cuts_after_a_large_gap_below_one() {
         // rows <= 4: the gap limit is 1 * 500 * 100 = 50000. 1 / 1e-7 = 1e7 is more than the limit.
-        assert_eq!(truncation_index(&[1.0, 1e-7], 2, 1.0, 1e-10), Some(0));
+        assert_eq!(truncation_index(&[1.0, 1e-7], 2, 1.0, 1e-10), 0);
         // The ratio 1e4 is more than 500 but less than 50000: a cut with 5 rows, no cut with 4 rows.
-        assert_eq!(truncation_index(&[1.0, 1e-4], 5, 1.0, 1e-10), Some(0));
-        assert_eq!(truncation_index(&[1.0, 1e-4], 4, 1.0, 1e-10), Some(1));
+        assert_eq!(truncation_index(&[1.0, 1e-4], 5, 1.0, 1e-10), 0);
+        assert_eq!(truncation_index(&[1.0, 1e-4], 4, 1.0, 1e-10), 1);
         // A gap above 1 is not a cut: previous must be less than 1.
-        assert_eq!(truncation_index(&[1e9, 2.0], 5, 1.0, 1e-10), Some(1));
+        assert_eq!(truncation_index(&[1e9, 2.0], 5, 1.0, 1e-10), 1);
     }
 
     #[test]
     fn the_rank_rule_stops_after_a_value_more_than_one() {
         // The scan does a test at index 1 with previous = 1e-9 (a cut), then at index 0 with previous = 2, and stops.
-        assert_eq!(truncation_index(&[100.0, 2.0, 1e-9], 5, 100.0, 1e-10), Some(1));
+        assert_eq!(truncation_index(&[100.0, 2.0, 1e-9], 5, 100.0, 1e-10), 1);
         // The scan stops at index 1 (previous = 1.2), thus it does no test of the gap 1e12 / 1.5 at index 0.
-        assert_eq!(truncation_index(&[1e12, 1.5, 1.2], 5, 1.0, 1e-10), Some(2));
+        assert_eq!(truncation_index(&[1e12, 1.5, 1.2], 5, 1.0, 1e-10), 2);
     }
 
     #[test]
     fn the_rank_rule_boundaries_are_strict() {
         // previous = 1.0 does not stop the scan, but the next value up does.
-        assert_eq!(truncation_index(&[3.0, 1.5, 1.0, 0.5], 5, 1.0, 2.0), Some(0));
+        assert_eq!(truncation_index(&[3.0, 1.5, 1.0, 0.5], 5, 1.0, 2.0), 0);
         let above_one = 1.0 + f64::EPSILON;
-        assert_eq!(truncation_index(&[3.0, 1.5, above_one, 0.5], 5, 1.0, 2.0), Some(1));
+        assert_eq!(truncation_index(&[3.0, 1.5, above_one, 0.5], 5, 1.0, 2.0), 1);
         // A ratio equal to the gap limit 500 is not a cut.
-        assert_eq!(truncation_index(&[250.0, 0.5], 5, 1.0, 1e-10), Some(1));
-        assert_eq!(truncation_index(&[251.0, 0.5], 5, 1.0, 1e-10), Some(0));
+        assert_eq!(truncation_index(&[250.0, 0.5], 5, 1.0, 1e-10), 1);
+        assert_eq!(truncation_index(&[251.0, 0.5], 5, 1.0, 1e-10), 0);
         // A resolution equal to previous goes to the gap test (here no cut), not to the cut below it.
-        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 1e-8), Some(1));
-        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 2e-8), Some(0));
+        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 1e-8), 1);
+        assert_eq!(truncation_index(&[1.0, 1e-8], 5, 1e6, 2e-8), 0);
         // A NaN resolution goes to the gap test: 1 / 0.5 is not a gap.
-        assert_eq!(truncation_index(&[1.0, 0.5], 5, 1.0, f64::NAN), Some(1));
+        assert_eq!(truncation_index(&[1.0, 0.5], 5, 1.0, f64::NAN), 1);
     }
 
     #[test]
@@ -859,11 +886,24 @@ mod tests {
     #[test]
     fn the_rank_rule_keeps_the_start_value_only_without_a_positive_resolution() {
         // With a resolution of 0, the ratio 0 / 0 is NaN, thus no test sets the index.
-        assert_eq!(truncation_index(&[0.0, 0.0], 1, 1.0, 0.0), Some(0));
-        assert_eq!(truncation_index(&[0.0, 0.0], 3, 1.0, 0.0), None);
+        assert_eq!(truncation_index(&[0.0, 0.0], 1, 1.0, 0.0), 0);
+        // The start value 2 is outside the array, where the original reads past it: the index 2 after the last
+        // value truncates nothing.
+        assert_eq!(truncation_index(&[0.0, 0.0], 3, 1.0, 0.0), 2);
         // The ratio 1 / 0 is infinite: a cut at index 0.
-        assert_eq!(truncation_index(&[1.0, 0.0], 3, 1.0, 0.0), Some(0));
-        assert_eq!(truncation_index(&[], 0, 1.0, 1.0), None);
+        assert_eq!(truncation_index(&[1.0, 0.0], 3, 1.0, 0.0), 0);
+        assert_eq!(truncation_index(&[], 0, 1.0, 1.0), 0);
+    }
+
+    #[test]
+    fn a_truncation_index_after_the_last_value_truncates_nothing() {
+        // A zero 3 x 2 matrix with the tolerance and the resolution 0: the zero decomposition, no index from the
+        // two zero values, and the start value 2 of 3 rows is outside them. The solve skips the zero values, thus
+        // x = 0, where the original reads outside its arrays.
+        let j = Matrix::zeros(3, 2);
+        let mut x = [5.0; 2];
+        assert!(solve_degenerate_linear(&j, &[-1.0, -1.0, 0.0], &mut x, 0.0, 0.0, None, None).solved);
+        assert_eq!(x, [0.0; 2]);
     }
 
     #[test]

@@ -571,7 +571,7 @@ pub unsafe extern "C" fn DCM_help_parameter(
 /// `System::help_parameters` of the core.
 ///
 /// The original always writes the two values. For an end with no help object it writes an unset stack value: the port
-/// writes 0.0 there.
+/// writes `DEFINED_HELP_PARAMETER` (0.0) there (`System::defined_help_parameters` of the core).
 ///
 /// # Safety
 ///
@@ -586,8 +586,7 @@ pub unsafe extern "C" fn DCM_help_parameters(
     const NAME: &str = "DCM_help_parameters";
     let work = |system: &mut System<CApp>| -> c_int {
         let d = help_dimension(system, NAME, dn);
-        let (result, parameters) = system.help_parameters(d);
-        let parameters = parameters.map(|v| v.unwrap_or(0.0));
+        let (result, parameters) = system.defined_help_parameters(d);
         // SAFETY: the caller gives room for two values at `values`.
         unsafe { core::ptr::copy_nonoverlapping(parameters.as_ptr(), values, 2) };
         result
