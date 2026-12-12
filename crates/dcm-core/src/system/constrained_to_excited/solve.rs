@@ -1329,7 +1329,7 @@ impl<F: Application> System<F> {
     ///
     /// At the parts that the port does not have (task K.5): the offsets of the copies (an internal freedom in the
     /// state 2 or 3), an ellipse class, an equivalence constraint (`load_bond_data`), a bond on another node than N
-    /// (`add_moving_hnode`), a star d node, the modes 4 and 5, a support relationship, an `intf_excited` class, and
+    /// (`add_moving_hnode`), a star d node, the modes 4 and 5, an `intf_excited` class, and
     /// the parts after a `prepare_for_compute` of 1 (the s index and the three computes).
     fn excited_compute_stack(&mut self, x: &mut Excited, s: &[CteConstraint], c: Id<TypeClass>) -> bool {
         let kind = self.type_classes.classes[c].kind();
@@ -1413,7 +1413,7 @@ impl<F: Application> System<F> {
             loaded.push((pos, h));
             bonds.push(b);
         }
-        self.excited_add_support_relationships(&order, &loaded);
+        self.excited_add_support_relationships(&order, &loaded, &mut bonds);
         let mut solver = GeometrySolver::new(bonds);
         solver.translate_only = false;
         if let Some(g) = solver_geometry {
@@ -1468,33 +1468,51 @@ impl<F: Application> System<F> {
     ///
     /// For each two constraints of the effective type 0 with bonds, the first before the second: a COINCIDENT of
     /// their support classes (slot 32, `coincident(P, false, null, null)`) gives the two bonds the relationship 6,
-    /// and else a TANGENT (`DCM2_type_class::constrained(P, 7, false, false, true)`) the relationship 7.
+    /// and else a TANGENT (`DCM2_type_class::constrained(P, 7, false, false, true)`) the relationship 7. The bond of
+    /// the first gets the entry for the second (`DCM2_bond_data::add_support_relationship`, 0x2bed50, with the value
+    /// 0), then the bond of the second the entry for the first. `bonds` are the bond data of the solver (+14016),
+    /// in the sequence of `loaded`. The key of an entry stands for the partner geometry (+8) of the other bond, which
+    /// `support_relationship` compares: the slot of the partner g node of its bond.
     ///
     /// # Panics
     ///
-    /// At a relationship (the bond data of the solver, task K.5), and for the errors of `constrained`.
-    fn excited_add_support_relationships(&self, order: &[CteConstraint], loaded: &[(usize, Id<Bond>)]) {
+    /// For the errors of `constrained`, and for a bond with more than four relationships.
+    fn excited_add_support_relationships(
+        &self,
+        order: &[CteConstraint],
+        loaded: &[(usize, Id<Bond>)],
+        bonds: &mut [BondData<'static>],
+    ) {
         let distance = |k: CteConstraint| effective_type(ConstraintKind(self.cte_type(k))).0 == 0;
-        for (i, &(pi, _)) in loaded.iter().enumerate() {
+        let key = |h: Id<Bond>| u32::try_from(self.partner(h).slot()).expect("a slot fits in 32 bits");
+        for (i, &(pi, hi)) in loaded.iter().enumerate() {
             let ki = order[pi];
             if !distance(ki) {
                 continue;
             }
             let si = self.cte_support_class(ki);
-            for &(pj, _) in &loaded[i + 1..] {
+            for (j, &(pj, hj)) in loaded.iter().enumerate().skip(i + 1) {
                 let kj = order[pj];
                 if !distance(kj) {
                     continue;
                 }
                 let sj = self.cte_support_class(kj);
-                let related = self.coincident_bond(si, sj, false).is_some()
-                    || self
-                        .constrained_by(si, sj, TANGENT)
-                        .unwrap_or_else(|reason| panic!("{reason} in add_support_relationships (0x4a1fe0)"))
-                        .is_some();
-                if related {
-                    core_stop("add_support_relationship of add_support_relationships", 0x4a_1fe0);
-                }
+                let kind = if self.coincident_bond(si, sj, false).is_some() {
+                    ConstraintKind::COINCIDENT
+                } else if self
+                    .constrained_by(si, sj, TANGENT)
+                    .unwrap_or_else(|reason| panic!("{reason} in add_support_relationships (0x4a1fe0)"))
+                    .is_some()
+                {
+                    ConstraintKind(TANGENT)
+                } else {
+                    continue;
+                };
+                let (ka, kb) = (key(hi), key(hj));
+                bonds[i].support_key = Some(ka);
+                bonds[j].support_key = Some(kb);
+                bonds[i].add_support_relationship(kb, kind, 0.0);
+                bonds[j].add_support_relationship(ka, kind, 0.0);
             }
         }
     }
