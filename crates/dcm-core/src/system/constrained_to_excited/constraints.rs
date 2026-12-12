@@ -120,7 +120,7 @@ pub(super) struct ConstraintCounts {
 /// The roots that `DCM2_preserve_full_root_information` (0x43a750) keeps: the two circle roots (+240 and +244), the two
 /// roots of the dimension data, and the bits [`KEPT_ROOT_BITS`] of its flag word.
 #[derive(Clone, Copy, Debug)]
-struct KeptRoots {
+pub(super) struct KeptRoots {
     /// The d node
     d: Id<DNode>,
     /// The circle roots of the chiralities 0 and 1
@@ -693,7 +693,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the errors of [`Self::relative_alignment`].
-    fn cte_prepare_root(&mut self, x: &Excited, d: Id<DNode>) -> Option<KeptRoots> {
+    pub(super) fn cte_prepare_root(&mut self, x: &Excited, d: Id<DNode>) -> Option<KeptRoots> {
         if !matches!(self.d_nodes[d].kind.0, 4 | 5) || matches!(x.mode, 3 | 4) {
             return None;
         }
@@ -729,7 +729,7 @@ impl<F: Application> System<F> {
     /// The destructor of `DCM2_preserve_full_root_information` (0x43a7c0, and 0x2b6fd0 of its base): the circle roots
     /// of the chiralities 0 and 1 (`set_circle_root(r, b, ch)`, 0x405b40), the roots of the dimension data
     /// (`set_root`), then the kept bits. `b` is the byte g2 globals +138, which limits the writes. O(1).
-    fn restore_roots(&mut self, kept: &KeptRoots) {
+    pub(super) fn restore_roots(&mut self, kept: &KeptRoots) {
         let apply = self.globals.root_writes;
         self.set_circle_root_to(kept.d, kept.circle_roots[0], apply, 0);
         self.set_circle_root_to(kept.d, kept.circle_roots[1], apply, 1);

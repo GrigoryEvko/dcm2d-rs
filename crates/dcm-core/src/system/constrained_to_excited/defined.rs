@@ -17,11 +17,13 @@
 //!   `detect_contradictions` (the module `constraints`, task C.1pi).
 //! - The entry part of `class_defined` (0x4b7e30), `stack_rigidities_to_defined` (0x4b5b50) with the pairs of
 //!   `stack_from_sets` (0x4a4b90), and the empty case of `solve_from` (0x4b7720) (task C.1pi).
+//! - The rest of `solve_from` with the tests of the subsets, up to the `compute` of `solve_class` (the module
+//!   `solve`, task C.1pk).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
 //! `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
 //! that its doc names, `set_class_defined` (0x4b06c0), `scalable_set_class_defined` (0x4b0f30), the scalar classes
-//! of `class_defined`, the rest of `solve_from` (`sort_constraints` and `solve_from_sub_set` with the solve leaves),
+//! of `class_defined`, the `compute` of `solve_class` (0x4a2d80) and the solve leaves after it,
 //! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
 //! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
 //! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `equal_dist_class_defined_by_distances`
@@ -84,6 +86,21 @@ const MEMBER_VALUE_START: f64 = -999.0;
 const MODE_4: i32 = 4;
 /// Bit 2 of the d node flag word +296: a d node with an offset tree
 const D_OFFSET_TREE: u32 = 0x4;
+
+/// `DCM2_g_node::internal_freedom_type(i)` (0x591af0, the switch on the geometry type `kind`): the dimension type of the
+/// internal freedom `i`. A circle (2) gives 3, an ellipse (3) 10 and 11, a pattern (16 and 17) 27, a 2D pattern (25)
+/// 28 and 29, and each other case 0. O(1).
+const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
+    match (kind, i) {
+        (2, _) => 3,
+        (3, 0) => 10,
+        (3, 1) => 11,
+        (16 | 17, _) => 27,
+        (25, 0) => 28,
+        (25, 1) => 29,
+        _ => 0,
+    }
+}
 
 /// Panic at the entry of a callee of `process_defined_classes` that the port does not have.
 pub(super) fn core_stop(function: &str, address: u32) -> ! {
@@ -1445,7 +1462,7 @@ impl<F: Application> System<F> {
     /// With k the kind of `c` and e = `equiv_g_comp` of its table:
     ///
     /// 1. A scalar class (0x40000) gives `propagate_equations` (0x4a9f20), and a set class (196608 or 196640)
-    ///    `propagate_from_set` (0x4b0400).
+    ///    `propagate_from_set` ([`Self::excited_propagate_from_set`]).
     /// 2. The new classes go onto a local stack L: `propagate_to_linear_pattern_classes` for k = 1
     ///    ([`Self::excited_propagate_to_linear_pattern_classes`]), `propagate_from_point_classes` for k = 512
     ///    ([`Self::excited_propagate_from_point_classes`]), then `propagate_to_sub_classes`
@@ -1478,7 +1495,7 @@ impl<F: Application> System<F> {
             core_stop("propagate_equations of propagate_fully_defining", 0x4a_9f20);
         }
         if kind.0 & !0x20 == 0x3_0000 {
-            core_stop("propagate_from_set of propagate_fully_defining", 0x4b_0400);
+            return self.excited_propagate_from_set(x, c);
         }
         let mut local: Vec<Id<TypeClass>> = Vec::new();
         let v13 = match kind {
@@ -1542,6 +1559,45 @@ impl<F: Application> System<F> {
             }
         }
         result
+    }
+
+    /// `DCM2_constrained_to_excited::propagate_from_set(c, A)` (0x4b0400) of the set class `c` (the kinds 196608 and
+    /// 196640). The result is 0, or the result 1 or 3 of `class_defined_from_set`. O(m·k) for m members and k sub
+    /// classes.
+    ///
+    /// S is slot 228 (`set_gnode`) of the first member of `c`: the set g node itself. Each member of S (slot 26, the
+    /// member list from the head) and each sub class s of its type (`n_sub_classes` and `sub_class`) with no bit of
+    /// 0x11E (no size): with a local class L of the member for s (`local_type_class`) and a class T of the member for
+    /// s in the active tt (slot 334) that the flagged nodes +1104 and +2200 do not have, `class_defined_from_set(L,
+    /// S)` (0x4b0020) gives 1 (the result), or 3 (T goes onto A, and the result becomes 3).
+    ///
+    /// Measured with `gdb` in the `feat` model of the seed 1189 (size 12): the 4 calls give 0 with no call of
+    /// `class_defined_from_set`.
+    ///
+    /// # Panics
+    ///
+    /// At `class_defined_from_set` (the three copies of the constrained geometry of the set class, task K.5).
+    fn excited_propagate_from_set(&self, x: &Excited, c: Id<TypeClass>) -> i32 {
+        let set = self.type_classes.classes[c].members[0];
+        let tt = x.tt;
+        for m in self.set_members(set) {
+            let kind = self.geometry(m).kind;
+            for s in (0..n_sub_classes(kind)).filter_map(|i| sub_class(kind, i)) {
+                if s.0 & 0x11E != 0 || self.local_type_class(m, s).is_none() {
+                    continue;
+                }
+                let Some(t) = self.type_classes.type_class(m, s, tt) else {
+                    continue;
+                };
+                if !x.flagged(Some(t)) {
+                    core_stop(
+                        &format!("class_defined_from_set of the component {} of propagate_from_set", s.0),
+                        0x4b_0020,
+                    );
+                }
+            }
+        }
+        0
     }
 
     /// The integer +48 of the d node `d` as the mask of the components that `mark_bond_used` (0x4a3200) and
@@ -1833,26 +1889,50 @@ impl<F: Application> System<F> {
 
     /// `DCM2_constrained_to_excited::propagate_to_internal_freedoms(c, B)` (0x4aa450): a class whose kind has a bit
     /// of 0x18A (the sizes) gives its internal freedoms the values of its constrained geometry. Each other kind gives
-    /// `false`. O(1).
+    /// `false`. O(k) for k internal freedoms.
+    ///
+    /// With G the first member of `c`: for each index i of the internal freedoms of G (`internal_freedoms`), the
+    /// internal freedom I of the class for `internal_freedom_type(i)` (`DCM2_type_class::internal_freedom`: the one of
+    /// G). An I that the flagged nodes +3296 and +4392 do not have (and that is actively connected in the mode 3) gets
+    /// the constrained value of the three copies (`DCM2_internal_freedom::merge`), and goes onto B. With no such I the
+    /// result is `false`.
+    ///
+    /// Measured with `gdb` in the `feat` model of the seed 4618 (size 12): 490 calls, each with the result 0 and no
+    /// merge.
     ///
     /// # Panics
     ///
-    /// For a kind with a bit of 0x18A (task K.5).
+    /// At the merge and at `actively_connected` of the mode 3 (the three copies of the constrained geometry, task K.5).
     fn excited_propagate_to_internal_freedoms(
         &self,
         x: &Excited,
         c: Id<TypeClass>,
         b: &mut Vec<Id<InternalFreedom>>,
     ) -> bool {
-        let _ = (x, b);
+        let _ = b;
         let kind = self.type_classes.classes[c].kind();
         if kind.0 & 0x18A == 0 {
             return false;
         }
-        core_stop(
-            &format!("propagate_to_internal_freedoms of a class of the kind {}", kind.0),
-            0x4a_a450,
-        )
+        let g = self.type_classes.classes[c].members[0];
+        let geometry = self.geometry(g).kind;
+        for i in 0..crate::system::resolve::internal_freedoms(geometry) {
+            let dim = internal_freedom_type(geometry.0, i);
+            let Some(f) = self.internal_freedom_of(g, dim, x.tt) else {
+                continue;
+            };
+            if x.intf_defined.contains(f) || x.intf_fixed.contains(f) {
+                continue;
+            }
+            core_stop(
+                &format!(
+                    "the merge of the internal freedom {dim} of a class of the kind {} in propagate_to_internal_freedoms",
+                    kind.0
+                ),
+                0x4a_a450,
+            );
+        }
+        false
     }
 
     /// The part of `propagate_fully_defining` (0x4b4510) of a line class `c`: the lines of its rigid sets.
@@ -2221,6 +2301,18 @@ mod tests {
         assert_eq!(s.internal_freedom_current_state(f), FcState::Fixed);
         s.new_rigid_radius(list, g[6], 2.0);
         assert_eq!(s.internal_freedom_current_state(f), FcState::Contradicted);
+    }
+
+    /// `DCM2_g_node::internal_freedom_type` (0x591af0): the radius of a circle, the two radii of an ellipse, the value
+    /// of a pattern, and the two values of a 2D pattern.
+    #[test]
+    fn the_internal_freedom_types_agree_with_the_switch() {
+        use super::internal_freedom_type;
+        assert_eq!([0, 1].map(|i| internal_freedom_type(2, i)), [3, 3]);
+        assert_eq!([0, 1, 2].map(|i| internal_freedom_type(3, i)), [10, 11, 0]);
+        assert_eq!([internal_freedom_type(16, 0), internal_freedom_type(17, 0)], [27, 27]);
+        assert_eq!([0, 1, 2].map(|i| internal_freedom_type(25, i)), [28, 29, 0]);
+        assert_eq!([internal_freedom_type(12, 0), internal_freedom_type(0, 0)], [0, 0]);
     }
 
     /// With no class in the states 2 and 3 and no internal freedom, the two `determine_defined_classes` find no class,

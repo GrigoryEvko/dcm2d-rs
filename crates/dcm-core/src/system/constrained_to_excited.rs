@@ -96,11 +96,13 @@
 //! point members with a size, and the rigidity of the lines of a set up to their acts. Task C.1pi added
 //! `stack_constraints_to_fixed` with the `DCM2_cte_tch_constraint` objects and `DCM2_cte_constraint::unsatisfied`
 //! (the submodule `constraints`), `stack_constraints_to_excited`, and the entry part of `class_defined` with
-//! `stack_rigidities_to_defined` and the empty case of `solve_from`. The next parts are the rest of `solve_from`
-//! (`sort_constraints` with `DCM2_basic_heap`, `solve_from_sub_set`, `could_well_define`, `allowed_case`,
-//! `solve_class`, and `compute` up to `prepare_for_compute`: in the `feat` models 1699 and 2748 each `compute` gives
-//! 0 there), `set_class_defined`, `propagate_from_set` with the three copies of a defined class, and
-//! `equal_dist_class_defined_by_distances`.
+//! `stack_rigidities_to_defined` and the empty case of `solve_from`. Task C.1pk added the rest of `solve_from` (the
+//! submodule `solve`): `collect_from_sub_classes`, the equivalence constraints, `sort_constraints` with
+//! `DCM2_basic_heap` (the submodule `heap`), `solve_from_sub_set` with `could_well_define`, `could_partially_define`,
+//! and `allowed_case`, and `solve_class` up to its `compute`. The port of `compute` up to `prepare_for_compute` stays
+//! behind the named stop of `solve_class`: with it the `feat` session 2491 goes to a difference in the resolve after
+//! the analysis (refer to `excited_compute_stack`). The next parts are that cause, `set_class_defined`,
+//! `propagate_from_set` with the three copies of a defined class, and `equal_dist_class_defined_by_distances`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
@@ -853,15 +855,18 @@ impl<F: Application> System<F> {
     /// `DCM2_constrained_to_excited::transform_node(g, c, i)` (0x49fd60). O(1) plus the move.
     ///
     /// - The state 3: a node that is fixed (+140 is 0) and has no move transform (bit 26 of +488) gives `true`. Else
-    ///   `DCM2_g_node::transform_to_coincide(g, copy, kind of c, 0)` (0x591c80, [`Self::node_transform_to_coincide`])
-    ///   with the first copy (+72) of the constrained geometry of `c` ([`Self::class_copy`]) moves `g` onto it.
+    ///   `DCM2_g_node::transform_to_coincide(g, copy, kind of c, r)` (0x591c80, [`Self::node_transform_to_coincide`])
+    ///   with the first copy (+72) of the constrained geometry of `c` ([`Self::class_copy`]) moves `g` onto it. The
+    ///   root r is 0, but for a directed `g` and a directed node G of the constrained geometry (+48) the alignment of
+    ///   `g` to G (`relative_alignment`) gives r: ALIGN gives 1, ANTI_ALIGN gives 2, and each other alignment gives
+    ///   `false`.
     /// - The state 2: the copy `i` of the three copies of the class (task B.4).
     /// - Each other state gives `false`.
     ///
     /// # Panics
     ///
-    /// For a null class (the original reads it), for a directed node (`relative_alignment` with the node of the
-    /// copy, task B.4), for the state 2, and for the errors of the views and of the move.
+    /// For a null class (the original reads it), for the state 2, and for the errors of the alignment, of the views,
+    /// and of the move.
     fn excited_transform_node(&mut self, g: Id<GNode>, class: Option<Id<TypeClass>>, i: usize) -> bool {
         let c = class.expect("transform_node (0x49fd60) reads the class of the node");
         match self.type_classes.classes[c].state {
@@ -870,13 +875,25 @@ impl<F: Application> System<F> {
                 if node.fixed.0 == 0 && node.flags & G_MOVE_TRANSFORM == 0 {
                     return true;
                 }
-                if self.directed(g) {
-                    not_ported("relative_alignment of a directed node in transform_node", 0x49_fd60);
-                }
-                let kind = self.type_classes.classes[c].kind();
+                let class = &self.type_classes.classes[c];
+                let other = class.constrained_geometry;
+                let root = match other {
+                    Some(o) if self.directed(g) && self.directed(o) => {
+                        let alignment = self
+                            .relative_alignment(class.partition, class.tt, g, o)
+                            .unwrap_or_else(|reason| panic!("{reason} in transform_node (0x49fd60)"));
+                        match alignment {
+                            2 => 1,
+                            3 => 2,
+                            _ => return false,
+                        }
+                    }
+                    _ => 0,
+                };
+                let kind = class.kind();
                 let moved = self
                     .class_copy(c)
-                    .and_then(|view| self.node_transform_to_coincide(g, &view, kind, 0));
+                    .and_then(|view| self.node_transform_to_coincide(g, &view, kind, root));
                 moved.unwrap_or_else(|reason| panic!("transform_node (0x49fd60): {reason} (task B.4)"))
             }
             FcState::Defined => not_ported(&format!("the copy {i} of a defined class in transform_node"), 0x49_fd60),
