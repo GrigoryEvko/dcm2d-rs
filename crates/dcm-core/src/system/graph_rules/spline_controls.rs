@@ -575,12 +575,7 @@ impl<F: Application> System<F> {
     pub(crate) fn fixed_t_value(&self, h: Id<Bond>) -> Option<f64> {
         let t = self.bonds[h].t_node?;
         if self.g_nodes[t].fixed == FixedState::FIXED {
-            let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
-            return Some(crate::model::scalar_freedom::value(
-                data.start,
-                &data.transforms,
-                self.globals.apply_state,
-            ));
+            return Some(self.t_value(t));
         }
         if self
             .own_type_class(t)

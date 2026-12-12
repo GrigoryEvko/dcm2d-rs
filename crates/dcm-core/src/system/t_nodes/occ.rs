@@ -244,10 +244,32 @@ impl<F: Application> System<F> {
     /// `pn_discon_side` of the dim end ([`Self::t_discon_side`]). Each other node takes slot 381 (`discon_side`), the
     /// same function. The bytes +12 and +13 of the parameter (the discontinuity is known) only change the side at a
     /// discontinuity, which `ensure_side` reads again from the geometry ([`Self::ensured_side`]).
+    ///
+    /// An ic t node reads the dim end of its bond for the side, and its slot 382 (`DCM2_ic_t_node::value`, 0xafe130)
+    /// gives the parameter of its condition ([`Self::t_value`]).
     pub(super) fn t_parameter(&self, t: Id<GNode>) -> (f64, i32) {
+        (self.t_value(t), self.t_discon_side(t))
+    }
+
+    /// Slot 382 of the t node `t` (`value`): `DCM2_t_node::value` (0xafde80), the value of the scalar freedom in the
+    /// present apply state, or for an ic t node `DCM2_ic_t_node::value` (0xafe130), the parameter of its condition.
+    /// O(1), or O(m) in the conditions of a spline.
+    pub(crate) fn t_value(&self, t: Id<GNode>) -> f64 {
+        if let Some(value) = self.ic_t_value(t) {
+            return value;
+        }
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
-        let value = crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state);
-        (value, self.t_discon_side(t))
+        crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state)
+    }
+
+    /// Slot 381 of the t node `t` (`discon_side`): [`Self::t_discon_side`], or 2 for an ic t node
+    /// (`DCM2_ic_t_node::discon_side`, 0xafdcf0). O(1).
+    pub(super) fn t_discon_side_slot(&self, t: Id<GNode>) -> i32 {
+        let interp = self.g_nodes[t]
+            .t_node
+            .as_deref()
+            .is_some_and(|data| data.kind == super::TNodeKind::Interp);
+        if interp { 2 } else { self.t_discon_side(t) }
     }
 
     /// `DCM2_parameter::ensure_side(g)` (0x7950a0) of the parameter `t` with the side `side` on the curve `g`: at a
@@ -372,16 +394,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_h_node::on_discontinuity()` (0x85ab90) of the bond `h` with t nodes. O(k) in the knots of a spline.
     ///
-    /// A bond with a t node (+80) whose discontinuity side ([`Self::t_discon_side`]) is not 2 gives `false`. Each
-    /// other bond gives `DCM2_geometry::is_discon` (0x774ae0, [`Self::is_discon`]) of the curve of the bond at the
-    /// parameter of the bond.
+    /// A bond with a t node (+80) whose discontinuity side (slot 381, [`Self::t_discon_side_slot`]) is not 2 gives
+    /// `false`. Each other bond gives `DCM2_geometry::is_discon` (0x774ae0, [`Self::is_discon`]) of the curve of the
+    /// bond at the parameter of the bond.
     ///
     /// # Panics
     ///
     /// For the panics of [`Self::t_discon_side`] and of [`Self::is_discon`].
     pub(super) fn on_discontinuity(&self, h: Id<Bond>) -> bool {
         if let Some(t) = self.bonds[h].t_node
-            && self.t_discon_side(t) != 2
+            && self.t_discon_side_slot(t) != 2
         {
             return false;
         }

@@ -259,11 +259,11 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 384 of the t node `t` (`ic_t_node`): the node itself for a `DCM2_ic_t_node` (0xb04a70), and null for a
-    /// `DCM2_t_node` and a `DCM2_llt_node` (0xb049b0). The port has no `DCM2_ic_t_node` (refer to
-    /// `process_t_interp_g_coi`, 0x620fa0), thus each t node of the port gives `None`. O(1).
+    /// `DCM2_t_node` and a `DCM2_llt_node` (0xb049b0). O(1).
     fn ic_t_node(&self, t: Id<GNode>) -> Option<Id<GNode>> {
         match self.t_data(t).kind {
             TNodeKind::Bond | TNodeKind::LongLived => None,
+            TNodeKind::Interp => Some(t),
         }
     }
 

@@ -68,12 +68,10 @@ impl<F: Application> System<F> {
     /// The status +212 of a condition comes from the d node of the bond +144, else of the bond +152 (the DEPENDENCE of
     /// the condition). The port writes no bond into +144: `process_cp_dependent` (0x6274f0) stops, and
     /// `process_interp_dependent` (0x627ab0) stops before `DCM2_ic_node::make_constraint` (0x621b70), which only the
-    /// condition types other than `G_COI` call. The port writes no s node into +184 and no object into +192: only
-    /// `make_ted_star` (0x6212e0, from `make_variable_r_nodes` and `make_constraint`) and `process_t_interp_g_coi`
-    /// (0x620fa0) write them, and `process_interp_dependent` calls them only if `use_t_nodes` (0xaf7ca0) is true. The
-    /// port makes no t node and has no `DCM2_set_use_t_nodes` (0x2b2ea0), thus `use_t_nodes` is false. With the d node
-    /// and no s node, the status is the public status of the d node (+216), or 1 if the two bonds of the d node are on
-    /// the same g node and the fixed state of the spline (+140) is 0 or 1 (`jbe`).
+    /// condition types other than `G_COI` call. `process_t_interp_g_coi` (0x620fa0) writes the ic t node into +184. The
+    /// port writes no object into +192 (`make_ted_star`, 0x6212e0, has no port). With the d node, an ic t node that is
+    /// not resolved gives the status 3. Else the status is the public status of the d node (+216), or 1 if the two
+    /// bonds of the d node are on the same g node and the fixed state of the spline (+140) is 0 or 1 (`jbe`).
     ///
     /// # Panics
     ///
@@ -87,6 +85,14 @@ impl<F: Application> System<F> {
                      status of the regenerated spline) comes with task B.3"
                 );
             };
+            // An ic t node (+184) that is not resolved (`DCM2_s_node::resolved`, 0x9d6ff0) gives the status 3
+            // (LABEL_5).
+            if let Some(t) = self.spline(g).conditions[i].t_node
+                && !self.g_resolved(t)
+            {
+                self.spline_mut(g).conditions[i].solve_status = 3;
+                continue;
+            }
             let d = self.bonds[bond].d_node;
             let [first, second] = self.d_nodes[d].bonds;
             assert!(

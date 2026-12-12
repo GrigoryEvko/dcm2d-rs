@@ -390,10 +390,16 @@ impl<F: Application> System<F> {
     /// the end is +32 for the first bond, else +40). The result is `parameter(true)` (slot 4) of the help object of the
     /// dim end, or the value of the geometry for an end with no help object.
     ///
+    /// An ic t node has its own slot 368 (`DCM2_ic_t_node::parameter_value`, 0xafe550): the parameter of its
+    /// condition ([`Self::ic_t_value`]), in each apply state.
+    ///
     /// # Panics
     ///
     /// For a dim end with a help vector and no help parameter: slot 4 of a help vector has no port (task C.1ml).
     pub(crate) fn t_parameter_value(&self, t: Id<GNode>, state: ApplyState) -> f64 {
+        if let Some(value) = self.ic_t_value(t) {
+            return value;
+        }
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
         let own = crate::model::scalar_freedom::value(data.start, &data.transforms, state);
         let bond = if data.value_from_h() { data.bond } else { data.t_d_bond };

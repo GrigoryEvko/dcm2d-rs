@@ -1100,7 +1100,7 @@ impl<F: Application> System<F> {
         if let Some(t) = self.g_nodes[g].t_node.as_deref() {
             // Slot 37 of an llt node (0xafda90) is empty: the node stays. Slot 37 of a `DCM2_t_node` (0xb026b0) clears
             // its star and runs the base function, whose `system(true)` erases the node (slot 21, 0xb02470).
-            if t.kind == super::t_nodes::TNodeKind::Bond {
+            if t.kind != super::t_nodes::TNodeKind::LongLived {
                 self.clean_up_t_node(g);
             }
             return;
