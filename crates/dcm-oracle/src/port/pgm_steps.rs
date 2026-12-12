@@ -1605,6 +1605,18 @@ impl PortPlay {
                 self.pgm_return(slot, vec![Value::Int(abort.into())], byte(0));
                 Ok(())
             }
+            39 | 40 | 105 => {
+                // Byte queries with no argument: option 1038200, the X2D object, and the main solving loop flag.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = match index {
+                    39 => self.system.pgm_vtk_frustum_mode().to_le_bytes()[0],
+                    40 => self.system.pgm_evaluation_for_x2d().into(),
+                    _ => self.system.pgm_main_solving_loop_flag().into(),
+                };
+                self.pgm_return(slot, Vec::new(), byte(value));
+                Ok(())
+            }
             210 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 let int = |i: usize| match inputs.get(i) {
@@ -1836,7 +1848,7 @@ impl PortPlay {
                 self.nodes.insert(*id, PortNode::D(d));
                 Ok(())
             }
-            28..=32 | 38 => self.pgm_g_edit(slot, index, args),
+            28..=32 | 34 | 38 => self.pgm_g_edit(slot, index, args),
             72 => {
                 // `DCM2_profile_itf_impl::internal_move_and_evaluate(mode, a2, &evaluation, a5, a6, iteration)`
                 // (0x810860): the evaluation type of the output, and the status 0.
@@ -1922,6 +1934,20 @@ impl PortPlay {
                 let a3 = matches!(args.get(2), Some(Arg::Int(value)) if *value != 0);
                 self.pgm_call(slot, inputs);
                 let ok = self.guarded(|s| s.pgm_set_point(g, v, a3))?;
+                if ok { 0 } else { 2 }
+            }
+            34 => {
+                let Some(Arg::Doubles(c)) = args.get(1) else {
+                    return Err("the slot 34 has no centre".to_owned());
+                };
+                let c = [c.first().copied().unwrap_or(0.0), c.get(1).copied().unwrap_or(0.0)];
+                let Some(Arg::F64(r)) = args.get(2) else {
+                    return Err("the slot 34 has no radius".to_owned());
+                };
+                let r = *r;
+                let a4 = matches!(args.get(3), Some(Arg::Int(value)) if *value != 0);
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_set_circle(g, c, r, a4))?;
                 if ok { 0 } else { 2 }
             }
             _ => {

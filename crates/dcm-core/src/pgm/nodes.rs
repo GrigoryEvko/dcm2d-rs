@@ -296,6 +296,55 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// Slot 34 `set_circle(g, c, r, a4)` (0x80f750): `DCM2_idim_sys_manager::set_circle` (0x81a880), which has the
+    /// body of `DCM2_idimension_system::set_circle` (0x81af40) inline. O(1).
+    ///
+    /// The result is `false` for a null node and for a geometry that is not a circle (the types 2 and 12). Without
+    /// `a4`, a fixed node (+140 is 0) gives `true` with no change. Then the slot of the apply state gets the
+    /// translation `c − p` (`DCM2_geometry::then_translate(d, false)`), with p the centre (slot 53, `circle_centre(true)`),
+    /// and `then_offset_1(r − q, false)` (0x5bad50) with q the radius after the translation (slot 54), and the result
+    /// is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a circle in a set (`find_child_in_any_set` and `DCM2_pgm_rigid_positioning::move_circle`), and for `a4`
+    /// (slot 5 of the circle entry of the positions cache, which the generator does not give).
+    pub fn pgm_set_circle(&mut self, g: Option<Id<GNode>>, c: [f64; 2], r: f64, a4: bool) -> bool {
+        let Some(g) = g else {
+            return false;
+        };
+        if !matches!(self.geometry(g).kind.0, 2 | 12) {
+            return false;
+        }
+        // `DCM2_g_node_util::find_child_in_any_set` (0x604740) also finds a split child in a set.
+        if self.pgm_is_in_set(Some(g)) {
+            not_ported(
+                "set_circle of a circle in a set (DCM2_pgm_rigid_positioning)",
+                0x81_a880,
+            );
+        }
+        if a4 {
+            not_ported(
+                "set_circle with the store of the current position (slot 5 of the circle entry)",
+                0x81_a880,
+            );
+        }
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return true;
+        }
+        let p = self.partition_of(g);
+        self.use_g2(p);
+        let view = self.bond_globals().view;
+        let centre = self.bond_geometry(g).value(&view);
+        let d = Vec2::new(c[0], c[1]) - centre;
+        let k = self.globals.apply_state.slot();
+        self.geometry_mut(g).slots.slots[k].then_translate(d);
+        let view = self.bond_globals().view;
+        let q = self.bond_geometry(g).radius(&view);
+        self.then_offset_1(g, r - q);
+        true
+    }
+
     /// Slot 129 `update_equivalent_bond_help_from_this(d)` (0x811b60): `DCM2_idimension_system::
     /// update_equivalent_bond_help_from_this` (0x818ec0). The result is `false` (the status 2) for a null node, for a
     /// node with no dimension data (slot 40, a high-level PGM d node), and for a d node whose two bonds have one g
