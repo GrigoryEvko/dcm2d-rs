@@ -673,7 +673,7 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_geometry::is_discon(t, null, &type)` (0x774ae0) of an ellipse or a spline: the type of the discontinuity
+    /// `DCM2_geometry::is_discon(t, null, &type)` (0x774ae0) of an ellipse, a conic, or a spline: the type of the discontinuity
     /// at the parameter t, or `None` if t is not at a discontinuity. O(k) in the knots of a spline.
     ///
     /// The function first compares t with the parameters of the two extensions (slots 108 and 109), then searches
@@ -687,7 +687,9 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn is_discon(&self, g: Id<GNode>, reader: &str) -> Option<i32> {
         match self.geometry(g).kind {
-            GeometryKind::ELLIPSE => None,
+            // A conic has no discontinuity (`DCM2_conic::parametric_n_discons`, 0x307ae0, gives 0), and the port makes
+            // no extension of a conic (the fields +472 and +480 of `DCM2_parametric` are null).
+            GeometryKind::ELLIPSE | GeometryKind::CONIC => None,
             GeometryKind::SPLINE => {
                 assert!(
                     !self.spline_has_discontinuity(g),

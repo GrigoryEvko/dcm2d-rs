@@ -104,6 +104,7 @@ pub mod locks;
 pub mod manager;
 pub mod midpoint;
 pub mod midpoint_symmetry;
+pub mod model_box;
 pub mod model_satisfied;
 pub mod move_evaluate;
 pub mod move_to_set;
@@ -273,6 +274,9 @@ pub struct Globals {
     pub incremental_accuracy: f64,
     /// The model box (the `D3U_box2` at g2 globals +16): `initialise_accuracies` fills it.
     pub model_box: prepare::Box2,
+    /// The `DCM2_model_box` of option 1038100 (the pointer at g2 globals +72): `prepare_for_resolve` makes it, and
+    /// `DCM2_gm_jiggle` reads it. The partition constructor writes null. Refer to [`model_box`].
+    pub x2d_model_box: Option<model_box::ModelBox>,
     /// The byte "use best code" (manager globals +19, `set_use_best_code` 0x5a67f0)
     pub use_best_code: bool,
     /// The byte "correct s indices required" (g2 globals +8, `set_correct_s_indices_required` 0x5a6590)
@@ -354,6 +358,7 @@ impl Globals {
             abort_flag: false,
             incremental_accuracy: linear_accuracy,
             model_box: prepare::Box2::UNSET,
+            x2d_model_box: None,
             use_best_code: false,
             correct_s_indices_required: false,
             solving_for_foa: false,
