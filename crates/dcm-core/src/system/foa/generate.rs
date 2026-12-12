@@ -324,7 +324,7 @@ impl<F: Application> System<F> {
     /// circle with three, and the case 5 of a line with two active bonds, ask the fixed sets and the identities of the
     /// drag of the other ends. Each other node gives `false`. The function has no side effect but a `puts` of its
     /// own. O(1).
-    fn foa_singular_but_computable(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn foa_singular_but_computable(&self, g: Id<GNode>) -> bool {
         let s = self.node_s_index(g);
         let kind = self.geometry(g).kind.0;
         let bonds = self.active_bonds(g).len();

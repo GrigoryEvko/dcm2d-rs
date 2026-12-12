@@ -2394,13 +2394,17 @@ impl<F: Application> System<F> {
     /// with `solving_for_foa`) or the case 0 gives 0. Then in the modes 4 and 5, the level 4 becomes 2, and an s index
     /// that `bad_but_allowed_threshold_localised_solve` (0x96e220, [`SIndex::bad_but_allowed`]) gives gives 5.
     ///
-    /// The partition object +3280 is null in the port. The test of
-    /// `x2d_operation` (option 1038100, or the object +3280) or the mode 5 comes first: the mode 5 needs option
-    /// 1038100, which stops in `prepare_for_resolve`.
+    /// The partition object +3280 is null in the port. After the test of the singular mode, `x2d_operation` (option
+    /// 1038100, or the object +3280) or the mode 5 gives `ensure_s_index_set`, and a node that is
+    /// `singular_but_computable` (0x901f70) gives 2.
+    ///
+    /// Measured with `gdb` in the `feat` model of the seed 2645 (size 12, option 1038100): `resolve_level` calls
+    /// `ensure_s_index_set` of a point with two COINCIDENT bonds to lines (one read of the direction of a part child),
+    /// and `resolve_best_level_1` then calls `set_s_index` again (a second read).
     ///
     /// # Panics
     ///
-    /// For the mode 5: `singular_but_computable` (0x901f70) comes with task K.5.
+    /// For the panics of `singular_but_computable` (the identities of the drag, task K.5).
     pub fn partition_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
         let level = self.mark_resolved(p, g, true, true);
         // Slot 19 (`reset_flag`) of the node: the bit of the flag of `resolve_more` goes.
@@ -2418,14 +2422,13 @@ impl<F: Application> System<F> {
             }
         }
         let mode = self.partitions[p].mode;
-        if mode == 5 {
-            not_in_slice(
-                "singular_but_computable of the mode 5 in resolve_level",
-                0x90_1f70,
-                "K.5",
-            );
+        if self.globals.options.flag(crate::options::keys::X2D_BEHAVIOUR) || mode == 5 {
+            self.ensure_s_index_set(g);
+            if self.foa_singular_but_computable(g) {
+                return 2;
+            }
         }
-        let localised = mode == 4;
+        let localised = matches!(mode, 4 | 5);
         let foa = self.solving_for_foa(p);
         if singular || localised || foa {
             self.ensure_s_index_set(g);
