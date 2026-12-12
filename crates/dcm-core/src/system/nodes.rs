@@ -625,6 +625,9 @@ pub struct GNode {
     /// newest first: the constructor of `DCM2_llt_node` (0xb01160) puts each new node at the head. Empty for a node
     /// with no llt node.
     pub llt_nodes: Vec<Id<GNode>>,
+    /// The data of a value g node (`DCM2_value_g_node` and its subclasses, the type 13, +528 thru +575), or `None` for
+    /// each other node. Refer to [`super::value_nodes`].
+    pub value_node: Option<Box<super::value_nodes::ValueNodeData>>,
 }
 
 impl GNode {
@@ -720,6 +723,7 @@ impl GNode {
             dependee_solver: None,
             t_node: None,
             llt_nodes: Vec::new(),
+            value_node: None,
         }
     }
 

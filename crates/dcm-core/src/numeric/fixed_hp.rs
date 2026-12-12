@@ -113,14 +113,17 @@ impl<F: Application> System<F> {
     /// original (slot 62) goes onto a stack. A TANGENT of two spline ends at the end control points
     /// (`get_spline_end_control_points`, 0xaa3de0) can skip its record.
     ///
+    /// An end whose t node (+80) has a class with the state 3 (fixed) stays off the stack.
+    ///
     /// With a stack, +112 gets its size, and each `DCM2_fixed_hp` of the array +120 gets a bond from the top of the
-    /// stack and `initialise_fixed_hp` (`initialise_p`, because `use_t_nodes` is false). The flag of the d
-    /// nodes of the loop has no reader.
+    /// stack and `initialise_fixed_hp` (`initialise_p` without `use_t_nodes`). The flag of the d nodes of the loop has
+    /// no reader.
     ///
     /// # Panics
     ///
     /// For a TANGENT of two spline ends whose two help parameters are at limits (`get_spline_end_control_points`,
-    /// task N.3), and for the panics of the steps.
+    /// task N.3), with `use_t_nodes` and a stack (`DCM2_fixed_hp::initialise_t`, 0xabb0d0, makes the fixed t
+    /// parameters), and for the panics of the steps.
     pub fn attempt_fixed_hp_pass(&mut self, s: &mut Subdiagram) -> bool {
         if matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
             return false;
@@ -147,7 +150,16 @@ impl<F: Application> System<F> {
             }
             for h in [h1, h2] {
                 let g = self.bonds[h].g_node;
-                if self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0
+                // A t node (+80) whose class has the state 3 (fixed) keeps its end out.
+                let fixed_t = self.bonds[h].t_node.is_some_and(|t| {
+                    let tt = self.active_tt(self.partition_of(t));
+                    let scalar = crate::system::type_classes::GComp::SCALAR;
+                    self.type_classes.type_class_unchecked(t, scalar, tt).is_some_and(|c| {
+                        self.type_classes.class(c).state == crate::system::type_classes::FcState::Fixed
+                    })
+                });
+                if !fixed_t
+                    && self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0
                     && self.help_parametric_end(h) != 0
                     && self.split_original(g) == g
                 {
@@ -157,6 +169,12 @@ impl<F: Application> System<F> {
         }
         if stack.is_empty() {
             return false;
+        }
+        if self.subdiagram_t_nodes(s) {
+            crate::system::t_nodes::t_node_stop(
+                "DCM2_fixed_hp::initialise_t (the fixed t parameters) of attempt_fixed_hp_pass",
+                0xab_b0d0,
+            );
         }
         while let Some(h) = stack.pop() {
             let fixed = self.initialise_fixed_hp(h);

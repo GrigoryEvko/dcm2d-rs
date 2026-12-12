@@ -349,6 +349,13 @@ impl<F: Application> System<F> {
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
+            // With `use_t_nodes`, a variable g node (slot 309) with a free first component takes the path of the
+            // decompiled line 215.
+            assert!(
+                kind.0 != 13 || !self.subdiagram_t_nodes(s),
+                "the variable g node with use_t_nodes of jiggle_and_restart (0x761b90) comes with task {}",
+                crate::system::value_nodes::TASK
+            );
             for c in 0..self.subdiagram_n_freedoms(s, r.node) {
                 if r.fixed_type(c) != 0 {
                     continue;

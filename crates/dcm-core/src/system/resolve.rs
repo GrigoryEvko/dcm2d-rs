@@ -1092,6 +1092,12 @@ impl<F: Application> System<F> {
         alt: bool,
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
+        if self.g_nodes[g].value_node.is_some() {
+            crate::system::value_nodes::value_node_stop(
+                "slot 165 (resolvable) of DCM2_t_value_g_node and DCM2_value_g_node",
+                0xb2_f890,
+            );
+        }
         if self.g_nodes[g].pgm_hub.is_some() {
             // Slot 165 of a hub (0x83fe10, 0x840080) fills no stack and writes no alt.
             return (self.hub_resolvable(g), Vec::new(), g);

@@ -799,8 +799,8 @@ impl<F: Application> System<F> {
     /// - A star d node: slot 122 is the base. `DCM2_star_d_node::numerical_resolve(RESOLVED, s)` (0x9cb290) gives the
     ///   status to the d node of each bond of the star (+168, the active count +16), with slot 29. It does not set the
     ///   bit of +296 of `DCM2_d_node::numerical_resolve`. `numerical_passify_all_active` (0x9cb360) makes passive the
-    ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and with no t
-    ///   nodes, the head of the bond list of the star becomes passive while it is active.
+    ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and without
+    ///   `use_t_nodes`, the head of the bond list of the star becomes passive while it is active.
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
     ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
     ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
@@ -840,10 +840,13 @@ impl<F: Application> System<F> {
                         self.passify_bond(pair);
                     }
                 }
-                while let Some(head) = self.bond_lists[list].head()
-                    && !self.bonds[head].passive
-                {
-                    self.passify_bond(head);
+                // With `use_t_nodes` of the system of the d node, the loop does not run.
+                if !self.use_t_nodes(self.partition_of_d(d)) {
+                    while let Some(head) = self.bond_lists[list].head()
+                        && !self.bonds[head].passive
+                    {
+                        self.passify_bond(head);
+                    }
                 }
                 true
             }

@@ -457,7 +457,14 @@ impl<F: Application> System<F> {
         // of the lines 1935 to 2191, with the p node rules after the line 2093 (`p_node_rules_at_prune_end`).
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, true)` (line 1801) comes after
         // the second test, and the caller does not read its result.
-        if self.abort_tests(2) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        // `DCM2_prune_rigid_spline_teds` (line 1793) acts only on the ted stars, which the port does not make. Then
+        // `DCM2_prune_t_values` (line 1794, `DCM2_equal_t_occ::prune`, 0xb0cf70) walks the t value g nodes of the
+        // unknown list.
+        self.prune_t_values(p);
+        if self.abort_tests(1) {
             return false;
         }
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
