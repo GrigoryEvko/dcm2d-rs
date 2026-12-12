@@ -200,8 +200,7 @@ impl<F: Application> System<F> {
     /// A node of `set` does not change. Else the node goes to the head of the member list of `set` (slot 20,
     /// `move_to_list`). With `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more
     /// than 0), slot 93 of the set (`update_unmovable_status(+140 of the node)`, [`Self::update_unmovable_status_for`])
-    /// and `add_to_local_classes` (0x5f84a0) follow. The port keeps no types tables of a set (refer to
-    /// `activate_g_node`), thus the type nodes of the local classes are not in the port.
+    /// and `add_to_local_classes` (0x5f84a0, [`Self::add_to_local_classes`]) follow.
     ///
     /// # Panics
     ///
@@ -220,6 +219,7 @@ impl<F: Application> System<F> {
         if self.use_type_classes() {
             let state = self.g_nodes[g].fixed;
             self.update_unmovable_status_for(set, state);
+            self.add_to_local_classes(g, set);
         }
     }
 
@@ -370,7 +370,10 @@ impl<F: Application> System<F> {
     /// For a uni-scalable, a bi-scalable, or a scalable set, `DCM2_non_rigid_set::clean_up` (0x73ac70) comes first:
     /// the deduced centre (+680) becomes `None` and the scaling centre code (+688) becomes 1.
     ///
-    /// 1. The types tables of the set have no state in the port.
+    /// 1. `DCM2_types_tables::clean_up` (0xb35cf0) of the local types tables (+616): each local class goes, with the
+    ///    type nodes of the tt 2 of its members ([`Self::erase_local_tables`]). Measured with `gdb` in the `api` session
+    ///    of the seed 300: each `complete_local_tables` of the uni-scalable set reads new tables and new classes, and
+    ///    a member that left the set in between has no class in them.
     /// 2. A member whose slot 13 of its node data (the offset base) is a different node and whose slot 55
     ///    (`system(false)`) is `true` goes into a temporary list, which deletes it.
     /// 3. Each member from the head: a member of the type 12 becomes the type 2 (`set_type`, `set_degrees_of_freedom`),
@@ -395,6 +398,7 @@ impl<F: Application> System<F> {
             data.deduced_centre = None;
             data.scaling_centre = 1;
         }
+        self.erase_local_tables(set);
         let members = self.set_members(set);
         for &m in &members {
             assert!(
@@ -434,7 +438,7 @@ impl<F: Application> System<F> {
     /// (`unfixed_g_node`, 0x2771b0) gives null for each g node class, thus no other member takes this branch.
     ///
     /// 1. The target is the set of the application of o (`my_original_set`, 0x5e3d20), else `set`.
-    /// 2. `remove_from_set` (0x5f8410) deletes the local type nodes of o, which have no state in the port.
+    /// 2. `remove_from_set` (0x5f8410) deletes the local type nodes of o ([`Self::remove_local_type_nodes`]).
     /// 3. o goes into the member list of the target (slot 20), then to its tail (`move_to_tail`, 0x7307d0).
     /// 4. If bit 31 of the flags +488 of o is set, or m is frozen (+140 is 1) and o is free (+140 is 2), o becomes
     ///    frozen (`set_fixed_state(1, 0)`).
@@ -455,6 +459,7 @@ impl<F: Application> System<F> {
             let original = self.split_root(m);
             if original != m {
                 let target = self.g_nodes[original].original_set.unwrap_or(set);
+                self.remove_local_type_nodes(original);
                 let members = self.set_members_list(target);
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, original, Some(members), None);
                 move_to_tail(&mut self.g_nodes, &mut self.g_lists, original);
@@ -476,8 +481,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_set_g_node::erase()` (slot 21, 0x961d90) of the internal set `set` in its clean up. O(m) in the members.
     ///
-    /// The x2d freedom, the object +632, the types tables, the direction alignment table, and the passive repository
-    /// have no state in the port. `remove_members_from_set` calls `DCM2_g_node::remove_set` of each member: an internal
+    /// The x2d freedom, the object +632, the direction alignment table, and the passive repository have no state in
+    /// the port. The local types tables go first ([`Self::erase_local_tables`]). `remove_members_from_set` calls `DCM2_g_node::remove_set` of each member: an internal
     /// set has no application member. Then `DCM2_node_list::move_to_list` (0x730b20) puts each member, from the head,
     /// at the head of the list of the set ("gtemp2" of `clean_up_nodes`). The third loop of `clean_up_nodes` moves the
     /// nodes of "gtemp2" back into the unknown list, thus the members take the position of the set in their sequence
@@ -491,6 +496,7 @@ impl<F: Application> System<F> {
     ///
     /// For a set with a bond or a radius bond: task C.1gm.
     fn erase_internal_set(&mut self, set: Id<GNode>) {
+        self.erase_local_tables(set);
         let list = self.g_nodes[set].links.list_field();
         let members = self.set_members_list(set);
         for m in self.set_members(set) {

@@ -1240,6 +1240,7 @@ struct Numbers {
 }
 
 mod between_fixed;
+pub(crate) use between_fixed::measured_alignment;
 mod e_list;
 pub(crate) mod identicals;
 mod identity;
