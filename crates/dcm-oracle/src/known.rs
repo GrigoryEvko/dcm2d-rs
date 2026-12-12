@@ -201,6 +201,26 @@ const fn last_evaluation_type_p_row(seed: u64) -> OriginalUb {
     }
 }
 
+/// The proof of the rows of `DCM2_r_node::satisfied` of a CURVE_LENGTH r node (task C.1ph). The per-seed evidence of
+/// `gdb` is in the report of the task.
+const CURVE_LENGTH_SATISFIED_REASON: &str = "DCM2_r_node::satisfied (0x93fc50, the call at 0x93fe85) asks \
+     DCM2_r_node::measured_value (0x93e1f0) for the measure m of a CURVE_LENGTH r node (type 25). Its switch has no \
+     case 25: the default case returns 1 and does not write m, thus satisfied compares the value with its unset local \
+     [rsp+8] (the value of the r node before it). The port compares with the length of the curve (slot 83, \
+     total_curve_length, over the parametric limits). Measured with gdb in each listed seed: with that length written \
+     into the local at the entry of 0x93e1f0, the full trace of the original equals the trace of the port";
+
+/// A row of [`ORIGINAL_UB`] for the slot 107 of a CURVE_LENGTH r node in the wide model of `seed`.
+const fn curve_length_satisfied_row(seed: u64) -> OriginalUb {
+    OriginalUb {
+        profile: GeneratorProfile::Wide,
+        seed,
+        function: "DCM2_r_node::satisfied",
+        address: 0x93fc50,
+        reason: CURVE_LENGTH_SATISFIED_REASON,
+    }
+}
+
 // Shorter names for the rows of the API models.
 use help_parameters_row as ub2;
 use last_evaluation_type_p_row as ub5;
@@ -208,7 +228,7 @@ use last_evaluation_type_p_row as ub5;
 /// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
 /// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair, and each seed of the API rows
 /// has its own measurement (tasks C.1oa, C.1ol, C.1ox, and C.1pf: 249 seeds of `DCM_help_parameters`, 103 seeds of
-/// `DCM_last_evaluation_type_p`).
+/// `DCM_last_evaluation_type_p`; task C.1ph: 3 wide seeds of `DCM2_r_node::satisfied`).
 #[rustfmt::skip]
 pub const ORIGINAL_UB: &[OriginalUb] = &[
     OriginalUb {
@@ -268,6 +288,7 @@ pub const ORIGINAL_UB: &[OriginalUb] = &[
     ub5(4958),
     // The seeds that reach the path after the merge of main a5fab5be.
     ub5(2666), ub5(4629),
+    curve_length_satisfied_row(11470), curve_length_satisfied_row(17077), curve_length_satisfied_row(17134),
 ];
 
 /// The row of [`ORIGINAL_UB`] of a model, or `None`. O(n) in the length of the list.
@@ -296,6 +317,8 @@ mod tests {
         assert_eq!(p.address, 0xaf85a0);
         assert_eq!(original_ub(GeneratorProfile::Api, 5), None);
         assert_eq!(original_ub(GeneratorProfile::Ineq, 4), None);
+        let length = original_ub(GeneratorProfile::Wide, 17134).expect("the row of wide 17134");
+        assert_eq!(length.address, 0x93fc50);
     }
 
     #[test]
@@ -308,7 +331,7 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 1 + 249 + 103);
+        assert_eq!(count, 1 + 249 + 103 + 3);
     }
 
     #[test]

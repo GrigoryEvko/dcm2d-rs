@@ -260,6 +260,19 @@ impl<F: Application> System<F> {
     /// For an internal equal distance (`value_for_help_points`, task B.4), for a directed distance or a type 38 with
     /// a directed record (task S.3), and for the stops of [`Self::update_help_data`].
     pub(crate) fn update_d_node_help_points(&mut self, d: Id<DNode>) {
+        // Slot 194 of a curve length d node (0x2f3fe0) writes the help parameters of `get_help_parameters`.
+        if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::CURVE_LENGTH {
+            let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            assert!(
+                !self.active_dependees(curve)
+                    && self.geometry(curve).kind != crate::model::kinds::GeometryKind::PARAMETRIC,
+                "DCM2_curve_length_d_node::update_help_points (0x2f3fe0) of a curve with active dependees or of a \
+                 parametric curve of the application comes with task C.1ph: the compute of the original regenerates \
+                 the curve more often"
+            );
+            self.curve_length_update_help_points(d);
+            return;
+        }
         // Slot 194 of a directed d node (0x3fff40) works on the data of the original DISTANCE.
         if self.d_is_directed(d) {
             self.directed_update_help_points(d);
@@ -307,6 +320,45 @@ impl<F: Application> System<F> {
         self.update_help_data(d, a1, value);
     }
 
+    /// `DCM2_curve_length_d_node::update_help_points()` (slot 194, 0x2f3fe0) of the curve length d node `d`. O(k) in
+    /// the iterations of the relax.
+    ///
+    /// A d status (`dcm_status`) other than 11 changes nothing. Else `get_help_parameters(&t0, &t1)` (slot 192,
+    /// `curve_length_help_parameters_raw`) from t0 = t1 = 0.0, with no test of its result. Then two new help points of
+    /// the curve (`DCM2_new_help_point(curve, true)`) get `new_parameter` (slot 8) of t0 and t1, and the end 0 gets
+    /// the first (`unlock_for_compute` and `set_help_point`), then the end 1 the second.
+    ///
+    /// The caller stops by name for a curve with active dependees (a spline with control points) and for a parametric
+    /// curve of the application (the type 4), task C.1ph. With this function on those paths, the feat sessions of the
+    /// seeds 1390, 1833 (a spline), and 1841 (a parametric curve) differ from the original, after an agreement of this
+    /// function. In 1390 and 1841 the first difference is a `parametric_evaluator` of the parametric curve app#1 at
+    /// 1.0 in the original, where the port reads `dimension_parameters` of the curve length d node. In 1833 (`gdb` on
+    /// `update_parametric_help_data`, 0x8fd7b0, of the spline of the CURVE_LENGTH app#14), the original regenerates the spline four times in a row: in `d_node_overdef_row`, in
+    /// `DCM2_subdiagram::resolvable`, and in two `process_for_compute` calls (the `DCM2_curve_length_row` constructor).
+    /// The port regenerates it three times (one `process_for_compute`). Thus the original reads `dimension_parameters`
+    /// of app#14 ten times and the port six times. The original of 1841 also regenerates the curve in
+    /// `d_node_diag_row`, in `DCM2_subdiagram::resolvable`, and in `process_for_compute`, and the curve of the
+    /// parametric g node in `compute_root`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the relax and of [`Self::set_end_help_parameter`].
+    fn curve_length_update_help_points(&mut self, d: Id<DNode>) {
+        use crate::model::help_parameter::HelpParameter;
+        if self.d_dcm_status(d) != 11 {
+            return;
+        }
+        let curve = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let limits = crate::construct::curve_pair::help_limits(&self.bond_geometry(curve));
+        let epsilon = self.bond_globals().epsilon;
+        let (_, t) = self.curve_length_help_parameters_raw(d);
+        for (end, ti) in t.into_iter().enumerate() {
+            let mut h = HelpParameter::new(true);
+            h.new_parameter(ti, limits, epsilon);
+            self.set_end_help_parameter(d, end, &h);
+        }
+    }
+
     /// `DCM2_d_node::update_help_data(a1, a2)` (slot 195, 0x3fece0) of the d node `d`:
     /// `DCM2_dm_update_help_points(g1, g2, data, +244, a1, a2)` (0x395280). O(1).
     ///
@@ -327,7 +379,9 @@ impl<F: Application> System<F> {
     ///    `DCM2_get_dimension_points` for two ends with no radius
     ///    ([`crate::construct::spline_root::spline_point_dimension_points`] or
     ///    [`crate::construct::spline_root::point_spline_dimension_points`]), and then step 5. A curve with a help
-    ///    parameter and a circle with no help object take [`Self::update_circle_curve_help_points`].
+    ///    parameter and a circle with no help object take [`Self::update_circle_curve_help_points`]. A line and a curve
+    ///    with a help parameter at end 1 take [`Self::update_curve_line_help_points`], and two curves with help
+    ///    parameters take [`Self::update_curve_pair_help_points`].
     /// 5. For each such end: [`Self::set_end_help_parameter`].
     ///
     /// # Panics
@@ -419,6 +473,28 @@ impl<F: Application> System<F> {
         };
         if let Some(end) = curve_end.filter(|&end| data.parameters[end].is_some()) {
             self.update_circle_curve_help_points(d, end, a1, a2);
+            return;
+        }
+        // A line with no help object and a spline, a conic, or a parametric curve with a help parameter at end 1.
+        let line_curve = bg1.kind == GeometryKind::LINE
+            && curve(bg2.kind)
+            && available == [false, true]
+            && data.parameters[1].is_some();
+        if line_curve {
+            // With `a1`, the matrix session of the seed 3810 differs from the original by 1 ULP in a later `transform`
+            // output (the entry 548, after the agreement of this path from the entry 277), task C.1ph.
+            assert!(
+                !a1,
+                "DCM2_correct_dimension_points of a line and a spline, a conic, or a parametric curve in \
+                 DCM2_dm_update_help_points (0x395280) comes with task C.1ph: the matrix seed 3810 differs by 1 ULP"
+            );
+            self.update_curve_line_help_points(d, 1, a1, a2);
+            return;
+        }
+        // Two curves, each with a help parameter at its end.
+        let help_curve = crate::construct::curve_pair::is_help_parameter_curve;
+        if help_curve(bg1.kind) && help_curve(bg2.kind) {
+            self.update_curve_pair_help_points(d, available, a1, a2);
             return;
         }
         if !a1 {
@@ -567,16 +643,22 @@ impl<F: Application> System<F> {
     ///   of the decompiled text). The pgm frustum pointer test has no effect.
     ///
     /// The functions of the port are [`crate::construct::ellipse::point_ellipse_dimension_points`] and
-    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`] for an ellipse, and
+    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`] for an ellipse,
     /// [`crate::construct::spline_root::spline_line_dimension_points`] and
-    /// [`crate::construct::spline_root::spline_line_correct_dimension_points`] for a spline.
+    /// [`crate::construct::spline_root::spline_line_correct_dimension_points`] for a spline at end 0, and
+    /// [`crate::construct::spline_root::line_spline_dimension_points`] and
+    /// [`crate::construct::spline_root::line_spline_correct_dimension_points`] for a line g1 and a spline, a conic, or
+    /// a parametric curve g2 at end 1.
     ///
     /// # Panics
     ///
     /// For the panics of the four functions.
     fn update_curve_line_help_points(&mut self, d: Id<DNode>, end: usize, a1: bool, a2: f64) {
         use crate::construct::ellipse::{point_ellipse_correct_dimension_points, point_ellipse_dimension_points};
-        use crate::construct::spline_root::{spline_line_correct_dimension_points, spline_line_dimension_points};
+        use crate::construct::spline_root::{
+            line_spline_correct_dimension_points, line_spline_dimension_points, spline_line_correct_dimension_points,
+            spline_line_dimension_points,
+        };
         use crate::model::kinds::GeometryKind;
         let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
         let data = self.d_nodes[d].data;
@@ -590,16 +672,21 @@ impl<F: Application> System<F> {
                         3,
                         point_ellipse_dimension_points(&curve, &other, &data, &globals.view, Some(&globals)).3,
                     )
-                } else {
+                } else if end == 0 {
                     let (result, h1, _) = spline_line_dimension_points(&curve, &other, &data, &globals);
                     (result, h1)
+                } else {
+                    let (result, _, h2) = line_spline_dimension_points(&curve, &other, &data, &globals);
+                    (result, h2)
                 }
             };
             if a1 {
                 let (result, help) = if ellipse {
                     point_ellipse_correct_dimension_points(&curve, &other, &data, a2, &globals)
-                } else {
+                } else if end == 0 {
                     spline_line_correct_dimension_points(&curve, &other, &data, a2, &globals)
+                } else {
+                    line_spline_correct_dimension_points(&curve, &other, &data, a2, &globals)
                 };
                 Some(if result == 0 { points().1 } else { help })
             } else {
@@ -609,6 +696,56 @@ impl<F: Application> System<F> {
         };
         if let Some(help) = help {
             self.set_end_help_parameter(d, end, &help);
+        }
+    }
+
+    /// Step 4 and step 5 of [`Self::update_help_data`] for two curves of
+    /// [`crate::construct::curve_pair::is_help_parameter_curve`] (an ellipse, an offset of an ellipse, a spline, a
+    /// conic, or a parametric curve of the application). `available` gives the ends with a help point. O(k) in the
+    /// iterations of the turning point.
+    ///
+    /// - Without `a1`: `failed_dimension_points` (0x38fd90) is `DCM2_get_dimension_points` (0x38dea0) for two ends
+    ///   with no radius ([`crate::construct::curve_pair::curves_dimension_points`]). A result other than 0 writes the
+    ///   two help parameters, and a result 0 changes nothing (the label 10).
+    /// - With `a1`: `DCM2_correct_dimension_points` with the target `a2`
+    ///   ([`crate::construct::curve_pair::curves_correct_dimension_points_with_help`]). A result other than 0 writes
+    ///   the help points of the caller: the help parameters of the correction, or new help parameters if the
+    ///   correction writes none. A result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50), which is
+    ///   `DCM2_get_dimension_points` for two ends with no radius. Its help parameters go into the ends with no test of
+    ///   its result (the label 6). The pgm frustum pointer test has no effect.
+    ///
+    /// The label 6 writes end 0 first, then end 1, each only if its help point is available.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two functions of the curve pair, and of [`Self::set_end_help_parameter`].
+    fn update_curve_pair_help_points(&mut self, d: Id<DNode>, available: [bool; 2], a1: bool, a2: f64) {
+        use crate::construct::curve_pair::{curves_correct_dimension_points_with_help, curves_dimension_points};
+        use crate::model::help_parameter::HelpParameter;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let data = self.d_nodes[d].data;
+        let globals = self.bond_globals();
+        let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let help = if a1 {
+            let (result, help) =
+                curves_correct_dimension_points_with_help(&bg1, &bg2, &data, a2, &globals, globals.linear);
+            if result == 0 {
+                let (_, h1, h2) = curves_dimension_points(&bg1, &bg2, &data, &globals);
+                [h1, h2]
+            } else {
+                help.unwrap_or([HelpParameter::new(false); 2])
+            }
+        } else {
+            let (result, h1, h2) = curves_dimension_points(&bg1, &bg2, &data, &globals);
+            if result == 0 {
+                return;
+            }
+            [h1, h2]
+        };
+        for (end, h) in help.iter().enumerate() {
+            if available[end] {
+                self.set_end_help_parameter(d, end, h);
+            }
         }
     }
 

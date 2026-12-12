@@ -364,7 +364,7 @@
 //! | 1656 | `DCM2_prune_symmetric_circles` (0xa6e820) | 0 | 0 | 0 | port of the case 1 and a guard of the centre part (`graph_rules::symmetry_implies_identical`); the case 1 prunes a TANGENT in the `matrix` session 2865 |
 //! | 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | 0 | 0 | 0 (the measure stopped before the seed 15345, which prunes a COINCIDENT here) | port (`graph_rules::ellipse_cardinal`) |
 //! | 1664 | `DCM2_imply_fixed_al_tan(.., 1)` (0xa12ef0) | 0 | 0 | 0 | none |
-//! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | 0 | 0 | none |
+//! | 1668 to 1675 | `prune_circular_conic_constraints` (0x314630), `prune_interpolation_conditions1` (0x625de0), `prune_fixed_pnode_misc` (0xa20840), `prune_tangent_circle_and_ellipse_cases` (0xa44f30), `prune_priority_offset_cases` (0x8c92a0) | 0 | 0 | 0 | none, except the stack of the equal distances and `prune_eq_dist_from_eq_rad` (0x8a8490) of `prune_priority_offset_cases` (the module `priority_offset_cases`, task C.1pl) |
 //! | 1676, 1682, 1683, 1691 | the circle cases, the equal distance consistencies, the perpendiculars, the offset equal distances | 11, 144, 0, 0 | 6, 232, 0, 0 | 2,188, 26, 0, 0 | port |
 //! | 1695 to 1721 | `prune_equal_radii_consistencies` (0x8db410), `prune_excess_tangents` (0x9e93a0), `prune_excess_coincidents` (0x9e9ca0), `prune_singular_tangents` (0x9e3890), `prune_patterned_erts` (0x7e1b60), `prune_overconstrained_lines` (0x9e8a80) | 0 | 0 | 0 | none |
 //! | 1760 | `DCM2_prune_parallel_profiles` (0xa30f00), with the class buckets | 0 | 0 | 0 | none, the buckets have a port |
@@ -434,7 +434,9 @@
 //!   passive (`DCM2_equal_dimension_handler::prune`). The port keeps it in the numeric subdiagram: the J of the
 //!   first Newton iteration (`full_pre_solve`) has 18 × 15 rows in the port and 17 × 15 in the original, with the
 //!   extra row of the internal distance between the concentric circles 0 and 6. The function also calls
-//!   `DCM2_prune_offset_case_1`, `_2`, and `_4`, and `DCM2_prune_over_rigid_offsets`, which have no port.
+//!   `DCM2_prune_offset_case_1`, `_2`, and `_4`, and `DCM2_prune_over_rigid_offsets`, which have no port. Task C.1pl
+//!   ported the stack of the equal distances and `prune_eq_dist_from_eq_rad` (the module `priority_offset_cases`):
+//!   2362 agrees, and 1340 goes to the stop of `ellipse_resolvable`.
 //! - `DCM2_equal_distances_from_rigid_dimensions` (0x8b9040), seed 1398: in `prune_overconstrained` it makes an
 //!   internal EQUAL_DISTANCE (`create_dimension_for_equal_dist` and the constructor 0x463fa0 with a null dimension)
 //!   in the system dimension list, with its equal size g node and its two internal distances. The callbacks agree,

@@ -256,29 +256,27 @@ fn a_radius_compares_the_value_with_the_radius() {
     }
 }
 
+/// A CURVE_LENGTH r node compares its value with the length of its curve: the perimeter of the ellipse with the
+/// radii 2 and 1 is 9.688448220547675. The result does not depend on the r node before it.
 #[test]
-fn a_curve_length_compares_the_value_with_the_last_measure_of_the_walk() {
-    let mut app = TestApp::default();
-    app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
-    app.dimensions.insert(10, (DType::MajorRadius, 2.0));
-    app.dimensions.insert(11, (DType::CurveLength, 2.0));
-    let mut s = System::new(app, 1.0e-8, 1000.0);
-    let c = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
-    let radius = s.add_r(AppPtr::from_addr(10), c).expect("a major radius");
-    let length = s.add_r(AppPtr::from_addr(11), c).expect("a curve length");
-    s.globals.apply_state = ApplyState(4);
-    let mut residue = super::CURVE_LENGTH_MEASURE;
-    assert!(
-        !s.r_node_satisfied_with_residue(length, &mut residue),
-        "2.0 against the start value 0.0"
-    );
-    assert!(s.r_node_satisfied_with_residue(radius, &mut residue));
-    assert_eq!(residue, 2.0, "the radius writes its measure");
-    assert!(
-        s.r_node_satisfied_with_residue(length, &mut residue),
-        "2.0 against the residue 2.0"
-    );
-    assert!(!s.r_node_satisfied(length), "a single call starts with 0.0");
+fn a_curve_length_compares_the_value_with_the_length_of_the_curve() {
+    for value in [9.688_448_220_547_675, 2.0] {
+        let mut app = TestApp::default();
+        app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
+        app.dimensions.insert(10, (DType::MajorRadius, 2.0));
+        app.dimensions.insert(11, (DType::CurveLength, value));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+        let radius = s.add_r(AppPtr::from_addr(10), c).expect("a major radius");
+        let length = s.add_r(AppPtr::from_addr(11), c).expect("a curve length");
+        s.globals.apply_state = ApplyState(4);
+        let m = s.curve_length_r_measure(length).expect("the length of an ellipse");
+        assert!((m - 9.688_448_220_547_675).abs() < 1.0e-6, "the length {m}");
+        let expected = s.globals.resolutions.linear > (value - m).abs();
+        assert_eq!(s.r_node_satisfied(length), expected);
+        assert!(s.r_node_satisfied(radius));
+        assert_eq!(s.r_node_satisfied(length), expected);
+    }
 }
 
 #[test]

@@ -314,13 +314,15 @@ impl<F: Application> System<F> {
     ///   of a circle, this is the transformed radius. For the MAJOR_RADIUS (10) and the MINOR_RADIUS (11) of an
     ///   ellipse, it is the transformed radius of the ellipse. A PATTERN_VALUE (27) gives `pattern_sense ·
     ///   pattern_value` of its pattern node (slot 96 is the integer +424 of a circular pattern, and 1 for a linear
-    ///   pattern), and the type 61 gives 1.0.
+    ///   pattern), and the type 61 gives 1.0. A CURVE_LENGTH (25) gives the length of its curve
+    ///   ([`Self::curve_length_r_measure`]), which the original does not write.
     /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0), refer to
     ///   [`Self::presolve_measure_dimension`].
     ///
     /// # Panics
     ///
-    /// For an r node that is not the radius of a circle, a radius of an ellipse, or a pattern value, and for the
+    /// For an r node that is not the radius of a circle, a radius of an ellipse, a pattern value, a size value, or a
+    /// curve length, and for the
     /// panics of [`Self::presolve_measure_dimension`].
     #[must_use]
     pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
@@ -348,6 +350,9 @@ impl<F: Application> System<F> {
                     (61, _) => Some(1.0),
                     // DISTANCE_SIZE_VALUE: slot 268 of the size (the node itself), then slot 377 (`size`).
                     (39, 11) => Some(self.equal_scalar_size(g)),
+                    // CURVE_LENGTH: the length of the curve. The original does not write the value (original UB),
+                    // refer to `curve_length_r_measure`.
+                    (25, _) => self.curve_length_r_measure(n),
                     _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
                 }
             }

@@ -119,19 +119,6 @@ fn tangent_alignment_satisfied(
     u1.dot(u2) > 0.0
 }
 
-/// The measure m of a CURVE_LENGTH r node (the type 25) in `DCM2_r_node::satisfied` (slot 107, 0x93fc50).
-///
-/// `DCM_add_r` (0x650d00) makes a plain `DCM2_r_node` for the type 25. Its slot 92 (`DCM2_r_node::measured_value`,
-/// 0x93e1f0) has no case for the type 25: the default case gives 1 and does not write m. Thus slot 107 compares the
-/// solved value t with the old contents of the local m (`[rsp+8]`). Measured with `gdb` in the wide models of the
-/// seeds 13507, 15080, 16549, and 2989 (`model_satisfied` thru `check_rl`): the slot holds a pointer (0x7ffff53f3ca5
-/// or a heap address such as 0x55555612caa0), a subnormal `double` of less than 7e-310. Then L > |t − m| has the
-/// result of L > |t|, except for a t within 7e-310 of ±L. Thus the port uses 0.0 when no r node before wrote the local.
-/// In the walk of `check_rl` (0x6f9420), the local keeps the measure of the last measured r node (refer to
-/// [`System::r_node_satisfied_with_residue`]), except after a call of `my_set` in slot 146 of the r node: its return
-/// address 0x5f3ca5 of the library is the pointer above (refer to `System::check_model`).
-pub const CURVE_LENGTH_MEASURE: f64 = 0.0;
-
 /// The measure of slot 107 that the port has for a node.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SatisfiedMeasure {
@@ -1133,26 +1120,16 @@ impl<F: Application> System<F> {
     /// the base class gives `false` for these types (the type 27 gives `true` only for a circular pattern), thus the
     /// tolerance is L.
     ///
+    /// For CURVE_LENGTH (25), m is the length of the curve ([`Self::curve_length_r_measure`]), and a failed measure
+    /// gives `false`. The original does not write m for this type: it compares t with a local that an earlier frame
+    /// left (original UB, refer to that function). The port does not copy it.
+    ///
     /// # Panics
     ///
     /// For a renormalise r node with the manager globals byte +19, and for the panics of
-    /// [`Self::r_satisfied_measure`].
+    /// [`Self::r_satisfied_measure`] and [`Self::curve_length_r_measure`].
     #[must_use]
     pub fn r_node_satisfied(&self, r: Id<RNode>) -> bool {
-        let mut residue = CURVE_LENGTH_MEASURE;
-        self.r_node_satisfied_with_residue(r, &mut residue)
-    }
-
-    /// [`Self::r_node_satisfied`] with `residue`, the contents of the local m (`[rsp+8]`) that the last call of slot
-    /// 107 at the same depth of the stack left. O(1).
-    ///
-    /// A measured r node of a type other than CURVE_LENGTH writes m into `residue`. A CURVE_LENGTH r node does not write
-    /// m (refer to [`CURVE_LENGTH_MEASURE`]), thus it compares t with `residue`. `check_rl` (0x6f9420) calls slot 107
-    /// for each r node of its list in one loop. Measured with `gdb` at 0x93fdbe in the `model_satisfied` of the wide
-    /// model of the seed 11470: after the MAJOR_RADIUS 1.35, the three CURVE_LENGTH r nodes compare their values with
-    /// m = 1.35. Before the first measured r node, the slot holds a pointer (a subnormal `double`), thus the walk
-    /// starts with 0.0.
-    pub fn r_node_satisfied_with_residue(&self, r: Id<RNode>, residue: &mut f64) -> bool {
         if self.r_nodes[r].lock.is_some() {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
@@ -1195,14 +1172,15 @@ impl<F: Application> System<F> {
             39 => self.equal_scalar_size(g),
             10 => self.ellipse_major_radius(g, true),
             11 => self.ellipse_minor_radius(g, true),
-            // CURVE_LENGTH: refer to `CURVE_LENGTH_MEASURE`.
-            25 => *residue,
+            25 => match self.curve_length_r_measure(r) {
+                Some(length) => length,
+                None => return false,
+            },
             _ => {
                 let view = self.bond_globals().view;
                 self.quiet_geometry(g).radius(&view)
             }
         };
-        *residue = m;
         let t = self.r_solved_value(r);
         if self.r_nodes[r].kind.0 == 27 && self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN {
             // Slot 138 of a circular pattern node (0x79daa0) gives the node itself, thus slot 372 decides.
