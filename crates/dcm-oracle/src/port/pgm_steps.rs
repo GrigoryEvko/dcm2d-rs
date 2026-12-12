@@ -1240,6 +1240,42 @@ impl PortPlay {
             | 114
             | 118
             | 120 => self.pgm_script_step(slot, index, args),
+            214..=221 => {
+                // The solve statuses, the entry function, and the signatures: no node argument. Slot 218 gets the
+                // label of the mock (`Param::Label`).
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let result = self.guarded(|s| match index {
+                    214 => {
+                        s.pgm_unlock_dcm_solve_statuses();
+                        None
+                    }
+                    215 => {
+                        s.pgm_unlock_idim_sys_solve_statuses();
+                        None
+                    }
+                    216 => {
+                        s.pgm_lock_idim_sys_solve_statuses();
+                        None
+                    }
+                    217 => {
+                        s.pgm_lock_dcm_solve_statuses();
+                        None
+                    }
+                    218 => {
+                        s.pgm_set_entry_function(pgm::LABEL.as_bytes());
+                        None
+                    }
+                    219 => Some(Value::Text(s.pgm_entry_function().to_owned())),
+                    220 => byte(s.pgm_printf_signatures().into()),
+                    _ => {
+                        s.pgm_output_signatures_and_checksums();
+                        None
+                    }
+                })?;
+                self.pgm_return(slot, Vec::new(), result);
+                Ok(())
+            }
             24 | 25 | 116 | 117 | 134..=137 | 139 => self.pgm_d_query(slot, index, args),
             140..=150 => self.pgm_g_query(slot, index, args),
             17 => {
@@ -1569,6 +1605,18 @@ impl PortPlay {
                 self.pgm_return(slot, vec![Value::Int(abort.into())], byte(0));
                 Ok(())
             }
+            39 | 40 | 105 => {
+                // Byte queries with no argument: option 1038200, the X2D object, and the main solving loop flag.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let value = match index {
+                    39 => self.system.pgm_vtk_frustum_mode().to_le_bytes()[0],
+                    40 => self.system.pgm_evaluation_for_x2d().into(),
+                    _ => self.system.pgm_main_solving_loop_flag().into(),
+                };
+                self.pgm_return(slot, Vec::new(), byte(value));
+                Ok(())
+            }
             210 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 let int = |i: usize| match inputs.get(i) {
@@ -1800,7 +1848,7 @@ impl PortPlay {
                 self.nodes.insert(*id, PortNode::D(d));
                 Ok(())
             }
-            28..=32 | 38 => self.pgm_g_edit(slot, index, args),
+            28..=32 | 34 | 38 => self.pgm_g_edit(slot, index, args),
             72 => {
                 // `DCM2_profile_itf_impl::internal_move_and_evaluate(mode, a2, &evaluation, a5, a6, iteration)`
                 // (0x810860): the evaluation type of the output, and the status 0.
@@ -1886,6 +1934,20 @@ impl PortPlay {
                 let a3 = matches!(args.get(2), Some(Arg::Int(value)) if *value != 0);
                 self.pgm_call(slot, inputs);
                 let ok = self.guarded(|s| s.pgm_set_point(g, v, a3))?;
+                if ok { 0 } else { 2 }
+            }
+            34 => {
+                let Some(Arg::Doubles(c)) = args.get(1) else {
+                    return Err("the slot 34 has no centre".to_owned());
+                };
+                let c = [c.first().copied().unwrap_or(0.0), c.get(1).copied().unwrap_or(0.0)];
+                let Some(Arg::F64(r)) = args.get(2) else {
+                    return Err("the slot 34 has no radius".to_owned());
+                };
+                let r = *r;
+                let a4 = matches!(args.get(3), Some(Arg::Int(value)) if *value != 0);
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_set_circle(g, c, r, a4))?;
                 if ok { 0 } else { 2 }
             }
             _ => {

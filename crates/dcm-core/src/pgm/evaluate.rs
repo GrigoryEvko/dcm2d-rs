@@ -424,8 +424,8 @@ impl<F: Application> System<F> {
     /// list.
     ///
     /// A parametric curve (the types 4 thru 6) that is not a regenerated parametric acts only with an entry of the
-    /// geometry positions cache (+384), and only if its geometry is its own original (slot 1416). The port gives an
-    /// entry only to such a geometry ([`Self::cache_geometry_position`]). With no entry, the result of the walk is
+    /// geometry positions cache (+384), and only if its geometry is its own original (slot 1416): a copy geometry with
+    /// a copy entry does not act. With no entry, the result of the walk is
     /// `false`, which the caller (0x820b30) does not read. With the answer 1, slot 4 of the entry (+32,
     /// `set_starting_position`) acts. With another answer, only the type 4 acts
     /// (`DCM2_parametric_position_cache::place_geometry_in_cached_fvalue_position`): a spline and a conic do not
@@ -455,7 +455,11 @@ impl<F: Application> System<F> {
                 kind,
                 GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
             );
-            if !parametric || self.a_regenerated_parametric(g, false) || self.geometry(g).position_cache.is_none() {
+            if !parametric
+                || self.a_regenerated_parametric(g, false)
+                || self.geometry(g).position_cache.is_none()
+                || self.geometry(g).original.is_some()
+            {
                 continue;
             }
             if answer == 1 {

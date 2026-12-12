@@ -254,6 +254,12 @@ impl<F: Application> System<F> {
                 )
             });
         }
+        // `evaluate` (0x69eb90) and `evaluate_partitions` (0x69ed00) write the entry function name.
+        self.set_manager_entry_name(if partitions.is_some() {
+            "DCM2 EVALUATE_PARTITIONS"
+        } else {
+            "DCM2 EVALUATE"
+        });
         self.solve_iteration = 1;
         let result = self.evaluate_internal(partitions, nodes, mode);
         self.send_frustum_reads();
@@ -407,6 +413,12 @@ impl<F: Application> System<F> {
         } else {
             self.pgm_solve_test(crate::pgm::Solve::ReEvaluate);
         }
+        // `re_evaluate` (0x69ff60) and `re_evaluate_partitions` (0x6a00e0) write the entry function name.
+        self.set_manager_entry_name(if partitions.is_some() {
+            "DCM2 RE_EVALUATE_PARTITIONS"
+        } else {
+            "DCM2 RE_EVALUATE"
+        });
         self.solve_iteration = 1;
         let result = self.re_evaluate_internal(partitions, nodes, flag, mode);
         self.send_frustum_reads();
@@ -686,6 +698,7 @@ impl<F: Application> System<F> {
 
     /// The body of [`Self::old_re_evaluate`] (0x69ede0) after the clear of the solve signatures.
     fn old_re_evaluate_internal(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
+        self.set_manager_entry_name("DCM2 OLD_RE_EVALUATE");
         self.open_master_statuses();
         let result = self.old_re_evaluate_window(nodes, flag, mode);
         self.close_master_statuses();

@@ -296,7 +296,7 @@ impl<F: Application> System<F> {
     /// node gets the flag and goes onto a local stack. A parametric curve (the type 4) gets the same walk at once
     /// (`stack_all_unmarked_dependees`). Then the nodes leave the local stack from its top, and each node that is
     /// not of the type 4 goes onto the result: the top of the result is the first dependee of the walk.
-    pub(super) fn ctf_stack_all_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn ctf_stack_all_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut flag = HashSet::new();
         let mut local = Vec::new();
         self.ctf_stack_unmarked_dependees(g, &mut flag, &mut local);
