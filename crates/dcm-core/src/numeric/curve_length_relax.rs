@@ -469,9 +469,12 @@ impl<F: Application> System<F> {
     /// 4. Each help object that is not locked gets its new parameter (`set_help_parameter`) and the lock +32 = 1.
     /// 5. An incremental compute (byte 2) gives `mark_incremental`. The result is `true`.
     ///
+    /// With a solver, the original calls `DCM2_curve_length_solver::solve` (0x328160): its result 1 gives the t
+    /// status 2, its result 2 the t status 1, and 0 the result `false`. Then step 5.
+    ///
     /// # Panics
     ///
-    /// For the panics of the relaxes.
+    /// For a solve object with a solver (`solve_dependees`, 0x3279c0, task C.1ph), and for the panics of the relaxes.
     pub(crate) fn curve_length_solve_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.g_nodes[g].root_number == -1 {
             return true;
@@ -479,6 +482,11 @@ impl<F: Application> System<F> {
         if self.s_status(g) != crate::system::resolve::RESOLVED {
             return false;
         }
+        assert!(
+            !self.curve_length_solve.solvers.contains_key(&g),
+            "DCM2_curve_length_solver::solve (0x328160) of a curve length solve object in compute (0x2f3b80) comes \
+             with task C.1ph"
+        );
         let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
         let locked = |s: &Self, i: usize| s.d_nodes[d].data.parameters[i].is_some_and(|e| e.help.locked());
         let lock = |s: &mut Self, i: usize, on: bool| {

@@ -20,10 +20,11 @@
 //! port that reads one of the replaced slots of such a d node is a named stop, or the port of the slot.
 //!
 //! The solve object (+312, [`SolveObjects`]) has these slots of the port: the make in `initialise`, the base slots
-//! of `sum_constraints`, `all_connected` (0x2694e0) in the two walks of the port, `resolvable` (0x2f5470), `resolve`
-//! (0x2f38f0, with the prune of the d node, 0x2f4570), and the erase with the d node (0x2f4d20). Its `compute`
-//! (0x2f3b80) and the `DCM2_curve_length_solver` of the curve length scaling are named stops. The row of the d node in
-//! a numerical subdiagram is in `numeric/curve_length_row.rs`.
+//! of `sum_constraints`, `all_connected` (0x2694e0) in the two walks of the port, `resolvable` (0x2f5470),
+//! `mark_resolved` (0x2f41b0), `resolve` (0x2f38f0, with the prune of the d node, 0x2f4570), and the erase with the d
+//! node (0x2f4d20). The `DCM2_curve_length_solver` of the curve length scaling is in [`super::curve_length_solver`]:
+//! its `initialise` runs. Its `solve` in `compute` (0x2f3b80) is a named stop. The row of the d node in a numerical
+//! subdiagram is in `numeric/curve_length_row.rs`.
 
 use std::collections::HashMap;
 
@@ -65,6 +66,9 @@ pub struct SolveObjects {
     pub of_d: HashMap<Id<DNode>, Id<GNode>>,
     /// The d node (+528) of each solve object
     pub d_of: HashMap<Id<GNode>, Id<DNode>>,
+    /// The `DCM2_curve_length_solver` (+536) of each solve object that has one. `None` is a solver whose
+    /// `initialise_dependees` gave `false`: the original keeps that object with no dependees
+    pub solvers: HashMap<Id<GNode>, Option<super::curve_length_solver::CurveLengthSolver>>,
 }
 
 impl<F: Application> System<F> {
@@ -185,8 +189,11 @@ impl<F: Application> System<F> {
     /// of the curve.
     ///
     /// 1. A solve object in a set gives slot 165 of the set.
-    /// 2. `possibly_scalable` (0x2f50b0, [`Self::curve_length_possibly_scalable`]): `true` makes a
-    ///    `DCM2_curve_length_solver`, a named stop.
+    /// 2. `possibly_scalable` (0x2f50b0, [`Self::curve_length_possibly_scalable`]): `true` makes a new
+    ///    `DCM2_curve_length_solver` (+536) and its `initialise` ([`Self::cl_solver_initialise`]). The codes 3 and 4
+    ///    keep the solver and give 4. The codes 0 and 2 delete the solver, and the code 1 keeps it. Each of 0, 1, and
+    ///    2 goes to step 3. The levels of [`Self::curve_length_solve_mark_resolved`] give the resolve order of two
+    ///    solve objects (feat 1943).
     /// 3. The p nodes of the two ends (`DCM2_g_node::parameter_node`, 0x854f50, of the curve and each bond): with one
     ///    of them missing, the code is 4. A p node with a variable (+144) gives 0.
     /// 4. With the fixed states f1 and f2 (+248, 0 is fixed) and the equal parameter classes e1 and e2
@@ -195,9 +202,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a solve object in a set, for a possibly scalable solve object (the `DCM2_curve_length_solver`, task
-    /// C.1nd), and for the panics of [`Self::curve_length_possibly_scalable`].
-    pub(crate) fn curve_length_solve_resolvable(&self, g: Id<GNode>) -> i32 {
+    /// For a solve object in a set, and for the panics of [`Self::curve_length_possibly_scalable`] and of
+    /// [`Self::cl_solver_initialise`].
+    pub(crate) fn curve_length_solve_resolvable(&mut self, g: Id<GNode>) -> i32 {
         let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
         if self.my_set(g).is_some() {
             not_ported(
@@ -206,10 +213,18 @@ impl<F: Application> System<F> {
             );
         }
         if self.curve_length_possibly_scalable(d) {
-            not_ported(
-                "the DCM2_curve_length_solver (0x323b20) of a possibly scalable curve length solve object in resolvable",
-                0x2f_5470,
-            );
+            // A new solver replaces the old one. The original keeps it at +536 for the codes 1, 3, and 4 of its
+            // `initialise` (0x32a070), and deletes it for 0 and 2.
+            let (code, solver) = self.cl_solver_initialise(d);
+            // The codes 3 and 4 give 4 with the solver.
+            if matches!(code, 3 | 4) {
+                self.curve_length_solve.solvers.insert(g, solver);
+                return 4;
+            }
+            self.curve_length_solve.solvers.remove(&g);
+            if code == 1 {
+                self.curve_length_solve.solvers.insert(g, solver);
+            }
         }
         let [h1, h2] = self.d_nodes[d].bonds;
         let curve = self.bonds[h1].g_node;
@@ -233,6 +248,51 @@ impl<F: Application> System<F> {
             return 0;
         }
         4 * i32::from(e2.is_none() || f2 != 0)
+    }
+
+    /// `DCM2_curve_length_solve_object::mark_resolved(alt, want, prune)` (slot 178, 0x2f41b0) of the solve object `g`:
+    /// the level 4, 2, or 0. O(b) in the bonds of the curve.
+    ///
+    /// 1. Slot 165 ([`Self::curve_length_solve_resolvable`]) gives the code, which goes into +288. A code other than
+    ///    4 gives 0.
+    /// 2. The p nodes of the two ends (`DCM2_g_node::parameter_node`, 0x854f50): with one of them missing, the level
+    ///    is 4.
+    /// 3. With the fixed states f1 and f2 (+248, 0 is fixed) and the equal parameter classes e1 and e2
+    ///    (`equal_para(true)`): an end 1 that is free with no class gives 2 if end 2 is fixed with a class, else 4.
+    ///    Else an end 2 that is free with no class gives 2 if end 1 is fixed with a class, else 4. Else the level is 2.
+    ///
+    /// Measured with `gdb` in feat 1943: the solve object with no solver gives the level 4 and goes first, and the one
+    /// with the solver gives 2. `empty_unknown_list` puts them on two lists, thus the original resolves the first one
+    /// first.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::curve_length_solve_resolvable`].
+    pub(crate) fn curve_length_solve_mark_resolved(&mut self, g: Id<GNode>) -> i32 {
+        let code = self.curve_length_solve_resolvable(g);
+        self.g_nodes[g].resolvable_type = code;
+        if code != 4 {
+            return 0;
+        }
+        let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let curve = self.bonds[h1].g_node;
+        let (Some(p1), Some(p2)) = (
+            self.parameter_node_of_bond(curve, h1),
+            self.parameter_node_of_bond(curve, h2),
+        ) else {
+            return 4;
+        };
+        let e1 = self.p_node_equal_para(p1, true).is_some();
+        let e2 = self.p_node_equal_para(p2, true).is_some();
+        let (f1, f2) = (self.p_nodes.nodes[p1].fixed.0, self.p_nodes.nodes[p2].fixed.0);
+        if f1 != 0 && !e1 {
+            return if f2 == 0 && e2 { 2 } else { 4 };
+        }
+        if f2 != 0 && !e2 {
+            return if f1 == 0 && e1 { 2 } else { 4 };
+        }
+        2
     }
 
     /// The first part of `DCM2_curve_length_d_node::initialise(a1, a2, a3)` (slot 53, 0x2f4dc0): a d node with no
@@ -323,14 +383,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_curve_length_d_node::erase()` (slot 21, 0x2f4d20) before the base erase: the solve object (+312) of `d`
     /// goes. Slot 21 of the solve object is `DCM2_curve_length_solve_object::erase` (0x2f4c30): +312 of the d node gets
-    /// null, the `DCM2_curve_length_solver` (+536) goes, and then `DCM2_g_node::erase` of the solve object. The port
-    /// makes no solver, because the solver of the curve length scaling stops by name. O(1), plus the erase of the g
-    /// node.
+    /// null, the `DCM2_curve_length_solver` (+536) goes, and then `DCM2_g_node::erase` of the solve object. O(1), plus
+    /// the erase of the g node.
     pub(crate) fn erase_curve_length_solve_object(&mut self, d: Id<DNode>) {
         let Some(g) = self.curve_length_solve.of_d.remove(&d) else {
             return;
         };
         self.curve_length_solve.d_of.remove(&g);
+        self.curve_length_solve.solvers.remove(&g);
         self.erase_g_node(g);
     }
 
@@ -420,7 +480,8 @@ impl<F: Application> System<F> {
     /// moves.
     ///
     /// 1. With no `DCM2_curve_length_solver` (+536): slot 165 ([`Self::curve_length_solve_resolvable`]) must give 4,
-    ///    else the result is `false`.
+    ///    else the result is `false`. With a solver: a new solver replaces it ([`Self::cl_solver_initialise`]), and
+    ///    a code that is not more than 2 gives `false`.
     /// 2. The root number of `g` (`set_root_number`, `override_values`) is 1 if the parameter (slot 4 with `true`) of
     ///    the help object of end 0 is more than that of end 1, else 0.
     /// 3. The status 11 (slot 29), the head of R (slot 20), the plan sequence (+80) from the counter +2524 of the
@@ -432,8 +493,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the stops of [`Self::curve_length_solve_resolvable`] (the solver of the curve length scaling and a solve
-    /// object in a set), for the variable of a chain on the d node (task C.1nd), and for an end with no help parameter.
+    /// For the stops of [`Self::curve_length_solve_resolvable`] (a solve object in a set) and of
+    /// [`Self::cl_solver_initialise`], for the variable of a chain on the d node (task C.1nd), and for an end with no help parameter.
     pub(crate) fn curve_length_solve_resolve(
         &mut self,
         p: Id<Partition>,
@@ -441,7 +502,14 @@ impl<F: Application> System<F> {
         unknown: Id<NodeList<GNode>>,
     ) -> bool {
         let d = self.curve_length_solve_d_node(g).expect("a curve length solve object");
-        if self.curve_length_solve_resolvable(g) != 4 {
+        if self.curve_length_solve.solvers.contains_key(&g) {
+            // A new solver replaces the old one, and stays also for a code that is not more than 2.
+            let (code, solver) = self.cl_solver_initialise(d);
+            self.curve_length_solve.solvers.insert(g, solver);
+            if code <= 2 {
+                return false;
+            }
+        } else if self.curve_length_solve_resolvable(g) != 4 {
             return false;
         }
         let state = self.globals.apply_state;
