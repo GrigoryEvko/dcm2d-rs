@@ -29,6 +29,7 @@ pub mod constrained_to_fixed;
 mod constraint_implied;
 pub mod copy;
 mod curve_length;
+pub mod curve_length_solver;
 pub mod curves;
 mod dangling;
 pub mod decomposition;
