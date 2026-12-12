@@ -122,6 +122,27 @@ impl ConstrainedValue {
         }
     }
 
+    /// `DCM2_constrained_value(global_data, globals, a, b, c, g, scalar, index)` (0x3038d0) of a g node with no t node
+    /// (slot 279): the three values. The state is 3 if the tolerance T is more than |b − a| and more than |c − a|,
+    /// else 2 (`comisd`, thus a NaN gives 2). O(1).
+    #[must_use]
+    pub fn three(values: [f64; 3], scalar: i32, index: i32, linear: f64, angular: f64) -> Self {
+        let base = Self::new(scalar, linear, angular);
+        let [a, b, c] = values;
+        let t = base.tolerance;
+        let state = if t > (b - a).abs() && t > (c - a).abs() {
+            FcState::Fixed
+        } else {
+            FcState::Defined
+        };
+        Self {
+            state,
+            values,
+            index,
+            ..base
+        }
+    }
+
     /// `true` if the value `i` of `self` and of `a1` differ: the tolerance (+56) is not more than
     /// `|self − a1|` (`comisd` with `jbe`, thus a NaN differs). O(1).
     fn differs(&self, a1: &Self, i: usize) -> bool {
@@ -1120,6 +1141,25 @@ mod tests {
     };
     use crate::model::kinds::GeometryKind;
     use crate::system::pre_resolve_general::prg::tests::{Model, scenario};
+
+    /// The constructor of three values (0x3038d0): the state 3 needs T > |b − a| and T > |c − a| (`comisd`), else
+    /// the state 2. A NaN gives 2. The scalar type 1 takes the angular tolerance. A merge of the state 2 into a free
+    /// value copies it, and a merge of the state 3 into the state 2 gives 5 (`DCM2_merge_fcs`).
+    #[test]
+    fn three_values_give_the_state_2_or_3() {
+        let (linear, angular) = (1.0e-8, 1.0e-10);
+        let v = |values, scalar| ConstrainedValue::three(values, scalar, -1, linear, angular);
+        assert_eq!(v([1.0, 1.0 + 5.0e-9, 1.0], 0).state, FcState::Fixed);
+        assert_eq!(v([1.0, 1.0 + 5.0e-9, 1.0], 1).state, FcState::Defined);
+        assert_eq!(v([1.0, 1.0, 1.0 + 2.0e-8], 0).state, FcState::Defined);
+        assert_eq!(v([1.0, f64::NAN, 1.0], 0).state, FcState::Defined);
+        let defined = v([1.0, 2.0, 3.0], 0);
+        let mut free = ConstrainedValue::new(0, linear, angular);
+        free.merge(&defined);
+        assert_eq!(free, defined);
+        free.merge(&v([1.0; 3], 0));
+        assert_eq!(free.state, FcState::Contradicted);
+    }
 
     #[test]
     fn the_counts_and_the_types_of_the_constrainable_internal_freedoms() {

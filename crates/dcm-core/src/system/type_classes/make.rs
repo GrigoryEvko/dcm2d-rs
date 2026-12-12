@@ -462,7 +462,7 @@ impl<F: Application> System<F> {
         );
         c.state = state;
         c.constrained_geometry = Some(g);
-        c.scalar_value = Some(value);
+        c.scalar_value = Some([value; 3]);
     }
 
     /// The constructor of `DCM2_type_node(globals, class, g)` (0xb32440) for the node `g` of a split child that joins
@@ -1841,7 +1841,7 @@ pub(crate) mod tests {
         let tc = &s.type_classes;
         assert_eq!(tc.tables_of(q, 0).unported, None);
         let c = tc.class(tc.type_class(w, GComp::SCALAR, 0).expect("the scalar class"));
-        assert_eq!((c.state, c.scalar_value), (FcState::Fixed, Some(4.0)));
+        assert_eq!((c.state, c.scalar_value), (FcState::Fixed, Some([4.0; 3])));
         // `DCM2_scalar_type_class::satisfied(true)` (0xb31680) gives `true` with no read.
         let class = tc.type_class(w, GComp::SCALAR, 0).expect("the scalar class");
         assert_eq!(s.satisfied(class), Ok(true));

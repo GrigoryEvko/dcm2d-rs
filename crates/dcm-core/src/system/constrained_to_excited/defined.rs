@@ -22,17 +22,18 @@
 //! - `set_class_defined` (0x4b06c0) up to its mating transforms (the module `set_class`), the walks of
 //!   `propagate_from_point_classes` (0x4b34c0) and of `equal_dist_class_defined_by_distances` (0x4abf80) up to their
 //!   acts (task C.1pp).
+//! - `stack_one_aways_from_number` (0x4a4530), and `propagate_equations` (0x4a9f20) with `required_value`
+//!   (0x49c110) and the excitation of a scalar class by three values (task C.1pt).
 //!
-//! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
-//! `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
+//! Each callee that the port does not have is a named stop at its entry: `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
 //! that its doc names, the mating transforms of `set_class_defined`, `scalable_set_class_defined` (0x4b0f30), the
 //! scalar classes of `class_defined`, the solve leaves after a `prepare_for_compute` of 1 in `compute` (0x4a2d80),
 //! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
 //! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
 //! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `scalar_from_defined_dnode` (0x4abc10) of
 //! `equal_dist_class_defined_by_distances`, the copies of a size class of `propagate_from_point_classes`,
-//! `linear_pattern_value_defined` (0x4ab420), the `DCM2_cte_h_constraint` (0x4a8f90) and
-//! `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack functions, `process_redundant_constraints`
+//! `linear_pattern_value_defined` (0x4ab420), `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack
+//! functions, `process_redundant_constraints`
 //! (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90,
 //! the timing 3 only).
 //!
@@ -62,16 +63,18 @@ use std::collections::HashSet;
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::constraints::CteConstraint;
+use super::constraints::{CteConstraint, HConstraint};
 use super::solve::{MAJOR_RADIUS, MINOR_RADIUS, PATTERN_VALUE, RADIUS};
 use super::{Excited, Flagged};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::numeric::cache::a_dimension;
+use crate::system::e_node::{CfOwner, ENode};
 use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::equivalent::GeoView;
+use crate::system::type_classes::internal_freedom::ConstrainedValue;
 use crate::system::type_classes::make::{n_sub_classes, sub_class};
 use crate::system::type_classes::{ClassFlavour, FcState, GComp, InternalFreedom, TABLE_COUNT, TcItem, TypeClass};
 use crate::system::{Partition, System};
@@ -123,6 +126,32 @@ pub(super) fn core_stop(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of DCM2_idimension_system::process_defined_classes comes with task K.5")
 }
 
+/// The mode test of a cf node of `stack_one_aways_from_number` (0x4a4530) and `propagate_equations` (0x4a9f20) with
+/// the passive dword (+52) `passive`: the modes 0, 1, and 3 take an active cf node, the modes 2, 4, and 5 take each
+/// cf node, and each other mode takes none. O(1).
+const fn cf_node_taken(mode: i32, passive: bool) -> bool {
+    match mode {
+        0 | 1 | 3 => !passive,
+        2 | 4 | 5 => true,
+        _ => false,
+    }
+}
+
+/// The two classes `a` and `b` of the ends of a d node in `stack_one_aways_from_number` (0x4a4530): if one of them is
+/// flagged and the other is not, the other goes onto F. Two flagged or two unflagged classes do nothing. O(1).
+///
+/// # Panics
+///
+/// If the class to push is null (one end is flagged and the other has no class): the original reads +32 of null.
+fn push_other_end(x: &Excited, f: &mut Flagged<TypeClass>, a: Option<Id<TypeClass>>, b: Option<Id<TypeClass>>) {
+    let other = match (x.flagged(a), x.flagged(b)) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return,
+    };
+    f.push(other.expect("stack_one_aways_from_number (0x4a4530) pushes the null class of an end of a d node"));
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_defined_classes(timing, flagged)` (0x4bb430). O(n) in the classes, plus the
     /// analysis.
@@ -138,9 +167,9 @@ impl<F: Application> System<F> {
     ///    `process_redundant_constraints` (0x4b6870), then `detect_contradictions`
     ///    ([`Self::excited_detect_contradictions`]). Else the byte +12 of the active types tables becomes 1.
     /// 4. The destructor (0x49b3f0): the used bond records (+5488) and the equation records (+6544) write 0 into the
-    ///    integer +48 of their nodes, the nodes of the stack +8624 get 0, each `DCM2_cte_constraint` of the list
-    ///    +13984 gets slot 21, and the dimension list and the system dimension list get `reset_int`. The functions
-    ///    that fill the records, the stack, and the list are not in the port, thus only the `reset_int` acts.
+    ///    integer +48 of their nodes, the e nodes of the stack +8624 (`propagate_equations`) get 0, each
+    ///    `DCM2_cte_constraint` of the list +13984 gets slot 21, and the dimension list and the system dimension list
+    ///    get `reset_int`.
     ///
     /// # Panics
     ///
@@ -163,6 +192,9 @@ impl<F: Application> System<F> {
         } else {
             let tt = self.active_tt(p);
             self.type_classes.tables.entry((p, tt)).or_default().contradicted = true;
+        }
+        for &e in &x.used_equations {
+            self.e_nodes[e].number = 0;
         }
         self.reset_excited_ints(p, false);
     }
@@ -754,11 +786,11 @@ impl<F: Application> System<F> {
     ///    component of the bond (`applies_to`, or `g_comp` of the rigid star, or `g_comp_third` for its third star d
     ///    node without `a4`) with all bits of e (`equiv_g_comp` of `c`). Then the classes of the other two nodes of
     ///    the star (for `applies_to` of the first bond of each other star d node) in +2200 make a
-    ///    `DCM2_cte_h_constraint`.
+    ///    `DCM2_cte_h_constraint` ([`Self::excited_h_constraint`]).
     ///
     /// # Panics
     ///
-    /// At `make_usable_bond` in the modes 4 and 5, and at a `DCM2_cte_h_constraint` (0x4a8f90): task K.5.
+    /// At `make_usable_bond` in the modes 4 and 5 (task K.5), and for the panics of [`Self::excited_h_constraint`].
     pub(super) fn excited_stack_constraints_to_fixed(
         &self,
         x: &Excited,
@@ -854,13 +886,7 @@ impl<F: Application> System<F> {
                     && x.fixed.contains(t1)
                     && x.fixed.contains(t2)
                 {
-                    core_stop(
-                        &format!(
-                            "the DCM2_cte_h_constraint of stack_constraints_to_fixed of a class of the kind {}",
-                            class.kind().0
-                        ),
-                        0x4a_8f90,
-                    );
+                    stack.push(self.excited_h_constraint(h, [(n1, t1), (n2, t2)], tt));
                 }
             }
         }
@@ -886,11 +912,11 @@ impl<F: Application> System<F> {
     ///    (`g_comp` of a rigid star, `g_comp_third` for its third star d node without `a4`, else `applies_to(h)`)
     ///    must have all bits of e (`equiv_g_comp` of `c`). Then the classes of the other two nodes of the star (for
     ///    `applies_to` of the first bond of each other star d node) that are both flagged, and not both in +2200, make
-    ///    a `DCM2_cte_h_constraint`.
+    ///    a `DCM2_cte_h_constraint` ([`Self::excited_h_constraint`]).
     ///
     /// # Panics
     ///
-    /// At `make_usable_bond` in the modes 4 and 5, and at a `DCM2_cte_h_constraint` (0x4a8f90): task K.5.
+    /// At `make_usable_bond` in the modes 4 and 5 (task K.5), and for the panics of [`Self::excited_h_constraint`].
     pub(super) fn excited_stack_constraints_to_excited(
         &self,
         x: &Excited,
@@ -981,17 +1007,34 @@ impl<F: Application> System<F> {
                     && x.flagged(Some(t2))
                     && !(x.fixed.contains(t1) && x.fixed.contains(t2))
                 {
-                    core_stop(
-                        &format!(
-                            "the DCM2_cte_h_constraint of stack_constraints_to_excited of a class of the kind {}",
-                            class.kind().0
-                        ),
-                        0x4a_8f90,
-                    );
+                    stack.push(self.excited_h_constraint(h, [(n1, t1), (n2, t2)], tt));
                 }
             }
         }
         stack
+    }
+
+    /// The constructor of `DCM2_cte_h_constraint(h)` (0x4a8f90) of the bond `h` of a star d node, with the other two
+    /// nodes of the star and their classes `others` (the type nodes of slot 333 for `applies_to` of the first bond of
+    /// each other star d node). The compute class is the class of the g node of `h` for `applies_to(h)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a g node with no compute class (the original reads the class of a null type node).
+    fn excited_h_constraint(&self, h: Id<Bond>, others: [(Id<GNode>, Id<TypeClass>); 2], tt: u8) -> CteConstraint {
+        let compute_class = self
+            .type_classes
+            .type_class(self.bonds[h].g_node, self.applies_to(h), tt)
+            .expect("the DCM2_cte_h_constraint (0x4a8f90) reads the class of a null compute type node");
+        let [(support_g, support_class), (support2_g, support2_class)] = others;
+        CteConstraint::H(HConstraint {
+            bond: h,
+            compute_class,
+            support_g,
+            support_class,
+            support2_g,
+            support2_class,
+        })
     }
 
     /// `DCM2_constrained_to_excited::set_partially_excited_by_line_intersections()` (0x4a54c0). O(b²) in the bond
@@ -1049,7 +1092,7 @@ impl<F: Application> System<F> {
     /// 1. Unless `direction_only` with k = 1 and a mode other than 4: for a class that is not a scalar class (slot 26,
     ///    `scalar_type_class`), each member from the head and each sub class s of its type with s ≠ k and all bits of
     ///    k pushes the class of s of the member (slot 334) if it is not flagged. The kind 0x40000 then goes to
-    ///    `stack_one_aways_from_number` (0x4a4530) and ends.
+    ///    `stack_one_aways_from_number` (0x4a4530, [`Self::excited_stack_one_aways_from_number`]) and ends.
     /// 2. Each bond item of C (+104) from the head, with its bond h, its d node d, and the class P of the partner item
     ///    (+80): the value node v is the variable of d (`variable_g`) or its equal distance (slot 274,
     ///    [`Self::excited_equal_dist`]). A flagged P ends the item, after the push of the scalar class S of v if v
@@ -1068,8 +1111,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `stack_one_aways_from_number` (task K.5), the push of a null scalar class (the original reads +32 of null),
-    /// and the panics of the helpers.
+    /// For the push of a null scalar class (the original reads +32 of null), and the panics of the helpers.
     fn excited_stack_one_aways(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
         let own = self.type_classes.classes[c].kind();
         let c5 = self
@@ -1094,7 +1136,8 @@ impl<F: Application> System<F> {
                 }
             }
             if kind == GComp::SCALAR {
-                core_stop("stack_one_aways_from_number", 0x4a_4530);
+                self.excited_stack_one_aways_from_number(x, c5, f);
+                return;
             }
         }
         for &item in &class.items {
@@ -1177,6 +1220,282 @@ impl<F: Application> System<F> {
             .filter(|&g| self.my_set(g).is_some_and(|s| sets.insert(s)))
             .collect();
         self.excited_stack_from_sets(x, c5, &members, f);
+    }
+
+    /// `DCM2_constrained_to_excited::stack_one_aways_from_number(c, F)` (0x4a4530) of the scalar class `c`. O(m·t)
+    /// for m members and t cf nodes, terms, or hes nodes of a member.
+    ///
+    /// Each member g of `c` from the head (+80):
+    ///
+    /// 1. A variable (slot 309, `variable_g`): each cf node of its cf list (+344) from the head, active or passive
+    ///    ([`Self::cf_list`]: the cf list of the rho variable of a conic holds the cf nodes of its rho equations).
+    ///    The modes 0, 1, and 3 skip a passive cf node (+52), the modes 2, 4, and 5 take each cf node, and each
+    ///    other mode takes none. The owner (+56) of the cf node selects the act:
+    ///    - A d node (slot 65) with no star (slot 279): the two classes of its ends (slot 334 of the g nodes +256 and
+    ///      +264 with `applies_to` of the bond +120 and of the bond +64 of it) go to [`push_other_end`].
+    ///    - An r node (slot 67): the class of its geometry (slot 334 with `g_comp`) goes onto F if it is not
+    ///      flagged.
+    ///    - A linear equation (slot 69, then slot 154): the terms of its stack (+240) from the index 0 (the newest
+    ///      term). If each term but one has a flagged scalar class, the class of that one term goes onto F.
+    /// 2. Else an equal distance (slot 270): each hes node of the equal size, active or not
+    ///    (`DCM2_equal_size_util::get_next_hes_all`, 0x488e20), whose first bond is usable (`usable_bond(h, true)`):
+    ///    the two classes of the ends of its d node go to [`push_other_end`]. The d node can have a star here.
+    ///
+    /// # Panics
+    ///
+    /// For a term of a linear equation that is not a variable (the original calls slot 334 of null), for the push of
+    /// a null class (the original reads +32 of null), for an equal size with identicals, and for the panics of
+    /// [`Self::excited_usable_bond`].
+    fn excited_stack_one_aways_from_number(&self, x: &Excited, c: Id<TypeClass>, f: &mut Flagged<TypeClass>) {
+        let class = &self.type_classes.classes[c];
+        let tt = class.tt;
+        let ends = |d: Id<DNode>| {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let end = |h: Id<Bond>| {
+                self.type_classes
+                    .type_class(self.bonds[h].g_node, self.applies_to(h), tt)
+            };
+            (end(h1), end(h2))
+        };
+        for &g in &class.members {
+            if self.is_variable_g(g) {
+                for (owner, passive) in self.cf_list(g) {
+                    if !cf_node_taken(x.mode, passive) {
+                        continue;
+                    }
+                    match owner {
+                        CfOwner::D(d) => {
+                            if self.star_of_d(d).is_none() {
+                                let (a, b) = ends(d);
+                                push_other_end(x, f, a, b);
+                            }
+                        }
+                        CfOwner::R(r) => {
+                            let circle = self.r_nodes[r].g_node;
+                            let comp = GComp::of_kind(self.geometry(circle).kind);
+                            if let Some(t) = self.type_classes.type_class(circle, comp, tt)
+                                && !x.flagged(Some(t))
+                            {
+                                f.push(t);
+                            }
+                        }
+                        CfOwner::E(e) => self.excited_stack_from_equation(x, e, tt, f),
+                    }
+                }
+            } else if self.is_equal_dist(g) {
+                let _ = self.equal_size_util_counts(g);
+                for &d in &self.equal_size(g).hes {
+                    if !self.excited_usable_bond(x, self.d_nodes[d].bonds[0], true) {
+                        continue;
+                    }
+                    let (a, b) = ends(d);
+                    push_other_end(x, f, a, b);
+                }
+            }
+        }
+    }
+
+    /// The linear equation `e` of a cf node in `stack_one_aways_from_number` (0x4a4530, the decompiled lines 218
+    /// thru 258): with n terms in the stack (+240), if n − 1 terms have a flagged scalar class, the class of the other
+    /// term ([`Self::excited_free_term`]) goes onto F. A non-linear equation does nothing. O(t) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::excited_free_term`], and for the push of a null class (the original reads +32 of
+    /// null).
+    fn excited_stack_from_equation(&self, x: &Excited, e: Id<ENode>, tt: u8, f: &mut Flagged<TypeClass>) {
+        if !self.e_nodes[e].equation.linear_equation() {
+            return;
+        }
+        if let Some((_, class)) = self.excited_free_term(x, e, tt) {
+            f.push(class.expect("stack_one_aways_from_number (0x4a4530) pushes the null class of a term"));
+        }
+    }
+
+    /// The one term of the stack (+240) of `e` whose scalar class (slot 334 with 0x40000 of `variable_g` of the term)
+    /// is not flagged, from the index 0 (the newest term): its index and its class. A term with no scalar class counts
+    /// as not flagged. The result is `None` if each term is flagged or if two terms are not. The walks of
+    /// `stack_one_aways_from_number` (0x4a4530) and `propagate_equations` (0x4a9f20). O(t) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// For a term that is not a variable: the original calls slot 334 of the null result of slot 309.
+    fn excited_free_term(&self, x: &Excited, e: Id<ENode>, tt: u8) -> Option<(usize, Option<Id<TypeClass>>)> {
+        let mut free = None;
+        for (i, term) in self.e_nodes[e].terms.iter().enumerate() {
+            assert!(
+                self.is_variable_g(term.variable),
+                "DCM2_constrained_to_excited (0x4a4530, 0x4a9f20) calls slot 334 of the null variable of a term that \
+                 is not a variable"
+            );
+            let class = self.type_classes.type_class(term.variable, GComp::SCALAR, tt);
+            if x.flagged(class) {
+                continue;
+            }
+            if free.is_some() {
+                return None;
+            }
+            free = Some((i, class));
+        }
+        free
+    }
+
+    /// `DCM2_constrained_to_excited::propagate_equations(c, A)` (0x4a9f20) of the scalar class `c`. The result is 1
+    /// at a contradiction, 3 if a scalar class became defined, else 0. O(m·q·t²) for m members, q cf nodes, and t
+    /// terms.
+    ///
+    /// Each member of `c` from the head (+80) must be a variable (slot 309): the first member that is not ends the
+    /// walk. Each cf node of its cf list (+344) from the head, with the mode test of
+    /// `stack_one_aways_from_number` ([`cf_node_taken`]), whose owner is an e node E (slot 69) with:
+    ///
+    /// 1. The integer +48 of E at 0 (not used yet), a linear equation (slot 154), and the rigid flag (+232 bit 0,
+    ///    [`Self::e_i_am_rigid`]).
+    /// 2. One term T whose scalar class S is not flagged ([`Self::excited_free_term`]).
+    /// 3. Three required values of T (`required_value(E, T, i, &v)`, 0x49c110, [`Self::excited_required_value`]).
+    ///    A failure ends the act of the cf node.
+    ///
+    /// Then S gets the excitation of `DCM2_constrained_value(v0, v1, v2, g, scalar_type(g), −1)` (0x3038d0), with g
+    /// the variable of T ([`Self::excited_set_scalar_excitation`]). A contradiction of S sets the byte +13976, and the
+    /// result is 1. Else E goes onto the stack +8624 with its integer +48 at 1, `class_now_defined(S)`, S goes onto
+    /// A, and the result becomes 3.
+    ///
+    /// # Panics
+    ///
+    /// For the excitation of a null scalar class (the original calls `set_excitation` of null), for a variable with
+    /// a t node (slot 279: the constructor of the value reads the range of the t node), and for the panics of the
+    /// helpers.
+    fn excited_propagate_equations(&mut self, x: &mut Excited, c: Id<TypeClass>, a: &mut Vec<Id<TypeClass>>) -> i32 {
+        let tt = self.type_classes.classes[c].tt;
+        let mut result = 0;
+        for g in self.type_classes.classes[c].members.clone() {
+            if !self.is_variable_g(g) {
+                break;
+            }
+            for (owner, passive) in self.cf_list(g) {
+                let CfOwner::E(e) = owner else {
+                    continue;
+                };
+                let node = &self.e_nodes[e];
+                if !cf_node_taken(x.mode, passive)
+                    || node.number & 1 != 0
+                    || !node.equation.linear_equation()
+                    || !self.e_i_am_rigid(e)
+                {
+                    continue;
+                }
+                let Some((term, class)) = self.excited_free_term(x, e, tt) else {
+                    continue;
+                };
+                let Some(values) = (0..3)
+                    .map(|i| self.excited_required_value(e, term, i, tt))
+                    .collect::<Option<Vec<f64>>>()
+                else {
+                    continue;
+                };
+                let class = class
+                    .expect("propagate_equations (0x4a9f20) gives the excitation to the null scalar class of a term");
+                let v = self.e_nodes[e].terms[term].variable;
+                assert!(
+                    self.g_nodes[v].t_node.is_none(),
+                    "the range of the t node of a variable in DCM2_constrained_value (0x3038d0) of propagate_equations \
+                     (0x4a9f20) comes with task K.5"
+                );
+                let r = self.globals.resolutions;
+                let value = ConstrainedValue::three(
+                    [values[0], values[1], values[2]],
+                    self.variable_scalar_type(v),
+                    -1,
+                    r.linear,
+                    r.angular,
+                );
+                self.excited_set_scalar_excitation(class, &value, v);
+                let state = self.type_classes.classes[class].state;
+                if state == FcState::Contradicted {
+                    x.stops[0] = true;
+                    return 1;
+                }
+                self.e_nodes[e].number = 1;
+                x.used_equations.push(e);
+                x.class_now_defined(class, state);
+                a.push(class);
+                result = 3;
+            }
+        }
+        result
+    }
+
+    /// `DCM2_constrained_to_excited::required_value(E, T, i, &v)` (0x49c110): the value `i` of the variable of the
+    /// term `term` of the linear equation `e` that gives the residual 0, with the value `i` of each other term. O(t)
+    /// in the terms.
+    ///
+    /// With c the coefficient of T (`DCM2_cf_node::coefficient_value`, the cached value +16, because the manager
+    /// globals byte +146 is 0): the result is `None` if the angular resolution A (manager globals +96) is more than
+    /// |c| (`comisd` with `ja` at 0x49c14d, thus a NaN goes on). Else s starts with the value of the equation (slot 20,
+    /// `DCM2_linear_equation::value`, 0x45c860: the constant +40 plus the offset +24), then s = s + x_j·c_j for each
+    /// other term j from the index 0, with x_j the value `i` of the constrained value of its scalar class
+    /// (`DCM2_constrained_value::value(i)`, 0x304230, with no range). The result is −s / c.
+    ///
+    /// # Panics
+    ///
+    /// For another term with no scalar class or with no value (the original reads the constrained value of null).
+    fn excited_required_value(&self, e: Id<ENode>, term: usize, i: usize, tt: u8) -> Option<f64> {
+        let node = &self.e_nodes[e];
+        let c = node.terms[term].value;
+        if self.globals.resolutions.angular > c.abs() {
+            return None;
+        }
+        let mut s = node.equation.constant + node.equation.offset;
+        for (j, t) in node.terms.iter().enumerate() {
+            if j == term {
+                continue;
+            }
+            let values = self
+                .type_classes
+                .type_class(t.variable, GComp::SCALAR, tt)
+                .and_then(|k| self.type_classes.classes[k].scalar_value)
+                .expect("required_value (0x49c110) reads the constrained value of a term with no value");
+            s += values[i] * t.value;
+        }
+        Some(-s / c)
+    }
+
+    /// `DCM2_type_class::set_excitation(value)` (0xb327b0) of the scalar class `class` with the constrained value
+    /// `value` of the variable `g`: `DCM2_constrained_freedom::merge` (0x305220), thus
+    /// `DCM2_constrained_value::merge` (0x304250, [`ConstrainedValue::merge`]) into the constrained value of the
+    /// class. A copy (the old state 0, 1, or 5 and the new state 2 thru 4) takes the values and the g node (+48) of
+    /// `value`. A new state 5 (from another state) sets the byte +12 of the types tables of the class. O(1).
+    ///
+    /// The constrained value of the class has the scalar type of the class (+120) and its tolerance: the angular
+    /// resolution for the scalar type 1, else the linear resolution.
+    ///
+    /// # Panics
+    ///
+    /// For a class that is not a scalar class.
+    fn excited_set_scalar_excitation(&mut self, class: Id<TypeClass>, value: &ConstrainedValue, g: Id<GNode>) {
+        let r = self.globals.resolutions;
+        let c = &self.type_classes.classes[class];
+        let ClassFlavour::Scalar(scalar) = c.flavour else {
+            panic!("set_excitation (0xb327b0) of a constrained value on a class that is not a scalar class");
+        };
+        let old = c.state;
+        let mut own = ConstrainedValue {
+            state: old,
+            values: c.scalar_value.unwrap_or([0.0; 3]),
+            ..ConstrainedValue::new(scalar, r.linear, r.angular)
+        };
+        own.merge(value);
+        let copied = matches!(old, FcState::Free | FcState::PartiallyDefined | FcState::Contradicted)
+            && matches!(own.state, FcState::Defined | FcState::Fixed | FcState::Frozen);
+        let (p, tt) = (c.partition, c.tt);
+        let c = &mut self.type_classes.classes[class];
+        c.state = own.state;
+        if copied {
+            c.scalar_value = Some(own.values);
+            c.constrained_geometry = Some(g);
+        }
+        if own.state == FcState::Contradicted && old != FcState::Contradicted {
+            self.type_classes.tables.entry((p, tt)).or_default().contradicted = true;
+        }
     }
 
     /// `DCM2_constrained_to_excited::stack_one_aways_via_radius(c, F)` (0x499680): each member of `c` from the head
@@ -1477,8 +1796,8 @@ impl<F: Application> System<F> {
     ///
     /// With k the kind of `c` and e = `equiv_g_comp` of its table:
     ///
-    /// 1. A scalar class (0x40000) gives `propagate_equations` (0x4a9f20), and a set class (196608 or 196640)
-    ///    `propagate_from_set` ([`Self::excited_propagate_from_set`]).
+    /// 1. A scalar class (0x40000) gives `propagate_equations` ([`Self::excited_propagate_equations`]), and a set
+    ///    class (196608 or 196640) `propagate_from_set` ([`Self::excited_propagate_from_set`]).
     /// 2. The new classes go onto a local stack L: `propagate_to_linear_pattern_classes` for k = 1
     ///    ([`Self::excited_propagate_to_linear_pattern_classes`]), `propagate_from_point_classes` for k = 512
     ///    ([`Self::excited_propagate_from_point_classes`]), then `propagate_to_sub_classes`
@@ -1508,7 +1827,7 @@ impl<F: Application> System<F> {
         let kind = self.type_classes.classes[c].kind();
         let e = super::equiv_g_comp(kind);
         if kind == GComp::SCALAR {
-            core_stop("propagate_equations of propagate_fully_defining", 0x4a_9f20);
+            return self.excited_propagate_equations(x, c, a);
         }
         if kind.0 & !0x20 == 0x3_0000 {
             return self.excited_propagate_from_set(x, c);
@@ -2429,6 +2748,44 @@ mod tests {
         assert_eq!(pushed.len(), 2);
         assert!(partners.contains(&pushed[1]));
         assert_eq!(s.type_classes.classes[pushed[0]].kind(), GComp::RELATIVE_TRANSFORM);
+    }
+
+    /// The two ends of a d node in `stack_one_aways_from_number` (0x4a4530, the decompiled lines 105 thru 157 and 274
+    /// thru 340): only one flagged end pushes the other end. Two flagged ends, two unflagged ends, and an unflagged
+    /// end with a null partner push nothing.
+    #[test]
+    fn stack_one_aways_from_number_pushes_the_end_that_is_not_flagged() {
+        use super::super::Excited;
+        use super::push_other_end;
+        let (s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
+        let ids: Vec<_> = s.type_classes.classes.iter().map(|(c, _)| c).collect();
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let mut x = Excited::new(0, 0);
+        x.fixed.push(a);
+        x.defined.push(c);
+        let pushed = |p: Option<_>, q: Option<_>| {
+            let mut f = Flagged::default();
+            push_other_end(&x, &mut f, p, q);
+            f.newest_first().collect::<Vec<_>>()
+        };
+        assert_eq!(pushed(Some(a), Some(b)), [b]);
+        assert_eq!(pushed(Some(b), Some(c)), [b]);
+        assert!(pushed(Some(a), Some(c)).is_empty());
+        assert!(pushed(Some(b), Some(b)).is_empty());
+        assert!(pushed(Some(b), None).is_empty() && pushed(None, Some(b)).is_empty());
+    }
+
+    /// A flagged end and a null partner: the original pushes null and reads +32 of null.
+    #[test]
+    #[should_panic(expected = "pushes the null class of an end of a d node")]
+    fn stack_one_aways_from_number_stops_at_a_null_push() {
+        use super::super::Excited;
+        use super::push_other_end;
+        let (s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
+        let a = s.type_classes.classes.iter().map(|(c, _)| c).next().expect("a class");
+        let mut x = Excited::new(0, 0);
+        x.fixed.push(a);
+        push_other_end(&x, &mut Flagged::default(), Some(a), None);
     }
 
     /// `current_state` of the radius freedom of a free circle: no r node gives 0, a rigid RADIUS gives 3, and a second
