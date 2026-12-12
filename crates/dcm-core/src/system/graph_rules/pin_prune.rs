@@ -1467,10 +1467,14 @@ impl<F: Application> System<F> {
     /// - Else, for a linear pattern hub: the pinned nodes of `a2` (from the last) go into a map by their multiplier,
     ///   and a later node replaces an earlier one. Each pinned node of `a1` (from the last) whose multiplier is in the
     ///   map gives a pair with the node of the map.
+    /// - Else, for a hub that is not of the types 16 and 26 (a circular pattern, for example), with N1 the pinned nodes
+    ///   of `a1` and N2 those of `a2`, each read from the last: if N2 has fewer nodes than N1, each node x of N1 with
+    ///   each node y of N2 gives the pair (x, y) if slot 367 (`equal_multipliers(m(x), m(y), false)`) is `true`. Else
+    ///   each y of N2 with each x of N1 gives the pair (x, y) for `equal_multipliers(m(y), m(x), false)`.
     ///
     /// # Panics
     ///
-    /// For the third case with a hub that is not a linear pattern (slot 367, `equal_multipliers`): task B.4.
+    /// For the third case with a relative transform hub (the type 26, the map of the linear pattern): task B.4.
     fn rc_find_corresponding_members(
         &self,
         a1: Id<GNode>,
@@ -1491,9 +1495,34 @@ impl<F: Application> System<F> {
         } else {
             let first = self.rc_collect_pinned_nodes(a1, hub);
             let second = self.rc_collect_pinned_nodes(a2, hub);
+            let kind = self.geometry(hub).kind;
+            if kind != GeometryKind::LINEAR_PATTERN && kind != GeometryKind::RELATIVE_TRANSFORM {
+                // The decompiled lines 287 thru 376: the loop pops the larger stack and reads the other one from its
+                // top for each popped node. The counts compare as 32-bit values.
+                if second.len() < first.len() {
+                    for &(x, mx) in first.iter().rev() {
+                        for &(y, my) in second.iter().rev() {
+                            if self.equal_multipliers(hub, mx, my) {
+                                xs.push(x);
+                                ys.push(y);
+                            }
+                        }
+                    }
+                } else {
+                    for &(y, my) in second.iter().rev() {
+                        for &(x, mx) in first.iter().rev() {
+                            if self.equal_multipliers(hub, my, mx) {
+                                ys.push(y);
+                                xs.push(x);
+                            }
+                        }
+                    }
+                }
+                return (xs, ys);
+            }
             assert!(
-                self.geometry(hub).kind == GeometryKind::LINEAR_PATTERN,
-                "find_corresponding_members (0x84cfb0) with a hub that is not a linear pattern comes with task B.4"
+                kind == GeometryKind::LINEAR_PATTERN,
+                "find_corresponding_members (0x84cfb0) with a relative transform hub comes with task B.4"
             );
             let mut map = BTreeMap::new();
             for &(n, m) in second.iter().rev() {
@@ -1530,9 +1559,13 @@ impl<F: Application> System<F> {
     /// [`Self::rc_collect_pin_neighbours`] gives the next nodes, which go onto the stack in the opposite sequence (thus
     /// the first neighbour comes next).
     ///
-    /// # Panics
-    ///
-    /// For a circular pattern hub (the half count of +540 and the lines through the centre): task B.4.
+    /// A circular pattern hub (the type 17) with an even count n (+540 of `circular_pattern_node`, slot 138) has the
+    /// half count n / 2, else the half count is −1. With a half count, a line X of the stack with the multiplier m and
+    /// the base b also goes to the result with the multiplier m + n / 2 if `relative_multiplier(m + n / 2, b)` (slot
+    /// 368 of the hub) is not 0 and X has an active COINCIDENT to the concentric point of the reference of the pattern
+    /// (`concentric_point(pattern_reference, false)` and `coincident_to(X, centre, null, null)`, 0x5f2150). Thus a line
+    /// through the centre counts for its half turn too. The half count also goes to
+    /// [`Self::rc_collect_pin_neighbours`].
     fn rc_collect_pinned_set(
         &self,
         g: Id<GNode>,
@@ -1542,30 +1575,42 @@ impl<F: Application> System<F> {
         if !flag.insert(g) {
             return Vec::new();
         }
-        assert!(
-            self.geometry(hub).kind != GeometryKind::CIRCULAR_PATTERN,
-            "collect_pinned_set (0x848fc0) of a circular pattern hub comes with task B.4"
-        );
+        let half = (self.geometry(hub).kind == GeometryKind::CIRCULAR_PATTERN)
+            .then(|| self.g_nodes[hub].pattern.as_ref().map_or(0, |data| data.int_540))
+            .filter(|&n| n != 0 && n & 1 == 0)
+            .map(|n| n / 2);
         let mut stack = vec![(g, 0, 0)];
         let mut out = Vec::new();
         while let Some((x, m, base)) = stack.pop() {
             if base != m {
                 out.push((x, m));
             }
-            let neighbours = self.rc_collect_pin_neighbours(x, hub, m, flag);
+            if let Some(half) = half
+                && self.geometry(x).kind == GeometryKind::LINE
+            {
+                let turned = half.wrapping_add(m);
+                if self.relative_multiplier(hub, turned, base) != 0
+                    && let Some(centre) = self.concentric_point(self.pattern_reference(hub), false)
+                    && self.coincident_to(x, centre)
+                {
+                    out.push((x, turned));
+                }
+            }
+            let neighbours = self.rc_collect_pin_neighbours(x, hub, m, half, flag);
             stack.extend(neighbours.into_iter().rev());
         }
         out
     }
 
-    /// `DCM2_repeating_constraint::collect_pin_neighbours(g, hub, m, -1, flag, ...)` (0x848710) for a hub that is not
-    /// circular: the next nodes of `g`, each with its multiplier and the base `m`, in the sequence of the pushes. O(b)
-    /// in the bonds of `g`.
+    /// `DCM2_repeating_constraint::collect_pin_neighbours(g, hub, m, half, flag, ...)` (0x848710): the next nodes of
+    /// `g`, each with its multiplier and the base `m`, in the sequence of the pushes. `half` is the half count of a
+    /// circular hub, or `None` for −1. O(b) in the bonds of `g`, plus the searches of `pinned_to`.
     ///
     /// For each active bond of `g` (the first +16 bonds of the list +168, [`Self::active_bonds`]), from the head:
     ///
     /// - An identity d node to a node with no flag: if `g` is self-pinned to the hub, nothing. Else the other node gets
-    ///   the flag, with the multiplier `m`.
+    ///   the flag. With a half count, if the node of `pinned_to(g, hub, half)` (0x846120) has the identity class of
+    ///   `g` (+144, more than 0), the multiplier is `m` plus the half count. Else it is `m`.
     /// - Else a pin (the types 42, 64, and 65) of the hub (slot 289) whose partner (`star_partner`) has no flag: the
     ///   partner gets the flag, with the multiplier `m` plus the pin multiplier (slot 294) of `g` and the partner.
     fn rc_collect_pin_neighbours(
@@ -1573,6 +1618,7 @@ impl<F: Application> System<F> {
         g: Id<GNode>,
         hub: Id<GNode>,
         m: i32,
+        half: Option<i32>,
         flag: &mut HashSet<Id<GNode>>,
     ) -> Vec<(Id<GNode>, i32, i32)> {
         let mut out = Vec::new();
@@ -1583,7 +1629,13 @@ impl<F: Application> System<F> {
             if self.d_nodes[d].flags & D_IDENTITY != 0 && !flag.contains(&other) {
                 if !self.self_pinned(g, hub) {
                     flag.insert(other);
-                    out.push((other, m, m));
+                    let class = self.g_nodes[g].identity_class;
+                    // A circular hub is a pattern hub, thus `pinned_to` is `patterned_to` (0x7bf040).
+                    let turned = half.filter(|&n| {
+                        self.patterned_to_node(g, hub, n)
+                            .is_some_and(|x| class > 0 && self.g_nodes[x].identity_class == class)
+                    });
+                    out.push((other, m.wrapping_add(turned.unwrap_or(0)), m));
                 }
                 continue;
             }

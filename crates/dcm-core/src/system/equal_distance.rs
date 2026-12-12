@@ -1484,17 +1484,33 @@ impl<F: Application> System<F> {
     /// - Single cases: 71 (`d_status` 9 against 8), 1164, 2946, 331, 4307 (`g_status`), 3898 and 911 (the reads of a
     ///   line), 1484, and 4137 (the last bits of a `transform`).
     ///
+    /// Task C.1pb found four causes and switched the path on (an end that is not a point takes the full slot 107,
+    /// [`Self::d_node_satisfied_option`] with the option 1):
+    ///
+    /// - 4350: with `correct`, slot 93 of an internal distance gives the solved value as the target of
+    ///   `DCM2_dm_distance` (xmm0 of slot 95, refer to [`Self::internal_distance_signed_measure`]).
+    /// - 2865: `DCM2_prune_symmetric_circles` (0xa6e820) prunes a TANGENT (the module
+    ///   `graph_rules::symmetry_implies_identical`).
+    /// - 1343: the step limits of `fa_derivative` and `dm_derivatives_special` (`System::stale_step_limits`).
+    /// - The root test of two lines in slot 93, and the internal equal distances of `collect_nodes` (0x9783b0).
+    ///
+    /// On the base 1c8a1fbb with these fixes, the `matrix` profile gives 42 agreements and 31 differences from the
+    /// stops (1164, 1304, 1340, 1484, 1593, 185, 2080, 2362, 2946, 3235, 331, 3363, 3373, 350, 3570, 3600, 3898,
+    /// 4069, 4120, 4137, 4182, 4307, 4377, 458, 4687, 4850, 4899, 491, 563, 621, and 911). In 1340 the original
+    /// solve of the 17 × 15 system of the first Newton iteration (`solve_general_linear`) fails, and the port goes
+    /// on. 4182 differs at the first `re_evaluate` (a `g_status` 9 of the point 8 where the original moves it), with
+    /// the same satisfied results of the seven internal distances.
+    ///
     /// # Panics
     ///
-    /// For an end that is not a point (task B.4), and for the panics of `dm_distance_with_globals`.
+    /// For the panics of `dm_distance_with_globals` and of slot 107.
     #[must_use]
     pub fn internal_distance_satisfied(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.equal_ends(d);
         let both_points = [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
-        assert!(
-            both_points,
-            "satisfied (0x40f150) of an internal distance that is not between two points comes with task B.4"
-        );
+        if !both_points {
+            return self.d_node_satisfied_option(d, 1);
+        }
         let node = &self.d_nodes[d];
         let [b1, b2] = [g1, g2].map(|x| self.bond_geometry(x));
         let (measured, m) = crate::measure::correct_points::dm_distance_with_globals(

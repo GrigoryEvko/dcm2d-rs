@@ -622,6 +622,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The step limits (+104) of the numeric geometry `g` of the record `r` for a derivative function that does not
+    /// zero the derivatives (`dm_derivatives_special`, 0x3f4240, and `fa_derivative`, 0x4c0100): the step limits of
+    /// the last `zero_derivatives` (0x74f260). After a row of another function ([`NumericG::derivatives_zeroed`])
+    /// that is `zero_derivatives` with the angle scale of `g`. Else it is the one of `init` (0x74f440) in the
+    /// constructor (0x74dca0), with the angle scale 1.0 at +40. O(1).
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 1343 (the first `solve_constraints` of a
+    /// `seek_numerical`, the compare at 0x708e64): the line of two TANGENT rows with a specified alignment has the
+    /// step limit π/8 (0.39269908169872414) for its angle component, with the angle scale 1.0642888637611128 at +40
+    /// of its numeric geometry. Thus the scale of the step of that Newton iteration is 0.56346088988609788.
+    #[must_use]
+    pub fn stale_step_limits(
+        &self,
+        r: &NumericG,
+        g: &NumericGeometry,
+    ) -> [f64; crate::measure::derivative::COMPONENTS] {
+        let res = &self.globals.resolutions;
+        if r.derivatives_zeroed.get() {
+            return zero_derivatives(g, res.linear, res.angular).step_limits;
+        }
+        let init = NumericGeometry { angle_scale: 1.0, ..*g };
+        zero_derivatives(&init, res.linear, res.angular).step_limits
+    }
+
     /// `DCM2_derivatives::dm_derivatives_special(ng1, ng2, data, root)` (0x3f4240): the derivatives of a COINCIDENT
     /// of a point and a circle with the help point (refer to [`Self::use_hp_for_deriv_and_residual`]). `r` gives the
     /// records of the two ends. O(1).
@@ -641,10 +665,9 @@ impl<F: Application> System<F> {
     ///    type 12, thus it gets no third derivative.
     ///
     /// The original writes only these derivatives into the vectors (+88) of the two numeric geometries. The other
-    /// derivatives and the step limits (+104) keep the values of an earlier row. The port gives them the values of
-    /// `zero_derivatives` (0x74f260). A point has two freedoms and a circle three, thus `write_derivative_terms`
-    /// reads only the written derivatives. The rank test does not read the step limits, and a Newton step with this
-    /// row stops at its residual ([`Self::write_residual`] of a root that is not a minimum distance root).
+    /// derivatives keep the values of an earlier row, and the step limits (+104) those of the last `zero_derivatives`
+    /// ([`Self::stale_step_limits`]). A point has two freedoms and a circle three, thus `write_derivative_terms`
+    /// reads only the written derivatives.
     ///
     /// Measured with `gdb` in `x2_comsol_circles` (step 896): the first three `mark_resolved` calls (0x683c90) of
     /// `calculate_s_index` call this function one time each, with the root 79.
@@ -701,6 +724,8 @@ impl<F: Application> System<F> {
         let [g1, g2] = ng;
         let mut d1 = zero_derivatives(g1, res.linear, res.angular);
         let mut d2 = zero_derivatives(g2, res.linear, res.angular);
+        d1.step_limits = self.stale_step_limits(r[0], g1);
+        d2.step_limits = self.stale_step_limits(r[1], g2);
         (d1.values[0], d1.values[1]) = (v.x, v.y);
         (d2.values[0], d2.values[1]) = (-v.x, -v.y);
         if g1.kind() == 2 {
@@ -785,7 +810,11 @@ impl<F: Application> System<F> {
                 internal_equal_distance: internal,
             };
             let [mut d1, mut d2] = if fixed_alignment {
-                self.fa_derivative([&ng1, &ng2], [g1, g2], data)
+                // `fa_derivative` (0x4c0100) does not zero the derivatives: the step limits stay.
+                let [mut d1, mut d2] = self.fa_derivative([&ng1, &ng2], [g1, g2], data);
+                d1.step_limits = self.stale_step_limits(r1, &ng1);
+                d2.step_limits = self.stale_step_limits(r2, &ng2);
+                [d1, d2]
             } else if special {
                 self.dm_derivatives_special([r1, r2], [&ng1, &ng2], data, d.circle_roots[1])
             } else {
@@ -799,8 +828,10 @@ impl<F: Application> System<F> {
                     end.values[2] = 0.0;
                 }
             }
-            self.write_derivative_terms(s, r1, number, &d1, j, limits);
-            self.write_derivative_terms(s, r2, number, &d2, j, limits);
+            // `fa_derivative` and `dm_derivatives_special` do not zero the derivatives of the two numeric geometries.
+            let zeroed = !fixed_alignment && !special;
+            self.write_derivative_terms_of(s, r1, number, &d1, j, limits, zeroed);
+            self.write_derivative_terms_of(s, r2, number, &d2, j, limits, zeroed);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
             self.write_equal_dist_and_angle_derivative(s, d_id, number, j);
         }
@@ -991,6 +1022,26 @@ impl<F: Application> System<F> {
         j: &mut Matrix,
         limits: &mut [f64],
     ) {
+        self.write_derivative_terms_of(s, r, row, derivatives, j, limits, true);
+    }
+
+    /// [`Self::write_derivative_terms`] with `zeroed`: `true` if the derivative function of the row zeroed the
+    /// derivatives of the numeric geometry of `r` (`zero_derivatives`, 0x74f260), which then counts for
+    /// [`NumericG::derivatives_zeroed`]. `dm_derivatives_special` (0x3f4240) gives `false`. O(k) in the freedoms.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn write_derivative_terms_of(
+        &self,
+        s: &Subdiagram,
+        r: &NumericG,
+        row: usize,
+        derivatives: &GeometryDerivatives,
+        j: &mut Matrix,
+        limits: &mut [f64],
+        zeroed: bool,
+    ) {
+        if zeroed {
+            r.derivatives_zeroed.set(true);
+        }
         let converted;
         let (r, derivatives) = match self.numerical_set_record(s, r) {
             Some(set) => {

@@ -35,6 +35,7 @@ use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::NodeStatus;
 use crate::model::transform::Transform2d;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::GComp;
@@ -202,6 +203,146 @@ impl<F: Application> System<F> {
                 "process_symmetric_circles_case_1 (0xa469d0) of two tangent symmetric circles in \
                  DCM2_symmetry_implies_identical (0xa6bbd0) comes with task B.4"
             );
+        }
+    }
+
+    /// `DCM2_prune_symmetric_circles(unknown_list, global)` (0xa6e820, decompiled line 1656 of
+    /// `prune_overconstrained`). O(n·b⁴) for n circles with b star bonds each.
+    ///
+    /// The rule needs a SYMMETRIC (global data +52) and a circle (+12). It walks `unknown_list` from the head with a
+    /// new flag. A circle C (the types 2 and 12) with no flag gives the flag to itself and its identicals
+    /// (`set_flag_on_identicals`). Then, for each active star bond of C (`store_all_active(40)`, from the top) with
+    /// the partner P (`star_partner`) and the axis A (slot 287): the prune form of
+    /// `process_symmetric_circles_case_1(C, P, A, null)` (0xa469d0, [`Self::prune_symmetric_circles_case_1`]). With
+    /// more than one star bond and more than 3 circles, the second part follows
+    /// ([`Self::guard_symmetric_circle_centres`]).
+    ///
+    /// Measured with `gdb` in the `matrix` session of the seed 2865: the case 1 prunes a TANGENT of the dimension list
+    /// (a breakpoint on `DCM2_h_node::passify` with a backtrace through `process_symmetric_circles_case_1`). Thus
+    /// `count_constraints` (0x64ce10) of the main partition counts 39 constraints and 36 rows.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::guard_symmetric_circle_centres`] and the prune of slot 58.
+    pub(crate) fn prune_symmetric_circles(&mut self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.symmetric == 0 || data.circles == 0 {
+            return;
+        }
+        let unknown = self.partitions[p].unknown;
+        let mut flag = HashSet::new();
+        for c in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            if !matches!(self.geometry(c).kind.0, 2 | 12) || flag.contains(&c) {
+                continue;
+            }
+            self.ctf_set_flag_on_identicals(c, None, false, &mut flag);
+            let stack = self.active_stack(c, ConstraintKind::SYMMETRY);
+            for &h in &stack {
+                let partner = self.star_partner(h);
+                let axis = self.star_bond_axis(h);
+                self.prune_symmetric_circles_case_1(c, partner, axis);
+            }
+            if stack.len() > 1 && self.partitions[p].global_data.circles > 3 {
+                self.guard_symmetric_circle_centres(c, &stack);
+            }
+        }
+    }
+
+    /// The prune form of `process_symmetric_circles_case_1(C, P, A, null)` (0xa469d0): the circle C, its symmetric
+    /// partner P, and the axis A. O(b) in the TANGENT bonds of C and P.
+    ///
+    /// The first active TANGENT bond of C (`store_all_active(7)`, from the top) to a node in the identity class of P
+    /// (+144, more than 0) gives the d node T. With no such bond, nothing changes. If C or P has an active TANGENT to a
+    /// node in the class of A, T gets slot 58 (`prune`) with the status 14 (`PRUNED`). The make form of the same
+    /// function (a list that is not null) is in [`Self::guard_process_symmetric_circles`].
+    fn prune_symmetric_circles_case_1(&mut self, c: Id<GNode>, partner: Id<GNode>, axis: Id<GNode>) {
+        let in_class = |s: &Self, h: Id<Bond>, x: Id<GNode>| {
+            let class = s.g_nodes[s.other_node(h)].identity_class;
+            class > 0 && class == s.g_nodes[x].identity_class
+        };
+        let Some(first) = self
+            .active_stack(c, ConstraintKind::TANGENT)
+            .into_iter()
+            .find(|&h| in_class(self, h, partner))
+        else {
+            return;
+        };
+        let to_axis = |s: &Self, g: Id<GNode>| {
+            s.active_stack(g, ConstraintKind::TANGENT)
+                .into_iter()
+                .any(|h| in_class(s, h, axis))
+        };
+        if to_axis(self, c) || to_axis(self, partner) {
+            let d = self.bonds[first].d_node;
+            let _ = self.prune_d_node(d, NodeStatus::Pruned);
+        }
+    }
+
+    /// The guard of the second part of `DCM2_prune_symmetric_circles` (0xa6e820, decompiled lines 67 thru 150) for
+    /// the circle C with the star bonds `stack` (from the top). O(b⁴) in the star bonds.
+    ///
+    /// For each bond i with the partner Pi whose concentric point Ki (`concentric_point(Pi, false)`) exists, and
+    /// each bond j with the partner Pj not in the identity class of Pi: the active star bonds of Pj
+    /// (`store_all_active(40)`) must be more than 1. For each such bond k with the partner Q that is not in the class
+    /// of C or of Pi: the concentric point Kq of Q, not in the class of Ki, and the line M through Ki and Kq
+    /// (`line_through_points(Ki, Kq, &h1, &h2, true)`) in the class of the axis of j. Then the first active axis bond
+    /// of M (`store_all_active(41)`) whose star has two perpendicular ends A and B (slots 282 and 283), with A
+    /// parallel or perpendicular to the axis of i, gives the act: slot 58 of the COINCIDENT of h1 with the status 14,
+    /// and `DCM2_prune_repeated_constraint` of the COINCIDENTs of h1 and h2.
+    ///
+    /// # Panics
+    ///
+    /// Where the part acts: the prune of the two COINCIDENTs of `line_through_points` comes with task B.4.
+    fn guard_symmetric_circle_centres(&self, c: Id<GNode>, stack: &[Id<Bond>]) {
+        let class = |s: &Self, x: Id<GNode>| s.g_nodes[x].identity_class;
+        let same = |a: i32, b: i32| a > 0 && a == b;
+        for &hi in stack {
+            let pi = self.star_partner(hi);
+            let Some(ki) = self.concentric_point(pi, false) else {
+                continue;
+            };
+            for &hj in stack {
+                let pj = self.star_partner(hj);
+                if same(class(self, pj), class(self, pi)) {
+                    continue;
+                }
+                let others = self.active_stack(pj, ConstraintKind::SYMMETRY);
+                if others.len() <= 1 {
+                    continue;
+                }
+                for hk in others {
+                    let q = self.star_partner(hk);
+                    let cq = class(self, q);
+                    if same(cq, class(self, c)) || same(cq, class(self, pi)) {
+                        continue;
+                    }
+                    let Some(kq) = self.concentric_point(q, false) else {
+                        continue;
+                    };
+                    if same(class(self, kq), class(self, ki)) {
+                        continue;
+                    }
+                    let Some(m) = self.line_through_points(ki, kq) else {
+                        continue;
+                    };
+                    if !same(class(self, self.star_bond_axis(hj)), class(self, m)) {
+                        continue;
+                    }
+                    let axis_i = self.star_bond_axis(hi);
+                    let acts = self.active_stack(m, AXIS_SYMMETRY).into_iter().any(|h| {
+                        let star = self
+                            .symmetry_star_of_d(self.bonds[h].d_node)
+                            .expect("a d node of the type 41 is a star d node of a symmetry star");
+                        let (a, b) = (self.gact_node(star), self.goth_node(star));
+                        self.perpendicular(a, b) && (self.g_parallel(a, axis_i) || self.perpendicular(a, axis_i))
+                    });
+                    assert!(
+                        !acts,
+                        "the prune of the centre COINCIDENTs in DCM2_prune_symmetric_circles (0xa6e820) comes with task \
+                         B.4"
+                    );
+                }
+            }
         }
     }
 
