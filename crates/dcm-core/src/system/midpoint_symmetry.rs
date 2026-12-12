@@ -496,16 +496,22 @@ impl<F: Application> System<F> {
             self.erase_between_fixed(x);
         }
         self.d_nodes[d].star = None;
+        self.delete_type_nodes(star);
+        self.erase_star_g_node(star);
+    }
+
+    /// `DCM2_g_node::delete_type_nodes()` (0x27e0f0, with `remove_from_type_classes`, 0x27e2b0) of the g node `g`:
+    /// each type node of `g` goes, and the node leaves the member list of its type class. O(t) in the type nodes.
+    pub(crate) fn delete_type_nodes(&mut self, g: Id<GNode>) {
         let classes = &mut self.type_classes;
         classes.type_nodes.retain(|&(node, _, _), &mut class| {
-            if node == star
+            if node == g
                 && let Some(c) = classes.classes.get_mut(class)
             {
-                c.members.retain(|&m| m != star);
+                c.members.retain(|&m| m != g);
             }
-            node != star
+            node != g
         });
-        self.erase_star_g_node(star);
     }
 
     /// `DCM2_midpoint_d_node::get_midpt_axis(&coincident, &line, &made)` (0x6e5c30) of the MIDPOINT d node `d`. O(b)

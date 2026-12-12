@@ -742,19 +742,31 @@ impl<F: Application> System<F> {
         self.bonds[h1].passive && self.bonds[h2].passive
     }
 
-    /// `DCM2_d_node::prune_with_t_nodes(reason, status)` (0x407d90) with no t node: a between-fixed d node does
-    /// not change. Else slot 58 (`DCM2_d_node::prune`, 0x4145f0, [`Self::prune_d_node`]): the handler of an internal
-    /// equal dimension (+288), else `prune_without_t_nodes` (0x4144f0). `in_parallel_with_dependence` (0x408ab0) is
-    /// false for the types of the slice and has no side effect. O(b) for the moves of the two bonds.
+    /// `DCM2_d_node::prune_with_t_nodes(reason, status)` (0x407d90): a between-fixed d node does not change, and the
+    /// result is `false`. Else the t node (+80) of the first bond (+120), then the t node of its pair bond (+64),
+    /// gets `DCM2_t_node::prune_t_star(reason)` (0xaff130, [`Self::prune_t_star`]). Then slot 58
+    /// (`DCM2_d_node::prune`, 0x4145f0, [`Self::prune_d_node`]) gives the result: the handler of an internal equal
+    /// dimension (+288), else `prune_without_t_nodes` (0x4144f0). `in_parallel_with_dependence` (0x408ab0) is false
+    /// for the types of the slice and has no side effect. O(b) for the moves of the two bonds.
+    ///
+    /// The reason goes to the dword +580 of the t node, which no function of the port reads (refer to
+    /// [`Self::prune_t_star`]), thus the port has no argument for it.
     ///
     /// # Panics
     ///
     /// As [`Self::prune_d_node`].
-    pub(crate) fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) {
+    pub(crate) fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) -> bool {
         if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
-            return;
+            return false;
         }
-        let _ = self.prune_d_node(d, status);
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        for h in [first, pair] {
+            if let Some(t) = self.bonds[h].t_node {
+                self.prune_t_star(t);
+            }
+        }
+        self.prune_d_node(d, status)
     }
 
     /// `DCM2_d_node::prune_without_t_nodes(status)` (0x4144f0). The result is `true` unless the first bond is

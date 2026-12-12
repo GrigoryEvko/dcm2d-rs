@@ -928,6 +928,28 @@ mod tests {
         (s, set)
     }
 
+    /// `DCM2_g_node::my_set(true)` (0x5f3c90) gives only a rigid set (the type 10). A member of a scalable set has no
+    /// set for it, thus `DCM2_internal_freedom::add` (0x6610a0) does not measure the member. Measured with `gdb` in
+    /// the `feat` model of the seed 2491 (step 120): the internal freedoms have the states 0 and 1 in
+    /// `DCM2_internal_freedom::prune` (0x65ed10), with two circles of two scalable sets.
+    #[test]
+    fn a_member_of_a_scalable_set_has_no_rigid_set() {
+        let (s, set) = scalable_set(false);
+        let member = s.set_members(set)[0];
+        assert_eq!(s.my_set(member), Some(set));
+        assert_eq!(s.my_rigid_set(member), None);
+        assert!(!s.measured(member));
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Set(GType::Set));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let set = s.add_g(AppPtr::from_addr(1)).expect("a set");
+        let point = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_to_set(point, set);
+        assert_eq!(s.my_rigid_set(point), Some(set));
+        assert!(s.measured(point));
+    }
+
     #[test]
     fn a_scalable_set_with_one_internal_distance_is_resolvable() {
         let (mut s, set) = scalable_set(false);

@@ -495,7 +495,10 @@ impl<F: Application> System<F> {
     ///    estimate.
     /// 2. With the level 1 (0x908cf4): the s index data of the node (+256) gets the estimate as its value, and
     ///    `set_case_from_value` (0x96e3d0) runs two times on it. +488 gets the mask 0x20000000. With `want`, the
-    ///    level becomes 2, because `use_t_nodes` is false.
+    ///    level becomes 2, or with `use_t_nodes` 1 + `a_support_resolvable` (0x908e32). Measured with `gdb` in
+    ///    the feat session 62 (the ellipse app#2 with the fixed points app#1 and app#5): `a_support_resolvable` gives
+    ///    1 in the three `DCM_re_evaluate` calls and 0 in the first `DCM_evaluate`. There the level is 1, and the
+    ///    resolved list after the evaluate holds 1, 5, 2.
     /// 3. The other levels with `prune` can run the equal parallel pruner, which gives `false` in the port.
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130): the point 9 gives the level 1 with the estimate
@@ -526,7 +529,90 @@ impl<F: Application> System<F> {
         index.set_case_from_value();
         (node.s_index, node.s_index_case) = (index.value, index.case);
         node.flags |= super::resolve::S_INDEX_SET;
-        if want { 2 } else { 1 }
+        if !want {
+            return 1;
+        }
+        // With `use_t_nodes`, the level is 1 + `a_support_resolvable` (0x908d3a).
+        if self.use_t_nodes(self.partition_of(g)) {
+            return 1 + i32::from(self.a_support_resolvable(&s));
+        }
+        2
+    }
+
+    /// `DCM2_local_subdiagram::a_support_resolvable()` (0x6843d0): `true` if a node next to the local subdiagram `s`
+    /// can be resolved first. "Resolvable" is slot 165 (`resolvable(null, null, true, null)`, [`Self::resolvable`])
+    /// of the graph node with a code that is not 0. O(n + f + b + t) and the cost of the resolvable tests.
+    ///
+    /// 1. Each fixed record (+80) whose graph node is not unmovable (slot 94).
+    /// 2. Each member (+48) whose graph node has an identity class (+144) that is not positive or that differs from
+    ///    the identity class of the seed (+40).
+    /// 3. Each fixed record whose graph node is a value g node (slot 281, `value_g_node`): each of its active bonds
+    ///    (the count +16 of the list +168, from the head) whose other node (the owner of the pair bond +64) is not in
+    ///    the subdiagram (`contains(g, true, true)`, 0xaafea0). A star d node (slot 324, `rigid_star_d_node`) gives
+    ///    its other two nodes (`other_two_nodes`, 0x9cbf10) in their order. Another d node gives the graph node of the
+    ///    pair bond.
+    /// 4. Each e record (slot 69 of the v node, `actual_e_node`): each term of its cf stack (+240, the array +1032)
+    ///    from the index 0 whose g node has an identity class as in step 2.
+    ///
+    /// The first resolvable node gives `true`. Else the result is `false`.
+    fn a_support_resolvable(&mut self, s: &Subdiagram) -> bool {
+        let seed_class = self.g_nodes[s.seed].identity_class;
+        let other_class = |this: &Self, g: Id<GNode>| {
+            let class = this.g_nodes[g].identity_class;
+            class <= 0 || class != seed_class
+        };
+        let fixed: Vec<Id<GNode>> = s.fixed.iter().map(|r| r.node).collect();
+        for &f in &fixed {
+            let g = self.graph_node(f);
+            if !self.unmovable(g) && self.resolvable(g, true, false).0 != 0 {
+                return true;
+            }
+        }
+        let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
+        for m in members {
+            let g = self.graph_node(m);
+            if other_class(self, g) && self.resolvable(g, true, false).0 != 0 {
+                return true;
+            }
+        }
+        for &f in &fixed {
+            let g = self.graph_node(f);
+            if self.g_nodes[g].value_node.is_none() {
+                continue;
+            }
+            for h in self.active_bonds(g) {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let other = self.bonds[pair].g_node;
+                if self.contains_member(s, other) || s.fixed.iter().any(|r| r.node == other) {
+                    continue;
+                }
+                let d = self.bonds[h].d_node;
+                let candidates = if self.star_of_d(d).is_some() {
+                    let (a, b) = self.star_other_two_nodes(d);
+                    vec![self.graph_node(a), self.graph_node(b)]
+                } else {
+                    vec![self.graph_node(other)]
+                };
+                for c in candidates {
+                    if self.resolvable(c, true, false).0 != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        for &e in &s.equations {
+            let terms: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+            for v in terms {
+                if !other_class(self, v) {
+                    continue;
+                }
+                let g = self.graph_node(v);
+                if self.resolvable(g, true, false).0 != 0 {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// `DCM2_local_subdiagram::mark_resolved(&estimate, position_only)` (0x683c90) of the local subdiagram `s`. The
@@ -1520,6 +1606,10 @@ mod tests {
         s.collect_local_members(&mut sub);
         assert!(sub.g.is_empty() && sub.fixed.len() == 1);
         assert_eq!(s.local_subdiagram_resolvable(c), 0);
+        // `a_support_resolvable` (0x6843d0): the fixed neighbour is unmovable (step 1) and is not a value g node
+        // (step 3), and the subdiagram has no member and no e record. Thus no support can be resolved first.
+        assert!(!s.a_support_resolvable(&sub));
+        assert!(!s.a_support_resolvable(&new_local_subdiagram(c)));
     }
 
     #[test]

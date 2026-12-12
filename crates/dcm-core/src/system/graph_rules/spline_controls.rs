@@ -135,6 +135,11 @@ impl<F: Application> System<F> {
     ) -> bool {
         let mut result = false;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            // A prune with t nodes erases the t star of a bond (`prune_t_star`), and the star is a node of the list.
+            // The walk of the original follows the links of the list, thus it does not visit an erased node.
+            if !self.g_nodes.contains(g) {
+                continue;
+            }
             if let Some(data) = self.g_nodes[g].app_set.as_deref() {
                 let members = data.members;
                 result |= self.imply_spline_control_constraints(members, d, a3);
@@ -228,9 +233,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an interpolation spline, for t nodes, for the new COINCIDENT with a help point (`LABEL_54`, task B.5), for
-    /// `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5), and for a spline in a set that is not rigid with t
-    /// nodes (task B.3).
+    /// For an interpolation spline, for the new COINCIDENT with a help point (`LABEL_54`, task B.5), and for
+    /// `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5). With t nodes, the two prunes are
+    /// `prune_with_t_nodes` (the reasons 2 and 8), and the tests of the new COINCIDENT that read `use_t_nodes` (the
+    /// decompiled lines 465 and 477) are behind the stop of task B.5.
     fn create_coi(
         &mut self,
         g: Id<GNode>,
@@ -250,20 +256,11 @@ impl<F: Application> System<F> {
             if self.spline(g).dependence == INTERP || self.geometry(set).kind.0 == 10 {
                 return false;
             }
-            assert!(
-                !self.use_t_nodes(self.partition_of(g)),
-                "create_coi (0x9a85b0) of a spline in a set with t nodes (prune_with_t_nodes with the reason 8) comes \
-                 with task B.3"
-            );
             return self.create_coi_in_set(g, cp, t, d, a5);
         }
         assert!(
             self.spline(g).dependence != INTERP,
             "the interpolation conditions of create_coi (0x9a85b0) come with task B.3"
-        );
-        assert!(
-            !self.use_t_nodes(self.partition_of(g)),
-            "create_coi (0x9a85b0) with t nodes comes with task B.3"
         );
         if a5 {
             return self.prune_control_point_coincidents(g, cp, t);
@@ -339,7 +336,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             if a5 {
-                if self.d_nodes[node].flags & D_BETWEEN_FIXED == 0 && self.prune_d_node(node, NodeStatus::Pruned) {
+                // `prune_with_t_nodes(8, PRUNED)` (0x407d90).
+                if self.prune_with_t_nodes(node, NodeStatus::Pruned) {
                     result = true;
                 }
                 continue;
@@ -371,8 +369,10 @@ impl<F: Application> System<F> {
 
     /// The branch of `create_coi` (0x9a85b0) with `a5`: each active COINCIDENT bond of the control point `cp`
     /// (`store_all_active`, from the top of the stack) whose pair is on the spline `g`. If the pair has a fixed
-    /// parameter at `t` ([`Self::fixed_parameter_at`]), the d node gets `prune_without_equal_parameter(PRUNED)`
-    /// ([`Self::prune_without_equal_parameter`]), and the result becomes `true`. O(b) in the bonds of `cp`.
+    /// parameter at `t` ([`Self::fixed_parameter_at`]), the d node gets `prune_with_t_nodes(2, PRUNED)`
+    /// ([`Self::prune_with_t_nodes`]) with `use_t_nodes` of the d node (slot 28), else
+    /// `prune_without_equal_parameter(PRUNED)` ([`Self::prune_without_equal_parameter`]). The result becomes `true`
+    /// (the result of `fixed_parameter_at`). O(b) in the bonds of `cp`.
     fn prune_control_point_coincidents(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64) -> bool {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(cp, ConstraintKind::COINCIDENT, None, &mut bonds);
@@ -382,7 +382,12 @@ impl<F: Application> System<F> {
             if self.bonds[pair].g_node != g || !self.fixed_parameter_at(pair, t) {
                 continue;
             }
-            self.prune_without_equal_parameter(self.bonds[h].d_node, NodeStatus::Pruned);
+            let d = self.bonds[h].d_node;
+            if self.use_t_nodes(self.partition_of_d(d)) {
+                let _ = self.prune_with_t_nodes(d, NodeStatus::Pruned);
+            } else {
+                self.prune_without_equal_parameter(d, NodeStatus::Pruned);
+            }
             result = true;
         }
         result

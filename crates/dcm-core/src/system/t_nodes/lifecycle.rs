@@ -109,6 +109,37 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// `DCM2_t_node::prune_t_star(reason)` (0xaff130) of the t node `t`: slot 21 of the t star (+536), if any, and
+    /// then +536 becomes null. O(b) in the bonds of the star and the bond items of their classes.
+    ///
+    /// The function also writes the reason to the dword +580. The writers of +580 are `initialise` (0xb02580),
+    /// `effectively_fix` (0xb019d0), `original_bond_pruned` (0xaff100), and this function, and the port has no reader
+    /// of it, thus the port does not keep it.
+    ///
+    /// `DCM2_t_star` has no own erase: slot 21 is `DCM2_g_node::erase` (0x5fb5b0). For a star g node its steps are:
+    /// slot 21 of the d node (+56) of the head bond of the bond list (+168), until the list is empty (the base erase
+    /// of a `DCM2_t_star_d_node`, 0xb2d6d0, is `DCM2_d_node::erase`, 0x414e70, [`Self::erase_between_fixed`], after
+    /// the erase of the bond items of its two bonds), then `delete_type_nodes` (0x27e0f0), and the erase of the node
+    /// ([`Self::erase_star_g_node`]). The other lists of the g node are empty for a star. The second bond of each
+    /// star d node goes to the head of the list of the star, thus the walk erases the star d node on the t node
+    /// first, and the star d node on the curve last.
+    pub(crate) fn prune_t_star(&mut self, t: Id<GNode>) {
+        let star = self.g_nodes[t].t_node.as_deref_mut().and_then(|data| data.star.take());
+        let Some(star) = star else {
+            return;
+        };
+        let list = self.g_nodes[star].bonds;
+        while let Some(h) = self.bond_lists[list].head() {
+            let d = self.bonds[h].d_node;
+            let [first, second] = self.d_nodes[d].bonds;
+            self.erase_bond_items(second);
+            self.erase_bond_items(first);
+            self.erase_between_fixed(d);
+        }
+        self.delete_type_nodes(star);
+        self.erase_star_g_node(star);
+    }
+
     /// `DCM2_t_star_d_node::satisfied(option, a2, a3)` (slot 107, 0xb2d620) of a star d node `d` of a t star:
     /// `DCM2_t_star::satisfied(0x40000)` (0xb2d7f0) of its star. The result is the same for the three star d nodes of
     /// one star. O(p²) in the degree of a spline, plus the relax of the parameter.

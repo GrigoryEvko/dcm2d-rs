@@ -499,6 +499,34 @@ mod tests {
         );
     }
 
+    /// `prune_with_t_nodes` (0x407d90) of the COINCIDENT of a t node: `prune_t_star` (0xaff130) erases the t star with
+    /// its three star d nodes (the erase of `DCM2_g_node`, 0x5fb5b0, from the head of the bond list of the star), and
+    /// then the COINCIDENT gets the status 14.
+    #[test]
+    fn the_prune_of_a_bond_with_a_t_node_erases_its_t_star() {
+        let (mut s, g, [t1, _]) = two_t_parameter_nodes();
+        let h = s.g_nodes[t1].t_node.as_deref().and_then(|t| t.bond).expect("a bond");
+        s.construct_t_star(t1, h);
+        let star = s.g_nodes[t1].t_node.as_deref().and_then(|t| t.star).expect("a t star");
+        let stars = s.star_d_nodes(star);
+        let point = s.bonds[s.bonds[h].pair.expect("a pair")].g_node;
+        let counts = |s: &System<TestApp>| [g, point, t1].map(|x| s.g_nodes[x].bond_counts.0);
+        let before = counts(&s);
+        let d = s.bonds[h].d_node;
+        assert!(s.prune_with_t_nodes(d, crate::model::status::NodeStatus::Pruned));
+        assert!(!s.g_nodes.contains(star), "the t star goes");
+        assert!(
+            stars.iter().all(|&x| !s.d_nodes.contains(x)),
+            "the three star d nodes go"
+        );
+        assert_eq!(s.g_nodes[t1].t_node.as_deref().and_then(|t| t.star), None);
+        let after = counts(&s);
+        for (b, a) in before.iter().zip(&after) {
+            assert_eq!(a[1], b[1] - 1, "each end loses the bond of its star d node");
+        }
+        assert_eq!(s.d_status(d), crate::model::status::NodeStatus::Pruned as i32);
+    }
+
     #[test]
     fn the_parameter_node_at_an_end_is_the_external_llt_node_and_its_fix_locks_the_help_parameter() {
         let (mut s, g) = ellipse_with_t_nodes();
