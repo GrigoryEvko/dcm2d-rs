@@ -58,10 +58,10 @@ fn an_angle_of_two_lines_is_always_measured() {
     assert!((m - core::f64::consts::FRAC_PI_2).abs() < 1.0e-15);
 }
 
-/// The original does not write the value of a CURVE_LENGTH r node (original UB). The port gives NaN, which fails
-/// each compare of the callers: `linear > |NaN|` is false.
+/// The original does not write the value of a CURVE_LENGTH r node (original UB). The port gives the length of the
+/// curve: the perimeter of the ellipse with the radii 2 and 1 is 9.688448220547675.
 #[test]
-fn a_curve_length_r_node_gives_the_defined_nan() {
+fn a_curve_length_r_node_gives_the_length_of_its_curve() {
     let mut app = TestApp::default();
     app.shapes.insert(2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
     app.dimensions.insert(10, (DType::MajorRadius, 2.0));
@@ -74,9 +74,8 @@ fn a_curve_length_r_node_gives_the_defined_nan() {
     assert_eq!(s.removed_measured_value(VNode::R(radius)), Some(2.0));
     let m = s
         .removed_measured_value(VNode::R(length))
-        .expect("the default case gives 1");
-    assert!(m.is_nan());
-    assert_eq!(s.globals.resolutions.linear.partial_cmp(&m.abs()), None);
+        .expect("the length of an ellipse");
+    assert!((m - 9.688_448_220_547_675).abs() < 1.0e-9, "the length {m}");
 }
 
 #[test]

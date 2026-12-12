@@ -1316,11 +1316,29 @@ impl<F: Application> System<F> {
     /// pattern) as a double, times slot 86. The type 61 gives 1.0. Each other type goes to
     /// [`Self::removed_measured_value`], which measures the radius of a circle.
     ///
+    /// A CURVE_LENGTH r node (the type 25) is a named stop. The original does not write its value (refer to
+    /// [`Self::curve_length_r_measure`]), and the port measures the length of the curve, which fails the compare for
+    /// each curve longer than the resolution. But the sessions that go on from this point differ from the original for
+    /// other causes (task C.1ph, measured with `gdb` in profile matrix; the original with a defined value written into
+    /// the local gives its own trace again):
+    ///
+    /// - Seed 4144: in the first decomposition, `resolve_level` gives the code 23 (a local subdiagram) for two points.
+    ///   The original gives it for one point, and makes three local subdiagrams where the port makes six.
+    /// - Seed 887: the second Newton step of the first numeric subdiagram differs, and `check_step` of the original
+    ///   reads no minimum of the circle radius.
+    /// - Seed 4497: the jiggle of `unfix_and_resolve` starts with another subdiagram (the circle 3 against 21).
+    ///
     /// # Panics
     ///
-    /// Where [`Self::removed_measured_value`] panics: the types other than 3, 27, and 61.
+    /// For a CURVE_LENGTH r node (refer above), and where [`Self::removed_measured_value`] panics: the types other
+    /// than 3, 27, and 61.
     fn r_hit_measured_value(&self, r: Id<RNode>) -> Option<f64> {
         let node = &self.r_nodes[r];
+        assert!(
+            node.kind.0 != 25,
+            "DCM2_scalable_search::r_hit (0x26be10) of a CURVE_LENGTH r node: the decompositions after it differ \
+             (task C.1ph)"
+        );
         match node.kind.0 {
             27 => {
                 let g = self.radius_bond_owner(r);
