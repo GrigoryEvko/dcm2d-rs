@@ -539,9 +539,9 @@ impl<F: Application> System<F> {
     ///    (`collect_members`, 0x686440, with `init_members`) and `process_members` come first in the port, then
     ///    [`Self::subdiagram_resolvable`] with `collect` false: `resolvable` clears the result of `process_members`
     ///    (+357) after the collect. A walk that fails gives no member.
-    /// 3. With the result 1, each member whose node data (+120) has slot 12 calls `regenerating_offset_to_endpoint`,
-    ///    and a result `true` writes 0.0 to `estimate`. Slot 12 is the base function of each node of the port, which
-    ///    gives `false` (refer to `n_freedoms`, 0xab7560). Thus the estimate stays.
+    /// 3. With the result 1, each member that is an offset node (slot 12 of its node data) calls
+    ///    `regenerating_offset_to_endpoint` (0x683af0), and a result `true` writes
+    ///    0.0 to `estimate`.
     ///
     /// The trial path of `resolvable` asks `abort_dcm` two times. Measured with `gdb` in `x2_comsol_model1` (step
     /// 762, the call of `calculate_s_index` at 0x910b51): the kind 0, n = m = s = 3, 2 members, 4 v records, 3 fixed
@@ -641,7 +641,40 @@ impl<F: Application> System<F> {
     fn local_mark_resolved_collected(&mut self, s: &mut Subdiagram, estimate: &mut f64) -> i32 {
         let _ = self.process_members(s);
         let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
-        self.subdiagram_resolvable(s, &mut params, false, Some(estimate))
+        let result = self.subdiagram_resolvable(s, &mut params, false, Some(estimate));
+        if result == 1 && s.g.iter().any(|r| self.regenerating_offset_to_endpoint(s, r.node)) {
+            *estimate = 0.0;
+        }
+        result
+    }
+
+    /// `DCM2_subdiagram::regenerating_offset_to_endpoint(g)` (0x683af0) of the member `g`, the step 3 of
+    /// `DCM2_local_subdiagram::mark_resolved` (0x683c90) for a member that is an offset node (slot 12 of the node
+    /// data). O(m) in the members.
+    ///
+    /// The root curve of `g` (slot 127, the base of its offset tree) must be a member or have its set as a member
+    /// (`contains(root, false, true)`), and must be regenerating now ([`Self::currently_regenerating`]). Else the
+    /// result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a regenerating root: the tests of the single bond of `g`, its partner as a fixed neighbour, and the
+    /// parameter of the help point at an end of the limits of the root (`safe_parameter_values_equal`) come with task
+    /// C.1ow.
+    fn regenerating_offset_to_endpoint(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].offset_parent.is_none() {
+            return false;
+        }
+        let root = self.offset_root(g);
+        let member =
+            s.g.iter()
+                .any(|r| r.node == root || self.my_set(root).is_some_and(|set| set == r.node));
+        if !member || !self.currently_regenerating(root) {
+            return false;
+        }
+        panic!(
+            "the help point at an end of the limits in regenerating_offset_to_endpoint (0x683af0) comes with task C.1ow"
+        )
     }
 
     /// `DCM2_g_node::locally_numerical_resolve(R, U)` (0x903b00): the resolve of the code 23 of
