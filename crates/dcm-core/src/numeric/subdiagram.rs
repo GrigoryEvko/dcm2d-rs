@@ -1825,9 +1825,9 @@ impl<F: Application> System<F> {
     ///    the box of `derivatives` (0xabd360) adds it.
     /// 2. Else, if the d node is flagged and the offset base of `g` (slot 13 of the node data +120, `offset_base`) is
     ///    not `g`, the point of the offset base at slot 4 of the help object (`parameter(true)`) goes into the box. The
-    ///    flagged d nodes are the d nodes of the v records, thus the step 2 needs a d node that is flagged and has no
-    ///    v record. The port has no offset node: the base `DCM2_g_node_data::offset_base` (0x2813f0) gives `g`. Thus
-    ///    the step 2 adds nothing.
+    ///    flagged d nodes are the d nodes of the v records, thus the step 2 needs a d node of a v record outside the
+    ///    numerics. The base of a node that is not an offset (`DCM2_g_node_data::offset_base`, 0x2813f0) is `g`, thus
+    ///    only an offset node adds a point here: the point of the spline base (slot 61 with `true` and the side 2).
     ///
     /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0): the point of the spline
     /// ([`System::spline_point`]) at the parameter of `vector`, which in the apply states 6 and 9 does not subtract
@@ -1844,7 +1844,30 @@ impl<F: Application> System<F> {
             let node = &self.d_nodes[d];
             let end = usize::from(node.bonds[0] != h);
             let (parameter, vector) = (&node.data.parameters[end], &node.data.vectors[end]);
-            if (parameter.is_none() && vector.is_none()) || !s.numerics || !s.v.iter().any(|v| v.node == VNode::D(d)) {
+            let flagged = s.v.iter().any(|v| v.node == VNode::D(d));
+            if (parameter.is_none() && vector.is_none()) || !flagged {
+                continue;
+            }
+            if !s.numerics {
+                // The step 2: a flagged d node with no numeric v record on an offset node. The point of the base of
+                // the offset tree at `parameter(true)` of the help object (slot 4) goes into the box (slot 61 of the
+                // geometry of the base with `true` and the side 2).
+                let base = self.offset_root(g);
+                if base == g {
+                    continue;
+                }
+                let Some(p) = parameter else {
+                    panic!(
+                        "slot 4 of a help vector of an offset node in box_parametric (0xaa9020) comes with task C.1ow"
+                    )
+                };
+                assert!(
+                    self.geometry(base).kind == GeometryKind::SPLINE,
+                    "slot 61 of the base of the geometry type {} of an offset node in box_parametric (0xaa9020) comes \
+                     with task B.3",
+                    self.geometry(base).kind.0
+                );
+                bbox.add(self.spline_point(base, p.help.parameter(state, true)));
                 continue;
             }
             let point = if let Some(p) = parameter {

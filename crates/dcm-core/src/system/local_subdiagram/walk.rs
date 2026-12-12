@@ -198,6 +198,27 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// The walk of the offsets of `g` in `collect_local_subdiagram` (0x684c40, `LABEL_119`): each offset of the offset
+    /// list (+192, from its head: the newest offset first) takes [`Self::local_walk`] with the arguments of the walk of
+    /// `g`. The first walk that fails gives `false`. O(n²) for the walks below the offsets.
+    #[allow(clippy::too_many_arguments)]
+    fn local_walk_offsets(
+        &self,
+        seed: Id<GNode>,
+        g: Id<GNode>,
+        data: &mut LocalData,
+        step: LocalStep,
+        a6: i32,
+        from: Option<Id<DNode>>,
+        counter: &mut Option<i32>,
+    ) -> bool {
+        self.g_nodes[g]
+            .offsets
+            .iter()
+            .rev()
+            .all(|&o| self.local_walk(seed, o, data, step, a6, from, counter))
+    }
+
     /// `DCM2_g_node::collect_local_subdiagram(data, kind, false, false, null, a6, a7, from)` (0x684c40) of the
     /// node `g`. `seed` is the seed of the subdiagram (the local data +8), `a6` is the count of the rows of the
     /// caller, `from` is the d node of the bond of the caller, and `counter` is the freedom counter a7 (`None` for
@@ -236,9 +257,13 @@ impl<F: Application> System<F> {
     /// [`Self::local_walk_equal_size`]. The port has no FOA solve (`solving_for_foa` is false), thus the walk does not
     /// test it.
     ///
-    /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
-    /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
-    /// example the type 19). Thus the walk does not test them.
+    /// The offset curves (the decompiled lines 135 thru 210): an offset node (slot 12 of the node data) with the status
+    /// 11 walks only its offsets ([`Self::local_walk_offsets`]) and gives `true`. An offset node that is a member
+    /// gives `true`. With no counter, the limit of an offset node is the freedoms of the base of its tree (slot 13),
+    /// and the angular freedoms (v82) are always those of the base. After step 3, the offsets of the node take the
+    /// walk with the same arguments. Measured with `gdb` in the matrix model of the seed 2397: without the offsets,
+    /// the local subdiagram of the spline 0xdc00120 missed its offset 0xdc00170, and the spline got the code 4 in
+    /// place of 23.
     ///
     /// With the symmetric pairs (`step.pairs`, the argument a3 of the original), the walk has three more steps:
     ///
@@ -267,8 +292,15 @@ impl<F: Application> System<F> {
             data.push_fixed(g);
             return true;
         }
+        // Slot 12 of the node data (`offset_node`) and slot 13 (`offset_base`, the root of the offset tree).
+        let offset_node = self.g_nodes[g].offset_parent.is_some();
+        let base = self.offset_root(g);
+        if offset_node && self.g_status(g) == super::super::resolve::RESOLVED {
+            // The decompiled lines 136 thru 145: a resolved offset node walks only its own offsets.
+            return self.local_walk_offsets(seed, g, data, step, a6, from, counter);
+        }
         if !data.push_member(g) {
-            return false;
+            return offset_node;
         }
         let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
         data.freedoms += freedoms;
@@ -277,10 +309,16 @@ impl<F: Application> System<F> {
                 *sum += freedoms;
                 *sum
             }
+            None if offset_node => i32::try_from(self.g_nodes[base].freedoms).unwrap_or(i32::MAX),
             None if kind == 0 => 3,
             None => freedoms,
         };
-        let angular = super::super::resolve::angular_freedoms(self.geometry(g).kind);
+        // v82 is slot 83 of the base of the offset tree (the decompiled line 173), the node itself for a node that is
+        // not an offset.
+        let angular = super::super::resolve::angular_freedoms(self.geometry(base).kind);
+        if !self.local_walk_offsets(seed, g, data, step, a6, from, counter) {
+            return false;
+        }
         let star_partners = if step.pairs {
             self.local_star_partners(g)
         } else {

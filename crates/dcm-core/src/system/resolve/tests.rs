@@ -243,6 +243,29 @@ fn a_circle_with_a_parametric_partner_of_three_bonds_is_locally_numerical() {
     assert_eq!(s.circle_resolvable_type(c, &u2), 23);
 }
 
+/// The ellipse 1 with the offsets 2 and 3 (in the sequence of their adds), and the offset 4 of the offset 2.
+/// `move_now_resolvable_tree_to_unknown_list` (0x903850) of the base walks the offset list +192 from its head (the
+/// newest offset first) and moves each subtree before its root. Each move puts the node at the head of U, thus U
+/// holds, from its head, the base, the offset 2, the offset 4, and the offset 3. A second walk moves nothing.
+#[test]
+fn the_tree_walk_moves_the_newest_offset_first_and_the_base_last() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0));
+    let base = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+    let o2 = s.add_offset_g(AppPtr::from_addr(2), base).expect("an offset ellipse");
+    let o3 = s.add_offset_g(AppPtr::from_addr(3), base).expect("an offset ellipse");
+    let o4 = s
+        .add_offset_g(AppPtr::from_addr(4), o2)
+        .expect("an offset of an offset");
+    let p = s.partition_of(base);
+    let unknown = s.g_lists.insert(crate::model::list::NodeList::new());
+    s.move_now_resolvable_tree_to_unknown_list(p, base, unknown);
+    let order = crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, unknown);
+    assert_eq!(order, vec![base, o2, o4, o3]);
+    s.move_now_resolvable_tree_to_unknown_list(p, base, unknown);
+    assert_eq!(crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, unknown), order);
+}
+
 /// The point 1 with five DISTANCE d nodes to the points 2 thru 6 has more than four support bonds, thus the root
 /// −1. The allowed roots 0 keep the old root and give `false`, 2 keep it and give `true`, and 1 write −1 and give
 /// `true`.

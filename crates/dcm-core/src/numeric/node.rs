@@ -111,7 +111,8 @@ impl<F: Application> System<F> {
     ///    [`Self::numerical_passify_all_active`]. The second loop gives each d node `move_dependent` (with the same
     ///    test), then [`Self::numerical_move_supports`].
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
-    ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
+    ///    `move_now_resolvable_tree_to_unknown_list` ([`Self::move_now_resolvable_tree_to_unknown_list`]) with the
+    ///    base of its offset tree (slot 13 of the node data, [`Self::offset_root`]).
     /// 7. The function deletes the rows of the list +304. It subtracts the sum of their `constraint_decrement` (slot 72,
     ///    0x6cf9d0, which gives 0 for each row) from +2452 of the partition, which the port does not keep. The list
     ///    +344 has no item in the port.
@@ -123,7 +124,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If `node` has no subdiagram, or for a member with offsets. Also as the slots of the d nodes.
+    /// If `node` has no subdiagram. Also as the slots of the d nodes.
     pub fn subdiagram_resolve(
         &mut self,
         p: Id<Partition>,
@@ -210,6 +211,14 @@ impl<F: Application> System<F> {
                 self.renormalised_move_dependent(p, d, unknown);
             }
             self.numerical_move_supports(p, &s, d, unknown);
+        }
+        // The members from the index 0 of the array +56: an offset node or a node with offsets moves the base of its
+        // offset tree (slot 13 of the node data) with the tree.
+        for &g in &members {
+            if self.g_nodes[g].offset_parent.is_some() || !self.g_nodes[g].offsets.is_empty() {
+                let base = self.offset_root(g);
+                self.move_now_resolvable_tree_to_unknown_list(p, base, unknown);
+            }
         }
         s.rows.clear();
         self.estimate_size_in_view_mode(&mut s);

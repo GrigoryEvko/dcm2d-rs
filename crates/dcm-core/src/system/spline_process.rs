@@ -25,7 +25,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::spline_fast::FastSplineSolver;
-use super::spline_interp::G_COI;
+use super::spline_interp::{COI, G_COI};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::help_parameter::{HelpParameter, ParameterEnd};
@@ -453,7 +453,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_ic_node::process_interp_dependent()` (0x627ab0) of the condition `i` of the spline `g`, with the system
     /// dimension list `d`, for a `G_COI` condition with the duration `ALWAYS` or 3 and no t node. O(b) in the bonds of
-    /// `g`.
+    /// `g`. A `COI` condition (the case 0) goes to [`Self::process_interp_coi`].
     ///
     /// 1. `make_var_interp_d_node` (0x622080) returns at once, because the two v nodes (+112, +120) are null: the add
     ///    of the port stops for an interpolation v node.
@@ -477,11 +477,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a condition that is not `G_COI` (an internal point, a line, or a variable), for another duration (an
+    /// For a condition that is not `G_COI` or `COI` (a line or a variable), for another duration (an
     /// internal point on the spline), and for a point that is already coincident to the spline (`fixed_parameter_at`
     /// and `has_defined_parameter`), task B.3. With t nodes, at `process_t_interp_g_coi` (task C.1ml).
     fn process_interp_dependent(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
         let c = self.spline(g).conditions[i];
+        if c.kind == COI {
+            self.process_interp_coi(g, i, d);
+            return;
+        }
         assert!(
             c.kind == G_COI,
             "process_interp_dependent (0x627ab0) of a condition of the type {} comes with task B.3",
@@ -521,6 +525,67 @@ impl<F: Application> System<F> {
         if at_end {
             self.make_fixed_parameter(h, 0);
         }
+    }
+
+    /// The case 0 (`COI`) of `DCM2_ic_node::process_interp_dependent()` (0x627ab0, decompiled lines 90 thru 196) for
+    /// the condition `i` of the spline `g`, with the system dimension list `d`. O(1).
+    ///
+    /// 1. The position is the vector of the condition (+80): a `COI` condition has no g node (+104).
+    /// 2. A new `DCM2_point` at the position, and its g node of the type 0 (the constructor 0x5e4ee0 with `a6` = 1) at
+    ///    the head of the unknown list (+56): internal, with the next creation number. The identity class (+144) is
+    ///    −1. `store_in_cache` has no positions cache in the port.
+    /// 3. The duration `ALWAYS` (1) gives slot 86 (`DCM2_g_node::fix`, 0x5f74f0): slot 55 of an internal node gives 1,
+    ///    thus only the fixed state 0. The duration `ALWAYS_NON_RIGID` (3) gives slot 91 (`freeze(false)`, 0x5e6240):
+    ///    the free node becomes frozen. The durations `REFRESH_ONLY` (0) and `CREATION_ONLY` (2) leave the point free.
+    /// 4. `make_constraint(g, point, DEPENDENCE, D, null, false, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0,
+    ///    [`Self::make_unpruned_constraint`]): its first bond goes to +152. The bit 0x200 of +228 is not in the port.
+    /// 5. With no t nodes: a spline with no limits (slot 66), or a parameter between lo + a and hi − a (the parametric
+    ///    accuracy a, slot 187), ends the function. At an end, only the duration `CREATION_ONLY` acts: the IDENTICAL
+    ///    of the point and a point on the spline with a fixed parameter at t.
+    ///
+    /// # Panics
+    ///
+    /// For a `COI` condition with a g node, for t nodes (`make_coincident`, 0x9a0300), and for the duration
+    /// `CREATION_ONLY` at an end of the spline (task B.3).
+    fn process_interp_coi(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
+        let c = self.spline(g).conditions[i];
+        assert!(
+            c.g_node.is_none(),
+            "process_interp_dependent (0x627ab0) of a COI condition with a g node comes with task B.3"
+        );
+        let p = self.partition_of(g);
+        assert!(
+            !self.use_t_nodes(p),
+            "process_interp_dependent (0x627ab0) of a COI condition with t nodes (make_coincident, 0x9a0300) comes \
+             with task B.3"
+        );
+        let position = d3u::geom::Vec2::new(c.vector[0], c.vector[1]);
+        let mut geometry = super::nodes::Geometry::new(GeometryKind::POINT, dcm_types::AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(crate::model::geometry::GeometryValue::Point { position });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let point = self.insert_g_node(geometry, bonds);
+        let unknown = self.partitions[p].unknown;
+        crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, point, Some(unknown), None);
+        self.set_creation_number(point);
+        self.g_nodes[point].identity_class = -1;
+        match c.duration {
+            1 => self.set_fixed_state(point, FixedState::FIXED, 0),
+            3 => self.set_fixed_state(point, FixedState::FROZEN, 0),
+            _ => {}
+        }
+        let dependence = self.make_unpruned_constraint(g, point, ConstraintKind::DEPENDENCE, d);
+        let bond = self.d_nodes[dependence].bonds[0];
+        self.spline_mut(g).conditions[i].dependence = Some(bond);
+        let t = c.parameter;
+        let limits = self.spline(g).limits;
+        let accuracy = limits.accuracy(self.globals.resolutions.relative);
+        let inside = crate::branch::jbe(limits.lo + accuracy, t) && crate::branch::jbe(t, limits.hi - accuracy);
+        assert!(
+            !limits.limited || inside || c.duration != 2,
+            "the IDENTICAL of a COI condition with the duration CREATION_ONLY at an end of the spline in \
+             process_interp_dependent (0x627ab0) comes with task B.3"
+        );
     }
 
     /// `DCM2_spline_g_node_data::create_cp_dependence_bonds(D)` (0x99ff70) of the spline `g`. O(n + b) in the n control
