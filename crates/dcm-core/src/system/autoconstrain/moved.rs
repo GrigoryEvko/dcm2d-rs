@@ -645,3 +645,64 @@ impl<F: Application + Automatic> System<F> {
         out
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A line along x and the points of `points`, each with an application COINCIDENT to the line. Return the system,
+    /// the line, and the points.
+    fn line_with_points(points: &[[f64; 2]]) -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        for (k, &p) in points.iter().enumerate() {
+            app.shapes.insert(k + 2, Shape::Point(p));
+            app.dimensions.insert(k + 100, (DType::Coincident, 0.0));
+        }
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let nodes: Vec<Id<GNode>> = (0..points.len())
+            .map(|k| s.add_g(AppPtr::from_addr(k + 2)).expect("a point"))
+            .collect();
+        for (k, &p) in nodes.iter().enumerate() {
+            s.add_d(AppPtr::from_addr(k + 100), line, p).expect("a coincident");
+        }
+        (s, line, nodes)
+    }
+
+    #[test]
+    fn perpendicular_turns_a_vector_by_minus_a_right_angle() {
+        assert_eq!(perpendicular(Vec2::new(1.0, 2.0)), Vec2::new(2.0, -1.0));
+    }
+
+    /// The coincident points of a line with a direction x of 0.1 or more come with the larger x first, and a point
+    /// nearer than mL to the last output point is not an output.
+    #[test]
+    fn the_coincident_points_of_a_line_come_by_x_and_the_near_points_merge() {
+        let (s, line, p) = line_with_points(&[[1.0, 0.0], [3.0, 0.0], [1.0 + 1.0e-9, 0.0], [-2.0, 0.0]]);
+        assert_eq!(s.collect_app_coi_points(line, 1.0e-6), vec![p[1], p[2], p[3]]);
+        assert_eq!(
+            s.collect_app_coi_points(line, 10.0),
+            vec![p[1]],
+            "each point is nearer than mL to the first"
+        );
+    }
+
+    /// A point whose group of coincident points has no other relation does not go onto the point stack: `JCEC_recurse`
+    /// walks the COINCIDENT d nodes with the bit 0 of +296 only. A d node with no such bit is another relation.
+    #[test]
+    fn jcec_recurse_finds_another_relation_at_a_plain_coincident() {
+        let (s, line, p) = line_with_points(&[[1.0, 0.0]]);
+        let (mut group, mut other) = (BTreeSet::new(), false);
+        s.jcec_recurse(p[0], &mut group, &mut other, &BTreeSet::new());
+        assert!(group.contains(&p[0]));
+        let bond = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[p[0]].bonds)[0];
+        let flagged = s.d_nodes[s.bonds[bond].d_node].flags & 1 != 0;
+        assert_eq!(other, !flagged);
+        assert_eq!(group.contains(&line), flagged);
+    }
+}
