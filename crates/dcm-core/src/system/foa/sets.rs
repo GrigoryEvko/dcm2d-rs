@@ -358,10 +358,11 @@ impl<F: Application> System<F> {
         };
         // The matrix M of the original (5 × 4, 20 values) keeps its values in the inline buffer of 25 values (+24),
         // and the constructor writes 0 into the first 20 only. The second scale freedom of a bi-scalable set (the
-        // type 9, the component 4) reads M(i, 4), the values 20 thru 24 of the buffer, which nothing writes: the
-        // original reads stack memory there. Measured with `gdb` in the api session of the seed 1745: the values are
-        // denormal numbers (the bits of stack addresses, for example 0x00007ffff531bcbf), thus each product with them
-        // is ignorable (`ignorable_dependence`). The port gives that column the value 0.0.
+        // type 9, the component 4) reads M(i, 4), the values 20 thru 24 of the buffer, which nothing writes: a defect
+        // of the original, which reads stack memory there (measured with `gdb` in the api session of the seed 1745:
+        // the bits of stack addresses, for example 0x00007ffff531bcbf). The column is one column past the size of M.
+        // `foa_in_set_derivatives` writes no scale value for the type 9 (its first scale column 3 also stays 0 from
+        // the constructor), thus a matrix of the correct size gives 0.0 for the column 4 too. The port gives 0.0.
         let mut m = Matrix::zeros(SET_ROWS, SET_COLUMNS + 1);
         in_set_derivatives(a1, &member, &mut m, &set_end, direction, e1);
         let rows = i32::try_from(a2.rows()).unwrap_or(i32::MAX);
@@ -694,6 +695,26 @@ mod tests {
         assert_eq!(second, [0x3fc7_e377_c227_745a, (-0.0f64).to_bits()]);
         let (_, third) = point_rows(&point(Vec2::new(101.0, f64::from_bits(0x4020_ffff_ffff_ffff))));
         assert_eq!(third, [0xbc9f_d9f5_02df_45d3, 0xbfd7_e377_c227_745e]);
+    }
+
+    /// The two scale columns (3 and 4) of a bi-scalable set stay 0.0. The original reads the column 4 past the end
+    /// of its matrix, and the port gives the value of a matrix of the correct size.
+    #[test]
+    fn the_scale_columns_of_a_bi_scalable_set_are_0() {
+        let mut a1 = Matrix::zeros(2, 2);
+        let mut m = Matrix::zeros(SET_ROWS, SET_COLUMNS + 1);
+        let member = point(Vec2::new(101.0, 9.0));
+        in_set_derivatives(
+            &mut a1,
+            &member,
+            &mut m,
+            &set_end(),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(1.0, 0.0),
+        );
+        for i in 0..5 {
+            assert_eq!((get_at(&m, i, 3), get_at(&m, i, 4)), (0.0, 0.0), "the row {i}");
+        }
     }
 
     #[test]

@@ -20,9 +20,10 @@ pub enum HelpDimension {
 }
 
 /// The help parameter of an end with no help object for a defined implementation of
-/// `DCM2_dimension_data::dimension_parameter` (0x384810), which sets its local to 0.0 before slot 15: the value of an
-/// end with a help vector. The original returns its unset local (an undefined behaviour), thus the comparison of the
-/// generated models with this path has the rows of `dcm_oracle::known::ORIGINAL_UB`.
+/// `DCM2_dimension_data::dimension_parameter` (0x384810), which sets its local to 0.0 before slot 15. The value is the
+/// convention of the original for a help object with no parameter: slot 4 of a help vector (0x619b50) gives 0.0. The
+/// original returns its unset local (an undefined behaviour), thus the comparison of the generated models with this
+/// path has the rows of `dcm_oracle::known::ORIGINAL_UB`.
 pub const DEFINED_HELP_PARAMETER: f64 = 0.0;
 
 /// Stop at an entry of the curve subsystem that has no port.
@@ -83,5 +84,13 @@ impl<F: Application> System<F> {
             (None, None) => None,
         };
         (i32::from(data.single_geometry), [value(0), value(1)])
+    }
+
+    /// [`Self::help_parameters`] with [`DEFINED_HELP_PARAMETER`] for an end with no help object, where the original
+    /// returns its unset local (`DCM2_dimension_data::dimension_parameter`, 0x384810). O(1).
+    #[must_use]
+    pub fn defined_help_parameters(&self, d: HelpDimension) -> (i32, [f64; 2]) {
+        let (result, values) = self.help_parameters(d);
+        (result, values.map(|v| v.unwrap_or(DEFINED_HELP_PARAMETER)))
     }
 }

@@ -431,11 +431,22 @@ fn anorm_is_positive(a: &Matrix) -> bool {
 
 /// Return `true` if the original can decompose `a` without a write outside its arrays.
 ///
-/// If the decomposition of the port succeeds, it had `anorm > 0`. If it does not succeed with finite values, and
-/// [`anorm_is_positive`] is true, the QR phase stopped after 30 sweeps, and the input is safe.
+/// If the decomposition of the port succeeds with a singular value that is not 0, it had `anorm > 0`. A success with
+/// only zero singular values is the zero decomposition of `anorm` 0, which the original does not reach. If it does
+/// not succeed with finite values, and [`anorm_is_positive`] is true, the QR phase stopped after 30 sweeps, and the
+/// input is safe.
 fn svd_is_safe(a: &Matrix) -> bool {
     let mut w = vec![0.0; a.cols()];
-    form_nr_svd(a, &mut w, None, None, None, None).solved || anorm_is_positive(a)
+    if form_nr_svd(a, &mut w, None, None, None, None).solved {
+        return !zero_decomposition(&w);
+    }
+    anorm_is_positive(a)
+}
+
+/// Return `true` for the singular values of the zero decomposition (`anorm` 0) of the port: one or more values,
+/// each 0.
+fn zero_decomposition(w: &[f64]) -> bool {
+    !w.is_empty() && w.iter().all(|&value| value == 0.0)
 }
 
 /// Return the matrix `J` with zero rows to `max(rows, cols)` rows, as the degenerate solve makes it.
@@ -480,13 +491,14 @@ fn degenerate_hazard(input: &Degenerate) -> Option<Unsafe> {
     if !form_nr_svd(&full, &mut w, None, None, None, None).solved {
         return (!anorm_is_positive(&full)).then_some(Unsafe::Anorm);
     }
+    if zero_decomposition(&w) {
+        return Some(Unsafe::Anorm);
+    }
     sort_descending(&mut w);
     if input.angular_resolution > w[0] {
         return None;
     }
-    truncation_index(&w, m, largest, input.angular_resolution)
-        .is_none()
-        .then_some(Unsafe::Index)
+    (truncation_index(&w, m, largest, input.angular_resolution) == w.len()).then_some(Unsafe::Index)
 }
 
 // The property runner.

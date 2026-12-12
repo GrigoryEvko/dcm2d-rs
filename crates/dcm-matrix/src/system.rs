@@ -139,8 +139,10 @@ impl PluFactors {
 /// 4. For the last pivot `d` with the row scale `s`, the matrix is singular if `s < 10ε`, or if
 ///    `-10ε s <= d <= 10ε s`. A NaN in `d` does not cause a singular matrix.
 ///
-/// For `n = 0`, the original reads the value before its scale array. That value is the address of the
-/// array, a denormal less than 10ε, thus the original reports a singular matrix. This port returns `None`.
+/// For `n = 0` the port returns the empty factorisation: a 0 x 0 matrix is not singular, and its
+/// solve writes nothing. A defect of the original: it skips the scale loop, and the test of the last
+/// pivot reads the value before its scale array (`scale[-1]`, the address of the array, a denormal
+/// less than 10ε), thus it reports a singular matrix.
 ///
 /// # Panics
 ///
@@ -148,7 +150,11 @@ impl PluFactors {
 #[must_use]
 pub fn plu_factorise(n: usize, a: &[f64]) -> Option<PluFactors> {
     if n == 0 {
-        return None;
+        return Some(PluFactors {
+            n,
+            lu: Vec::new(),
+            pivots: Vec::new(),
+        });
     }
     let mut lu = a[..n * n].to_vec();
     let mut scale = vec![0.0; n];
@@ -540,9 +546,14 @@ mod tests {
         assert!(plu_factorise(3, &[1.0, 0.0, 0.0, 0.0, ok, 0.0, 0.0, 0.0, 1.0]).is_some());
         // Two equal rows: the last pivot is 0.
         assert!(plu_factorise(3, &[1.0, 2.0, 3.0, 1.0, 2.0, 3.0, 0.0, 1.0, 5.0]).is_none());
-        // A zero matrix and an empty matrix.
+        // A zero matrix is singular. An empty matrix is not: its factorisation is empty, and its solve writes
+        // nothing.
         assert!(plu_factorise(3, &[0.0; 9]).is_none());
-        assert!(plu_factorise(0, &[]).is_none());
+        let empty = plu_factorise(0, &[]).expect("the factorisation of a 0 x 0 matrix");
+        assert!(empty.n() == 0 && empty.lu().is_empty() && empty.pivots().is_empty());
+        let mut x = [7.0];
+        assert!(solve_nxn(0, &[], &[], &mut x));
+        assert_eq!(x, [7.0]);
         // One unknown: only the test of the last pivot applies.
         assert!(plu_factorise(1, &[3.0]).is_some());
     }
