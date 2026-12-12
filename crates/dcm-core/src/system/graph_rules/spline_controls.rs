@@ -214,8 +214,9 @@ impl<F: Application> System<F> {
     /// `create_coi(g, knot, index, list, D, a5, stack)` (0x9a85b0) of the spline `g`: the control point `index` at the
     /// knot `knot`. O(b) in the bonds of the control point and of the spline.
     ///
-    /// A null control point gives `false`. The port has no set, thus `my_set(g)` is null. Slot 52 of the node data
-    /// (`an_interp_dependent_spline`) is false for a spline that is not an interpolation spline. Then:
+    /// A null control point gives `false`. A spline in a set (`my_set`) gives `false` for an interpolation spline
+    /// (slot 52 of the node data, `an_interp_dependent_spline`) or a rigid set (the type 10), else the result of
+    /// [`Self::create_coi_in_set`]. Then, for a spline in no set:
     ///
     /// - With `a5`: [`Self::prune_control_point_coincidents`].
     /// - Without `a5`: [`Self::guard_points_at_the_knot`] on the stack of the bonds to the other nodes. Then the
@@ -228,14 +229,14 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an interpolation spline, for t nodes, for the new COINCIDENT with a help point (`LABEL_54`, task B.5), for
-    /// `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5), and for a spline in a set that is not rigid (task B.5).
-    /// A spline in a rigid set gives `false` at once.
+    /// `DCM2_g_node::allowed_implication` (0x5e6f50, task B.5), and for a spline in a set that is not rigid with t
+    /// nodes (task B.3).
     fn create_coi(
         &mut self,
         g: Id<GNode>,
         knot: usize,
         index: usize,
-        _d: Id<NodeList<DNode>>,
+        d: Id<NodeList<DNode>>,
         a5: bool,
         others: &[Id<Bond>],
     ) -> bool {
@@ -244,13 +245,17 @@ impl<F: Application> System<F> {
         };
         // A spline in a set (`my_set`, decompiled lines 135 and 558 thru 564): slot 52 of the node data gives the result
         // 0 at once if it is `true`. A rigid set (the type 10) also gives 0.
+        let t = self.spline(g).curve.knots[knot];
         if let Some(set) = self.my_set(g) {
+            if self.spline(g).dependence == INTERP || self.geometry(set).kind.0 == 10 {
+                return false;
+            }
             assert!(
-                self.spline(g).dependence == INTERP || self.geometry(set).kind.0 == 10,
-                "the COINCIDENT bonds of the control point of a spline in a set that is not rigid in create_coi \
-                 (0x9a85b0) come with task B.5"
+                !self.use_t_nodes(self.partition_of(g)),
+                "create_coi (0x9a85b0) of a spline in a set with t nodes (prune_with_t_nodes with the reason 8) comes \
+                 with task B.3"
             );
-            return false;
+            return self.create_coi_in_set(g, cp, t, d, a5);
         }
         assert!(
             self.spline(g).dependence != INTERP,
@@ -260,7 +265,6 @@ impl<F: Application> System<F> {
             !self.use_t_nodes(self.partition_of(g)),
             "create_coi (0x9a85b0) with t nodes comes with task B.3"
         );
-        let t = self.spline(g).curve.knots[knot];
         if a5 {
             return self.prune_control_point_coincidents(g, cp, t);
         }
@@ -300,6 +304,69 @@ impl<F: Application> System<F> {
             }
         }
         false
+    }
+
+    /// The branch of `create_coi` (0x9a85b0, decompiled lines 558 thru 643) for a spline `g` in a set that is not rigid
+    /// (not the type 10), with the control point `cp` at the knot value `t`. O(b) in the bonds of `g`.
+    ///
+    /// `store_all_active(g, COINCIDENT)` gives the bonds, from the top of the stack. Each bond on `g` whose d node is
+    /// not between fixed geometries (bit 1 of +296), with a point at the other end, acts if the identity class of the
+    /// point is the class of `cp` (more than 0) with `a5`, or another class without `a5`, and if the bond has a fixed
+    /// parameter at `t` ([`Self::fixed_parameter_at`]):
+    ///
+    /// - With `a5`: `prune_with_t_nodes(8, PRUNED)` of the d node. A d node that the prune changes makes the result
+    ///   `true`.
+    /// - Without `a5`: if `cp` and the point are not in one set, have different classes (+144), are not coincident
+    ///   (`coincident_to`), and `allowed_implication(cp, point)` is `true`, and if one of them is free (+140 is not
+    ///   0) or their COINCIDENT measure (`DCM2_dm_measure_dimension(cp, point, COINCIDENT)`) is less than L: the
+    ///   IDENTICAL of `cp` and the point (`make_constraint(8)`, 0x5f12d0) at the head of `d`, and the result `true`.
+    fn create_coi_in_set(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>, a5: bool) -> bool {
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let mut result = false;
+        for &h in bonds.iter().rev() {
+            let node = self.bonds[h].d_node;
+            if self.bonds[h].g_node != g || self.d_nodes[node].flags & D_BETWEEN_FIXED != 0 {
+                continue;
+            }
+            let point = self.other_node(h);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let (class, other) = (self.g_nodes[cp].identity_class, self.g_nodes[point].identity_class);
+            let same_class = other > 0 && class == other;
+            if a5 != same_class || !self.fixed_parameter_at(h, t) {
+                continue;
+            }
+            if a5 {
+                if self.d_nodes[node].flags & D_BETWEEN_FIXED == 0 && self.prune_d_node(node, NodeStatus::Pruned) {
+                    result = true;
+                }
+                continue;
+            }
+            let set = self.my_set(cp);
+            let one_set = set.is_some() && set == self.my_set(point);
+            if one_set || class == other || self.coincident_to(cp, point) || !self.allowed_implication(cp, point) {
+                continue;
+            }
+            let free = |x: Id<GNode>| self.g_nodes[x].fixed.0 != 0;
+            let near = free(cp) || free(point) || {
+                let globals = self.bond_globals();
+                let m = crate::measure::dimension_points::dm_measure_dimension(
+                    &self.bond_geometry(cp),
+                    &self.bond_geometry(point),
+                    ConstraintKind::COINCIDENT.0,
+                    &globals,
+                );
+                self.globals.resolutions.linear > m
+            };
+            if near {
+                let p = self.partition_of(g);
+                self.make_identical(p, cp, point, d);
+                result = true;
+            }
+        }
+        result
     }
 
     /// The branch of `create_coi` (0x9a85b0) with `a5`: each active COINCIDENT bond of the control point `cp`

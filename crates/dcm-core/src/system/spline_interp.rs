@@ -2165,13 +2165,34 @@ mod tests {
         assert_eq!(interpolation_order(&c), [2, 3, 0]);
     }
 
+    /// A `COI` condition with the duration `ALWAYS` gets a fixed internal point at its vector, with the identity class
+    /// −1, and the DEPENDENCE from the spline to it (the case 0 of `process_interp_dependent`, 0x627ab0).
     #[test]
-    #[should_panic(expected = "process_interp_dependent (0x627ab0) of a condition of the type 0")]
-    fn a_coi_condition_in_the_process_stops() {
+    fn a_coi_condition_gets_a_fixed_internal_point() {
         let (mut s, g, p) = added();
         s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
-        s.spline_mut(g).conditions[1].kind = COI;
+        let c = &mut s.spline_mut(g).conditions[1];
+        c.kind = COI;
+        c.g_node = None;
+        c.vector = [0.25, -1.5];
+        c.duration = ALWAYS;
         s.process_spline_g_nodes(p);
+        let h = s.spline(g).conditions[1].dependence.expect("a DEPENDENCE");
+        assert_eq!(s.bonds[h].g_node, g, "the first bond is on the spline");
+        let point = s.other_node(h);
+        assert_eq!(
+            s.d_nodes[s.bonds[h].d_node].kind,
+            crate::model::kinds::ConstraintKind::DEPENDENCE
+        );
+        assert!(s.geometry(point).internal);
+        assert_eq!(s.g_nodes[point].identity_class, -1);
+        assert_eq!(s.g_nodes[point].fixed, crate::system::nodes::FixedState::FIXED);
+        assert_eq!(
+            s.geometry(point).cached,
+            Some(crate::model::geometry::GeometryValue::Point {
+                position: d3u::geom::Vec2::new(0.25, -1.5)
+            })
+        );
     }
 
     #[test]

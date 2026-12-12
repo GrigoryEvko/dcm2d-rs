@@ -161,7 +161,7 @@ impl<F: Application> System<F> {
         // Slot 128 of c with `true` (`set_flag_on_dependees`, 0x277310: slot 36 of the node data with the identicals),
         // then slot 18 (`set_flag`) of c itself.
         let mut flagged = std::collections::HashSet::new();
-        self.flag_dependees_with_identicals(curve, &mut flagged);
+        self.flag_dependees(curve, true, &mut flagged);
         flagged.insert(curve);
         for h in self.active_bonds(curve) {
             let other_d = self.bonds[h].d_node;
