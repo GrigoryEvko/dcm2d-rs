@@ -223,6 +223,13 @@ impl<F: Application> System<F> {
         self.set_lists.get(&list).copied()
     }
 
+    /// `DCM2_g_node::my_set(true)` (0x5f3c90): the set of [`Self::my_set`] if its geometry type (+208 → +24) is 10 (a
+    /// rigid set), else `None`. A member of a scalable set has no set for this call. O(1).
+    #[must_use]
+    pub fn my_rigid_set(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.my_set(g).filter(|&s| self.geometry(s).kind.0 == 10)
+    }
+
     /// `DCM2_g_node::graph_node()` (0x5e52e0): the owner of the list of the node (the slots 10 and 7 of the list), else
     /// the node. The owner is the set of a member ([`Self::my_set`]). O(1).
     #[must_use]

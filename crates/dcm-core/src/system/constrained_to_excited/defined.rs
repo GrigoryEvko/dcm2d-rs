@@ -19,15 +19,19 @@
 //!   `stack_from_sets` (0x4a4b90), and the empty case of `solve_from` (0x4b7720) (task C.1pi).
 //! - The rest of `solve_from` with the tests of the subsets, up to the `compute` of `solve_class` (the module
 //!   `solve`, task C.1pk).
+//! - `set_class_defined` (0x4b06c0) up to its mating transforms (the module `set_class`), the walks of
+//!   `propagate_from_point_classes` (0x4b34c0) and of `equal_dist_class_defined_by_distances` (0x4abf80) up to their
+//!   acts (task C.1pp).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `stack_one_aways_from_number` (0x4a4530),
 //! `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
-//! that its doc names, `set_class_defined` (0x4b06c0), `scalable_set_class_defined` (0x4b0f30), the scalar classes
-//! of `class_defined`, the `compute` of `solve_class` (0x4a2d80) and the solve leaves after it,
+//! that its doc names, the mating transforms of `set_class_defined`, `scalable_set_class_defined` (0x4b0f30), the
+//! scalar classes of `class_defined`, the solve leaves after a `prepare_for_compute` of 1 in `compute` (0x4a2d80),
 //! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
 //! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
-//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `equal_dist_class_defined_by_distances`
-//! (0x4abf80), `linear_pattern_value_defined` (0x4ab420), the `DCM2_cte_h_constraint` (0x4a8f90) and
+//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `scalar_from_defined_dnode` (0x4abc10) of
+//! `equal_dist_class_defined_by_distances`, the copies of a size class of `propagate_from_point_classes`,
+//! `linear_pattern_value_defined` (0x4ab420), the `DCM2_cte_h_constraint` (0x4a8f90) and
 //! `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack functions, `process_redundant_constraints`
 //! (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90,
 //! the timing 3 only).
@@ -59,6 +63,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::constraints::CteConstraint;
+use super::solve::{MAJOR_RADIUS, MINOR_RADIUS, PATTERN_VALUE, RADIUS};
 use super::{Excited, Flagged};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -99,6 +104,17 @@ const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
         (25, 0) => 28,
         (25, 1) => 29,
         _ => 0,
+    }
+}
+
+/// The type rule of `DCM2_d_node_util::can_have_half_space(a, b, d)` (0x417620) for the geometry types `ta` of `a`
+/// and `tb` of `b`: 1, 2, and 12 give `true`, and 3 thru 6 and 18 thru 21 give `true` if `tb` is 0, 2, or 12 (the
+/// mask 0x1005 for a type of 12 or less). Each other type gives `false`. O(1).
+const fn half_space_by_type(ta: i32, tb: i32) -> bool {
+    match ta {
+        1 | 2 | 12 => true,
+        3..=6 | 18..=21 => tb >= 0 && tb <= 12 && (0x1005 >> tb) & 1 != 0,
+        _ => false,
     }
 }
 
@@ -259,7 +275,7 @@ impl<F: Application> System<F> {
                         continue;
                     }
                     match self.type_classes.classes[c].kind() {
-                        GComp::SCALAR => core_stop("equal_dist_class_defined_by_distances", 0x4a_bf80),
+                        GComp::SCALAR => self.excited_equal_dist_class_defined_by_distances(x, c),
                         GComp::LINEAR_PATTERN => core_stop("linear_pattern_value_defined", 0x4a_b420),
                         _ => {}
                     }
@@ -388,7 +404,7 @@ impl<F: Application> System<F> {
         let mut v = MEMBER_VALUE_START;
         let far = |x: f64, v: f64| (x - v).abs() > tolerance;
         for m in &freedom.members {
-            if self.unmovable(m.g) || self.my_set(m.g).is_some() {
+            if self.unmovable(m.g) || self.my_rigid_set(m.g).is_some() {
                 let x = self
                     .present_internal_freedom(m.g, m.dim)
                     .unwrap_or_else(|reason| panic!("{reason} in DCM2_internal_freedom::current_state (0x65f5e0)"));
@@ -1600,6 +1616,100 @@ impl<F: Application> System<F> {
         0
     }
 
+    /// `DCM2_constrained_to_excited::equal_dist_class_defined_by_distances(c)` (0x4abf80) of the scalar class `c`.
+    /// O(h·i) for h hes nodes and i bond items of a class.
+    ///
+    /// The first member of `c` (slot 266, `equal_size`) must be an equal size E, else nothing occurs. The walk of
+    /// `DCM2_equal_size_util` (0x486770) reads each hes node of E, active or not, from the head of the list +528
+    /// (`get_next_hes_all`, 0x488e20). With D the d node of the hes node, A its first bond (+120), and B the other bond
+    /// (+64 of A):
+    ///
+    /// 1. A must be a usable bond (`usable_bond(A, true)`, [`Self::excited_usable_bond`]). C1 and C2 are the classes
+    ///    of A and B (`DCM2_h_node::type_class`). H1 and H2 are `can_have_half_space(g1, g2, D)` and `(g2, g1, D)`
+    ///    of the two g nodes ([`Self::excited_can_have_half_space`]). H1 needs the half space of g1 (+92 of the
+    ///    dimension data of D) and H2 the half space of g2 (+96).
+    /// 2. Each bond item of C1 from the head whose partner item has the class C2, with its bond K and the d node X of
+    ///    K: K must be usable (`usable_bond(K, true)`), the two bonds of X active (+52 is 0), X of the type 0, not an
+    ///    internal equal distance, and with no variable (+128). H1 and H2 need the half spaces of X in the same way.
+    ///    Then `scalar_from_defined_dnode(c, E, X, D)` (0x4abc10): a named stop.
+    ///
+    /// Measured with `gdb` on the original in the `feat` models of the seeds 1049, 1142, and 2645 (size 12): 194,
+    /// 35, and 72 calls. In 2645, 24 hes nodes give two `can_have_half_space` of 0 each and one item with a usable
+    /// bond, and no call reaches `scalar_from_defined_dnode`.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with identicals (the stack of `DCM2_equal_size_util`), for a first bond with no class, at
+    /// `scalar_from_defined_dnode` (task K.5), and for the panics of [`Self::excited_usable_bond`].
+    fn excited_equal_dist_class_defined_by_distances(&self, x: &Excited, c: Id<TypeClass>) {
+        let Some(&size) = self.type_classes.classes[c].members.first() else {
+            return;
+        };
+        if self.g_nodes[size].equal_size.is_none() {
+            return;
+        }
+        let _ = self.equal_size_util_counts(size);
+        let tt = x.tt;
+        for &d in &self.equal_size(size).hes {
+            let [a, b] = self.d_nodes[d].bonds;
+            if !self.excited_usable_bond(x, a, true) {
+                continue;
+            }
+            let (g1, g2) = (self.bonds[a].g_node, self.bonds[b].g_node);
+            let c1 = self
+                .bond_type_class(a, tt)
+                .expect("equal_dist_class_defined_by_distances (0x4abf80) reads the class of the first bond");
+            let c2 = self.bond_type_class(b, tt);
+            let h1 = self.excited_can_have_half_space(g1, g2, d);
+            let h2 = self.excited_can_have_half_space(g2, g1, d);
+            let half = |d: Id<DNode>| {
+                let spaces = self.d_nodes[d].data.half_spaces;
+                (!h1 || spaces[0] != 0) && (!h2 || spaces[1] != 0)
+            };
+            if !half(d) {
+                continue;
+            }
+            for &item in &self.type_classes.classes[c1].items {
+                if self.other_end_class(item) != c2 {
+                    continue;
+                }
+                let k = self.type_classes.items[item].bond;
+                if !self.excited_usable_bond(x, k, true) {
+                    continue;
+                }
+                let e = self.bonds[k].d_node;
+                let [k1, k2] = self.d_nodes[e].bonds;
+                if self.bonds[k1].passive
+                    || self.bonds[k2].passive
+                    || self.d_nodes[e].kind.0 != 0
+                    || self.an_internal_equal_distance(e)
+                    || self.dimension_has_variable(e)
+                    || !half(e)
+                {
+                    continue;
+                }
+                core_stop(
+                    "scalar_from_defined_dnode of equal_dist_class_defined_by_distances",
+                    0x4a_bc10,
+                );
+            }
+        }
+    }
+
+    /// `DCM2_d_node_util::can_have_half_space(a, b, d)` (0x417620). O(1).
+    ///
+    /// A d node that is not an EQUAL_DISTANCE (slot 229, `an_equal_distance`) and not an internal equal distance,
+    /// with the same offset base (slot 13 of the node data) for `a` and `b`, gives `true`. Else the geometry type of
+    /// `a` decides: 1, 2, and 12 give `true`, 0 gives `false`, and 3 thru 6 and 18 thru 21 give `true` if the type of
+    /// `b` is 0, 2, or 12 (the mask 0x1005). Each other type gives `false`.
+    fn excited_can_have_half_space(&self, a: Id<GNode>, b: Id<GNode>, d: Id<DNode>) -> bool {
+        let equal = self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE || self.an_internal_equal_distance(d);
+        if !equal && self.offset_base(a) == self.offset_base(b) {
+            return true;
+        }
+        half_space_by_type(self.geometry(a).kind.0, self.geometry(b).kind.0)
+    }
+
     /// The integer +48 of the d node `d` as the mask of the components that `mark_bond_used` (0x4a3200) and
     /// `mark_redundant` (0x4a3670) wrote: the same 32 bits as a `DCM2_g_comp`. O(1).
     fn excited_used_components(&self, d: Id<DNode>) -> u32 {
@@ -1681,26 +1791,68 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_constrained_to_excited::propagate_from_point_classes(c, L)` (0x4b34c0) of the position class `c`: each
-    /// member whose `g_comp` has a bit of 0x11E (a size: a circle, an ellipse, or a pattern) and a class for that
-    /// component gives that class a defined value. The result is `false` with no such member. O(m) in the members.
+    /// member whose `g_comp` has a bit of 0x11E (a size: a circle, an ellipse, or a pattern) can give the class of
+    /// that component a defined value. The result is `false` if no class gets a value. O(m·r) in the members and
+    /// their radius bonds.
+    ///
+    /// For each member g from the head with such a component k and a class T of g for k (slot 334):
+    ///
+    /// 1. A T that includes a contradiction sets the byte +13976, and the result is `false`.
+    /// 2. A T that a local flagged set has already, or that the flagged nodes +2200 or +1104 have, is skipped.
+    /// 3. `get_internal_freedoms(T, d)` (0x49dc00) of the internal freedoms of k: the radius (3) for 514, the pattern
+    ///    value (27) for 520, and for 519 the major radius (10) and then the minor radius (11), only with a flagged
+    ///    direction class of g. T is not flagged, thus each call is `internal_fc_state(T, d)` (0x49dd90,
+    ///    [`Self::excited_internal_fc_state`]) with the result 1 for the states 2 and 3. Each other component, and the
+    ///    result 0, go to the next member.
+    /// 4. Else the three copies of the geometry of g with the internal freedoms, `set_excitation` of T, and T onto L:
+    ///    a named stop.
+    ///
+    /// Measured with `gdb` on the original in the `feat` models of the seeds 788 (a circle) and 356 (an ellipse with
+    /// a direction class that is not flagged), size 12: 170 and 198 calls give 0, and each `get_internal_freedoms`
+    /// gives 0.
     ///
     /// # Panics
     ///
-    /// For a member with a size and a class (the copies and the constrained geometry of that class, task K.5).
+    /// At step 4 (task K.5), and for the panics of [`Self::excited_internal_fc_state`].
     fn excited_propagate_from_point_classes(
         &self,
-        x: &Excited,
+        x: &mut Excited,
         c: Id<TypeClass>,
         local: &mut Vec<Id<TypeClass>>,
     ) -> bool {
-        let _ = (x, local);
+        let _ = local;
         let tt = self.type_classes.classes[c].tt;
+        let mut seen: Flagged<TypeClass> = Flagged::default();
         for &g in &self.type_classes.classes[c].members {
             let comp = GComp::of_kind(self.geometry(g).kind);
-            if comp.0 & 0x11E != 0 && self.type_classes.type_class(g, comp, tt).is_some() {
+            if comp.0 & 0x11E == 0 {
+                continue;
+            }
+            let Some(t) = self.type_classes.type_class(g, comp, tt) else {
+                continue;
+            };
+            if self.type_classes.classes[t].includes_contradiction() {
+                x.stops[0] = true;
+                return false;
+            }
+            if !seen.push(t) || x.flagged(Some(t)) {
+                continue;
+            }
+            let defined = |s: &Self, dim: i32| matches!(s.excited_internal_fc_state(x, t, dim), 2 | 3);
+            let internal = match comp.0 {
+                519 => {
+                    let direction = self.type_classes.type_class(g, GComp::DIRECTION, tt);
+                    x.flagged(direction) && defined(self, MAJOR_RADIUS) && defined(self, MINOR_RADIUS)
+                }
+                520 => defined(self, PATTERN_VALUE),
+                514 => defined(self, RADIUS),
+                _ => false,
+            };
+            if internal {
                 core_stop(
                     &format!(
-                        "the member with the component {} of propagate_from_point_classes",
+                        "the copies with the internal freedoms of the member with the component {} of \
+                         propagate_from_point_classes",
                         comp.0
                     ),
                     0x4b_34c0,
@@ -2004,8 +2156,8 @@ impl<F: Application> System<F> {
     ///
     /// A flagged class (+2168 or +3264) gives `false`. Then the kind k of `c` selects the path:
     ///
-    /// - 196608 (a rigid set class): `set_class_defined` (0x4b06c0), and 196640 (a scalable set class):
-    ///   `scalable_set_class_defined` (0x4b0f30).
+    /// - 196608 (a rigid set class): `set_class_defined` (0x4b06c0, [`Self::excited_set_class_defined`]) gives the
+    ///   result, and 196640 (a scalable set class): `scalable_set_class_defined` (0x4b0f30).
     /// - 0x40000 (a scalar class): `false` with `first`, else `variable_class_defined` (0x4ac210) or
     ///   `equal_dist_class_defined` (0x4aab00) of its first member.
     /// - 1, 9, 512, 514, 519, 520, 1025, and 0x8000 go on. The range 512 thru 520 is a bit test of 0x185 with the
@@ -2037,7 +2189,7 @@ impl<F: Application> System<F> {
         }
         let kind = self.type_classes.classes[c].kind();
         match kind.0 {
-            196_608 => core_stop("set_class_defined of class_defined", 0x4b_06c0),
+            196_608 => return self.excited_set_class_defined(x, c),
             196_640 => core_stop("scalable_set_class_defined of class_defined", 0x4b_0f30),
             0x4_0000 if first => return false,
             0x4_0000 => core_stop(
@@ -2301,6 +2453,18 @@ mod tests {
         assert_eq!(s.internal_freedom_current_state(f), FcState::Fixed);
         s.new_rigid_radius(list, g[6], 2.0);
         assert_eq!(s.internal_freedom_current_state(f), FcState::Contradicted);
+    }
+
+    /// The type rule of `can_have_half_space` (0x417620): a line, a circle, or a fixed radius circle can have a half
+    /// space, a point cannot, and an ellipse, a parametric curve, a spline, a conic, or an offset curve can only
+    /// against a point or a circle.
+    #[test]
+    fn the_half_space_types_agree_with_the_switch() {
+        use super::half_space_by_type;
+        assert!(half_space_by_type(1, 5) && half_space_by_type(2, 3) && half_space_by_type(12, 0));
+        assert!(!half_space_by_type(0, 1) && !half_space_by_type(5, 1) && half_space_by_type(5, 0));
+        assert!(half_space_by_type(3, 0) && half_space_by_type(6, 2) && half_space_by_type(19, 12));
+        assert!(!half_space_by_type(3, 1) && !half_space_by_type(18, 13) && !half_space_by_type(4, -1));
     }
 
     /// `DCM2_g_node::internal_freedom_type` (0x591af0): the radius of a circle, the two radii of an ellipse, the value

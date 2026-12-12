@@ -99,10 +99,11 @@
 //! `stack_rigidities_to_defined` and the empty case of `solve_from`. Task C.1pk added the rest of `solve_from` (the
 //! submodule `solve`): `collect_from_sub_classes`, the equivalence constraints, `sort_constraints` with
 //! `DCM2_basic_heap` (the submodule `heap`), `solve_from_sub_set` with `could_well_define`, `could_partially_define`,
-//! and `allowed_case`, and `solve_class` up to its `compute`. The port of `compute` up to `prepare_for_compute` stays
-//! behind the named stop of `solve_class`: with it the `feat` session 2491 goes to a difference in the resolve after
-//! the analysis (refer to `excited_compute_stack`). The next parts are that cause, `set_class_defined`,
-//! `propagate_from_set` with the three copies of a defined class, and `equal_dist_class_defined_by_distances`.
+//! and `allowed_case`, and `solve_class` up to its `compute`, and `compute` up to `prepare_for_compute`. Task C.1pp
+//! removed the named stop of that `compute` (refer to `excited_compute_stack` for the cause of the difference of the
+//! `feat` session 2491, which was in the internal freedoms of the members of scalable sets), and added
+//! `set_class_defined` up to its mating transforms (the submodule `set_class`) and the walks of
+//! `propagate_from_point_classes` and `equal_dist_class_defined_by_distances`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
@@ -187,6 +188,7 @@ use crate::resolve::s_index::{LOW_S_INDEX, SIndexCase};
 mod constraints;
 mod defined;
 mod heap;
+mod set_class;
 mod solve;
 
 /// The constraint types of the active bonds of `DCM2_g_node::currently_regenerating` (0x795300)
