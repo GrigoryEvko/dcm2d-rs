@@ -36,11 +36,12 @@ use super::sym_top_diamond::{SixEquivalences, sym_top_diamond, sym_top_diamond_s
 use crate::branch;
 use crate::construct::bond::BondData;
 use crate::construct::geometry::BondGeometry;
+use crate::measure::dimension_points::dm_circle_radius;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::failure::FlaggedNodes;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::rigid_star::{geometries_angle_symmetric, geometries_centre_symmetric, gm_reflect};
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
@@ -71,6 +72,12 @@ pub(crate) enum DiamondStop {
     /// The first d node has a class number that is not 0 and not the class number of the second d node (the jump at
     /// 0xa79a98 to the next pair, 0xa79a53)
     ClassNumber,
+    /// The two d nodes have the bit 0x20 of +296, the two p nodes are fixed, and their parameter values are not equal
+    /// (0xa7a77f, the jump to the next pair, 0xa79a53)
+    Parameter,
+    /// Two internal equal dimensions of four circles with radii that do not agree (0xa7ab9d, the jump to the next
+    /// pair, 0xa79a53)
+    Radius,
     /// `sym_diamond_fixed_test` of the top of the diamond (R, S, P, Q) gives 0 (`LABEL_113`, then `LABEL_199`)
     TopFixedTest,
     /// `DCM2_sym_top_diamond` gives 0, or the radii of two circles R and S do not agree (`LABEL_199`)
@@ -178,13 +185,41 @@ impl<F: Application> System<F> {
         kind == 2 || (4..=7).contains(&kind) || (kind == 0 && self.class_number(d) != 0)
     }
 
+    /// The p node test of `DCM2_symmetry_diamonds` (0xa7a6cd thru 0xa7a77f) for the bond `ha` of A and the bond `ho`
+    /// of O, whose d nodes both have the bit 0x20 of +296. `false` sends the walk to the next pair (0xa79a53). O(n) in
+    /// the p nodes of the two ends.
+    ///
+    /// P1 is `DCM2_g_node::parameter_node(ha)` of A and P2 the same of O (`parameter_node_of_bond`). With no P1 or
+    /// P2, or with a p node that is not fixed (+248 is not 0), the result is `true`. Else slot 85 of A
+    /// (`parameter_values_equal`) of `DCM2_p_node::parameter_value` of P1 and of P2 gives the result.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::parameter_values_equal`] and [`Self::p_node_parameter_value`].
+    fn diamond_same_parameter(&self, ha: Id<Bond>, ho: Id<Bond>) -> bool {
+        let fixed_p_node = |h: Id<Bond>| {
+            self.parameter_node_of_bond(self.bonds[h].g_node, h)
+                .filter(|&p| self.p_nodes.nodes[p].fixed == FixedState::FIXED)
+        };
+        let Some(p1) = fixed_p_node(ha) else {
+            return true;
+        };
+        let Some(p2) = fixed_p_node(ho) else {
+            return true;
+        };
+        let t1 = self.p_node_parameter_value(p1);
+        let t2 = self.p_node_parameter_value(p2);
+        self.parameter_values_equal(self.bonds[ha].g_node, t1, t2)
+    }
+
     /// The tests of the diamond rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled lines 651 to 1437) for the
     /// bond `ha` of A to P and the bond `ho` of O to Q. `ends` is (A, O, X). O(n + b) in the walks of the tests.
     ///
     /// 1. The d node of `ho` must have the type of the d node of `ha` (and a class number for the type 0). If the
     ///    class number of the first d node is not 0, the two class numbers must agree, else the next pair (task
     ///    C.1gt: an equal distance pair of the MIDPOINT of `imply_midpoints_from_equal_distances`, CAD seed 24218).
-    /// 2. The two d nodes must not both have the bit 0x20 of +296.
+    /// 2. If the two d nodes have the bit 0x20 of +296, [`Self::diamond_same_parameter`] must give `true`, else the
+    ///    next pair.
     /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type, else the
     ///    loop goes to the next bond of O (`LABEL_73`).
     /// 4. The identity classes: if Q has a class more than 0 and P has the same class, the pair stops (`LABEL_73`).
@@ -194,7 +229,11 @@ impl<F: Application> System<F> {
     ///    of `ha`.
     /// 6. The count v167 is the freedoms of P (`DCM2_gm_degrees_of_freedom`, 0x5bf290), minus the rows of the first
     ///    d node (slot 64), minus 1, plus 1 if `equal_radius(P, Q, false)` (0x48d110) gives 0.
-    /// 7. If the two d nodes have an internal equal dimension (d +288) and A is a circle, the radii decide (0xa7a9fa).
+    /// 7. If the two d nodes have an internal equal dimension (d +288, `an_internal_equal_dimension`), A, O, P, and Q
+    ///    are circles (the type 2 or 12), A is concentric to P, and O to Q (0xa7a9fa): the radius of each d node is
+    ///    `DCM2_dm_circle_radius(root(1), order, 0.0, 10.0, 1.0)` (0x38c020), with `order` true if the first bond of
+    ///    the d node is the pair of its bond at A or O. If |r1 − r2| is more than L (`comisd` with `jbe` at 0xa7ab97),
+    ///    the next pair.
     /// 8. Only for a COINCIDENT (0xa7ab9e): if P and Q have a concentric point (`concentric_point(false)`, 0x5ffc30),
     ///    v176 is `true` if the two points are not symmetric about X (`symmetric_with`, 0xade860).
     /// 9. For an angular P (`an_angular_geometry(false)`) with a type that is not a PARALLEL or a PERPENDICULAR: the
@@ -222,8 +261,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At each branch that no measured model reaches (task B.4): the p node test of the step 2 (0xa7a6cd), and the
-    /// radius test of the step 7. Also as the tests, [`Self::another_symmetry_pair`], and
+    /// As the tests, [`Self::diamond_same_parameter`], [`Self::another_symmetry_pair`], and
     /// [`Self::symmetry_diamond_top`].
     fn symmetry_diamond(
         &mut self,
@@ -242,10 +280,10 @@ impl<F: Application> System<F> {
         if number != 0 && number != self.class_number(dq) {
             return DiamondStop::ClassNumber;
         }
-        assert!(
-            self.d_nodes[da].flags & self.d_nodes[dq].flags & PARAMETER_FLAG == 0,
-            "the p node test of two d nodes with the bit 0x20 in DCM2_symmetry_diamonds (0xa7a6cd) comes with task B.4"
-        );
+        if self.d_nodes[da].flags & self.d_nodes[dq].flags & PARAMETER_FLAG != 0 && !self.diamond_same_parameter(ha, ho)
+        {
+            return DiamondStop::Parameter;
+        }
         let (p, q) = (self.other_node(ha), self.other_node(ho));
         if self.geometry(p).kind != self.geometry(q).kind {
             return DiamondStop::GeometryType;
@@ -272,13 +310,22 @@ impl<F: Application> System<F> {
             }
             return self.make_diamond_symmetric(part, [p, q, axis], stack, members);
         }
-        assert!(
-            !(self.an_internal_equal_distance(da)
-                && self.an_internal_equal_distance(dq)
-                && is_circle(self.geometry(a).kind)),
-            "the radius test of two internal equal dimensions of circles in DCM2_symmetry_diamonds (0xa7a9fa) comes with \
-             task B.4"
-        );
+        if self.d_nodes[da].equal.is_some()
+            && self.d_nodes[dq].equal.is_some()
+            && [a, o, p, q].iter().all(|&g| is_circle(self.geometry(g).kind))
+            && self.concentric(a, p)
+            && self.concentric(o, q)
+        {
+            let radius = |x: Id<DNode>, h: Id<Bond>| {
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let order = self.d_nodes[x].bonds[0] == pair;
+                dm_circle_radius(self.d_nodes[x].circle_roots[1], order, 0.0, 10.0, 1.0)
+            };
+            let (r1, r2) = (radius(da, ha), radius(dq, ho));
+            if !branch::jbe((r1 - r2).abs(), self.globals.resolutions.linear) {
+                return DiamondStop::Radius;
+            }
+        }
         let mut concentric = None;
         if kind == ConstraintKind::COINCIDENT
             && let Some(cp) = self.concentric_point(p, false)
@@ -1050,14 +1097,18 @@ mod tests {
         assert!(!s.sym_diamond_fixed_test([g[0], g[1], g[2], g[4]]));
     }
 
+    /// Two d nodes with the bit 0x20 and no p node pass the p node test: the rule gives the stops of the same model
+    /// with no bit.
     #[test]
-    #[should_panic(expected = "the p node test of two d nodes with the bit 0x20")]
-    fn two_parameter_bonds_stop_at_the_p_node_test() {
+    fn two_parameter_bonds_with_no_p_node_pass_the_p_node_test() {
+        let (mut plain, _, d3, _) = mirror();
+        let expected = rules(&mut plain, d3);
         let (mut s, _, d3, c) = mirror();
         for &x in &c {
             s.d_nodes[x].flags |= super::PARAMETER_FLAG;
         }
-        rules(&mut s, d3);
+        let (made, stops, _) = rules(&mut s, d3);
+        assert_eq!((made, stops), (expected.0, expected.1));
     }
 
     /// The lines 7 and 8, symmetric about X, with a COINCIDENT to P and to the first Q: `another_symmetry_pair` finds

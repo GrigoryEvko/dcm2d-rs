@@ -493,13 +493,14 @@ impl<F: Application> System<F> {
     ///    the port.
     /// 3. For each numeric parameter of a child on the dependent (the base of its geometry, slot 177): the span s of
     ///    its value (`span_index` with the side −1) and the control points s − p thru s (p the degree). A control
-    ///    point with an identity class (+144) more than 0 and equal to the class of the dependee gives `true`.
+    ///    point with an identity class (+144) more than 0 and equal to the class of the dependee gives `true`. A
+    ///    periodic spline first maps the value into the period of the knots (`map_to_period` with E, plus the period
+    ///    for a result less than lo), and the control point indices wrap: (n + i) % n.
     /// 4. Else `false`.
     ///
     /// # Panics
     ///
-    /// For a periodic spline (`map_to_period`), and for a discontinuity at the value (`is_discon`, task N.3,
-    /// dependence row).
+    /// For a discontinuity at the value (`is_discon`, task N.3, dependence row).
     #[must_use]
     pub fn dependee_has_influence(&self, s: &Subdiagram, row: &DependenceRow) -> bool {
         let dependent = row.dependent;
@@ -510,10 +511,8 @@ impl<F: Application> System<F> {
             return true;
         }
         let spline = self.spline(dependent);
-        assert!(
-            spline.limits.limited,
-            "the periodic spline of dependee_has_influence (0x714500) comes with task N.3 (dependence row)"
-        );
+        let limits = spline.limits;
+        let n = i64::try_from(spline.control_nodes.len()).expect("the number of control points fits in an i64");
         let curve = &spline.curve;
         let class = self.g_nodes[row.dependee].identity_class;
         let original = self.split_original(dependent);
@@ -545,13 +544,27 @@ impl<F: Application> System<F> {
                 }
                 let t = q.numeric.value;
                 let _ = self.help_parameter_limits(dependent, "dependee_has_influence (0x714500)");
-                let span = curve.span_index(t, Side::Lower);
-                let first = span.saturating_sub(curve.degree);
-                let influenced = (first..=span).any(|i| {
+                let same_class = |i: usize| {
                     self.control_point(dependent, i).is_some_and(|cp| {
                         self.g_nodes[cp].identity_class > 0 && self.g_nodes[cp].identity_class == class
                     })
-                });
+                };
+                let influenced = if limits.limited {
+                    let span = curve.span_index(t, Side::Lower);
+                    let first = span.saturating_sub(curve.degree);
+                    (first..=span).any(same_class)
+                } else {
+                    // A periodic spline: t in the period of the knots p and n − p − 1 (`map_to_period` with E), plus
+                    // the period if it is less than lo. The control points s − p thru s wrap at n: (n + i) % n.
+                    let relative = self.globals.resolutions.relative;
+                    let mut u = crate::model::help_parameter::map_to_period(t, relative, limits.hi, limits.lo);
+                    if limits.lo > u {
+                        u += limits.hi - limits.lo;
+                    }
+                    let span = i64::try_from(curve.span_index(u, Side::Lower)).expect("a span fits in an i64");
+                    let first = span - i64::try_from(curve.degree).expect("the degree fits in an i64");
+                    (first..=span).any(|i| same_class(usize::try_from((n + i) % n).expect("a wrapped index")))
+                };
                 if influenced {
                     return true;
                 }

@@ -138,6 +138,7 @@ pub mod partition;
 pub mod passive_in_set;
 pub mod pattern_star;
 pub mod patterns;
+pub mod period_limits;
 pub mod plan;
 pub mod pp_alignment;
 pub mod pre_process;

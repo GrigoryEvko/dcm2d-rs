@@ -1,0 +1,494 @@
+//! The shared tests of the rules of the equal t values (task C.1ml): the functions of `DCM2_t_node_occ_base` and the
+//! tests of the t nodes and of their bonds that `DCM2_equal_t_occ` and `DCM2_imply_equal_t` call.
+//!
+//! The stacks of the original grow downward (refer to the rules of the project). Each function here that gives a
+//! stack gives it in the sequence of the pushes: the top is the last item. A walk of the original from the top reads
+//! the result with `.iter().rev()`.
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::system::System;
+use crate::system::nodes::{Bond, GNode};
+use crate::system::type_classes::{FcState, GComp, TypeClass};
+
+/// The type COINCIDENT of a d node (+236)
+pub(super) const COINCIDENT: i32 = 6;
+/// The type TANGENT of a d node (+236)
+pub(super) const TANGENT: i32 = 7;
+/// The bit 18 of the flags of a d node (+296), which each rule of the equal t values reads: a d node with the bit
+/// does not count
+pub(super) const D_BIT_18: u32 = 0x4_0000;
+/// The status 11 of `DCM2_s_node::status` (0x5e45c0): an offset node with this status is not in its offset tree
+const STATUS_11: i32 = 11;
+
+impl<F: Application> System<F> {
+    /// `DCM2_h_node::supports_t_node()` (0xafd9e0) of the bond `h`: the g node of the bond is an alias parametric
+    /// (`an_alias_parametric`, 0x591380), and `DCM2_d_node::help_point_available(h)` (0x407650) is `true`: the end of
+    /// the dimension data of `h` (+32 for the first bond of the d node, else +40) has a help object (+24). The mask
+    /// test 0xA703800 of the second function is part of the first one. O(1).
+    pub(crate) fn supports_t_node(&self, h: Id<Bond>) -> bool {
+        let g = self.bonds[h].g_node;
+        if !self.an_alias_parametric(g) {
+            return false;
+        }
+        let d = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[d].bonds[0] != h);
+        self.d_nodes[d].data.help_points[end]
+    }
+
+    /// `DCM2_g_node::same_number_class(a1)` (0x27dc10) of the g nodes `a` and `b`: slot 334 (`type_class(0x40000)`,
+    /// the scalar class) of the two nodes. With two classes the result is `true` for the same class, else for the same
+    /// node. O(1).
+    pub(crate) fn same_number_class(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        match (self.node_class(a, GComp::SCALAR), self.node_class(b, GComp::SCALAR)) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b,
+        }
+    }
+
+    /// `DCM2_g_node::type_class()` (0xb39120) of the t node `t`: its scalar class. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a t node with no class: the original reads a null pointer.
+    pub(super) fn t_class(&self, t: Id<GNode>) -> Id<TypeClass> {
+        self.own_type_class(t)
+            .expect("DCM2_g_node::type_class (0xb39120) of a t node gives its scalar class")
+    }
+
+    /// `DCM2_t_node::t_identical(a1)` (0xb00820) of the t nodes `a` and `b`: [`Self::same_number_class`], and the
+    /// class of `a` does not include a contradiction (the state 5). O(1).
+    pub(crate) fn t_identical(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        self.same_number_class(a, b) && !self.type_classes.class(self.t_class(a)).includes_contradiction()
+    }
+
+    /// `DCM2_t_node::can_make_equal_t_value(a1)` (0xaff090) of the t nodes `a` and `b`: a class with a contradiction
+    /// gives `false`, else slot 36 (`can_be_merged`) of the class of `a` with the class of `b`
+    /// (`DCM2_scalar_type_class::can_be_merged`, 0xb33100). O(b) for b items of the classes.
+    ///
+    /// # Panics
+    ///
+    /// For the errors of [`Self::can_be_merged`].
+    pub(crate) fn can_make_equal_t_value(&mut self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (x, y) = (self.t_class(a), self.t_class(b));
+        if self.type_classes.class(x).includes_contradiction() || self.type_classes.class(y).includes_contradiction() {
+            return false;
+        }
+        self.can_be_merged(x, y)
+            .unwrap_or_else(|e| panic!("DCM2_t_node::can_make_equal_t_value (0xaff090): {e}"))
+    }
+
+    /// `DCM2_g_node::gather_offset_tree(stack, a2, a3)` (0x76aa90) of the g node `g`, pushed onto `out` (the top is
+    /// the last item). O(n) in the tree and the copies.
+    ///
+    /// 1. The trees of the offsets of `g` (the list +192, from the head).
+    /// 2. With `a3`, the trees of the copies of `g` (the list +200, from the head, each with `a3` true). The port keeps
+    ///    the copies in the sequence of their adds, and the original puts each new copy at the head (`add_copy`,
+    ///    0x31d820), thus the walk reads them in reverse.
+    /// 3. `g`, if `a2` is set, or `g` is not an offset node (slot 12 of the node data, `offset_node`), or its status
+    ///    (`DCM2_s_node::status`) is not 11.
+    pub(super) fn gather_offset_tree_full(&self, g: Id<GNode>, a2: bool, a3: bool, out: &mut Vec<Id<GNode>>) {
+        for &o in &self.g_nodes[g].offsets {
+            self.gather_offset_tree_full(o, a2, a3, out);
+        }
+        if a3 {
+            for &c in self.g_nodes[g].copies.iter().rev() {
+                self.gather_offset_tree_full(c, a2, true, out);
+            }
+        }
+        if a2 || self.g_nodes[g].offset_parent.is_none() || self.s_status(g) != STATUS_11 {
+            out.push(g);
+        }
+    }
+
+    /// `DCM2_t_node_occ_base::stack_bonds_from_offset_tree(g, stack, a3)` (0xb04fd0): for each node of
+    /// `gather_offset_tree(g, false, a3)` from the top, its active bonds (the first +16 bonds of the list +168, from
+    /// the head) go onto the stack. The result is in the sequence of the pushes. O(n + b) in the tree and its bonds.
+    pub(super) fn stack_bonds_from_offset_tree(&self, g: Id<GNode>, a3: bool) -> Vec<Id<Bond>> {
+        let mut tree = Vec::new();
+        self.gather_offset_tree_full(g, false, a3, &mut tree);
+        tree.iter().rev().flat_map(|&x| self.active_bonds(x)).collect()
+    }
+
+    /// `DCM2_type_class::constrained(a1, kind, a3, a4, true)` (0xb34370) of the class `this`: the bond of the first
+    /// item of `this` from the head whose other end (+80 → +8 → +24) is `a1` and whose d node has the type `kind`.
+    /// O(b) for b items.
+    ///
+    /// With `a3`, an item whose d node is not active for the rules ([`Self::active_for_rules`]) does not count. With
+    /// `a4`, a d node that is a dimension (`DCM2_v_node::a_dimension`) counts only with the bit 0 of +232. Each d node
+    /// of the callers in this module is a COINCIDENT or a TANGENT with `a4` false.
+    ///
+    /// # Panics
+    ///
+    /// For a COINCIDENT item to `a1` in a class that is not a point class (the kind 512):
+    /// `DCM2_type_class::offset_constrained` (0xb34830) has no port. For `a4` true.
+    pub(super) fn class_constrained(
+        &self,
+        this: Id<TypeClass>,
+        a1: Id<TypeClass>,
+        kind: i32,
+        a3: bool,
+        a4: bool,
+    ) -> Option<Id<Bond>> {
+        assert!(
+            !a4,
+            "DCM2_type_class::constrained (0xb34370) with a4 (a_dimension) comes with task {}",
+            super::TASK
+        );
+        let class = self.type_classes.class(this);
+        for &t in &class.items {
+            if self.other_end_class(t) != Some(a1) {
+                continue;
+            }
+            let item = &self.type_classes.items[t];
+            let d = self.bonds[item.bond].d_node;
+            if a3 && !self.active_for_rules(d) {
+                continue;
+            }
+            let d_type = self.d_nodes[d].kind.0;
+            if d_type == COINCIDENT && class.kind() != GComp::POSITION {
+                super::t_node_stop(
+                    "DCM2_type_class::offset_constrained of DCM2_type_class::constrained in a rule of the equal t values",
+                    0xb3_4830,
+                );
+            }
+            if d_type == kind {
+                return Some(item.bond);
+            }
+        }
+        None
+    }
+
+    /// `DCM2_geometry::parametrics_identical(a1, a2)` (0x784560) of the geometries of the g nodes `a` and `b`: the same
+    /// geometry gives `true`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For two different geometries: the compare of the limits and of 20 points of the two curves has no port.
+    pub(super) fn parametrics_identical(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        if a != b {
+            super::t_node_stop(
+                "DCM2_geometry::parametrics_identical of two geometries in a rule of the equal t values",
+                0x78_4560,
+            );
+        }
+        true
+    }
+
+    /// `DCM2_t_node_occ_base::stack_identical_parametrics(g, stack)` (0xb051e0): each node of `stack_all_identicals(g)`
+    /// (0x5fc4c0) from the top whose geometry is `parametrics_identical(…, geometry of g, true)` goes onto the stack.
+    /// The result is in the sequence of the pushes. O(n) in the identicals.
+    pub(super) fn stack_identical_parametrics(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        self.stack_all_identicals(g)
+            .into_iter()
+            .rev()
+            .filter(|&x| self.parametrics_identical(x, g))
+            .collect()
+    }
+
+    /// Slot 381 of a t node (`DCM2_t_node::discon_side`, 0xb01310): for a node whose value comes from its own bond
+    /// (slot 375), `DCM2_dim_end::pn_discon_side` (0x389400) of the dim end of that bond (2 with the bit 0x10 of the
+    /// flag word +36 clear, else 1 with the bit 0x20 clear and 0 with it set). A node with no dim end gives 2. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a node with the bond of a t d node (+600): `DCM2_t_d_node::discon_side` has no port. For a dim end with a
+    /// help vector: the port does not keep its flag word +36.
+    pub(super) fn t_discon_side(&self, t: Id<GNode>) -> i32 {
+        let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
+        if !data.value_from_h() {
+            if data.t_d_bond.is_some() {
+                super::t_node_stop("DCM2_t_d_node::discon_side of DCM2_t_node::discon_side", 0xb0_1310);
+            }
+            return 2;
+        }
+        let Some((d, end)) = self.t_dim_end(t) else {
+            return 2;
+        };
+        let data = &self.d_nodes[d].data;
+        let mask = match (&data.parameters[end], &data.vectors[end]) {
+            (Some(e), _) => e.mask,
+            (None, Some(_)) => super::t_node_stop(
+                "the flag word +36 of a help vector end in DCM2_t_node::discon_side",
+                0xb0_1310,
+            ),
+            (None, None) => return 2,
+        };
+        if mask & 0x10 == 0 {
+            2
+        } else {
+            i32::from(mask & 0x20 == 0)
+        }
+    }
+
+    /// `DCM2_t_node::parameter()` (0xaff2e0) of the t node `t`: the value (slot 382, `DCM2_t_node::value`, 0xafde80:
+    /// the value of the scalar freedom in the present apply state) and the side of the `DCM2_parameter`. O(1).
+    ///
+    /// A node whose value comes from its own bond (slot 375) takes the side of `DCM2_parameter(dim_end)` (0x794d90):
+    /// `pn_discon_side` of the dim end ([`Self::t_discon_side`]). Each other node takes slot 381 (`discon_side`), the
+    /// same function. The bytes +12 and +13 of the parameter (the discontinuity is known) only change the side at a
+    /// discontinuity, which `ensure_side` reads again from the geometry ([`Self::ensured_side`]).
+    fn t_parameter(&self, t: Id<GNode>) -> (f64, i32) {
+        let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
+        let value = crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state);
+        (value, self.t_discon_side(t))
+    }
+
+    /// `DCM2_parameter::ensure_side(g)` (0x7950a0) of the parameter `t` with the side `side` on the curve `g`: at a
+    /// discontinuity (`is_discon`), the side 2 becomes 0. O(k) in the knots of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::is_discon`].
+    fn ensured_side(&self, g: Id<GNode>, side: i32) -> i32 {
+        let discon = self.is_discon(g, "DCM2_parameter::ensure_side (0x7950a0)").is_some();
+        if discon && side == 2 { 0 } else { side }
+    }
+
+    /// `DCM2_t_node::value_equal_to(a1)` (0xb007c0) of the t nodes `a` and `a1`: `parameters_within_resolution`
+    /// (0x77ce30) of the curve of `a` (slot 377) with the parameters of `a` and of `a1` ([`Self::t_parameter`]).
+    /// O(p²) in the degree of a spline.
+    ///
+    /// `DCM2_geometry::parameters_within_resolution(p1, p2)`:
+    ///
+    /// 1. With the limits hi and lo of the curve (slot 66) and its parametric accuracy a (slot 187): a parameter
+    ///    less than lo − a or more than hi + a gives `false`, p1 first.
+    /// 2. The sides of `ensure_side`, then the points P1 and P2 of slot 61 (`transformed`) at the two parameters. If
+    ///    |P1 − P2| is more than the linear resolution (the globals +88), the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For two points within the resolution: the compare of the tangent rays (`tangent_ray` and
+    /// `DCM2_geo_2d::coincident`) has no port. For the panics of the evaluators.
+    pub(super) fn t_value_equal_to(&self, a: Id<GNode>, a1: Id<GNode>) -> bool {
+        let g = self.t_parametric(a).expect("a t node has its curve");
+        let (p2, p1) = (self.t_parameter(a1), self.t_parameter(a));
+        let globals = self.bond_globals();
+        let curve = self.bond_geometry(g);
+        let (limits, accuracy) = crate::construct::derivative_points::curve_limits(&curve, &globals);
+        if limits.limited {
+            let (low, high) = (limits.lo - accuracy, accuracy + limits.hi);
+            if low > p1.0 || p1.0 > high || low > p2.0 || p2.0 > high {
+                return false;
+            }
+        }
+        let (s1, s2) = (self.ensured_side(g, p1.1), self.ensured_side(g, p2.1));
+        let view = globals.view;
+        let (q1, _) = crate::construct::spline_root::parametric_point(&curve, &view, p1.0, s1);
+        let (q2, _) = crate::construct::spline_root::parametric_point(&curve, &view, p2.0, s2);
+        if (q1 - q2).length() > globals.linear {
+            return false;
+        }
+        super::t_node_stop(
+            "the tangent rays of DCM2_geometry::parameters_within_resolution in DCM2_t_node::value_equal_to",
+            0x77_ce30,
+        )
+    }
+
+    /// `DCM2_h_node::on_discontinuity()` (0x85ab90) of the bond `h` with t nodes. O(k) in the knots of a spline.
+    ///
+    /// A bond with a t node (+80) whose discontinuity side ([`Self::t_discon_side`]) is not 2 gives `false`. Each
+    /// other bond gives `DCM2_geometry::is_discon` (0x774ae0, [`Self::is_discon`]) of the curve of the bond at the
+    /// parameter of the bond.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::t_discon_side`] and of [`Self::is_discon`].
+    pub(super) fn on_discontinuity(&self, h: Id<Bond>) -> bool {
+        if let Some(t) = self.bonds[h].t_node
+            && self.t_discon_side(t) != 2
+        {
+            return false;
+        }
+        self.is_discon(self.bonds[h].g_node, "DCM2_h_node::on_discontinuity (0x85ab90)")
+            .is_some()
+    }
+
+    /// `DCM2_t_node_occ_base::equal_t_chirality_ok(a1, a2)` (0xb07ce0) of the bonds `a1` and `a2`.
+    ///
+    /// # Panics
+    ///
+    /// Always: the bond data of the two bonds (slot 326 of the d nodes) and the tests `DCM2_st_same_point_tangent`,
+    /// `DCM2_st_same_coincident`, and `DCM2_st_same_tangent` have no port.
+    pub(super) fn equal_t_chirality_ok(&self, _a1: Id<Bond>, _a2: Id<Bond>) -> bool {
+        super::t_node_stop(
+            "DCM2_t_node_occ_base::equal_t_chirality_ok (the bond data and the DCM2_st_same tests)",
+            0xb0_7ce0,
+        )
+    }
+
+    /// `DCM2_t_node_occ_base::excluded_case(a1, a2)` (0xb053c0) of the bonds `a1` and `a2`.
+    ///
+    /// # Panics
+    ///
+    /// Always: `DCM2_t_node::invalid_discontinuity` and `DCM2_g_misc::zero_curvature_section` have no port here.
+    pub(super) fn excluded_case(&self, _a1: Id<Bond>, _a2: Id<Bond>) -> bool {
+        super::t_node_stop(
+            "DCM2_t_node_occ_base::excluded_case (invalid_discontinuity and zero_curvature_section)",
+            0xb0_53c0,
+        )
+    }
+
+    /// `DCM2_t_node_occ_base::coi_po_in_same_chirality(a1, a2, a3)` (0xb08000): a bond of the class of `a2`
+    /// (`DCM2_h_node::type_class`, 0x61ef70) to the class `a1`. O(b) for b items of the class.
+    ///
+    /// 1. If the g node of `a2` is an alias parametric and `a2` supports a t node ([`Self::supports_t_node`]): the walk
+    ///    of the items of the class from the head. An item whose d node is not active for the rules does not count.
+    ///    A COINCIDENT item to `a1` whose bond B supports a t node gives B if `equal_t_chirality_ok(a2, B)` is `true`.
+    ///    Before that test, if `a2` and B have t nodes (+80) in the same number class and `a3` is `false`, the result
+    ///    is `None`. The end of the walk gives `None`.
+    /// 2. Else slot 32 of the class (`coincident(a1, false, null, &h)`, [`Self::coincident_bond`]): the bond of the
+    ///    first COINCIDENT item to `a1`, or `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a bond `a2` with no type class (the original reads a null pointer), and for the panics of
+    /// [`Self::equal_t_chirality_ok`].
+    pub(super) fn coi_po_in_same_chirality(&self, a1: Id<TypeClass>, a2: Id<Bond>, a3: bool) -> Option<Id<Bond>> {
+        let tt = self.active_tt(self.partition_of(self.bonds[a2].g_node));
+        let class = self
+            .bond_type_class(a2, tt)
+            .expect("coi_po_in_same_chirality (0xb08000) of a bond with a type class");
+        let t6 = self.bonds[a2].t_node;
+        if !(self.an_alias_parametric(self.bonds[a2].g_node) && self.supports_t_node(a2)) {
+            return self.coincident_bond(class, a1, false);
+        }
+        for &t in &self.type_classes.class(class).items {
+            let item = &self.type_classes.items[t];
+            let d = self.bonds[item.bond].d_node;
+            if !self.active_for_rules(d) {
+                continue;
+            }
+            if self.d_nodes[d].kind.0 != COINCIDENT || self.other_end_class(t) != Some(a1) {
+                continue;
+            }
+            let b = item.bond;
+            if !self.supports_t_node(b) {
+                continue;
+            }
+            if let (Some(t6), Some(t14)) = (t6, self.bonds[b].t_node)
+                && self.same_number_class(t14, t6)
+                && !a3
+            {
+                return None;
+            }
+            if self.equal_t_chirality_ok(a2, b) {
+                return Some(b);
+            }
+        }
+        None
+    }
+
+    /// The state of the class of the t node `t` is not 3 (fixed): `DCM2_type_class::fc_state` (0xb32920). O(1).
+    pub(super) fn t_class_not_fixed(&self, t: Id<GNode>) -> bool {
+        self.type_classes.class(self.t_class(t)).state != FcState::Fixed
+    }
+
+    /// The bond of the partner of the bond item `t` (+80 → +64). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an item with no partner: the original reads a null pointer.
+    pub(super) fn item_partner_bond(&self, t: Id<crate::system::type_classes::TcItem>) -> Id<Bond> {
+        let partner = self.type_classes.items[t]
+            .partner
+            .expect("a bond item of a rule of the equal t values has its partner");
+        self.type_classes.items[partner].bond
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::{Bond, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The result of [`two_t_nodes`]
+    type TwoTNodes = (System<TestApp>, [Id<Bond>; 2], [Id<GNode>; 2], [Id<Bond>; 2]);
+
+    /// The ellipse 1 with the points 2 and 3, their COINCIDENT constraints 11 and 12 on the ellipse (the help
+    /// parameters 0.2 and 1.1), the t nodes of the backdoor, and the t nodes of the bonds of the two constraints on the
+    /// ellipse. The result has the system, the two bonds on the ellipse, the two t nodes, and the bonds on the points.
+    fn two_t_nodes() -> TwoTNodes {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        s.app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        s.app.shapes.insert(3, Shape::Point([1.4, 1.8]));
+        for (d, value) in [(11, 0.2), (12, 1.1)] {
+            s.app.dimensions.insert(d, (DType::Coincident, 0.0));
+            s.app.help_parameters.borrow_mut().insert((d, 1), value);
+        }
+        let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let points = [2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a point"));
+        s.globals.backdoor.create_t_nodes = true;
+        let d = [(11, points[0]), (12, points[1])]
+            .map(|(ad, point)| s.add_d(AppPtr::from_addr(ad), point, g).expect("a coincident"));
+        let on_curve = d.map(|d| {
+            let [h1, h2] = s.d_nodes[d].bonds;
+            if s.bonds[h1].g_node == g { h1 } else { h2 }
+        });
+        let t = [0, 1].map(|i| {
+            s.t_parameter_node(AppPtr::from_addr(21 + i), g, d[i])
+                .expect("a t node")
+        });
+        let on_points = on_curve.map(|h| s.bonds[h].pair.expect("a pair"));
+        (s, on_curve, t, on_points)
+    }
+
+    #[test]
+    fn only_the_bond_on_the_curve_with_a_help_parameter_supports_a_t_node() {
+        let (s, on_curve, _, on_points) = two_t_nodes();
+        assert!(on_curve.iter().all(|&h| s.supports_t_node(h)));
+        assert!(on_points.iter().all(|&h| !s.supports_t_node(h)));
+    }
+
+    #[test]
+    fn the_discontinuity_side_comes_from_the_bits_0x10_and_0x20_of_the_dim_end() {
+        let (mut s, on_curve, [t, _], _) = two_t_nodes();
+        assert_eq!(s.t_discon_side(t), 2);
+        assert!(!s.on_discontinuity(on_curve[0]), "an ellipse has no discontinuity");
+        let d = s.bonds[on_curve[0]].d_node;
+        let end = usize::from(s.d_nodes[d].bonds[0] != on_curve[0]);
+        let mask = |s: &mut System<TestApp>, m: u32| {
+            s.d_nodes[d].data.parameters[end]
+                .as_mut()
+                .expect("a help parameter")
+                .mask = m;
+        };
+        mask(&mut s, 0x10);
+        assert_eq!(s.t_discon_side(t), 1);
+        assert!(!s.on_discontinuity(on_curve[0]), "the side 1 is not on a discontinuity");
+        mask(&mut s, 0x30);
+        assert_eq!(s.t_discon_side(t), 0);
+    }
+
+    #[test]
+    fn two_t_values_at_different_points_of_the_ellipse_are_not_equal() {
+        let (mut s, _, [t1, t2], _) = two_t_nodes();
+        for (t, value) in [(t1, 0.2), (t2, 1.1)] {
+            s.g_nodes[t].t_node.as_deref_mut().expect("a t node").start = value;
+        }
+        assert!(!s.t_value_equal_to(t1, t2));
+        assert!(!s.t_value_equal_to(t2, t1));
+        let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.t_value_equal_to(t1, t1)));
+        let text = same.expect_err("the compare of the tangent rays is a named stop");
+        assert!(
+            text.downcast_ref::<String>()
+                .is_some_and(|t| t.contains("parameters_within_resolution"))
+        );
+    }
+
+    #[test]
+    fn the_implications_without_t_nodes_change_nothing() {
+        let (mut s, on_curve, _, _) = two_t_nodes();
+        s.globals.backdoor.create_t_nodes = false;
+        let p = s.partition_of(s.bonds[on_curve[0]].g_node);
+        assert!(!s.make_t_node_implications(p, 1));
+        assert!(!s.imply_more_from_t_nodes(p));
+    }
+}
