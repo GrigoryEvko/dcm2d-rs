@@ -484,8 +484,8 @@ impl<F: Application> System<F> {
 
     /// `true` if the d node `d` is active for the rules of `DCM2_constraints_implied_by_symmetry`: its two bonds are
     /// active (+52 is 0), or slot 263 (`within_set`), bit 1 of +296, or `in_parallel_with_dependence(false)` is
-    /// `true`. O(1), plus slot 263.
-    fn active_for_rules(&self, d: Id<DNode>) -> bool {
+    /// `true`. O(1), plus slot 263. The rules of the equal t values (refer to the module `t_nodes`) use the same test.
+    pub(crate) fn active_for_rules(&self, d: Id<DNode>) -> bool {
         let [b0, b1] = self.d_nodes[d].bonds;
         (!self.bonds[b0].passive && !self.bonds[b1].passive)
             || self.lc_within_set(d)

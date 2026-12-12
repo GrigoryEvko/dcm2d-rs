@@ -66,7 +66,7 @@ impl<F: Application> System<F> {
     ///    type 4 gives 1. Else no dependee gives 0, and k dependees give `freedoms` − k. The rows get v23. Only the arm
     ///    of k dependees is measured: the arms of a fixed `g`, of one dependee, and of no dependee are from reading.
     /// 2. A spline: n is the number of control points. A spline with no limits (slot 70, `has_limits`) subtracts the
-    ///    degree − 1. Each control point that is null, or that is a system node (slot 55) and not slot 94, adds 2 to
+    ///    order − 1 (slot 140), the degree. Each control point that is null, or that is a system node (slot 55) and not slot 94, adds 2 to
     ///    the freedoms and to the rows. An interpolation spline (slot 52) subtracts 2n from the rows and adds
     ///    `n_dof` of each interpolation condition (the list of slot 50, [`super::spline_interp::n_dof`]).
     ///
@@ -76,7 +76,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a periodic spline (task B.3). A conic takes `conic_balance`.
+    /// For a regenerated parametric that is not a spline, a conic, or a parametric curve (task B.3). A conic takes
+    /// `conic_balance`.
     pub(crate) fn regenerated_parametric_balance(&self, g: Id<GNode>, freedoms: i32) -> (i32, i32) {
         let d = self.n_dependees(g);
         let rows = if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -101,13 +102,16 @@ impl<F: Application> System<F> {
             "the regenerated parametric of the type {kind} in sum_constraints (0x62f320) comes with task B.3"
         );
         let spline = self.spline(g);
-        assert!(
-            spline.limits.limited,
-            "a periodic spline in sum_constraints (0x62f320) comes with task B.3"
-        );
-        let n = i32::try_from(spline.control_nodes.len()).expect("the number of control points fits in an i32");
+        // A periodic spline (slot 70 is not 1) counts n − (order − 1) control points (the order is slot 140): the
+        // last p control points repeat the first p.
+        let all = i32::try_from(spline.control_nodes.len()).expect("the number of control points fits in an i32");
+        let n = if spline.limits.limited {
+            all
+        } else {
+            all - i32::try_from(spline.curve.degree).expect("the degree fits in an i32")
+        };
         let (mut rows, mut more) = (rows, 0_i32);
-        for i in 0..spline.control_nodes.len() {
+        for i in 0..usize::try_from(n).unwrap_or(0) {
             // A null control point, or one whose original (slot 62) is a system node (slot 55) that is not unmovable
             // (slot 94, `unmovable(null)`): the internal point of `process_spline`.
             let free = self.control_point(g, i).is_none_or(|cp| {

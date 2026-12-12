@@ -598,11 +598,14 @@ impl<F: Application> System<F> {
     /// |P′(a)|) · 0.5: s ≤ Lg (g2 globals +88, `jbe`, also for a NaN) gives `true`. Else the result is L / s > |a − b|
     /// (`setnbe`).
     ///
+    /// A spline with no limits first maps a and b into the period (`map_to_period` with E) and tests the two wrapped
+    /// differences |((a + hi) − lo) − b| and |(a − (hi − lo)) − b| against the accuracy, as
+    /// `app_parametric_values_equal` does. Its result is also `true` if L / s is more than one of the two.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline or a conic, and for a spline with no limits (the branch of `map_to_period`):
-    /// task B.3. A conic has the limits 1 and 0 (0x305a80), the alias 3 (`DCM2_parametric::alias`, 0x76d270), and no
-    /// discontinuity, and its slot 61 is the conic evaluator.
+    /// For a geometry that is not a spline or a conic: task B.3. A conic has the limits 1 and 0 (0x305a80), the alias 3
+    /// (`DCM2_parametric::alias`, 0x76d270), and no discontinuity, and its slot 61 is the conic evaluator.
     pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
         if kind == GeometryKind::ELLIPSE {
@@ -625,11 +628,24 @@ impl<F: Application> System<F> {
         } else {
             self.spline(g).limits
         };
-        assert!(
-            limits.limited,
-            "the periodic branch of DCM2_geometry::parameter_values_equal (0x76dee0) comes with task B.3"
-        );
-        let accuracy = limits.accuracy(self.globals.resolutions.relative);
+        let relative = self.globals.resolutions.relative;
+        let accuracy = limits.accuracy(relative);
+        let wrapped = |a: f64, b: f64| {
+            (
+                ((a + limits.hi) - limits.lo - b).abs(),
+                (a - (limits.hi - limits.lo) - b).abs(),
+            )
+        };
+        let (mut a, mut b) = (a, b);
+        if !limits.limited {
+            // A periodic spline maps a and b into the period first.
+            a = crate::model::help_parameter::map_to_period(a, relative, limits.hi, limits.lo);
+            b = crate::model::help_parameter::map_to_period(b, relative, limits.hi, limits.lo);
+            let (w1, w2) = wrapped(a, b);
+            if accuracy > w1 || accuracy > w2 {
+                return true;
+            }
+        }
         let difference = (a - b).abs();
         if accuracy > difference {
             return true;
@@ -655,7 +671,13 @@ impl<F: Application> System<F> {
         if crate::branch::jbe(speed, self.globals.linear_accuracy) {
             return true;
         }
-        linear / speed > difference
+        let ratio = linear / speed;
+        let result = ratio > difference;
+        if limits.limited {
+            return result;
+        }
+        let (w1, w2) = wrapped(a, b);
+        ratio > w1 || ratio > w2 || result
     }
 
     /// `DCM2_geometry::parameter_values_equal(a, b)` (slot 85, 0x76dee0) of a parametric curve of the application (the

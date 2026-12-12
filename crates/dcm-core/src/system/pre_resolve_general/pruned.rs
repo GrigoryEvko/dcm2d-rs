@@ -363,6 +363,15 @@ impl<F: Application> System<F> {
     ///
     /// L and A are the linear and the angular resolutions of the manager globals of `a1` (+64, +88 and +96).
     ///
+    /// The type 7 (TANGENT) of the original: if one of the two nodes has no fixed set, the d node of the bond of
+    /// `DCM2_g_node::tangent_to(a1, a2, &h, null)` (0x5f2d20, `tangent_bond_to`), if it is not `d`. Two fixed sets
+    /// give `DCM2_geometries_tangent(F1, F2, L)` (0x5cd530) of the geometries of the sets, with no d node. Task C.1or
+    /// measured that body with `gdb` in the matrix session 4574: the one call gives 0, because the bond of
+    /// `tangent_to` is a bond of `d` itself, and a port of the body gives the same result. But the port then goes into
+    /// the numeric solve (`post_iteration_check` asks `circle_allow_zero_radius`), and the original does not call
+    /// `DCM2_subdiagram::solve_numerically` before the output of the statuses (all `G_NOT_CHANGED`). Thus the body
+    /// stays a named stop until that later path has a port.
+    ///
     /// # Panics
     ///
     /// For the type 7 (TANGENT): task B.4.

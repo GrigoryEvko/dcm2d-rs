@@ -442,10 +442,27 @@ impl<F: Application> System<F> {
                  with task B.4"
             );
             let status = match state {
-                0 => match self.between_set_members_status(p, d, graph, a3) {
-                    Some(status) => status,
-                    None => continue,
-                },
+                0 => {
+                    // Measured in the matrix session 538 after the merge of main f7e2e2b6 (the periodic paths of
+                    // task C.1ot): with this case, the bonds of the periodic spline 16 come to another sequence than
+                    // in the original (the DISTANCE 55 and the TANGENT 45 are in the other order), and the reads of
+                    // `dimension_parameter` in `update_parametric_help_data` (from `DCM2_dependence_row` of
+                    // `seek_numerical`) differ. Between the two, the original passifies bonds in `process_eq_der_list`
+                    // and in `DCM2_prune_constrained_to_fixed`. Thus a partition with a periodic spline stops here.
+                    let periodic = self
+                        .g_list_tree(self.partitions[p].unknown)
+                        .into_iter()
+                        .any(|g| self.geometry(g).kind == GeometryKind::SPLINE && !self.spline(g).limits.limited);
+                    assert!(
+                        !periodic,
+                        "the result 0 (a set) of passify_unusable_dimensions (0x6305b0) with a periodic spline in the \
+                         partition gives a difference in the bond sequence of the spline (task B.4)"
+                    );
+                    match self.between_set_members_status(p, d, graph, a3) {
+                        Some(status) => status,
+                        None => continue,
+                    }
+                }
                 1 => match self.between_fixed_status(d) {
                     Some(status) => status,
                     None => {
