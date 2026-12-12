@@ -108,6 +108,11 @@ impl<F: Application> System<F> {
         self.repartition.retain(|&p| p != main);
         self.reset_with(main, true, false, true, false);
         self.erase_all();
+        // The destructor of the manager (0x689b20) first calls slot 2 of the profile manager.
+        if let Some(manager) = self.pgm.shared_manager() {
+            self.app.send_frustum_reads();
+            manager.manager_deleted();
+        }
         self.app.into_inner()
     }
 
@@ -152,7 +157,8 @@ impl<F: Application> System<F> {
     ///
     /// The lists of the original, in this order: the dimension list (+104), the list +112, the PGM d list (+2392),
     /// the radius list (+160), the list +168, the e list (+184), the list +192, the unknown list (+56), and the list
-    /// +96. The port has no node in the lists +112, +2392, +168, +184, +192, and +96. The original calls slot 21
+    /// +96. The port has no node in the lists +112, +168, +184, +192, and +96, and the PGM d list +2392 is
+    /// [`crate::pgm::Pgm::order`] (refer to `erase_all_high_level`). The original calls slot 21
     /// (`erase`) of each head:
     ///
     /// - `DCM2_d_node::erase` (0x414e70) erases the two bonds, and then slot 55 (`DCM2_d_node::erased_node`,
@@ -164,7 +170,8 @@ impl<F: Application> System<F> {
     ///   (0x5e5400) then sends `erased_node(0, g, ag)` (0x61d530) if the geometry uses the application frustum
     ///   (geometry +32 bit 0, that is not internal).
     ///
-    /// The PGM paths of the three wrappers do not occur: the slice has no PGM. The types 9, 13, and 14 have their
+    /// With a profile manager, a d node of the PGM frustum (the flag 0x20 of its data) sends slot 25 of the profile
+    /// manager in place of `erased_node`, and the PGM d list has its own walk. The types 9, 13, and 14 have their
     /// own slot 21: for the type 9, the reset before erased the star, and the types 13 and 14 take their links first.
     pub(crate) fn erase_all(&mut self) {
         let main = self.main;
@@ -233,6 +240,8 @@ impl<F: Application> System<F> {
                 self.app.erased_node(NodeType::DNode, d_handle(d), node.app);
             }
         }
+        // The PGM d list (+2392) of the main partition: the high-level PGM d nodes.
+        self.erase_all_high_level();
         if let Some(radii) = self.partitions[main].radii {
             while let Some(r) = self.r_lists[radii].head() {
                 // `DCM2_r_node::erase` (0x9437e0) erases the variable of the cf node +128 first, as the d node does.

@@ -2600,7 +2600,12 @@ impl PortPlay {
                 }
                 let args = vec![self.system.app.number(PortPointer::L(h))];
                 self.call("DCM_status_d", args);
-                let status = self.guarded(|system| system.status_high_level(h))?;
+                // `DCM_status_d` takes a journal line number also for a high-level node: measured in the `pgm` seed
+                // 419, where the journal of the end of the session starts one line later in the original.
+                let status = self.guarded(|system| {
+                    journal::api_line(system, "DCM_status_d");
+                    system.status_high_level(h)
+                })?;
                 self.finish_return("DCM_status_d", Some(Value::Int(status.into())));
                 return Ok(());
             }

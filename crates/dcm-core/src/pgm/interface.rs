@@ -114,6 +114,21 @@ pub trait Interface {
         args: super::evaluate::InternalEvaluate,
     ) -> (u8, i32);
 
+    /// Slot 94 `needs_undo(mode, &needs)` (0x8110d0): the status (always 0) and the flag of the output. `mode` is a
+    /// `DCM_undo_mode` value.
+    ///
+    /// # Panics
+    ///
+    /// For a mode that is not a `DCM_undo_mode` value.
+    fn needs_undo(&mut self, mode: i32) -> (u8, bool);
+
+    /// Slot 95 `internal_undo(mode)` (0x811130): the status is always 0. `mode` is a `DCM_undo_mode` value.
+    ///
+    /// # Panics
+    ///
+    /// For a mode that is not a `DCM_undo_mode` value.
+    fn internal_undo(&mut self, mode: i32) -> u8;
+
     /// A slot that the solves of the profile manager call, and that has no port.
     ///
     /// # Panics
@@ -641,4 +656,23 @@ impl<F: Application> Interface for System<F> {
         self.send_frustum_reads();
         (0, evaluation)
     }
+
+    fn needs_undo(&mut self, mode: i32) -> (u8, bool) {
+        (0, self.pgm_needs_undo(undo_mode(mode, 0x81_10d0)))
+    }
+
+    fn internal_undo(&mut self, mode: i32) -> u8 {
+        self.pgm_internal_undo(undo_mode(mode, 0x81_1130));
+        0
+    }
+}
+
+/// Return the `DCM_undo_mode` of the integer `mode` of the slot at `address`.
+///
+/// # Panics
+///
+/// For a value that is not a `DCM_undo_mode` value: the generator gives only the two modes.
+fn undo_mode(mode: i32, address: u32) -> dcm_types::enums::UndoMode {
+    dcm_types::enums::UndoMode::try_from(ffi::DCM_undo_mode(mode))
+        .unwrap_or_else(|_| not_ported(&format!("the undo mode {mode}, which is not a DCM_undo_mode"), address))
 }

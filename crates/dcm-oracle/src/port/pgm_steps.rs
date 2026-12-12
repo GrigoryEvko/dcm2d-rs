@@ -238,6 +238,21 @@ impl ProfileManager for PortManager {
         self.active
     }
 
+    /// Slot 22: the undo script of the mock (`slot22` of [`crate::pgm::mock`]): `needs_undo` (slot 94) and
+    /// `internal_undo` (slot 95) with the mode of the call.
+    fn undo_evaluation(&self, itf: &mut dyn Interface, mode: i32) {
+        self.record(22, vec![Value::Int(mode.into())], None);
+        self.itf_call(94, &[mode.into()]);
+        let (status, needs) = itf.needs_undo(mode);
+        self.itf_return(94, vec![Value::Int(needs.into())], status);
+        self.itf_simple(95, &[mode.into()], || itf.internal_undo(mode));
+    }
+
+    /// Slot 2: a notification of the mock (`notify::<2>`).
+    fn manager_deleted(&self) {
+        self.record(2, Vec::new(), None);
+    }
+
     fn d_status(&self, old: i32, new: i32, app: AppPtr) {
         let pointer = self.state.borrow_mut().pointer(app);
         self.record(50, vec![Value::Int(old.into()), Value::Int(new.into()), pointer], None);
@@ -894,7 +909,7 @@ impl PortPlay {
                 self.pgm_return(slot, Vec::new(), status(ok));
                 Ok(())
             }
-            97 => {
+            95 | 97 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 let mode = match inputs.first() {
                     Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
@@ -903,7 +918,11 @@ impl PortPlay {
                 let mode = dcm_types::enums::UndoMode::try_from(dcm_types::ffi::DCM_undo_mode(mode))
                     .map_err(|_| format!("the slot {index} has the mode {mode}, which is not a DCM_undo_mode"))?;
                 self.pgm_call(slot, inputs);
-                self.guarded(|s| s.pgm_undo_positions(mode))?;
+                if index == 95 {
+                    self.guarded(|s| s.pgm_internal_undo(mode))?;
+                } else {
+                    self.guarded(|s| s.pgm_undo_positions(mode))?;
+                }
                 self.pgm_return(slot, Vec::new(), byte(0));
                 Ok(())
             }
@@ -1860,6 +1879,44 @@ impl PortPlay {
                 self.pgm_call(slot, inputs);
                 let evaluation = self.guarded(|s| s.pgm_internal_move_and_evaluate(iteration))?;
                 self.pgm_return(slot, vec![Value::Int(evaluation.into())], byte(0));
+                Ok(())
+            }
+            222 => {
+                // `DCM2_profile_itf_impl::output_signatures_and_checksums_drag(n, gs, mats, values, types)` (0x813960):
+                // `DCM2_idim_sys_manager::output_signatures_and_checksums_drag` (0x698a90) fills the transformation
+                // achieved signature. Its print needs the manager globals byte +255, which the port does not set. The
+                // result is the difference of the two reads of the stack guard, 0. The original reads each array with
+                // no null test.
+                let Some(nodes) = self.pgm_g_nodes(args.first())?.into_iter().collect::<Option<Vec<_>>>() else {
+                    return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the list");
+                };
+                let (Some(Arg::Matrices(matrices)), Some(Arg::Doubles(values)), Some(Arg::Enums(kinds))) =
+                    (args.get(1), args.get(2), args.get(3))
+                else {
+                    return Err(format!("the slot 222 has the arguments {args:?}"));
+                };
+                if matrices.len() < nodes.len() || values.len() < nodes.len() || kinds.len() < nodes.len() {
+                    return Err(format!(
+                        "the slot 222 has arrays shorter than its {} nodes",
+                        nodes.len()
+                    ));
+                }
+                let mut drags = Vec::with_capacity(nodes.len());
+                for (i, &node) in nodes.iter().enumerate() {
+                    let transformation = kinds[i]
+                        .resolve_int("DCM_dragging_transformation")
+                        .map_err(|error| error.to_string())?;
+                    drags.push(dcm_core::system::drag::Drag {
+                        node,
+                        matrix: matrices[i],
+                        value: values[i],
+                        transformation,
+                    });
+                }
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                self.guarded(|s| s.fill_achieved_signature(&drags))?;
+                self.pgm_return(slot, Vec::new(), Some(Value::Int(0)));
                 Ok(())
             }
             224 => {

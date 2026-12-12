@@ -402,7 +402,7 @@ pub enum NodeInfo {
 
 /// A node of the walk of `DCM2_idimension_system::cache_node_statuses` (0x815280), which makes the entries of the two
 /// nodes info caches.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum InfoNode {
     /// A g node
     G(Id<crate::system::nodes::GNode>),

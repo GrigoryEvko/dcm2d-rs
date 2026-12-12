@@ -22,6 +22,11 @@ pub trait ProfileManager: PgmFrustum {
     /// [`Self::evaluate`], with the integer `flag` of the call.
     fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
 
+    /// Slot 22: `undo_evaluation(mode)` of an active PGM (`dimension_system::undo_evaluation`, 0x3aabc0, in place of
+    /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)`). The profile manager undoes with the slots of the
+    /// interface `itf`. `mode` is the `DCM_undo_mode` value of the call.
+    fn undo_evaluation(&self, itf: &mut dyn Interface, mode: i32);
+
     /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
@@ -78,4 +83,8 @@ pub trait ProfileManager: PgmFrustum {
     /// Slot 107: does the profile manager write the lines of `DCM_journal_by_ptr` itself. With `true`,
     /// `journal_by_ptr` (0x3b22d0) writes no lines and sends no message of the resolutions.
     fn writes_journal_by_ptr(&self) -> bool;
+
+    /// Slot 2: the manager of the dimension system goes. The destructor of `DCM2_idim_sys_manager` (0x689b20) calls it
+    /// first, after `erase_all` of `DCM_delete_dimension_system`.
+    fn manager_deleted(&self);
 }

@@ -488,6 +488,9 @@ pub(crate) mod tests {
         fn re_evaluate(&self, _: &mut dyn Interface, _: &[Id<GNode>], _: i32, _: i32) -> i32 {
             unreachable!("the PGM of the test is not active")
         }
+        fn undo_evaluation(&self, _: &mut dyn Interface, _: i32) {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }
@@ -517,6 +520,7 @@ pub(crate) mod tests {
         fn writes_journal_by_ptr(&self) -> bool {
             false
         }
+        fn manager_deleted(&self) {}
     }
 
     impl crate::pgm::PgmFrustum for Inactive {
