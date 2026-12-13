@@ -2171,12 +2171,19 @@ impl PortPlay {
                 // `DCM2_profile_itf_impl::internal_move_and_evaluate(mode, a2, &evaluation, a5, a6, iteration)`
                 // (0x810860): the evaluation type of the output, and the status 0.
                 let inputs = self.pgm_inputs(slot, args)?;
-                let iteration = match inputs.get(4) {
-                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string())?,
-                    other => return Err(format!("the slot 72 has no iteration: {other:?}")),
+                let int = |i: usize| match inputs.get(i) {
+                    Some(Value::Int(v)) => i32::try_from(*v).map_err(|error| error.to_string()),
+                    other => Err(format!("the slot 72 has no integer argument {i}: {other:?}")),
+                };
+                let mode = int(0)?;
+                let args = dcm_core::pgm::move_evaluate::InternalMove {
+                    help_points: int(1)? != 0,
+                    chiralities: int(2)? != 0,
+                    a4: int(3)? != 0,
+                    iteration: int(4)?,
                 };
                 self.pgm_call(slot, inputs);
-                let evaluation = self.guarded(|s| s.pgm_internal_move_and_evaluate(iteration))?;
+                let evaluation = self.guarded(|s| s.pgm_internal_move_and_evaluate(mode, args))?;
                 self.pgm_return(slot, vec![Value::Int(evaluation.into())], byte(0));
                 Ok(())
             }

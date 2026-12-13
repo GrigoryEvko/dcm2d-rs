@@ -198,9 +198,10 @@ fn inverse_of(t: &Transform2d, tol_e: f64) -> Transform2d {
 
 impl<F: Application> System<F> {
     /// `DCM2_drag_positions_cache::drag_transform(i, T)` (0x42cd70) of the drag positions cache: the transform of the
-    /// entry `i`. A null entry gives the identity (the result 0, which no caller reads). O(1).
+    /// entry `i`, and the result of the original. A null entry gives the identity and `false`. O(1).
     ///
-    /// An entry with no link gives its transform (+24), or the identity with the byte +20. An entry with a link L
+    /// An entry with no link gives its transform (+24) and `true`, or the identity and `false` with the byte +20. An
+    /// entry with a link gives `true`. With a link L, the function
     /// reads slot 72 of the entries of the positions caches of its g node G and of L with their initial positions:
     /// G1 = G(1), G0 = G(0), L1 = L(1), L0 = L(0), and T the transform of the entry (the identity with the byte +20).
     /// With the `DCM2_evaluate_type` 4 of the cache the result is T ∘ L1⁻¹ ∘ L0⁻¹ ∘ G0 ∘ G1, else T ∘ L0⁻¹ ∘ G0
@@ -211,18 +212,18 @@ impl<F: Application> System<F> {
     ///
     /// For a g node or a link with no entry of the positions caches (the original calls through a null pointer), and
     /// for the stops of [`Self::entry_transform`].
-    pub(crate) fn drag_cache_transform(&mut self, i: usize) -> Transform2d {
+    pub(crate) fn drag_cache_transform(&mut self, i: usize) -> (Transform2d, bool) {
         let mut identity = Transform2d::IDENTITY;
         identity.set_identity();
         let Some(cache) = self.pgm.drag.as_ref() else {
-            return identity;
+            return (identity, false);
         };
         let kind = cache.kind;
         let Some(position) = cache.positions.get(i).copied().flatten() else {
-            return identity;
+            return (identity, false);
         };
         let Some(link) = position.link else {
-            return position.transform.unwrap_or(identity);
+            return position.transform.map_or((identity, false), |t| (t, true));
         };
         let entry = |s: &Self, g: Id<GNode>| {
             s.geometry(g).position_cache.unwrap_or_else(|| {
@@ -243,7 +244,7 @@ impl<F: Application> System<F> {
         let l0 = self.entry_transform(link, m, 0, false);
         let r = self.globals.resolutions;
         let (a, e) = (r.angular, r.relative);
-        if kind == MOVE {
+        let transform = if kind == MOVE {
             let x = right_multiply(&t, &inverse_of(&l1, e), a, e);
             let x = right_multiply(&x, &inverse_of(&l0, e), a, e);
             let x = right_multiply(&x, &g0, a, e);
@@ -251,7 +252,8 @@ impl<F: Application> System<F> {
         } else {
             let x = right_multiply(&t, &inverse_of(&l0, e), a, e);
             right_multiply(&x, &g0, a, e)
-        }
+        };
+        (transform, true)
     }
 
     /// `DCM2_idim_sys_manager::cache_drag_positions(n, gs, ms, values, …, option, type)` (0x8227e0, 0x822950,

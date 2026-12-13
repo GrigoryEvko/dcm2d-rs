@@ -50,6 +50,7 @@ pub mod interface;
 pub mod loop_row;
 pub mod loops;
 pub mod manager;
+pub mod move_evaluate;
 mod nodes;
 mod place;
 pub mod positions;

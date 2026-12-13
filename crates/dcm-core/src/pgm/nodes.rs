@@ -372,43 +372,6 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// Slot 72 `internal_move_and_evaluate(mode, help_points, &evaluation, a5, a6, iteration)` (0x810860):
-    /// `DCM2_idim_sys_manager::internal_move_and_evaluate` (0x819890). The result is the `DCM_evaluation_type` of the
-    /// output. O(1).
-    ///
-    /// The manager writes the PGM solve iteration (`set_pgm_solve_iteration`, 0x6937b0), deletes its two checkers,
-    /// and writes 3 into the last evaluation type (+1124). Then, if `DCM2_user_abort` gives `true` or if the manager
-    /// has no drag positions cache (+2456), the result is the last evaluation type. The scope of its
-    /// `DCM2_internal_evaluate_manager` changes nothing else. The slots 53 thru 56 make the cache, and with a cache the
-    /// port stops: the move of each partition (0x65dc10) has no port.
-    ///
-    /// The nodes with the move transform of slot 92 (`apply_move_transforms`, the bit 26 of +488) keep it: the tail of
-    /// 0x819890 with no drag positions cache changes no node. The undo statuses after the move (the pgm seeds 567,
-    /// 2743, and 2968) come from `inform_dcm_of_pgm_compute_start(4)` before this slot: refer to
-    /// `set_status_slots_from_current` of the module `interface`.
-    ///
-    /// Two open differences after the move (task C.1pz): in the pgm seed 1187, the internal evaluate (slot 70) of the
-    /// `DCM_re_evaluate` after the move of `ptr#31` calls slot 20 of the profile manager 10 times in the port and 9
-    /// times in the original (one more iteration of the solve). In the seed 561, the journal file that opens after
-    /// the move has the first line number 31042 in the port and 30997 in the original (45 more journal lines before
-    /// it), with the same callbacks.
-    pub fn pgm_internal_move_and_evaluate(&mut self, iteration: i32) -> i32 {
-        if self.pgm.drag.is_some() {
-            not_ported(
-                "internal_move_and_evaluate with the drag positions cache (DCM2_move_and_evaluate_model_changes and \
-                 internal_move_and_evaluate of each partition, 0x65dc10)",
-                0x81_9890,
-            );
-        }
-        self.solve_iteration = iteration;
-        self.re_evaluate_checker = None;
-        self.dynamic_checker = None;
-        self.last_result = dcm_types::enums::EvaluationType::try_from(dcm_types::ffi::DCM_evaluation_type(3))
-            .unwrap_or_else(|_| not_ported("the evaluation type 3 of internal_move_and_evaluate", 0x81_9890));
-        self.user_abort(false);
-        self.last_result as i32
-    }
-
     /// Slot 224 `reset_drag_and_move_arrays()` (0x813a10): `DCM2_idim_sys_manager::reset_drag_and_move_arrays`
     /// (0x817e10) calls `DCM2_idimension_system::reset_drag_and_move_arrays(true)` (0x437ef0) on each partition of the
     /// stack. O(n) in the partitions.

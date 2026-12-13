@@ -143,7 +143,7 @@ impl<F: Application> System<F> {
                     0x82_7660,
                 );
             };
-            let transform = self.drag_cache_transform(i);
+            let (transform, _) = self.drag_cache_transform(i);
             drags.push(CacheDrag {
                 g,
                 transform,
