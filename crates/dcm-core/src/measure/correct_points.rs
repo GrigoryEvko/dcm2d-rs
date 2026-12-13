@@ -963,6 +963,56 @@ pub fn dm_distance_with_vectors(
     (ok, m, vectors)
 }
 
+/// The help points that `DCM2_dm_distance` (0x395570) copies into its arguments a8 and a9 at its end.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MeasureHelp {
+    /// The vectors `h1.vector(true)` and `h2.vector(true)` of two ends with help vectors
+    Vectors([Vec2; 2]),
+    /// The two help points of a measure with a help parameter at an end
+    Points([crate::measure::help_point::HelpPoint; 2]),
+}
+
+/// [`dm_distance_with_vectors`] that also keeps the help points of a measure with a help parameter at an end (an
+/// ellipse, a spline, a conic, a parametric curve, or an offset of one): the path of
+/// [`crate::measure::help_point::dm_distance`] in [`dm_distance_with_globals`]. O(1), plus the projections and the
+/// turning points.
+///
+/// The help points are `None` for `DCM2_m_1d`, as in [`dm_distance_with_vectors`].
+///
+/// # Panics
+///
+/// As [`dm_distance_with_globals`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_distance_with_help(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> (bool, f64, Option<MeasureHelp>) {
+    let m_1d = crate::measure::m_1d::takes_m_1d(g1, g2, data, root);
+    if m_1d || !(has_help_parameter(g1.kind) || has_help_parameter(g2.kind)) {
+        let (ok, m, vectors) = dm_distance_with_vectors(g1, g2, data, root, correct, target, globals, tol);
+        return (ok, m, vectors.map(MeasureHelp::Vectors));
+    }
+    assert!(
+        data.flags & DATA_HELP_POINTS == 0,
+        "the help points of the data in DCM2_dm_distance (0x395570) of a help parameter come with task G.7"
+    );
+    assert!(
+        !(correct && g1.kind == GeometryKind::ELLIPSE && g2.kind == GeometryKind::ELLIPSE),
+        "DCM2_correct_dimension_points (0x38f3c0) of two ellipses in DCM2_dm_distance (0x395570) comes with task B.3: \
+         the matrix seed 3632 differs in a later transform"
+    );
+    let (ok, m, _, points) =
+        crate::measure::help_point::dm_distance(g1, g2, data, root, correct, target, globals, tol, false);
+    (ok, m, Some(MeasureHelp::Points(points)))
+}
+
 /// The test of LABEL_37 and LABEL_43 of `DCM2_dm_distance` (0x395570) for the result 1 of the dimension points: `true`
 /// if the function measures the root again with `measured_circle_root(data, g1, g2, false)` (0x2b7070). O(1).
 ///

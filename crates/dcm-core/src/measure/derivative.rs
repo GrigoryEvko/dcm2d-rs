@@ -281,10 +281,14 @@ pub fn dm_derivatives_with_curve(
 /// type 2) gets its dr term (`LABEL_38` and `LABEL_17`, [`radius_terms`]). An ellipse has no discontinuity, thus the
 /// `DCM2_nr_info::discontinuity` path does not apply.
 ///
+/// A line and a curve, and two curves, with a dimension type that reads no help parameter: refer to
+/// [`line_curve_derivatives`], [`curve_line_derivatives`], and [`curve_curve_derivatives`].
+///
 /// # Panics
 ///
 /// For an offset geometry (`offset_derivatives`, which the caller tests), for the pairs that this port does not have
-/// (a line or a second ellipse with an ellipse), and for the panics of `curve`.
+/// (a DISTANCE or a TANGENT of a line and a curve or of two curves, which read the help parameters), and for the
+/// panics of `curve`.
 fn ellipse_derivatives(
     g1: &NumericGeometry,
     g2: &NumericGeometry,
@@ -318,6 +322,17 @@ fn ellipse_derivatives(
             }
             d1.values[2] /= g1.angle_scale;
         }
+        (1, 3 | 5) if !reads_help_parameter(row.kind) => {
+            line_curve_derivatives(g1, g2, ctx, [&mut d1, &mut d2]);
+        }
+        (3 | 5, 1) if !reads_help_parameter(row.kind) => {
+            curve_line_derivatives(g1, g2, ctx, [&mut d1, &mut d2]);
+        }
+        (3 | 5, 3 | 5) if !reads_help_parameter(row.kind) => {
+            if !curve_curve_derivatives(g1, g2, row, ctx, [&mut d1, &mut d2]) {
+                return [d1, d2];
+            }
+        }
         _ => panic!(
             "dm_derivatives (0x3f48e0) of the types {k1} and {k2} with the dimension type {} comes with task B.3",
             row.kind.0
@@ -333,6 +348,134 @@ fn unit_derivatives(k: i32, [d1, d2]: [&mut GeometryDerivatives; 2]) {
     d1.values[1] = if k == 1 { 1.0 } else { 0.0 };
     d2.values[0] = -d1.values[0];
     d2.values[1] = -d1.values[1];
+}
+
+/// `true` for the dimension types whose derivatives of a curve pair read the help parameters in `dm_derivatives`
+/// (0x3f48e0): DISTANCE (0) and TANGENT (7). Each other type takes the angle form (the test `v693 && v693 != 7`). O(1).
+const fn reads_help_parameter(kind: ConstraintKind) -> bool {
+    kind.0 == 0 || kind.0 == 7
+}
+
+/// Multiply the six derivatives of each end by the angle scale S/(2π) of the derivative scales (`LABEL_30` of
+/// `dm_derivatives`, 0x3f48e0, with the flag `v663`: the product `S · d`). O(1).
+fn scale_angle_derivatives(ctx: &DerivativeContext, [d1, d2]: [&mut GeometryDerivatives; 2]) {
+    for (a, b) in d1.values.iter_mut().zip(d2.values.iter_mut()) {
+        // The product `S · d` of the original: IEEE multiplication is commutative, thus `d · S` has the same bits.
+        *a *= ctx.angle_scale;
+        *b *= ctx.angle_scale;
+    }
+}
+
+/// The derivatives of a line g1 and a curve g2 (an ellipse or a spline) with a dimension type that is not DISTANCE or
+/// TANGENT: `dm_derivatives` (0x3f48e0), the decompiled lines 2325 to 2377, `LABEL_147`, and `LABEL_150`. O(1).
+///
+/// The rotation of the line (the component 1) gets −1 and the rotation of the curve (the component 2) gets −1. The
+/// step limits of the two rotations become L₁·2π and 2π·L₂, with L the angle scale (+40) of each end. The rotation of
+/// the curve is divided by L₂. A reversed line (+120) negates its offset derivative, and the rotation of the line is
+/// divided by L₁. Then each derivative of the two ends is multiplied by the angle scale S/(2π)
+/// ([`scale_angle_derivatives`]).
+fn line_curve_derivatives(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    ctx: &DerivativeContext,
+    [d1, d2]: [&mut GeometryDerivatives; 2],
+) {
+    d1.values[1] = -1.0;
+    d2.values[2] = -1.0;
+    d1.step_limits[1] = g1.angle_scale * TAU;
+    d2.step_limits[2] = TAU * g2.angle_scale;
+    d2.values[2] /= g2.angle_scale;
+    if g1.reversed {
+        d1.values[0] = -d1.values[0];
+    }
+    d1.values[1] /= g1.angle_scale;
+    scale_angle_derivatives(ctx, [d1, d2]);
+}
+
+/// The derivatives of a curve g1 (an ellipse or a spline) and a line g2 with a dimension type that is not DISTANCE or
+/// TANGENT: `dm_derivatives` (0x3f48e0), the decompiled lines 3997 to 4049, `LABEL_74`, and `LABEL_28`. O(1).
+///
+/// The rotation of the curve (the component 2) gets 1 and the rotation of the line (the component 1) gets 1. The step
+/// limits of the two rotations become L₁·2π and 2π·L₂. A reversed line negates its offset derivative, the rotation of
+/// the line is divided by L₂, and the rotation of the curve by L₁. Then each derivative is multiplied by S/(2π).
+fn curve_line_derivatives(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    ctx: &DerivativeContext,
+    [d1, d2]: [&mut GeometryDerivatives; 2],
+) {
+    d1.values[2] = 1.0;
+    d2.values[1] = 1.0;
+    d1.step_limits[2] = g1.angle_scale * TAU;
+    d2.step_limits[1] = TAU * g2.angle_scale;
+    if g2.reversed {
+        d2.values[0] = -d2.values[0];
+    }
+    d2.values[1] /= g2.angle_scale;
+    d1.values[2] /= g1.angle_scale;
+    scale_angle_derivatives(ctx, [d1, d2]);
+}
+
+/// The derivatives of two curves (ellipses or splines, with no offset type bit) with a dimension type that is not
+/// DISTANCE or TANGENT: `dm_derivatives` (0x3f48e0), the decompiled lines 3082 to 3203 and 3650 to 3992. The result is
+/// `false` for the early return of the types 44 and 45 (`LABEL_363`), which skips the tail. O(1).
+///
+/// With k the component of the row (a5), L₁ and L₂ the angle scales (+40), and `e(i)` = 1.0 for i = k, else 0.0:
+///
+/// - **MAJOR_RADIUS (44) and MINOR_RADIUS (45):** the component 3 (44) or 4 (45) gets 1 for g1 and −1 for g2.
+/// - **CONCENTRIC (2):** g1 gets e(0), e(1), and e(2), and g2 their negative values (the sign bit, thus −0.0).
+/// - **COINCIDENT (6):** with the same types, the same as CONCENTRIC, and an ellipse also gets e(3) and e(4) with
+///   their negative values for g2. Two different types get nothing.
+/// - **Each other type** (`LABEL_348`): the rotation (the component 2) gets 1 for g1 and −1 for g2, and the step
+///   limits of the two rotations become L₁·2π and 2π·L₂.
+///
+/// Then the rotation of g2 is divided by L₂ (`LABEL_310`) and the rotation of g1 by L₁ (`LABEL_28`). The type of
+/// `LABEL_348` also multiplies each derivative by S/(2π) (`LABEL_30`).
+fn curve_curve_derivatives(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    row: &DerivativeRow,
+    ctx: &DerivativeContext,
+    [d1, d2]: [&mut GeometryDerivatives; 2],
+) -> bool {
+    let unit = |i: i32| if row.component == i { 1.0 } else { 0.0 };
+    let mut angle = false;
+    match row.kind.0 {
+        44 | 45 => {
+            let i = if row.kind.0 == 44 { 3 } else { 4 };
+            d1.values[i] = 1.0;
+            d2.values[i] = -1.0;
+            return false;
+        }
+        2 => {
+            for i in 0..3 {
+                d1.values[i] = unit(i32::try_from(i).unwrap_or(i32::MAX));
+                d2.values[i] = -d1.values[i];
+            }
+        }
+        6 => {
+            if g1.kind() == g2.kind() {
+                let last = if g1.kind() == 3 { 5 } else { 3 };
+                for i in 0..last {
+                    d1.values[i] = unit(i32::try_from(i).unwrap_or(i32::MAX));
+                    d2.values[i] = -d1.values[i];
+                }
+            }
+        }
+        _ => {
+            d1.values[2] = 1.0;
+            d2.values[2] = -1.0;
+            d1.step_limits[2] = g1.angle_scale * TAU;
+            d2.step_limits[2] = TAU * g2.angle_scale;
+            angle = true;
+        }
+    }
+    d2.values[2] /= g2.angle_scale;
+    d1.values[2] /= g1.angle_scale;
+    if angle {
+        scale_angle_derivatives(ctx, [d1, d2]);
+    }
+    true
 }
 
 /// The derivatives of a centre `c` and the point of an ellipse end at its help parameter: `dc` for the centre and
@@ -1025,6 +1168,114 @@ mod tests {
     fn a_line_with_an_ellipse_stops() {
         let r = row(ConstraintKind::DISTANCE, 1);
         let _ = dm_derivatives_with_curve(&line(0.0, 0.0, 0.0), &ellipse(), &r, &ctx(), None, no_curve);
+    }
+
+    /// An ANGLE, a PARALLEL, and a PERPENDICULAR of a line and an ellipse take the angle form: the two rotations, the
+    /// step limits 2π·L, and the product with S/(2π). The help parameter is not read.
+    #[test]
+    fn an_angle_of_a_line_and_an_ellipse_gives_the_rotations() {
+        let (l, e) = (line(0.0, 0.0, 0.3), ellipse());
+        let s = scale();
+        for kind in [
+            ConstraintKind::ANGLE,
+            ConstraintKind::PARALLEL,
+            ConstraintKind::PERPENDICULAR,
+        ] {
+            let [d1, d2] = dm_derivatives_with_curve(&l, &e, &row(kind, 1), &ctx(), None, no_curve);
+            assert_eq!(d1.values, [0.0, s * (-1.0 / s), 0.0, 0.0, 0.0, 0.0]);
+            assert_eq!(d2.values, [0.0, 0.0, s * (-1.0 / s), 0.0, 0.0, 0.0]);
+            assert_eq!(d1.step_limits[1], s * TAU);
+            assert_eq!(d2.step_limits[2], TAU * s);
+            let [d1, d2] = dm_derivatives_with_curve(&e, &l, &row(kind, 2), &ctx(), None, no_curve);
+            assert_eq!(d1.values, [0.0, 0.0, s * (1.0 / s), 0.0, 0.0, 0.0]);
+            assert_eq!(d2.values, [0.0, s * (1.0 / s), 0.0, 0.0, 0.0, 0.0]);
+            assert_eq!((d1.step_limits[2], d2.step_limits[1]), (s * TAU, TAU * s));
+        }
+        // A reversed line negates its offset derivative: −0.0, then S·(−0.0).
+        let reversed = NumericGeometry { reversed: true, ..l };
+        let [d1, _] = dm_derivatives_with_curve(&reversed, &e, &row(ConstraintKind::ANGLE, 1), &ctx(), None, no_curve);
+        assert_eq!(d1.values[0].to_bits(), 0x8000_0000_0000_0000);
+        let [_, d2] = dm_derivatives_with_curve(&e, &reversed, &row(ConstraintKind::ANGLE, 1), &ctx(), None, no_curve);
+        assert_eq!(d2.values[0].to_bits(), 0x8000_0000_0000_0000);
+    }
+
+    /// The bits of the original (measured with `gdb` in the `matrix` session of the seed 290, size 40): an ANGLE of
+    /// an ellipse g1 and a line g2 with the angle scales L₁ = 0x3fdeb2e36c202523 and L₂ = S/(2π) =
+    /// 0x3fdee9735b00faec. The rotation of the ellipse gets S·(1/L₁), the rotation of the line S·(1/L₂) = 1.0, and the
+    /// two step limits L₁·2π and 2π·L₂. The other step limits are L/A.
+    #[test]
+    fn the_angle_of_an_ellipse_and_a_line_has_the_bits_of_the_original() {
+        let l1 = f64::from_bits(0x3fde_b2e3_6c20_2523);
+        let l2 = f64::from_bits(0x3fde_e973_5b00_faec);
+        let e = NumericGeometry {
+            angle_scale: l1,
+            ..ellipse()
+        };
+        let l = NumericGeometry {
+            angle_scale: l2,
+            ..line(0.0, 0.0, 0.3)
+        };
+        let context = DerivativeContext {
+            angle_scale: l2,
+            ..ctx()
+        };
+        let [d1, d2] = dm_derivatives_with_curve(&e, &l, &row(ConstraintKind::ANGLE, 1), &context, None, no_curve);
+        assert_eq!(d1.values.map(f64::to_bits), [0, 0, 0x3ff0_1c6f_fe43_c3f6, 0, 0, 0]);
+        assert_eq!(d2.values.map(f64::to_bits), [0, 0x3ff0_0000_0000_0000, 0, 0, 0, 0]);
+        // The other step limits are L/A of the globals (0x408f3fffffffffff in the session), here of this context.
+        let limit = (ctx().linear / ctx().angular).to_bits();
+        assert_eq!(
+            d1.step_limits[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [limit, limit, 0x4008_1c5b_42ff_72a7]
+        );
+        assert_eq!(
+            d2.step_limits[..3].iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            [limit, 0x4008_4735_a696_194e, limit]
+        );
+    }
+
+    /// Two ellipses: the angle form, CONCENTRIC and COINCIDENT with the unit components, and the radius types 44 and
+    /// 45, which return before the tail.
+    #[test]
+    fn the_derivatives_of_two_ellipses_follow_the_dimension_type() {
+        let e = ellipse();
+        let s = scale();
+        let [d1, d2] = dm_derivatives_with_curve(&e, &e, &row(ConstraintKind::ANGLE, 1), &ctx(), None, no_curve);
+        assert_eq!(d1.values, [0.0, 0.0, s * (1.0 / s), 0.0, 0.0, 0.0]);
+        assert_eq!(d2.values, [0.0, 0.0, s * (-1.0 / s), 0.0, 0.0, 0.0]);
+        assert_eq!((d1.step_limits[2], d2.step_limits[2]), (s * TAU, TAU * s));
+        let mut r = row(ConstraintKind::CONCENTRIC, 1);
+        for k in 0..3 {
+            r.component = k;
+            let [d1, d2] = dm_derivatives_with_curve(&e, &e, &r, &ctx(), None, no_curve);
+            let i = usize::try_from(k).expect("a component");
+            let expected = if i == 2 { 1.0 / s } else { 1.0 };
+            assert_eq!(d1.values[i], expected);
+            assert_eq!(d2.values[i], -expected);
+            assert_eq!(
+                d2.values[(i + 1) % 3].to_bits(),
+                0x8000_0000_0000_0000,
+                "−0.0 for the other components"
+            );
+            assert_eq!(d1.values[3..], [0.0; 3]);
+            assert_eq!(d2.step_limits[2], FRAC_PI_8 * s, "no angle form");
+        }
+        r = row(ConstraintKind::COINCIDENT, 1);
+        r.component = 4;
+        let [d1, d2] = dm_derivatives_with_curve(&e, &e, &r, &ctx(), None, no_curve);
+        assert_eq!(d1.values, [0.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(d2.values[4], -1.0);
+        let [d1, d2] = dm_derivatives_with_curve(&e, &e, &row(ConstraintKind(44), 1), &ctx(), None, no_curve);
+        assert_eq!((d1.values[3], d2.values[3]), (1.0, -1.0));
+        let [d1, d2] = dm_derivatives_with_curve(&e, &e, &row(ConstraintKind(45), 1), &ctx(), None, no_curve);
+        assert_eq!((d1.values[4], d2.values[4]), (1.0, -1.0));
+    }
+
+    #[test]
+    #[should_panic(expected = "dm_derivatives (0x3f48e0) of the types 3 and 3 with the dimension type 7")]
+    fn a_tangent_of_two_ellipses_stops() {
+        let r = row(ConstraintKind::TANGENT, 1);
+        let _ = dm_derivatives_with_curve(&ellipse(), &ellipse(), &r, &ctx(), None, no_curve);
     }
 
     #[test]
