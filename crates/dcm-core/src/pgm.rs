@@ -33,6 +33,7 @@
 
 mod chirality;
 pub mod drag_cache;
+mod drag_evaluate;
 pub mod edit;
 mod erase;
 pub mod evaluate;

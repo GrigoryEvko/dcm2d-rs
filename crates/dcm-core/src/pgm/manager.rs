@@ -23,6 +23,18 @@ pub trait ProfileManager: PgmFrustum {
     /// [`Self::evaluate`], with the integer `flag` of the call.
     fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
 
+    /// Slot 13: `dynamic_evaluate(n, gs, mats, values, transformations, &result, option, mode)` of an active PGM
+    /// (`dimension_system::dynamic_evaluate`, 0x3a7540, in place of `DCM2_idim_sys_manager::dynamic_evaluate`). The
+    /// profile manager drags with the slots of the interface `itf`. The result is the `DCM_evaluation_type` and the
+    /// `DCM_dragging_result` that the profile manager writes into the output of the call.
+    fn dynamic_evaluate(
+        &self,
+        itf: &mut dyn Interface,
+        drags: &[crate::system::drag::Drag],
+        option: i32,
+        mode: i32,
+    ) -> (i32, i32);
+
     /// Slot 22: `undo_evaluation(mode)` of an active PGM (`dimension_system::undo_evaluation`, 0x3aabc0, in place of
     /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)`). The profile manager undoes with the slots of the
     /// interface `itf`. `mode` is the `DCM_undo_mode` value of the call.

@@ -919,25 +919,68 @@ impl<F: Application> System<F> {
     /// The function acts only on a circle (the types 2 and 12). With the internal status 11, 12, or 13,
     /// `DCM2_apply_inversions` (0x461700) sends the inversion callbacks only if the manager globals byte +371 (the main
     /// solving loop of the PGM) is clear: slot 106 sets it before this slot. Else `DCM2_discard_inversions`
-    /// ([`Self::discard_inversions`]).
+    /// ([`Self::discard_inversions`]). Refer to [`Self::output_inversions_of`].
     ///
     /// # Panics
     ///
-    /// For a solved circle with the byte +371 clear: the callbacks to the PGM frustum have no port.
+    /// For a callback to the PGM frustum, as [`Self::output_inversions_of`].
     pub(crate) fn output_inversions_of_manager(&mut self) {
         for p in self.partition_list.clone() {
             self.use_g2(p);
-            for g in self.g_list_tree(self.partitions[p].resolved) {
-                let kind = self.geometry(g).kind;
-                if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
-                    continue;
+            self.output_inversions_of(p);
+        }
+    }
+
+    /// `DCM2_g_node_list::apply(DCM2_output_inversions)` (0x461890) on the resolved list of the partition `p` (refer
+    /// to [`Self::output_inversions_of_manager`]). O(n + b) in the nodes and their bonds, plus the root updates.
+    ///
+    /// A solved circle gets `DCM2_apply_inversions` (0x461700): with the manager globals byte +371 clear, an inverted
+    /// circle (`DCM2_geometry::inverted`) sends `circle_inverted` to the application frustum (+32 bit 0, the
+    /// application pointer) and to the PGM frustum (+32 bit 1, slot 65 of the profile manager), and a circle that
+    /// `just_inverted` with the last status of the partition (+2820) sends `circle_just_inverted` to the two frustums
+    /// (slot 66 of the profile manager). The wrappers are `DCM2_frustum_wrapper::circle_inverted` (0x560660) and
+    /// `circle_just_inverted`.
+    ///
+    /// # Panics
+    ///
+    /// For a callback to the PGM frustum: the mock of the oracle has no answer for the slots 65 and 66 of the profile
+    /// manager, thus the original stops there.
+    pub(super) fn output_inversions_of(&mut self, p: Id<Partition>) {
+        let sel = self.partitions[p].selector;
+        for g in self.g_list_tree(self.partitions[p].resolved) {
+            let kind = self.geometry(g).kind;
+            if kind != GeometryKind::CIRCLE && kind != GeometryKind::FIXED_RADIUS_CIRCLE {
+                continue;
+            }
+            if !matches!(self.s_status(g), 11..=13) {
+                self.discard_inversions(g);
+                continue;
+            }
+            if self.pgm.main_solving_loop {
+                continue;
+            }
+            let geometry = self.geometry(g);
+            let (app, frustum, pgm) = (geometry.app, !geometry.internal, geometry.pgm.frustum);
+            let (inverted, just) = (geometry.inverted(), geometry.just_inverted(sel));
+            if inverted {
+                if frustum {
+                    self.app.circle_inverted(app);
                 }
-                if !matches!(self.s_status(g), 11..=13) {
-                    self.discard_inversions(g);
-                } else if !self.pgm.main_solving_loop {
+                if pgm {
                     not_ported(
-                        "DCM2_apply_inversions of a solved circle outside the main solving loop of the PGM (the \
-                         callbacks to the PGM frustum)",
+                        "circle_inverted of the PGM frustum (slot 65 of the profile manager) in DCM2_apply_inversions",
+                        0x46_1700,
+                    );
+                }
+            }
+            if just {
+                if frustum {
+                    self.app.circle_just_inverted(app);
+                }
+                if pgm {
+                    not_ported(
+                        "circle_just_inverted of the PGM frustum (slot 66 of the profile manager) in \
+                         DCM2_apply_inversions",
                         0x46_1700,
                     );
                 }

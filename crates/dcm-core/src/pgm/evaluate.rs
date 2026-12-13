@@ -345,7 +345,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::initialise_for_resolve(false)` (0x6382d0): `initialise_for_resolve(false)` on the
     /// resolved, the unknown, and the unresolved list, then `initialise_help_point_transforms` on the dimension and
     /// the system dimension list. O(n).
-    fn initialise_for_resolve_partition(&mut self, p: Id<Partition>) {
+    pub(super) fn initialise_for_resolve_partition(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let lists = [q.resolved, q.unknown, q.unresolved];
         for list in lists {
@@ -357,7 +357,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::any_overdefined(true)` (0x535800): a d node of the dimension list, an r node of the
     /// radius list, or an e node of the equation list has the internal status 1, 2, or 3 (`DCM2_s_node::status` in
     /// the present apply state), or the unresolved list is not empty. O(n).
-    fn any_overdefined_internal(&self, p: Id<Partition>) -> bool {
+    pub(super) fn any_overdefined_internal(&self, p: Id<Partition>) -> bool {
         let k = status_slot(self.globals.apply_state.0);
         let over = |s: &[i32; 3]| matches!(s[k], 1..=3);
         let q = &self.partitions[p];
@@ -390,7 +390,11 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of the list function ([`Self::starting_positions_of_list`]), and for a copy geometry (slot 360
     /// of `update_copy_geometry_transforms_from_originals`).
-    fn set_starting_positions_for_non_regenerated_parametrics(&mut self, p: Id<Partition>, _undo_mode: bool) -> bool {
+    pub(super) fn set_starting_positions_for_non_regenerated_parametrics(
+        &mut self,
+        p: Id<Partition>,
+        _undo_mode: bool,
+    ) -> bool {
         let q = &self.partitions[p];
         let lists = [
             Some(q.resolved),

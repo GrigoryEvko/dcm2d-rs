@@ -27,6 +27,19 @@ pub trait Interface {
     /// Slot 106 `set_pgm_main_solving_loop_flag(flag)` (0x80e4b0): the manager globals byte +371.
     fn set_pgm_main_solving_loop_flag(&mut self, flag: bool);
 
+    /// The slots 53 thru 56 `cache_drag_positions(…)` (refer to [`super::drag_cache`]): the status of the slot.
+    fn cache_drag_positions(
+        &mut self,
+        form: super::drag_cache::DragForm,
+        drags: &[super::drag_cache::DragInput],
+        option: i32,
+        kind: i32,
+    ) -> u8;
+
+    /// Slot 71 `internal_transform_and_evaluate(mode, &evaluation, &result, a5, a6, iteration)` (0x8107e0): the
+    /// status (always 0), the `DCM_evaluation_type`, and the `DCM_dragging_result`.
+    fn internal_transform_and_evaluate(&mut self, mode: i32, a5: bool, a6: bool, iteration: i32) -> (u8, i32, i32);
+
     /// Slot 46 `update_geometry_cache(type)` (0x80faf0).
     fn update_geometry_cache(&mut self, kind: i32) -> u8;
 
@@ -526,6 +539,24 @@ impl<F: Application> Interface for System<F> {
         (status(true), ffi::DCM_evaluation_type::from(evaluation).0)
     }
 
+    fn cache_drag_positions(
+        &mut self,
+        form: super::drag_cache::DragForm,
+        drags: &[super::drag_cache::DragInput],
+        option: i32,
+        kind: i32,
+    ) -> u8 {
+        let ok = self.pgm_cache_drag_positions(form, drags, option, kind);
+        self.send_frustum_reads();
+        status(ok)
+    }
+
+    fn internal_transform_and_evaluate(&mut self, mode: i32, a5: bool, a6: bool, iteration: i32) -> (u8, i32, i32) {
+        let (evaluation, result) = self.pgm_internal_transform_and_evaluate(mode, a5, a6, iteration);
+        self.send_frustum_reads();
+        (0, evaluation, result as i32)
+    }
+
     fn set_pgm_main_solving_loop_flag(&mut self, flag: bool) {
         self.pgm.main_solving_loop = flag;
     }
@@ -647,6 +678,10 @@ impl<F: Application> Interface for System<F> {
             90 => self.clean_up_lock_bonds(),
             100 => self.propagate_false_undo_for_dynamic_statuses(),
             118 => self.convert_overdefined_to_not_consistent(),
+            224 => {
+                self.pgm_reset_drag_and_move_arrays();
+                true
+            }
             _ => slot_not_ported(index),
         };
         status(ok)

@@ -180,7 +180,80 @@ impl DragCache {
     }
 }
 
+/// `DCM2_transform_2d::right_multiply(B, tolA, tolE)` (0xb1ab30) of `a`: a copy of `b` (`operator=` into a new
+/// identity), then `a.apply(copy, tolA, tolE, false)`, thus `a ∘ b`. O(1).
+fn right_multiply(a: &Transform2d, b: &Transform2d, tol_a: f64, tol_e: f64) -> Transform2d {
+    let mut r = Transform2d::IDENTITY;
+    r.copy_from(b);
+    a.compose_onto(&mut r, tol_a, tol_e, false);
+    r
+}
+
+/// `DCM2_transform_2d::pow(−1, L, A, E, Lg)` (0xb1ac90) of `t`: `set_inverse(t, E)` into a new identity. O(1).
+fn inverse_of(t: &Transform2d, tol_e: f64) -> Transform2d {
+    let mut r = Transform2d::IDENTITY;
+    let _ = r.set_inverse(t, tol_e);
+    r
+}
+
 impl<F: Application> System<F> {
+    /// `DCM2_drag_positions_cache::drag_transform(i, T)` (0x42cd70) of the drag positions cache: the transform of the
+    /// entry `i`. A null entry gives the identity (the result 0, which no caller reads). O(1).
+    ///
+    /// An entry with no link gives its transform (+24), or the identity with the byte +20. An entry with a link L
+    /// reads slot 72 of the entries of the positions caches of its g node G and of L with their initial positions:
+    /// G1 = G(1), G0 = G(0), L1 = L(1), L0 = L(0), and T the transform of the entry (the identity with the byte +20).
+    /// With the `DCM2_evaluate_type` 4 of the cache the result is T ∘ L1⁻¹ ∘ L0⁻¹ ∘ G0 ∘ G1, else T ∘ L0⁻¹ ∘ G0
+    /// (`right_multiply` with the angular and the relative resolution, and `pow(−1)`, which is `set_inverse` with the
+    /// relative resolution).
+    ///
+    /// # Panics
+    ///
+    /// For a g node or a link with no entry of the positions caches (the original calls through a null pointer), and
+    /// for the stops of [`Self::entry_transform`].
+    pub(crate) fn drag_cache_transform(&mut self, i: usize) -> Transform2d {
+        let mut identity = Transform2d::IDENTITY;
+        identity.set_identity();
+        let Some(cache) = self.pgm.drag.as_ref() else {
+            return identity;
+        };
+        let kind = cache.kind;
+        let Some(position) = cache.positions.get(i).copied().flatten() else {
+            return identity;
+        };
+        let Some(link) = position.link else {
+            return position.transform.unwrap_or(identity);
+        };
+        let entry = |s: &Self, g: Id<GNode>| {
+            s.geometry(g).position_cache.unwrap_or_else(|| {
+                not_ported(
+                    "drag_transform of a dragged node or a link with no entry of the positions caches",
+                    0x42_cd70,
+                )
+            })
+        };
+        let g = position.g;
+        let (n, m) = (entry(self, g), entry(self, link));
+        self.use_g2(self.partition_of(g));
+        let g1 = self.entry_transform(g, n, 1, false);
+        let g0 = self.entry_transform(g, n, 0, false);
+        let t = position.transform.unwrap_or(identity);
+        self.use_g2(self.partition_of(link));
+        let l1 = self.entry_transform(link, m, 1, false);
+        let l0 = self.entry_transform(link, m, 0, false);
+        let r = self.globals.resolutions;
+        let (a, e) = (r.angular, r.relative);
+        if kind == MOVE {
+            let x = right_multiply(&t, &inverse_of(&l1, e), a, e);
+            let x = right_multiply(&x, &inverse_of(&l0, e), a, e);
+            let x = right_multiply(&x, &g0, a, e);
+            right_multiply(&x, &g1, a, e)
+        } else {
+            let x = right_multiply(&t, &inverse_of(&l0, e), a, e);
+            right_multiply(&x, &g0, a, e)
+        }
+    }
+
     /// `DCM2_idim_sys_manager::cache_drag_positions(n, gs, ms, values, …, option, type)` (0x8227e0, 0x822950,
     /// 0x822ac0, 0x822c30) of the slots 53 thru 56. The result is `true`. O(n) in the nodes of the partitions, plus the
     /// regenerates.

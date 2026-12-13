@@ -491,6 +491,15 @@ pub(crate) mod tests {
         fn undo_evaluation(&self, _: &mut dyn Interface, _: i32) {
             unreachable!("the PGM of the test is not active")
         }
+        fn dynamic_evaluate(
+            &self,
+            _: &mut dyn Interface,
+            _: &[crate::system::drag::Drag],
+            _: i32,
+            _: i32,
+        ) -> (i32, i32) {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }

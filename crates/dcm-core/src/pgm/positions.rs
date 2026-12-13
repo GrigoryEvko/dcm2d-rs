@@ -1759,6 +1759,51 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 72 of the entry `n` of the geometry of `g` (`transform(T, id, null, position)`: point 0x5720e0, line
+    /// 0x571a30, circle 0x5715e0, ellipse 0x570c70) for the ids 1 and 0. The base of the transform is the position of
+    /// the entry (+168) with `position`, else its initial position (point +184, line +200, circle +192, ellipse
+    /// +216). The id 1 gives the transform from the value of the entry to the base
+    /// ([`Self::entry_value_to_position`]), and the id 0 the transform from the base to the geometry in the apply
+    /// state 4 ([`Self::entry_position_to_state_4`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// With no entry `n`, for the ids 2 thru 4, and for the entries of a spline, a set, or a copy geometry.
+    pub(crate) fn entry_transform(&self, g: Id<GNode>, n: u32, id: i32, position: bool) -> Transform2d {
+        let Some(mut entry) = self
+            .pgm
+            .positions
+            .as_ref()
+            .and_then(|c| c.geometry.get(n as usize))
+            .copied()
+        else {
+            not_ported(
+                "the transform of a geometry with no entry of the positions caches",
+                0x57_20e0,
+            );
+        };
+        if !matches!(
+            entry.position,
+            Position::Point(_) | Position::Line(..) | Position::Circle(..) | Position::Ellipse(..)
+        ) {
+            not_ported(
+                "the transform (slot 72) of the entry of a spline, a set, or a copy geometry",
+                0x57_20e0,
+            );
+        }
+        if !position {
+            entry.position = entry.initial_position;
+        }
+        match id {
+            1 => self.entry_value_to_position(&entry),
+            0 => self.entry_position_to_state_4(g, &entry),
+            _ => not_ported(
+                &format!("the transform (slot 72) of an entry with the id {id}"),
+                0x57_20e0,
+            ),
+        }
+    }
+
     /// Slot 72 of the entry `entry` with the id 1 and its position (`transform(T, 1, null, true)`: point 0x5720e0,
     /// line 0x571a30, circle 0x5715e0, ellipse 0x570c70): the transform from the value of the entry to its position.
     /// O(1).

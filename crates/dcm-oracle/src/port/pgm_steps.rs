@@ -31,6 +31,9 @@ const EVALUATE: i64 = crate::pgm::mock::evaluate_type::EVALUATE;
 /// The `DCM2_evaluate_type` of the re-evaluate script (refer to [`crate::pgm::mock::evaluate_type`]).
 const RE_EVALUATE: i64 = crate::pgm::mock::evaluate_type::RE_EVALUATE;
 
+/// The `DCM2_evaluate_type` of the drag script of the mock.
+const DRAG: i64 = crate::pgm::mock::evaluate_type::DRAG;
+
 /// The address of the stand-in object of the journaller (`D3U_journaller`) for slot 5 (`enquire_journaller`). The
 /// log gives the pointer of the original a number at its first output (`ptr#N`), and each later output of the same
 /// object gives the same number. The address is odd, thus no object of the port has it.
@@ -275,6 +278,65 @@ impl ProfileManager for PortManager {
     fn is_active(&self) -> bool {
         self.record(5, Vec::new(), Some(Value::Int(self.active.into())));
         self.active
+    }
+
+    /// Slot 13: the drag script of the mock (`slot13` and `drag_script` of [`crate::pgm::mock`]): the entry with the
+    /// count, the nodes, the matrices, the values, the option, and the mode, then the slots 41 (type 2), 54 (the call
+    /// entry with the count, the nodes, the option, and the type), 71 (the `DCM2_PGM_solving_mode`, 1, 0, 0, and the
+    /// evaluation type as its one output), 84, 43 (type 2), and 224. The result is the evaluation type of slot 71 and
+    /// the dragging result that slot 71 writes into the output of the call.
+    fn dynamic_evaluate(
+        &self,
+        itf: &mut dyn Interface,
+        drags: &[dcm_core::system::drag::Drag],
+        option: i32,
+        mode: i32,
+    ) -> (i32, i32) {
+        use dcm_core::pgm::drag_cache::{DragForm, DragInput};
+        let n = i64::try_from(drags.len()).unwrap_or(i64::MAX);
+        let nodes: Vec<Value> = {
+            let mut state = self.state.borrow_mut();
+            drags.iter().map(|d| state.number(PortPointer::G(d.node))).collect()
+        };
+        let matrices: Vec<f64> = drags.iter().flat_map(|d| d.matrix.as_flattened().to_vec()).collect();
+        let values: Vec<f64> = drags.iter().map(|d| d.value).collect();
+        let mut args = vec![Value::Int(n)];
+        args.extend(nodes.iter().cloned());
+        args.extend([
+            Value::doubles(&matrices),
+            Value::doubles(&values),
+            Value::Int(option.into()),
+            Value::Int(mode.into()),
+        ]);
+        self.record(13, args, None);
+        let kind = DRAG;
+        self.itf_call(41, &[kind]);
+        let (status, start) = itf.inform_dcm_of_pgm_compute_start(kind as i32);
+        self.itf_return(41, vec![Value::Int(start.into())], status);
+        let mut inputs = vec![Value::Int(n)];
+        inputs.extend(nodes);
+        inputs.extend([Value::Int(option.into()), Value::Int(kind)]);
+        self.itf_entry_call(54, inputs);
+        let input: Vec<DragInput> = drags
+            .iter()
+            .map(|d| DragInput {
+                g: d.node,
+                matrix: Some(d.matrix),
+                value: Some(d.value),
+                value_2: None,
+                transformation: 0,
+            })
+            .collect();
+        let status = itf.cache_drag_positions(DragForm::Each, &input, option, kind as i32);
+        self.itf_return(54, Vec::new(), status);
+        let pgm_mode = i32::from(mode != 0);
+        self.itf_call(71, &[pgm_mode.into(), 1, 0, 0]);
+        let (status, evaluation, result) = itf.internal_transform_and_evaluate(pgm_mode, true, false, 0);
+        self.itf_return(71, vec![Value::Int(evaluation.into())], status);
+        self.itf_simple(84, &[], || itf.plain_slot(84));
+        self.itf_simple(43, &[kind], || itf.int_slot(43, kind as i32));
+        self.itf_simple(224, &[], || itf.plain_slot(224));
+        (evaluation, result)
     }
 
     /// Slot 22: the undo script of the mock (`slot22` of [`crate::pgm::mock`]): `needs_undo` (slot 94) and
@@ -1430,6 +1492,21 @@ impl PortPlay {
                 Ok(())
             }
             53..=56 => self.pgm_cache_drag_positions_step(slot, index, args),
+            71 => {
+                // `DCM2_profile_itf_impl::internal_transform_and_evaluate(mode, &evaluation, &result, a5, a6,
+                // iteration)` (0x8107e0): the status 0, the evaluation type, and the dragging result.
+                let int = |i: usize| match args.get(i) {
+                    Some(Arg::Int(value)) => *value,
+                    _ => 0,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let (evaluation, result) =
+                    self.guarded(|s| s.pgm_internal_transform_and_evaluate(int(0), int(1) != 0, int(2) != 0, int(3)))?;
+                let outputs = vec![Value::Int(evaluation.into()), Value::Int((result as i32).into())];
+                self.pgm_return(slot, outputs, byte(0));
+                Ok(())
+            }
             94 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 let mode = match inputs.first() {
