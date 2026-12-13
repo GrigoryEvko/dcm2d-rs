@@ -22,6 +22,7 @@
 //!   library asks the callbacks of the application for the value of a loop dimension.
 //! - Slot 96 gives the value of a loop with the flag "constrains offset": the value of its dimension, or 0 for each
 //!   coordinate of the offset of a centroid from its point (refer to [`crate::model::Model::pgm_loop_value`]).
+//! - Slot 51 tells that a high-level d node is satisfied: `true` with the status 3 (`DCM_SS_SATISFIED`).
 //! - Slot 110 starts the PGM part of a debug transmit: the profile manager asks the transmit tags (slots 205 thru 207)
 //!   of the loop d nodes and the g nodes of the run, which the library permits only here.
 //! - The other known slots are notifications with no answer, or queries whose answer is 0 or `false`.
@@ -307,8 +308,8 @@ static VTABLE: [Raw; MOCK_SLOTS] = {
         unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_void, *mut c_void, *mut f64, *mut f64, c_int) -> c_int
     );
     table[51] = raw!(
-        slot51 as unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, f64, f64) -> u8,
-        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, f64, f64) -> u8
+        slot51 as unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_int, f64, f64) -> u8,
+        unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_int, f64, f64) -> u8
     );
     table[52] = raw!(
         slot52 as unsafe extern "C" fn(*mut c_void, *mut c_int, u8, u8, f64, f64) -> u8,
@@ -850,14 +851,32 @@ unsafe extern "C" fn slot14(
     evaluation
 }
 
-/// Slot 51 (`DCM2_model_satisfied::check_dl`, 0x6f9200): is a high-level node satisfied, with the node, the data of
-/// the test, and two resolutions. The answer `true`.
-unsafe extern "C" fn slot51(_this: *mut c_void, node: *mut c_void, _data: *mut c_void, linear: f64, ratio: f64) -> u8 {
+/// The `DCM_satisfied_status` answer of slot 51: `DCM_SS_SATISFIED`.
+pub const HIGH_LEVEL_SATISFIED: c_int = 3;
+
+/// Slot 51 (`DCM2_model_satisfied::check_dl`, 0x6f9200, and `DCM2_idim_sys_manager::satisfied`, 0x6faff0): is a
+/// high-level PGM d node satisfied. The arguments are the node, the output status (`DCM_satisfied_status *`), the
+/// linear resolution, and the size (`linear / angular`).
+///
+/// The contract of the callback: the profile manager writes the status and gives `true` when it checks the node.
+/// `check_dl` reads the status after each answer, also after `false`, and pushes a status other than 0 after `true`.
+/// The statuses 3 (`DCM_SS_SATISFIED`) and 5 (`DCM_SS_NOT_CHECKED`) count as satisfied. `satisfied` gives the status
+/// after `true`, and 5 after `false`.
+///
+/// The profile manager of the sessions solves each loop with the PGM interface, thus a loop that the solve keeps is
+/// satisfied: the answer is `true` with [`HIGH_LEVEL_SATISFIED`]. The entry keeps the form of the recorded logs of
+/// the cases (the arguments and the result), thus it does not give the status.
+unsafe extern "C" fn slot51(_this: *mut c_void, node: *mut c_void, status: *mut c_int, linear: f64, size: f64) -> u8 {
     callback(NAMES[51], 1, |session| {
+        if status.is_null() {
+            return Err("the library gave a null output status".to_owned());
+        }
+        // SAFETY: the library gives the address of a `DCM_satisfied_status` local.
+        unsafe { *status = HIGH_LEVEL_SATISFIED };
         let args = vec![
             pointer(session, node),
             Value::F64(linear.into()),
-            Value::F64(ratio.into()),
+            Value::F64(size.into()),
         ];
         Ok((Record::args(args).result(Value::Int(1)), 1))
     })

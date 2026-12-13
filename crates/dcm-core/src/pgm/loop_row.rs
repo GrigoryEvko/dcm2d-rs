@@ -484,6 +484,16 @@ impl<F: Application> System<F> {
     /// 4. The derivatives are zero (`zero_derivatives` with L and A, [`Self::set_zero_derivatives`]), and each free component gets (v(c) − v) / h, or
     ///    (v(c) − v) / (h·S) for an area with the size S of the subdiagram (+240). There is no test of a small change.
     /// 5. The flag of the caller clears, and `write_derivative_terms` writes the derivatives.
+    ///
+    /// An open difference (task C.1pv), measured with `gdb` in the pgm seed 3838 (the first `DCM_re_evaluate`, the
+    /// loop of a rigid spline set): v = 7.3431667876376308 and v(0), v(1) have the same bits in the two libraries,
+    /// but v(2) after the turn of h = 1e−10 is 7.3431667877513469 in the original and 7.343166787751356 in the port
+    /// (about 10 ulp). The derivative (v(2) − v)/h of the row 7, column 5, is thus 1.1371614760946611 in the original
+    /// and 1.1372502939366311 in the port. The Newton steps then converge to other last bits, and the help parameter of
+    /// app#34 on the spline app#31 gets `dimension_parameter_update(0.1674935075584534)` only in the original. The
+    /// references of the records (136.25, −2.5), the steps, the residuals, and the other entries of J agree. The cause
+    /// is in the turn of the set (`set_canonical_modify`, 0x963640, and the transform of the members) or in the value
+    /// of the loop after the turn.
     fn loop_write_derivative_for_rim_set(&mut self, s: &Subdiagram, x: &mut LoopDerivative<'_>, set: Id<GNode>) {
         let Some(r) = Self::numeric_record(s, set).cloned() else {
             return;
