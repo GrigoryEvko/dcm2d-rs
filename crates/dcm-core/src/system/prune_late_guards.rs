@@ -600,6 +600,15 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the `matrix` seed 1763: the point 2 with a rigid ARC_LENGTH gives `prune_without_t_nodes`
     /// and `unprune` to its COINCIDENT to the line 9. Then the COINCIDENT is the first bond of the line 9.
     ///
+    /// Measured with `gdb` in the `matrix` seeds 4137 and 2098 (task C.1qc), which differ by a few ULP in a transform:
+    /// the line branch runs (98 and 38 times) with a line that has a rigid ANGLE (4137: the line 22, ANGLE 38; 2098:
+    /// the line 15, ANGLE 32). The analysis turns the line with `make_angled` (0x4d4d50, `DCM2_t_l_l_a`: s =
+    /// −5.0e-16 and a translation of −2.95e-15) and `DCM2_occ_to_fixed_stacks::reset_geometries` (0x4e36d0) puts it
+    /// back: the value of the line after the reset has the same bits as before. In 4137 the first difference is the
+    /// base point of the line 22 after the next `DCM2_g_g_g_compute` (2.4135025755943138 in the original, ...142 in the
+    /// port), with the same Newton steps before it. Thus the first place to examine is the result of the analysis on
+    /// the graph (`prune_redundant_constraints`) and on the slots of the line, which the port does not run.
+    ///
     /// # Panics
     ///
     /// For the point branch, before its prune: task K.3.
