@@ -777,8 +777,8 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For a COINCIDENT item to `a1` in a class that is not a point class: `offset_constrained` (0xb34830) is not
-    /// ported.
+    /// For a COINCIDENT item to `a1` in a class that is not a point class, with an `a1` that is not a point class:
+    /// `offset_constrained` (0xb34830) with its offset nodes is not ported.
     pub(crate) fn constrained_by(
         &self,
         this: Id<TypeClass>,
@@ -791,7 +791,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             let d_type = self.item_d_type(t);
-            if d_type == COINCIDENT && class.kind() != GComp::POSITION {
+            // `offset_constrained(item, a1, ..)` (0xb34830) gives null at once if the class of the partner of the
+            // item (here `a1`) has the mask 512.
+            if d_type == COINCIDENT
+                && class.kind() != GComp::POSITION
+                && self.type_classes.classes[a1].kind() != GComp::POSITION
+            {
                 return Err("DCM2_type_class::offset_constrained (0xb34830) (task B.5, part u)".to_owned());
             }
             if d_type == kind {
