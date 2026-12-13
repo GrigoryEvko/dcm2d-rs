@@ -122,7 +122,9 @@ mod lifecycle;
 mod occ;
 mod parallel;
 mod subdiagram;
+mod t_value_prune;
 mod ted;
+mod ted_imply;
 
 pub use ted::{TedDNodeClass, value_type_of};
 
@@ -477,20 +479,14 @@ impl<F: Application> System<F> {
     /// Without `use_t_nodes` the result is `false`. Else:
     ///
     /// 1. `DCM2_imply_from_offset_t_nodes` (0xb13140) acts only with an offset curve (the global data count +36).
-    /// 2. `DCM2_equal_t_occ::imply_from_equal_derivatives()` (0xb0efa0): with a node in `unknown_list`, the list form
-    ///    (0xb0eef0) walks the nodes. A circle gets `merge_equal_curvatures` (0xb078d0), which reads only its bonds
-    ///    of the type 75 (`T_CURVATURE`), and a point gets `imply_equal_direction_on_singular_tangents` (0xb0e9d0),
-    ///    which reads only the COINCIDENT bonds with a t node at the other end (+80). A set gets the same walk of
-    ///    its members. Then the walk of the t nodes (slot 281) of `unknown_list`.
-    ///
-    /// Thus with no offset curve, no step acts, and the result is `false`. The `T_CURVATURE` d nodes come only from
-    /// the t node form of the equal derivatives (`DCM2_make_t_equal_derivative_d_node`).
+    /// 2. `DCM2_equal_t_occ::imply_from_equal_derivatives()` (0xb0efa0, [`Self::imply_from_equal_derivatives`]) on
+    ///    the unknown list (+56) and the system dimension list (+144) of the partition.
     ///
     /// # Panics
     ///
-    /// With `use_t_nodes`, for an offset curve in the partition (`DCM2_imply_from_offset_t_nodes` has no port), for a
-    /// value g node in the unknown list, and for the panics of [`Self::imply_equal_derivatives_of_list`].
-    pub(crate) fn imply_more_from_t_nodes(&self, p: Id<Partition>) -> bool {
+    /// With `use_t_nodes`, for an offset curve in the partition (`DCM2_imply_from_offset_t_nodes` has no port), and
+    /// for the panics of [`Self::imply_from_equal_derivatives`].
+    pub(crate) fn imply_more_from_t_nodes(&mut self, p: Id<Partition>) -> bool {
         if !self.use_t_nodes(p) {
             return false;
         }
@@ -500,65 +496,7 @@ impl<F: Application> System<F> {
                 0xb1_3140,
             );
         }
-        // `DCM2_equal_t_occ::imply_from_equal_derivatives()` (0xb0efa0): an empty `unknown_list` gives `false`. The
-        // point branch of the list form reads the t values of the t nodes (`my_t_value`), and the walk of the value g
-        // nodes (slot 281, the slots 372 thru 374) follows the list form: with a value g node in the list, these walks
-        // have no port.
-        let unknown = self.partitions[p].unknown;
-        if nodes_of(&self.g_nodes, &self.g_lists, unknown)
-            .into_iter()
-            .any(|g| self.g_nodes[g].value_node.is_some())
-        {
-            t_node_stop(
-                "DCM2_equal_t_occ::imply_from_equal_derivatives with a value g node (verify, prune, and \
-                 imply_equivalences of the value g nodes)",
-                0xb0_efa0,
-            );
-        }
-        self.imply_equal_derivatives_of_list(unknown)
-    }
-
-    /// `DCM2_equal_t_occ::imply_from_equal_derivatives(list)` (0xb0eef0): the walk of the nodes of `list` from the head.
-    /// O(n + b) in the nodes and their bonds.
-    ///
-    /// - A circle (the types 2 and 12) gets `merge_equal_curvatures` (0xb078d0): the walk of its active bonds (the
-    ///   first +16 bonds, from the head) with a d node of the type 75 (`T_CURVATURE`). The second such bond merges the
-    ///   scalar value g nodes at the other ends and prunes the d nodes.
-    /// - A point (the type 0) gets `imply_equal_direction_on_singular_tangents` (0xb0e9d0) of its class. That walk
-    ///   needs the t value g node (`my_t_value`) of a t node at the other end of a COINCIDENT. The caller stops for a
-    ///   value g node in the unknown list (the list of each t value g node), thus the walk does nothing here.
-    /// - Each other node with a member list (slot 26, a set) gets the same walk of the list.
-    ///
-    /// # Panics
-    ///
-    /// For a circle with two active `T_CURVATURE` bonds: the merge of their value g nodes has no port.
-    fn imply_equal_derivatives_of_list(&self, list: Id<crate::model::list::NodeList<GNode>>) -> bool {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            match self.geometry(g).kind.0 {
-                2 | 12 => {
-                    let curvatures = self
-                        .active_bonds(g)
-                        .into_iter()
-                        .filter(|&h| {
-                            self.d_nodes[self.bonds[h].d_node].kind == crate::model::kinds::ConstraintKind::T_CURVATURE
-                        })
-                        .count();
-                    if curvatures > 1 {
-                        t_node_stop(
-                            "DCM2_equal_t_occ::merge_equal_curvatures (the merge of two value g nodes)",
-                            0xb0_78d0,
-                        );
-                    }
-                }
-                0 => {}
-                _ => {
-                    if self.g_nodes[g].app_set.is_some() {
-                        self.imply_equal_derivatives_of_list(self.set_members_list(g));
-                    }
-                }
-            }
-        }
-        false
+        self.imply_from_equal_derivatives(p)
     }
 }
 

@@ -50,7 +50,9 @@
 //!   `make_equal_t_value` (0xb04690) with the merge of two values (`DCM2_t_value_g_node::make_equal`, 0xb2fa40, and
 //!   `DCM2_value_g_node::make_equal`, 0xb7a690) and `DCM2_type_class::process_frozen_t` (0xb2f760).
 //! - The value slots of a scalar value: `value` (slot 380, 0x952cb0), `set_start_value` (slot 376, 0x952d30),
-//!   `set_value` (slot 377, 0x952cf0), and `value_from` (slot 375) of a t value (0xb2fbb0).
+//!   `set_value` (slot 377, 0x952cf0), `set_fixed_value` (slot 378, 0x954fe0), and `value_from` (slot 375) of a t
+//!   value (0xb2fbb0).
+//! - The slots 372 (`verify`) and 374 (`imply_equivalences`) in the module `t_nodes::ted_imply`.
 //!
 //! The other slots of the classes are named stops at their callers.
 
@@ -114,6 +116,10 @@ pub struct ValueNodeData {
     pub second_start: f64,
     /// The five transforms of the second scalar freedom (+576 +64 thru +96) of a curvature value
     pub second_transforms: [f64; 5],
+    /// The byte +712 of a curvature value: `DCM2_curvature_value_g_node::set_fixed_value` (0x31e970) writes 1 if
+    /// +568 ([`Self::radius_first`]) is 0, thus the fixed value is a curvature. The numeric
+    /// `initialise_variable` (0x31ebf0) reads it.
+    pub fixed_is_curvature: bool,
 }
 
 impl ValueNodeData {
@@ -133,6 +139,7 @@ impl ValueNodeData {
             radius_first: false,
             second_start: 0.0,
             second_transforms: [0.0; 5],
+            fixed_is_curvature: false,
         }
     }
 }
@@ -160,7 +167,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `v` is not a value g node.
-    fn value_data_mut(&mut self, v: Id<GNode>) -> &mut ValueNodeData {
+    pub(crate) fn value_data_mut(&mut self, v: Id<GNode>) -> &mut ValueNodeData {
         self.g_nodes[v]
             .value_node
             .as_deref_mut()
@@ -249,6 +256,19 @@ impl<F: Application> System<F> {
         scalar_freedom::set_value(data.start, &mut data.transforms, state, x);
     }
 
+    /// Slot 378 (`set_fixed_value`) of the scalar value `v`: `DCM2_scalar_value_g_node::set_fixed_value` (0x954fe0)
+    /// writes the fixed value (+536). O(1).
+    ///
+    /// A curvature value (`DCM2_curvature_value_g_node::set_fixed_value`, 0x31e970) with the byte +544 clear (always
+    /// in the port) also writes the byte +712: 1 if +568 is 0.
+    pub(crate) fn scalar_value_set_fixed_value(&mut self, v: Id<GNode>, x: f64) {
+        let data = self.value_data_mut(v);
+        data.fixed_value = x;
+        if data.kind == ValueKind::Curvature {
+            data.fixed_is_curvature = !data.radius_first;
+        }
+    }
+
     /// Slot 375 (`value_from(h, status)`) of the value `v` with its bond `h`: the value that the node at the other
     /// end of `h` gives, and its t status. O(1).
     ///
@@ -332,33 +352,6 @@ impl<F: Application> System<F> {
             "DCM2_geometry::safe_parameter_values_equal of two t values in the satisfied test of EQUAL_T",
             0x40_f150,
         );
-    }
-
-    /// `DCM2_prune_t_values(system)` (0xb0d120, decompiled line 1794 of `prune_overconstrained`) of the partition `p`:
-    /// `DCM2_equal_t_occ::prune()` (0xb0cf70) on the unknown list and the system dimension list. O(n) in the nodes of
-    /// the unknown list.
-    ///
-    /// An empty list gives `false`. Else the first walk gives each t value g node slot 372 (`verify`), and a node with
-    /// a verify state that is not 5 the prune of the equal derivatives of its class (`prune_equal_derivatives`,
-    /// 0xb07b80, once for each class). The second walk gives each t value g node slot 372, then `prune_triangles`
-    /// (0xb0c8c0) and `prune_offsets` (0xb06f80) of each t value at its bonds. With no t value g node in the list,
-    /// the two walks change nothing.
-    ///
-    /// # Panics
-    ///
-    /// With a t value g node in the unknown list: the slots of the walks have no port.
-    pub(crate) fn prune_t_values(&self, p: Id<Partition>) {
-        let unknown = self.partitions[p].unknown;
-        if nodes_of(&self.g_nodes, &self.g_lists, unknown)
-            .into_iter()
-            .any(|g| self.t_value_g_node(g).is_some())
-        {
-            value_node_stop(
-                "DCM2_equal_t_occ::prune (verify, prune_equal_derivatives, prune_triangles, and prune_offsets) of \
-                 DCM2_prune_t_values",
-                0xb0_d120,
-            );
-        }
     }
 
     /// `DCM2_scalar_value_g_node::initialise_value(a1)` (slot 367, 0x952e10) of the scalar value `v`. O(b) in the bonds

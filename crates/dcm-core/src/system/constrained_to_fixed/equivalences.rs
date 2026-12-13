@@ -86,13 +86,13 @@ impl<F: Application> System<F> {
         // own slots, and the base slots (`DCM2_g_node::t_node`, 0x2775c0, and `t_value_g_node`, 0x270bf0) give null:
         // measured for points, lines, and circles in the generated models, for an ellipse in
         // `b3_point_ellipse_distance`, for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450), and for the fixed
-        // rho variable of a rigid conic in the `api` session of the seed 688. The port makes no `DCM2_t_value_g_node`,
-        // thus only a t node gets the walk. One flagged set serves all the nodes of the list.
+        // rho variable of a rigid conic in the `api` session of the seed 688. One flagged set serves all the nodes of
+        // the list.
         let mut flagged = HashSet::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             let geometry = self.geometry(g);
-            if self.g_nodes[g].fixed == FixedState::FIXED && geometry.kind == GeometryKind::T_NODE && flagged.insert(g)
-            {
+            let parameter = geometry.kind == GeometryKind::T_NODE || self.t_value_g_node(g).is_some();
+            if self.g_nodes[g].fixed == FixedState::FIXED && parameter && flagged.insert(g) {
                 self.ctf_solve_parameter_values(g, &mut flagged, 129);
             }
         }
@@ -109,7 +109,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a free node at the other end of an EQUAL_T: `set_scalar_value` of a t node has no port here (task C.1ml).
+    /// For a free node at the other end of an EQUAL_T (task C.1ml). Slot 337 of a t node
+    /// (`DCM2_t_node::set_scalar_value`, 0xafda70) is slot 371 (`DCM2_t_node::set_value`: the scalar freedom and
+    /// slot 373, `set_parameter_value`), and of a t value (0x9529c0) slot 377 (`set_value`). `transforming` of such a node keeps
+    /// the transforms of its scalar freedom (slot 344, `DCM2_g_node_data::save_transform`), which the port keeps in the
+    /// data of the node and not in the geometry slots that `CtfSaved` keeps: the port of the save and of the restore
+    /// comes first.
     fn ctf_solve_parameter_values(&mut self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, a4: i32) {
         self.g_nodes[g].number |= a4;
         for h in self.active_bonds(g) {
