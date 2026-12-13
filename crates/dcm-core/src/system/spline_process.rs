@@ -468,8 +468,9 @@ impl<F: Application> System<F> {
     ///    the spline and the point at the head of `D`, `just_constructed`, slot 51 (`initialise(0, true, false)`), and
     ///    the bit 0x200 of +228 (refer to [`Self::make_help_coincident`]). Its first bond goes to +176.
     /// 5. At an end, `DCM2_h_node::make_fixed_parameter(0, false, false)` (0x85a5a0) on that bond
-    ///    ([`Self::make_fixed_parameter`]). With `use_t_nodes`, `process_t_interp_g_coi` (0x620fa0) in the place of
-    ///    this step: an ic t node on the bond. The original skips `make_var_interp_d_node` then.
+    ///    ([`Self::make_fixed_parameter`]). With `use_t_nodes`, `process_t_interp_g_coi` (0x620fa0,
+    ///    [`Self::process_t_interp_g_coi`]) in the place of this step: an ic t node on the bond. Then `n_variables`
+    ///    (0x621cf0) of a `G_COI` condition is 0, thus no `make_variable_r_nodes`.
     ///
     /// `gdb` measured the 32 calls of `x2_comsol_spline`: each condition gives the DEPENDENCE (15) and the COINCIDENT
     /// (6), and the two end conditions (the parameters 0.0 and 1.0) give the PARAMETER_VALUE (46) of the fixed
@@ -479,7 +480,7 @@ impl<F: Application> System<F> {
     ///
     /// For a condition that is not `G_COI` or `COI` (a line or a variable), for another duration (an
     /// internal point on the spline), and for a point that is already coincident to the spline (`fixed_parameter_at`
-    /// and `has_defined_parameter`), task B.3. With t nodes, at `process_t_interp_g_coi` (task C.1ml).
+    /// and `has_defined_parameter`), task B.3. Also for the panics of [`Self::process_t_interp_g_coi`].
     fn process_interp_dependent(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
         let c = self.spline(g).conditions[i];
         if c.kind == COI {
@@ -516,11 +517,8 @@ impl<F: Application> System<F> {
         let h = self.d_nodes[node].bonds[0];
         self.spline_mut(g).conditions[i].coincidence = Some(h);
         if self.use_t_nodes(self.partition_of(g)) {
-            crate::system::t_nodes::t_node_stop(
-                "DCM2_ic_node::process_t_interp_g_coi (the DCM2_ic_t_node of a G_COI condition) of \
-                 process_interp_dependent",
-                0x62_0fa0,
-            );
+            self.process_t_interp_g_coi(g, i, h);
+            return;
         }
         if at_end {
             self.make_fixed_parameter(h, 0);
@@ -539,14 +537,16 @@ impl<F: Application> System<F> {
     ///    the free node becomes frozen. The durations `REFRESH_ONLY` (0) and `CREATION_ONLY` (2) leave the point free.
     /// 4. `make_constraint(g, point, DEPENDENCE, D, null, false, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0,
     ///    [`Self::make_unpruned_constraint`]): its first bond goes to +152. The bit 0x200 of +228 is not in the port.
-    /// 5. With no t nodes: a spline with no limits (slot 66), or a parameter between lo + a and hi − a (the parametric
-    ///    accuracy a, slot 187), ends the function. At an end, only the duration `CREATION_ONLY` acts: the IDENTICAL
-    ///    of the point and a point on the spline with a fixed parameter at t.
+    /// 5. With `use_t_nodes` and the duration 1 or 3: `DCM2_ic_node::make_coincident(point)` (0x626e00), the
+    ///    COINCIDENT of the spline and the point with a help parameter at t ([`Self::make_help_coincident`]), and the
+    ///    end of the function.
+    /// 6. Else a spline with no limits (slot 66), or a parameter between lo + a and hi − a (the parametric accuracy
+    ///    a, slot 187), ends the function. At an end, only the duration `CREATION_ONLY` acts: the IDENTICAL of the
+    ///    point and a point on the spline with a fixed parameter at t.
     ///
     /// # Panics
     ///
-    /// For a `COI` condition with a g node, for t nodes (`make_coincident`, 0x9a0300), and for the duration
-    /// `CREATION_ONLY` at an end of the spline (task B.3).
+    /// For a `COI` condition with a g node, and for the duration `CREATION_ONLY` at an end of the spline (task B.3).
     fn process_interp_coi(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
         let c = self.spline(g).conditions[i];
         assert!(
@@ -554,11 +554,6 @@ impl<F: Application> System<F> {
             "process_interp_dependent (0x627ab0) of a COI condition with a g node comes with task B.3"
         );
         let p = self.partition_of(g);
-        assert!(
-            !self.use_t_nodes(p),
-            "process_interp_dependent (0x627ab0) of a COI condition with t nodes (make_coincident, 0x9a0300) comes \
-             with task B.3"
-        );
         let position = d3u::geom::Vec2::new(c.vector[0], c.vector[1]);
         let mut geometry = super::nodes::Geometry::new(GeometryKind::POINT, dcm_types::AppPtr::NULL, true);
         geometry.internal = true;
@@ -579,6 +574,16 @@ impl<F: Application> System<F> {
         self.spline_mut(g).conditions[i].dependence = Some(bond);
         let t = c.parameter;
         let limits = self.spline(g).limits;
+        if self.use_t_nodes(p) && c.duration & !2 == 1 {
+            // `DCM2_ic_node::make_coincident(point)` (0x626e00): a `DCM2_help_point(spline, 0)` with
+            // `new_parameter(t)` (0x61b500) in a `DCM2_help_point_dimension` of the type 6, the COINCIDENT of the spline
+            // and the point at the head of the system dimension list (+144), `just_constructed`, and slot 51
+            // (`initialise(0, 1, 0)`).
+            let mut help = HelpParameter::new(false);
+            help.new_parameter(t, limits, self.globals.resolutions.relative);
+            self.make_help_coincident(g, point, help, d);
+            return;
+        }
         let accuracy = limits.accuracy(self.globals.resolutions.relative);
         let inside = crate::branch::jbe(limits.lo + accuracy, t) && crate::branch::jbe(t, limits.hi - accuracy);
         assert!(
@@ -671,6 +676,7 @@ impl<F: Application> System<F> {
         for c in &mut spline.conditions {
             c.dependence = None;
             c.coincidence = None;
+            c.t_node = None;
         }
     }
 
