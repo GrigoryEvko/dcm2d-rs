@@ -69,10 +69,10 @@
 //!   [`T_EQUAL_DERIVATIVE_D_OVERRIDES`]).
 //!
 //! The vector values (the types 21 and 22) and the constraint loops of the activate are named stops. The walk of
-//! `DCM2_equal_t_occ::imply_from_equal_derivatives` (0xb0efa0) with the value g nodes (`verify`, the curve joins of
-//! the t values, `merge_equal_derivatives`, `imply_equal_t_from_equal_derivatives`, and `imply_equivalences`) is the
-//! next stop of most sessions: measured with `gdb` in the feat session of the seed 194, the curve joins collect
-//! nothing (120 calls of `collect_from`, 96 of `collect_from_coincident_point`, no `imply`).
+//! `DCM2_equal_t_occ::imply_from_equal_derivatives` (0xb0efa0) with the value g nodes (`verify`, the collect of the
+//! curve joins of the t values, `merge_equal_derivatives`, `imply_equal_t_from_equal_derivatives`, and
+//! `imply_equivalences`) is in the submodule `ted_imply`, and the prune rules of the t values of the lines 1793 and
+//! 1794 of `prune_overconstrained` are in the submodule `t_value_prune`.
 
 use std::f64::consts::PI;
 
@@ -384,7 +384,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the type 74, and for the panics of the derivatives of the curve.
-    fn ted_star_derivative(&self, t: Id<GNode>, x: Id<DNode>) -> f64 {
+    pub(super) fn ted_star_derivative(&self, t: Id<GNode>, x: Id<DNode>) -> f64 {
         let star = self.star_of_d(x).expect("a ted star d node has its star");
         let curve = self.goth_node(star);
         let aligned = self.star_data_of(star).aligned;
@@ -458,7 +458,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the curvature measures.
-    fn ted_d_derivative(&self, g: Id<GNode>, x: Id<DNode>) -> f64 {
+    pub(super) fn ted_d_derivative(&self, g: Id<GNode>, x: Id<DNode>) -> f64 {
         let aligned = self.d_nodes[x].ted.is_none_or(|class| class.aligned);
         match self.d_nodes[x].kind.0 {
             73 => {
