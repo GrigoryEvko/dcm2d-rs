@@ -3,8 +3,8 @@
 //! `make_equivalence_parallel` 0x4a9220), `sort_constraints` (0x4a60e0) with `DCM2_basic_heap` and `compare`
 //! (0x4a5eb0), `solve_from_sub_set` (0x4b2aa0), `could_well_define` (0x4a8820), `could_partially_define`
 //! (0x4a0560), `allowed_case` (0x4a82c0), `freedoms` (0x49ea90), `internal_fc_state` (0x49dd90), `intf_excited`
-//! (0x4a2ae0), `occ_overcount` (0x49e320), `solve_class` (0x4b1730) up to its `compute`, and `compute` (0x4a2d80)
-//! up to `prepare_for_compute`. A `prepare_for_compute` of 1 is a named stop (refer to `excited_compute_stack`).
+//! (0x4a2ae0), `occ_overcount` (0x49e320), `solve_class` (0x4b1730), and `compute` (0x4a2d80) with its s index and
+//! its three computes (task C.1qf). The leaves that `compute(tch)` also uses are in the submodule `leaves`.
 //!
 //! # The stacks
 //!
@@ -27,16 +27,16 @@ use dcm_frustum::app::Application;
 use super::constraints::{CteConstraint, EquivalenceConstraint};
 use super::defined::core_stop;
 use super::heap::BasicHeap;
-use super::{Excited, INTERNAL_FREEDOM_BITS, MovingNode};
+use super::leaves::ComputeState;
+use super::{Excited, SolveTarget};
+use crate::branch::jbe;
 use crate::construct::bond::BondData;
-use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
+use crate::construct::geometry::BondGeometry;
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
-use crate::model::dimension::flags::MEASURED_SIDE;
 use crate::model::kinds::ConstraintKind;
-use crate::model::view::{ViewModelMode, view_state};
-use crate::system::move_evaluate::G_MOVE_TRANSFORM;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::resolve::s_index::SIndexCase;
+use crate::system::nodes::{Bond, GNode};
 use crate::system::patterns::circular::map_into_range;
 use crate::system::type_classes::make::centre;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
@@ -62,6 +62,10 @@ const T_VALUE: i32 = 71;
 const RELATIVE_TRANSFORM: u32 = 0x8000;
 /// The mode 3 of the analysis (+40)
 const MODE_3: i32 = 3;
+/// The least s index of `compute(S, c)` (0x4a2d80): the double at 0xb929d8 (0x3f947ae147ae147b)
+const STACK_S_INDEX: f64 = 0.02;
+/// The value of an s index with no value in `compute(S, c)`: `define_from_single_double(0.3)`
+const NO_VALUE_S_INDEX: f64 = 0.3;
 /// The internal freedom type of the pattern value (`PATT2D_EXT|0x1`)
 pub(super) const PATTERN_VALUE: i32 = 27;
 /// The internal freedom type of the radius of a circle
@@ -1222,10 +1226,8 @@ impl<F: Application> System<F> {
     ///    (`root_curve_class`): two of them with one root curve class give `None`. The common set of the constraints
     ///    (slot 44), and the support g node (slot 37) of the last constraint of the effective type 0 whose support
     ///    class is fixed (the state 3) and has a position class, are the inputs of `solve`.
-    /// 2. The byte +14010 gets the negation of X, then `compute(S, c)` ([`Self::excited_solve_class_compute`]). Only
-    ///    `load_compute_bond` with its last argument `true` reads the byte, which occurs after a `prepare_for_compute`
-    ///    of 1 (a named stop), thus the port keeps no byte. The set and the support g node are the inputs of `solve`
-    ///    after a `compute` of 1, which is also behind that stop.
+    /// 2. The byte +14010 gets the negation of X, then `compute(S, c)` and the rest of `solve_class`
+    ///    ([`Self::excited_solve_class_compute`]).
     ///
     /// # Panics
     ///
@@ -1255,58 +1257,118 @@ impl<F: Application> System<F> {
                 support_g = Some(self.cte_support_gnode(k));
             }
         }
-        let _ = (set, support_g);
-        self.excited_solve_class_compute(x, c, s)
+        // The support g node is the argument of `solve`, which only `define_from` of three different copies reads
+        // (a named stop).
+        let _ = support_g;
+        x.jiggle_copies = !excited;
+        self.excited_solve_class_compute(x, c, s, set)
     }
 
-    /// The part of `solve_class` (0x4b1730) from its `compute`: `compute(S, c)` ([`Self::excited_compute_stack`]),
-    /// whose result 0 gives `None`. O(n²) plus the root.
+    /// The part of `solve_class` (0x4b1730) from its `compute`. O(n²) plus the solves.
+    ///
+    /// 1. `compute(S, c)` ([`Self::excited_compute_stack`]): 0 gives `None`.
+    /// 2. Each constraint k of S from the newest whose compute class (slot 34) is `c`: `unsatisfied(N, copy j, j)`
+    ///    (0x4a7150, [`Self::cte_unsatisfied_compute`]) for j = 0, 1, 2. The first result 1 ends the walk: in
+    ///    `solve_stack` the result is `None`. With the common set `set` and the set of k (slot 44) the same, the
+    ///    result is `Some(false)`, and so is it with a constraint of S whose byte +404 is set (only
+    ///    `make_angle_from_rigid` writes 1, a named stop). Else the class is violated.
+    /// 3. `init_solve(c, S)` (0x49ca50): the first constraint of S from the newest whose support class (slot 36) is
+    ///    in the flagged nodes +1104 gives +20232 the constrained freedom of that class (else +20232 keeps its value).
+    ///    +13992 gets `c`, and +14000 the node N.
+    /// 4. `solve(support g)` ([`Self::excited_solve`]): 2 gives `Some(false)`, and a result other than 1 gives `None`.
+    ///    The result 1 gives `Some(true)`. A violated class then gets the byte +13976 and the overdefined
+    ///    excitation (`DCM2_constrained_freedom::overdefine`, a named stop).
     ///
     /// # Panics
     ///
-    /// After a `compute` of 1: the tests of `unsatisfied` and `solve` (task K.5).
-    fn excited_solve_class_compute(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &[CteConstraint]) -> Option<bool> {
-        if !self.excited_compute_stack(x, s, c) {
-            return None;
+    /// For the overdefined excitation, and for the panics of the callees (task K.5).
+    fn excited_solve_class_compute(
+        &mut self,
+        x: &mut Excited,
+        c: Id<TypeClass>,
+        s: &[CteConstraint],
+        set: Option<Id<GNode>>,
+    ) -> Option<bool> {
+        let (node, copies) = self.excited_compute_stack(x, s, c)?;
+        let mut violated = false;
+        'walk: for &k in s.iter().rev() {
+            if self.cte_compute_class(k) != c {
+                continue;
+            }
+            for (j, copy) in copies.iter().enumerate() {
+                if self.cte_unsatisfied_compute(x, k, node, copy, j) == 1 {
+                    if x.solving_stack {
+                        return None;
+                    }
+                    if set.is_some() && set == self.cte_inside_set(k) {
+                        return Some(false);
+                    }
+                    violated = true;
+                    break 'walk;
+                }
+            }
         }
-        let kind = self.type_classes.classes[c].kind().0;
-        core_stop(
-            &format!(
-                "unsatisfied and solve after a compute of 1 in solve_class of a class of the kind {kind} with {} \
-                 constraints",
-                s.len()
-            ),
-            0x4b_1730,
-        )
+        if let Some(k) = s
+            .iter()
+            .rev()
+            .copied()
+            .find(|&k| x.defined.contains(self.cte_support_class(k)))
+        {
+            let support = self.cte_support_class(k);
+            let class = &self.type_classes.classes[support];
+            x.end_state = class.constrained_geometry.map(|_| class.state);
+        }
+        x.solve_class = Some(c);
+        x.solve_node = Some(node);
+        let target = SolveTarget {
+            class: c,
+            node,
+            end_state: x.end_state,
+            solving_stack: x.solving_stack,
+            jiggle_copies: x.jiggle_copies,
+        };
+        let (result, contradiction) = self.excited_solve(&target, &copies);
+        if contradiction {
+            x.stops[0] = true;
+        }
+        match result {
+            1 => {
+                if violated {
+                    x.stops[0] = true;
+                    core_stop(
+                        "DCM2_constrained_freedom::overdefine of a violated class in solve_class",
+                        0x4b_1730,
+                    );
+                }
+                Some(true)
+            }
+            2 => Some(false),
+            _ => None,
+        }
     }
 
-    /// `DCM2_constrained_to_excited::compute(S, c)` (0x4a2d80) of the subset `s` for the class `c`, up to
-    /// `prepare_for_compute`. The result is `false` for the result 0. O(n²) in the constraints (the support
-    /// relationships), plus the root.
+    /// `DCM2_constrained_to_excited::compute(S, c)` (0x4a2d80) of the subset `s` for the class `c`. The result is the
+    /// node N and its three solved copies, or `None` for the result 0. O(n²) in the constraints (the support
+    /// relationships), plus the solves.
     ///
     /// 1. N is the simplest node of `c`. Each constraint of S from the newest whose compute class has the kind of `c`
     ///    gives N its compute g node (slot 35), and a passive bond (slot 29, +52 is 1) ends the walk.
-    /// 2. `init_compute(N)` (0x4a1ae0): the three copies (+17016) become exact copies of N ([`Self::excited_copy`]).
-    /// 3. `make_geometry_solver(n, N, c)` (0x49f290) with n the constraints that are not of the types 12 and 71:
-    ///    the constructor writes the word 257 at +1656, then +1657 gets 0. A kind with a bit of 0x18A gives the
-    ///    solver the geometry of N (`set_geometry`: +1656 gets 0). The kinds 514, 520, and 9 then read
-    ///    `internal_fc_state` of the radius (3) or of the pattern value (27): a state other than 2 and 3 writes the
-    ///    byte +19168 and ends. The kinds 647, 4481, 8321, and 16513 end the same with no read. Each other kind gives
-    ///    +1656 the value 1 (`LABEL_9`).
-    /// 4. `load_bonds(S)` (0x4a0960): `load_bond` (0x49fc20 and 0x49f900) of each constraint from the newest, which
-    ///    gets the index of its bond (+400). The record of the dimension data (its root 1 and its bit 0x10) goes
-    ///    onto the stack +20200. The bond is slot 326 of the d node with the value. Then a partner that is not fixed
-    ///    (+140) or has a move transform (bit 26 of +488) gets `add_moving_gnode`, slot 327
-    ///    (`reload_geom_f_into_bond`) loads the geometry of the partner, a position bond (`applies_to` is 512) gets
-    ///    the byte +129, and `load_geom(copy 0, true)` loads the copy.
-    /// 5. `add_support_relationships(S)` (0x4a1fe0), and `root()` in the temporary view model mode 0. The root
-    ///    writes the dimension data of the d nodes.
-    /// 6. With a root of 0 or more: `prepare_for_compute(c, S, 0, N, k, false)` (0x4a2c50): `intf_excited`, then
-    ///    `load_compute_bond` (0x4a1630) of each constraint with a bond, from the newest
-    ///    ([`Self::excited_load_compute_bond`]). A result 0 ends the compute with 0.
-    /// 7. `clean_up_compute` (0x4a1ce0): the moved g nodes get their transforms again (slot 342, from the newest),
-    ///    and each record of step 4 clears the given bit (bit 0 of +36) of the two dimension ends (`reset_given`)
-    ///    and writes its bit 0x10 back. The root 1 of the record is not written back.
+    /// 2. `init_compute(N)` and `make_geometry_solver(n, N, c)` ([`Self::excited_init_compute`]), with n the
+    ///    constraints that are not of the types 12 and 71. The original writes the byte +15673 before
+    ///    `init_compute`, and `make_geometry_solver` writes 0 into it.
+    /// 3. `load_bonds(S)` (0x4a0960): `load_bond` (0x49fc20 and 0x49f900, [`Self::excited_load_bond_h`]) of each
+    ///    constraint from the newest that is not of the type 71, which gets the index of its bond (+400). Then
+    ///    `load_t_value_bond` of each constraint of the type 71 (a named stop).
+    /// 4. `add_support_relationships(S)` (0x4a1fe0), and the root ([`Self::excited_compute_root`]).
+    /// 5. With a root of 0 or more: `prepare_for_compute(c, S, 0, N, k, false)`
+    ///    ([`Self::excited_prepare_for_compute`]). 0 gives 0.
+    /// 6. `s_index(false)` of the solver. The case 1 (no value) becomes the value 0.3. A value less than 0.02 gives 0
+    ///    in the modes other than 4 and 5 (`comisd 0.02, v` with `ja` at 0x4a3042: a NaN continues).
+    /// 7. For i = 0, 1, 2: `prepare_for_compute(c, S, i, N, k, true)` (0 gives 0), then `compute(i, N, S)`
+    ///    ([`Self::excited_compute_copy_of_stack`]). A failed compute writes 1 into the byte +13977 + i (a stop of the
+    ///    analysis) and gives 0. After the copy 2, each constraint of S from the newest gets slot 48
+    ///    (`restore_help_data(0)`, no effect with no help point), and the result is 1.
+    /// 8. `clean_up_compute` ([`Self::excited_clean_up_compute`]).
     ///
     /// Measured with `gdb` in the `feat` model of the seed 1699 (size 12): in `solve_stack`, `load_bonds` gives 1,
     /// and `prepare_for_compute` gives 0 at the first `load_compute_bond` (`transform_supports` gives 1, then the
@@ -1328,10 +1390,15 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the parts that the port does not have (task K.5): the offsets of the copies (an internal freedom in the
-    /// state 2 or 3), an ellipse class, an equivalence constraint (`load_bond_data`), a bond on another node than N
-    /// (`add_moving_hnode`), a star d node, the modes 4 and 5, an `intf_excited` class, and
-    /// the parts after a `prepare_for_compute` of 1 (the s index and the three computes).
-    fn excited_compute_stack(&mut self, x: &mut Excited, s: &[CteConstraint], c: Id<TypeClass>) -> bool {
+    /// state 2 or 3), an ellipse class, an equivalence constraint (`load_bond_data`), a t value bond, a bond on
+    /// another node than N (`add_moving_hnode`), a star d node, the modes 4 and 5, an `intf_excited` class, and the
+    /// named stops of the callees.
+    fn excited_compute_stack(
+        &mut self,
+        x: &mut Excited,
+        s: &[CteConstraint],
+        c: Id<TypeClass>,
+    ) -> Option<(Id<GNode>, [BondGeometry<'static>; 3])> {
         let kind = self.type_classes.classes[c].kind();
         let mut node = self
             .simplest_node(c)
@@ -1344,123 +1411,71 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let p = self.partition_of(node);
-        let copy = self.excited_copy(node);
-        let mut apply = true;
-        let mut solver_geometry = None;
-        if kind.0 & INTERNAL_FREEDOM_BITS != 0 {
-            solver_geometry = Some(self.bond_geometry(node).detached(
-                "make_geometry_solver of DCM2_constrained_to_excited",
-                0x49_f290,
-                "K.5",
-            ));
-            apply = false;
-            match kind.0 {
-                514 | 520 | 9 => {
-                    let dim = if kind.0 == 514 { RADIUS } else { PATTERN_VALUE };
-                    if matches!(self.excited_internal_fc_state(x, c, dim), 2 | 3) {
-                        core_stop(
-                            "the offsets of the copies of make_geometry_solver (an internal freedom in the state 2 or 3)",
-                            0x49_f290,
-                        );
-                    }
-                }
-                647 | 4481 | 8321 | 16513 => {}
-                519 => core_stop(
-                    "the internal freedoms of an ellipse class in make_geometry_solver",
-                    0x49_f290,
-                ),
-                _ => apply = true,
-            }
-        }
+        let mut st = self.excited_init_compute(x, c, node);
         let order: Vec<CteConstraint> = s.iter().rev().copied().collect();
-        let mut moving: Vec<MovingNode> = Vec::new();
-        let mut records: Vec<(Id<DNode>, bool)> = Vec::new();
         let mut loaded: Vec<(usize, Id<Bond>)> = Vec::new();
-        let mut bonds: Vec<BondData<'static>> = Vec::new();
         for (pos, &k) in order.iter().enumerate() {
+            if self.cte_type(k) == T_VALUE {
+                core_stop("load_t_value_bond of load_bonds", 0x4a_0880);
+            }
             let Some(h) = self.cte_hnode(k) else {
                 core_stop("load_bond_data of an equivalence constraint in load_bond", 0x49_fc20);
             };
-            let d = self.bonds[h].d_node;
-            records.push((d, self.d_nodes[d].data.flags & MEASURED_SIDE != 0));
-            if self.bonds[h].g_node != node {
-                core_stop("add_moving_hnode of load_bond", 0x49_f900);
-            }
-            if self.star_of_d(d).is_some() {
-                core_stop("the star d node of load_bond", 0x49_f900);
-            }
-            if matches!(x.mode, 4 | 5) {
-                core_stop("slot 28 of the copy of load_bond in the modes 4 and 5", 0x49_f900);
-            }
-            let mut b =
-                self.load_into_bond(h, true)
-                    .0
-                    .detached("load_bond of DCM2_constrained_to_excited", 0x49_f900, "K.5");
-            let f = self.partner(h);
-            if self.g_nodes[f].fixed.0 != 0 || self.g_nodes[f].flags & G_MOVE_TRANSFORM != 0 {
-                self.add_moving_gnode(p, &mut moving, f);
-            }
-            b.load_geom_f(self.bond_geometry(f).detached(
-                "reload_geom_f_into_bond of DCM2_constrained_to_excited",
-                0x49_f900,
-                "K.5",
-            ));
-            if self.applies_to(h) == GComp::POSITION {
-                b.to_centre = true;
-            }
-            b.load_geom(copy, true);
+            self.excited_load_bond_h(x, &mut st, h);
             loaded.push((pos, h));
-            bonds.push(b);
         }
-        self.excited_add_support_relationships(&order, &loaded, &mut bonds);
-        let mut solver = GeometrySolver::new(bonds);
-        solver.translate_only = false;
-        if let Some(g) = solver_geometry {
-            solver.set_geometry(SolverGeometry::Other(Box::new(g)));
+        self.excited_add_support_relationships(&order, &loaded, &mut st.bonds);
+        let root = self.excited_compute_root(&mut st);
+        let indexed: Vec<(usize, CteConstraint)> = loaded
+            .iter()
+            .enumerate()
+            .map(|(index, &(pos, _))| (index, order[pos]))
+            .collect();
+        let solved = root >= 0 && self.excited_compute_stack_loaded(x, &mut st, c, &indexed, s);
+        self.excited_clean_up_compute(&mut st);
+        solved.then_some((node, st.copies))
+    }
+
+    /// The steps 5 thru 7 of [`Self::excited_compute_stack`] with the loaded constraints `indexed` (each with its bond
+    /// index, from the newest). The result is `true` for the result 1. O(n) in the constraints, plus the solves.
+    fn excited_compute_stack_loaded(
+        &mut self,
+        x: &mut Excited,
+        st: &mut ComputeState,
+        c: Id<TypeClass>,
+        indexed: &[(usize, CteConstraint)],
+        s: &[CteConstraint],
+    ) -> bool {
+        if !self.excited_prepare_for_compute(x, st, c, indexed, 0, false) {
+            return false;
         }
-        solver.apply = apply;
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let root = solver.root();
-        self.globals.apply_state = old;
-        for (&(_, h), b) in loaded.iter().zip(&solver.bonds) {
-            self.store_bond_roots(h, b.dimension);
-        }
-        let mut prepared = false;
-        if root >= 0 {
-            if self.excited_intf_excited(x, c) {
-                core_stop(
-                    "add_moving_gnode and set_internal_freedoms of prepare_for_compute",
-                    0x4a_2c50,
-                );
-            }
-            prepared = loaded
-                .iter()
-                .all(|&(pos, _)| self.excited_load_compute_bond(x, order[pos], node));
-        }
-        while let Some(m) = moving.pop() {
-            let geometry = self.geometry_mut(m.node);
-            geometry.slots = m.slots;
-            geometry.inversion_376 = m.inversion;
-        }
-        for (d, bit) in records.into_iter().rev() {
-            let data = &mut self.d_nodes[d].data;
-            for end in data.parameters.iter_mut().flatten() {
-                end.mask &= !1;
-            }
-            for end in data.vectors.iter_mut().flatten() {
-                end.mask &= !1;
-            }
-            data.flags = (data.flags & !MEASURED_SIDE) | if bit { MEASURED_SIDE } else { 0 };
-        }
-        if prepared {
+        // The `feat` session of the seed 2756 (size 12) differs with a part child partner (the line app#36): the port
+        // sends one `line_direction(app#36)` fewer than the original at the entry 540, in the reads of the root, the
+        // s index, and the three computes (`r_pp_pl_translate`, `DCM2_r_p_l`, `DCM2_singular_vector`, and
+        // `DCM2_t_p_l`, measured with `gdb`). The cause is not found.
+        if st.bonds.iter().any(|b| b.fixed.is_some_and(|f| f.frustum.is_some())) {
             core_stop(
-                "the s index and the three computes of compute after prepare_for_compute",
+                "the reads of a part child partner in the s index and the computes of compute",
                 0x4a_2d80,
             );
         }
-        false
+        let mut index = Self::excited_solver_of(st).s_index(false);
+        if index.case == SIndexCase::NO_VALUE {
+            index.define_from_single_double(NO_VALUE_S_INDEX);
+        }
+        if !index.case.has_value() || !(jbe(STACK_S_INDEX, index.value) || matches!(x.mode, 4 | 5)) {
+            return false;
+        }
+        for i in 0..3 {
+            if !self.excited_prepare_for_compute(x, st, c, indexed, i, true) {
+                return false;
+            }
+            if !self.excited_compute_copy_of_stack(x, st, i, s) {
+                x.stops[1 + i] = true;
+                return false;
+            }
+        }
+        true
     }
 
     /// `add_support_relationships(S)` (0x4a1fe0) of the loaded bonds `loaded` (the index of each constraint in
@@ -1515,70 +1530,6 @@ impl<F: Application> System<F> {
                 bonds[j].add_support_relationship(ka, kind, 0.0);
             }
         }
-    }
-
-    /// `load_compute_bond(index, k, 0, comp, false)` (0x4a1630) of the constraint `k` for the copy 0, with N the node
-    /// of the compute (`node`). The result is `false` for the result 0. O(1) plus the moves.
-    ///
-    /// 1. `transform_supports(item, 0)` (0x4a0d10) of the item of a tch constraint (slot 28): for a d node with no
-    ///    star (slot 324), `transform_node` ([`Self::excited_transform_node`]) of the partner node and the class of
-    ///    the partner item. `false` gives `false`.
-    /// 2. `DCM2_cte_prepare_root(d, copy, mode)` (0x4a0270): the copy is an exact copy of N, thus it is inverted if N
-    ///    is. Else [`Self::cte_prepare_root`].
-    /// 3. `DCM2_cte_prepare_value` (0x4a0160): a d node with no variable and no equal distance (slot 274) gives
-    ///    `set_value` 0 if it has a non-rigid value (slot 145: the object +32 of the analysis is null). The result is
-    ///    then `false`, after the destructor of step 2.
-    ///
-    /// # Panics
-    ///
-    /// For an equivalence constraint, a star d node, the types 47 and 48, an inverted N (`DCM2_dynamic_root_update`),
-    /// a variable or an equal distance (`set_value`), and a rigid value (`load_bond_values`, 0x4a0a30): task K.5.
-    fn excited_load_compute_bond(&mut self, x: &Excited, k: CteConstraint, node: Id<GNode>) -> bool {
-        let CteConstraint::Tch(item) = k else {
-            core_stop(
-                "load_compute_bond of an equivalence constraint or of an h constraint",
-                0x4a_1630,
-            );
-        };
-        let h = self.type_classes.items[item].bond;
-        let d = self.bonds[h].d_node;
-        if self.star_of_d(d).is_some() {
-            core_stop("transform_supports of a star d node", 0x4a_0d10);
-        }
-        let partner = self.partner(h);
-        let class = self.excited_partner_class(item);
-        if !self.excited_transform_node(partner, Some(class), 0) {
-            return false;
-        }
-        if matches!(self.d_nodes[d].kind.0, 47 | 48) {
-            core_stop("the types 47 and 48 of load_compute_bond", 0x4a_1630);
-        }
-        if self.geometry(node).inverted() {
-            core_stop(
-                "DCM2_dynamic_root_update of an inverted copy in DCM2_cte_prepare_root",
-                0x4a_0270,
-            );
-        }
-        let kept = self.cte_prepare_root(x, d);
-        if self.variable_of_dimension(d).is_some() {
-            core_stop(
-                "DCM2_cte_prepare_value::set_value of a variable in load_compute_bond",
-                0x49_ff60,
-            );
-        }
-        if self.excited_equal_dist(d).is_some() {
-            core_stop(
-                "DCM2_cte_prepare_value::set_value of an equal distance in load_compute_bond",
-                0x4a_0030,
-            );
-        }
-        if !self.non_rigid_value(d) {
-            core_stop("load_bond_values of load_compute_bond", 0x4a_0a30);
-        }
-        if let Some(roots) = kept {
-            self.restore_roots(&roots);
-        }
-        false
     }
 }
 
@@ -1694,7 +1645,7 @@ mod tests {
         assert!(s.excited_could_partially_define(&x, c7, &k));
         assert_eq!(s.excited_allowed_case(&x, c7, &k), 1);
         let before = s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags;
-        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &k), None);
+        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &k, None), None);
         assert_eq!(s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags, before);
     }
 }

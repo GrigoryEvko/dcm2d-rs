@@ -181,6 +181,7 @@ impl<F: Application> System<F> {
         flagged: Option<&Flagged<TypeClass>>,
     ) {
         let mut x = Excited::new(timing, self.active_tt(p));
+        x.early_timing = timing <= 3;
         self.reset_excited_ints(p, true);
         let defined = self.determine_defined_classes(p, &mut x, true, flagged)
             && self.determine_defined_classes(p, &mut x, false, flagged);
@@ -192,6 +193,9 @@ impl<F: Application> System<F> {
         } else {
             let tt = self.active_tt(p);
             self.type_classes.tables.entry((p, tt)).or_default().contradicted = true;
+        }
+        for &d in x.used_bonds.iter().chain(&x.redundant_bonds) {
+            self.d_nodes[d].number = 0;
         }
         for &e in &x.used_equations {
             self.e_nodes[e].number = 0;
@@ -1673,7 +1677,7 @@ impl<F: Application> System<F> {
     /// vector class of an equal derivative (slot 278) is null: the size has no type class data. A d node with a
     /// variable (`variable_g`) gives `true` if the scalar class of the variable is flagged (no class gives `false`).
     /// Each other d node gives `true`.
-    fn excited_defined_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
+    pub(super) fn excited_defined_value(&self, x: &Excited, d: Id<DNode>, tt: u8) -> bool {
         if let Some(size) = self.equal_size_of_d(d) {
             return self
                 .type_classes
@@ -1804,12 +1808,14 @@ impl<F: Application> System<F> {
     ///    ([`Self::excited_propagate_to_sub_classes`]). `propagate_to_internal_freedoms` pushes onto B
     ///    ([`Self::excited_propagate_to_internal_freedoms`]). If one of the three gives `true`: a stop byte gives 1,
     ///    else each class that L pops goes onto A and gets `propagate_fully_defining(class, A, B, first)` (1 gives 1),
-    ///    and the result is 3. The original then writes the byte +14010 (the flags of `c` and the mask +2168), which
-    ///    the port does not keep yet: only the solve leaves read it.
+    ///    and the result is 3.
     /// 3. A line class (1025): the rigidity of the lines of its rigid sets ([`Self::excited_propagate_line_rigidity`]).
     /// 4. Without `first`: each bond item of `c` from the head whose bond is usable (`usable_bond(h, true)`), whose d
     ///    node has no bit of e in its integer +48, and is fully defining for e ([`Self::excited_fully_defining`])
-    ///    gets `propagates_fully_defining_tch` (0x4afe90). Then each member from the head and each bond of its list
+    ///    gets the byte +14010 (`c` is not in the flagged nodes +1104) and `propagates_fully_defining_tch` (0x4afe90,
+    ///    [`Self::excited_propagates_fully_defining_tch`]): 1 gives 1, and 3 with the class n gives
+    ///    `class_now_defined(n)`, n onto A, `propagate_fully_defining(n, A, B, false)` (1 gives 1), and the result 3.
+    ///    Then each member from the head and each bond of its list
     ///    (+168) from the head with the same tests (the clone of `usable_bond`) whose d node is the third star d
     ///    node of a rigid star with the third component of `c` gets `propagates_fully_defining_star_d` (0x4ae460).
     ///
@@ -1867,7 +1873,19 @@ impl<F: Application> System<F> {
                 && self.excited_used_components(d) & e.0 == 0
                 && self.excited_fully_defining(x, d, e, tt)
             {
-                core_stop("propagates_fully_defining_tch of propagate_fully_defining", 0x4a_fe90);
+                x.jiggle_copies = !x.defined.contains(c);
+                match self.excited_propagates_fully_defining_tch(x, item) {
+                    (1, _) => return 1,
+                    (3, Some(n)) => {
+                        x.class_now_defined(n, self.type_classes.classes[n].state);
+                        a.push(n);
+                        if self.excited_propagate_fully_defining(x, n, a, b, false) == 1 {
+                            return 1;
+                        }
+                        result = 3;
+                    }
+                    _ => {}
+                }
             }
         }
         for g in self.type_classes.classes[c].members.clone() {
@@ -2031,7 +2049,7 @@ impl<F: Application> System<F> {
 
     /// The integer +48 of the d node `d` as the mask of the components that `mark_bond_used` (0x4a3200) and
     /// `mark_redundant` (0x4a3670) wrote: the same 32 bits as a `DCM2_g_comp`. O(1).
-    fn excited_used_components(&self, d: Id<DNode>) -> u32 {
+    pub(super) fn excited_used_components(&self, d: Id<DNode>) -> u32 {
         u32::from_ne_bytes(self.d_nodes[d].number.to_ne_bytes())
     }
 
@@ -2277,6 +2295,7 @@ impl<F: Application> System<F> {
                     kind: 1,
                     position: Vec2::new(0.0, 0.0),
                     direction: copy.direction(&view),
+                    transform: None,
                 },
             ),
             GComp::POSITION => (
@@ -2285,6 +2304,7 @@ impl<F: Application> System<F> {
                     kind: 2,
                     position: copy.value(&view),
                     direction: Vec2::new(0.0, 0.0),
+                    transform: None,
                 },
             ),
             _ => unreachable!("propagate_to_sub_classes gives the components 1 and 512"),
@@ -2304,6 +2324,7 @@ impl<F: Application> System<F> {
             } else {
                 Vec2::new(0.0, 0.0)
             },
+            transform: None,
         };
         let r = self.globals.resolutions;
         let Some(m) = super::mating_transform(&this, &other, &r) else {
@@ -2711,9 +2732,9 @@ mod tests {
     /// of the relative transform class that `stack_one_aways` pushed. That class has no member in a set and no size
     /// (no bit of 0x11E), thus `solve_from` with two empty stacks gives `false`, as each `class_defined(true)` of the
     /// `feat` models 1699 and 2748 in the original. The second pass of `propagate_fully_defining` then reaches a fully
-    /// defining bond item.
+    /// defining bond item of a rigid star d node, and `solve_from_fully_defining` (0x4af340) stops at its star paths.
     #[test]
-    #[should_panic(expected = "propagates_fully_defining_tch of propagate_fully_defining")]
+    #[should_panic(expected = "the star paths of solve_from_fully_defining")]
     fn a_fixed_point_class_goes_to_stack_one_aways() {
         let (mut s, _, _, _) = crate::system::type_classes::make::tests::with_classes();
         let main = s.main;
