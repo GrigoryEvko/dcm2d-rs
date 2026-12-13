@@ -17,19 +17,20 @@
 //! `system::drag_compute`. The partition object +3280 of the original is null in the port, thus its slots do not
 //! occur.
 //!
-//! # Open differences (task C.1qe)
+//! # The causes of the earlier differences (tasks C.1qe and C.1qj)
 //!
-//! - A partition with a geometry of the PGM frustum stops (`pgm_drag_partition`): in the pgm seed 1581 the
-//!   original sends slot 31 of the profile manager for the point `app#15` of the interface in the slot 84 after the
-//!   drag, and the port does not.
-//! - The pgm seeds 2195 and 3595 (before the stop above): the order of the PGM points in the bias walk of
-//!   `initialise_nodes` differs (`pgm.63`). `gdb` in 2195: before `order_dcm` of `internal_prepare_for_drag` the
-//!   point `app#57` keeps its value (214.5, 13.8) and identity transforms in the original. In the port the library
-//!   `DCM_re_evaluate(1)` before the drag (with the PGM inactive, slot 5 answers 0) moves it to (135.50, 7.25) with no
-//!   callback. Thus the cause is in the library re-evaluate of a partition with a point of the PGM interface.
-//! - The transmit and journal files of a debug transmit after the drag (the seeds 1922, 2640, 3033, 3128, 3761, 3882,
-//!   4041, 4274, 4844: `IS PNODE 1` in the original where the port writes the status of the p node; 2094, 2175, 3469,
-//!   4365: the line `PNODE`), and the seeds 489, 2975, 4981, 2823, 4992, 1393, and 2685: not measured.
+//! - A partition with a geometry of the PGM frustum (the pgm seeds 1581, 2195, and 3595): the library
+//!   `DCM_re_evaluate(1)` before the drag (with the PGM inactive) wrote the solved position (135.50, 7.25) of the PGM
+//!   point `app#57` into its cache, and thus the order of the PGM points in the bias walk of `initialise_nodes`
+//!   (`pgm.63`) differed. `DCM2_g_node::update_internal_geometry` (0x5edfd0) does not update a geometry with the bit 1
+//!   of +32 (`pgm_frustum`), thus the original keeps (214.5, 13.8). Refer to `update_internal_geometry`.
+//! - The line `IS PNODE 1` of the debug transmit after the drag: the p node status writer (0x33a2d0) writes no line
+//!   for the statuses 6 to 8 with option 10060 not 0. Refer to `write_p_status` of the writer.
+//!
+//! # Open differences
+//!
+//! - The journal command numbers (seeds 489, 2975, 4981, 2685) and the `NODE_HANDLE` numbers (1393, 2823, 4992) of
+//!   a later file: refer to the module `move_evaluate`.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;
@@ -285,21 +286,6 @@ impl<F: Application> System<F> {
         args: PartitionDrag,
     ) -> (bool, DraggingResult) {
         const FAILED: (bool, DraggingResult) = (false, DraggingResult::Failed);
-        let q = &self.partitions[p];
-        let pgm_geometry = [q.unknown, q.resolved, q.unresolved]
-            .into_iter()
-            .flat_map(|list| self.g_list_tree(list))
-            .any(|g| self.geometry(g).pgm.frustum);
-        if pgm_geometry {
-            // An open difference: in the pgm seed 1581 the original sends slot 31 of the profile manager (the
-            // transform of the PGM frustum) for the point `app#15` of the interface in the slot 84 after this drag,
-            // and the port does not (53 sessions of the pgm profile end with this difference).
-            not_ported(
-                "the partition drag of internal_transform_and_evaluate with a geometry of the PGM frustum (the \
-                 transform of the PGM point after the drag differs)",
-                0x65_c9a0,
-            );
-        }
         self.partitions[p].selector = true;
         let as_drags: Vec<Drag> = drags.iter().map(|d| library_drag(d, d.kind)).collect();
         if !self.verify_drag_state(

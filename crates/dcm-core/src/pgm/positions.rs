@@ -297,7 +297,27 @@ fn current_slot(state: ApplyState, set: bool) -> usize {
     }
 }
 
+/// The apply state of the readers of slot 72 of an entry for the transform id of the state `state` (the id of
+/// [`current_slot`] with no set, `CSWTCH_368` in 0x57bc70): the id 2 reads in the state 5, 3 in the state 7, 4 in the
+/// state 11, and 0 in the state 4. O(1).
+fn transform_id_state(state: ApplyState) -> ApplyState {
+    ApplyState(match current_slot(state, false) {
+        2 => 5,
+        3 => 7,
+        4 => 11,
+        _ => 4,
+    })
+}
+
 impl<F: Application> System<F> {
+    /// The entry of the original of the copy geometry of `g`: slot 1416 of the geometry (+392) and the entry of that
+    /// geometry (+384). `None` for a geometry that is not a copy or an original with no entry. O(1).
+    fn original_entry(&self, g: Id<GNode>) -> Option<GeometryEntry> {
+        let original = self.geometry(g).original?;
+        let n = self.geometries[original].position_cache?;
+        self.pgm.positions.as_ref()?.geometry.get(n as usize).copied()
+    }
+
     /// `store_current_geometry_position(mg, g2)` (slot 5) of the entry of the geometry of `g`: a set entry
     /// (`DCM2_set_position_cache`, 0x570b10, with `set`) or a spline entry (`DCM2_spline_position_cache`, 0x5754f0).
     /// The entry keeps the transform slot 1 and the slot of the state ([`current_slot`]). A spline entry first keeps
@@ -1128,6 +1148,8 @@ impl<F: Application> System<F> {
     /// - A point (0x570680) or a line (0x570520) entry: slot 25 and slot 24 of the geometry
     ///   ([`Self::clear_geometry_for_resolve`]), then the initial position (point +184, line +200 and +216) goes into
     ///   the original of the geometry (slot 177, the geometry itself for an entry that is not a copy entry).
+    /// - The entry of a copy geometry (0x57bc70): slot 0 of the copy gets the inverse of the transform from the initial
+    ///   position of the entry of the original to the copy in the state of its id ([`Self::entry_transform_in_state`]).
     /// - A circle (0x573ee0) or an ellipse (0x573ce0) entry: with the argument `false` the entry reads its position
     ///   (circle +168 and +184, ellipse +168 thru +215), not the initial position. A circle first gets bit 1 of its
     ///   word +264 as its inversion, which `store_from_fvalue` always clears.
@@ -1138,8 +1160,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// With no entry `n`, and for the entry of a copy geometry (0x57bc70: the transform of the entry of the
-    /// original, slot 72, and `DCM2_transform_2d::pow`).
+    /// With no entry `n`, and for a scale in the transform of the entry of the original of a copy (`then_offset`).
     pub(crate) fn place_initial_entry(&mut self, g: Id<GNode>, n: u32) -> bool {
         let Some(entry) = self
             .pgm
@@ -1151,11 +1172,19 @@ impl<F: Application> System<F> {
             not_ported("place_geometry_in_initial_position with no entry", 0x57_0680);
         };
         match entry.position {
-            Position::Copy { .. } => not_ported(
-                "place_geometry_in_initial_position of the entry of a copy geometry (the transform of the entry of \
-                 the original and DCM2_transform_2d::pow)",
-                0x57_bc70,
-            ),
+            Position::Copy { .. } => {
+                // 0x57bc70: T is slot 72 of the entry of the original (slot 1416 of the copy geometry) with the id of
+                // the state of the copy, the copy geometry, and `false` (the initial position). An original with no
+                // entry leaves the identity. Slot 0 of the copy gets `T.pow(-1)` (0xb1ac90: `set_inverse` with ε).
+                let state = self.globals.apply_state;
+                let t = self.original_entry(g).map_or(Transform2d::IDENTITY, |original| {
+                    self.entry_transform_in_state(g, original.initial_position, transform_id_state(state))
+                });
+                let mut inverse = Transform2d::IDENTITY;
+                inverse.set_identity();
+                let _ = inverse.set_inverse(&t, self.globals.resolutions.relative);
+                self.geometry_mut(g).slots.slots[0].copy_from(&inverse);
+            }
             Position::Set(k) => {
                 let position = self.pgm.positions.as_ref().map(|c| c.sets[k].position);
                 let state = self.globals.apply_state;
@@ -1760,15 +1789,15 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 72 of the entry `n` of the geometry of `g` (`transform(T, id, null, position)`: point 0x5720e0, line
-    /// 0x571a30, circle 0x5715e0, ellipse 0x570c70) for the ids 1 and 0. The base of the transform is the position of
-    /// the entry (+168) with `position`, else its initial position (point +184, line +200, circle +192, ellipse
-    /// +216). The id 1 gives the transform from the value of the entry to the base
-    /// ([`Self::entry_value_to_position`]), and the id 0 the transform from the base to the geometry in the apply
-    /// state 4 ([`Self::entry_position_to_state_4`]). O(1).
+    /// 0x571a30, circle 0x5715e0, ellipse 0x570c70). The base of the transform is the position of the entry (+168)
+    /// with `position`, else its initial position (point +184, line +200, circle +192, ellipse +216). The id 1 gives
+    /// the transform from the value of the entry to the base ([`Self::entry_value_to_position`]), and the ids 0, 2, 3,
+    /// and 4 the transform from the base to the geometry in the apply states 4, 5, 7, and 11
+    /// ([`Self::entry_transform_in_state`]). O(1).
     ///
     /// # Panics
     ///
-    /// With no entry `n`, for the ids 2 thru 4, and for the entries of a spline, a set, or a copy geometry.
+    /// With no entry `n`, for an id other than 0 thru 4, and for the entries of a spline, a set, or a copy geometry.
     pub(crate) fn entry_transform(&self, g: Id<GNode>, n: u32, id: i32, position: bool) -> Transform2d {
         let Some(mut entry) = self
             .pgm
@@ -1797,6 +1826,9 @@ impl<F: Application> System<F> {
         match id {
             1 => self.entry_value_to_position(&entry),
             0 => self.entry_position_to_state_4(g, &entry),
+            2 => self.entry_transform_in_state(g, entry.position, ApplyState(5)),
+            3 => self.entry_transform_in_state(g, entry.position, ApplyState(7)),
+            4 => self.entry_transform_in_state(g, entry.position, ApplyState(11)),
             _ => not_ported(
                 &format!("the transform (slot 72) of an entry with the id {id}"),
                 0x57_20e0,
@@ -1849,12 +1881,33 @@ impl<F: Application> System<F> {
     ///   56), then `then_offset_1` and `then_offset_2` of the major (slot 57) and the minor radius (slot 58) minus those
     ///   of the position.
     fn entry_position_to_state_4(&self, g: Id<GNode>, entry: &GeometryEntry) -> Transform2d {
+        self.entry_transform_in_state(g, entry.position, ApplyState(4))
+    }
+
+    /// Slot 72 of an entry (`transform(T, id, geometry, from_position)`: point 0x5720e0, line 0x571a30, circle
+    /// 0x5715e0, ellipse 0x570c70) with the stored position `from` (the position for `true`, the initial position
+    /// for `false`) and the readers of the geometry of `g` in the apply state `state`: the id 0 gives the state 4, 2
+    /// the state 5, 3 the state 7, and 4 the state 11. Refer to [`Self::entry_position_to_state_4`] for the steps. A
+    /// geometry of a type other than that of the entry gives the identity (the slot gives 0 and writes nothing; a
+    /// circle and a fixed-radius circle match). O(1).
+    fn entry_transform_in_state(&self, g: Id<GNode>, from: Position, state: ApplyState) -> Transform2d {
         let r = self.globals.resolutions;
         let mut view = self.bond_globals().view;
-        view.state = ApplyState(4);
+        view.state = state;
         let geometry = self.bond_geometry(g);
         let mut t = Transform2d::IDENTITY;
-        match entry.position {
+        let kind = self.geometry(g).kind.0;
+        let same_type = match from {
+            Position::Point(_) => kind == 0,
+            Position::Line(..) => kind == 1,
+            Position::Circle(..) => matches!(kind, 2 | 12),
+            Position::Ellipse(..) => kind == 3,
+            _ => true,
+        };
+        if !same_type {
+            return t;
+        }
+        match from {
             Position::Point(p) => t.set_translation(geometry.value(&view) - p),
             Position::Line(p, e) => {
                 let q = geometry.line_base_point(&view);
@@ -2017,9 +2070,12 @@ impl<F: Application> System<F> {
         if s.rigid {
             self.update_rigid_spline_entry(g, s);
         }
+        // `store_computed` (0x5dd350) is `DCM2_spl_2d::reload` of the copy of the apply state: the control points with
+        // the transform of the spline in the state (the pgm seeds 1830 and 3162: a rigid spline entry with the solved
+        // transforms in the slots 0 and 1 gives the transformed control points to the next debug transmit).
         let i = crate::system::spline_regenerate::computed_index(self.globals.apply_state);
-        let spline = self.spline_mut(g);
-        spline.computed[i] = spline.curve.clone();
+        let copy = self.reload_curve(g);
+        self.spline_mut(g).computed[i] = copy;
     }
 
     /// The path of the flag +872 of `DCM2_spline_position_cache::update_geometry_transforms_from_cache(true, false)`
@@ -2267,6 +2323,17 @@ mod tests {
         for state in [0, 1, 3, 4, -1] {
             assert_eq!((slot(state, true), slot(state, false)), (0, 0));
         }
+    }
+
+    /// 0x57bc70: the id of the state of the copy (`CSWTCH_368`) selects the state of the readers of slot 72 of a
+    /// point entry (0x5720e0: the id 0 reads in the state 4, 2 in 5, 3 in 7, and 4 in 11).
+    #[test]
+    fn the_transform_id_of_the_state_selects_the_state_of_the_readers() {
+        let state = |s: i32| transform_id_state(ApplyState(s)).0;
+        assert_eq!([0, 1, 3, 4].map(state), [4; 4]);
+        assert_eq!([2, 5, 6, 12, 13].map(state), [5; 5]);
+        assert_eq!([7, 8, 9, 10].map(state), [7; 4]);
+        assert_eq!(state(11), 11);
     }
 
     #[test]

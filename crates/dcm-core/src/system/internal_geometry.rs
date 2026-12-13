@@ -82,8 +82,11 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].radius_child() && self.geometry(g).original.is_some() {
             return;
         }
+        // 0x5edfd0 tests the bit 0 (`app_frustum`) and then the bit 1 (`pgm_frustum`) of +32: a geometry of the PGM
+        // frustum keeps its cache, and the next read asks the profile manager. The pgm seed 2195: the PGM point
+        // `app#57` keeps (214.5, 13.8) after the library `DCM_re_evaluate`, which solves it to (135.50, 7.25).
         let geometry = self.geometry(g);
-        if geometry.is_not_geometry() || !geometry.internal {
+        if geometry.is_not_geometry() || !geometry.internal || geometry.pgm.frustum {
             return;
         }
         // The internal set of a spline (`process_spline_and_set_stack`, 0x9a1ad0) has a plain `DCM2_geometry`, whose
@@ -249,6 +252,28 @@ mod tests {
         moved(&mut s, point);
         s.update_internal_geometry(point);
         assert_eq!(s.geometry(point).cached, before);
+    }
+
+    /// A point of the PGM frustum (the bit 0 of +32 clear, the bits 1 and 2 set, as `switch_to_pgm_frustum` and
+    /// `set_pgm_managed` give): 0x5edfd0 goes to its end at the test of the bit 1, thus the cache keeps the value of
+    /// the profile manager. The pgm seed 2195: `app#57` keeps (214.5, 13.8) in the original.
+    #[test]
+    fn a_point_of_the_pgm_frustum_keeps_its_cache() {
+        let (mut s, [point, _]) = system();
+        let geometry = s.geometry_mut(point);
+        geometry.internal = true;
+        geometry.pgm = crate::pgm::frustum::PgmBits::added(AppPtr::from_addr(57));
+        geometry.cached = Some(GeometryValue::Point {
+            position: Vec2::new(214.5, 13.8),
+        });
+        moved(&mut s, point);
+        s.update_internal_geometry(point);
+        assert_eq!(
+            s.geometry(point).cached,
+            Some(GeometryValue::Point {
+                position: Vec2::new(214.5, 13.8)
+            })
+        );
     }
 
     #[test]

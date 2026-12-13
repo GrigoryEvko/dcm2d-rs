@@ -834,19 +834,28 @@ impl<F: Application> System<F> {
     /// globals +344). An active PGM gets the solve, and an inactive one leaves it to the manager. The frustum reads of
     /// the geometries with no cache go out at the end.
     ///
+    /// With an active PGM, `DCM2_idim_sys_manager::setup_move_and_evaluate_for_pgm(n, gns)` (0x817df0) calls
+    /// `DCM2_mande_setup::execute` ([`Self::mande_setup`]), and slot 14 of the profile manager
+    /// ([`crate::pgm::ProfileManager::move_and_evaluate`]) gets the move. Its result is the outcome.
+    ///
     /// # Panics
     ///
-    /// For an active PGM (`setup_move_and_evaluate_for_pgm`, 0x817df0, and slot 14 of the profile manager), and where
-    /// [`Self::move_and_evaluate_manager`] panics.
+    /// Where [`Self::move_and_evaluate_manager`] panics, and for an outcome of the profile manager that is not a
+    /// `DCM_m_and_e_outcome`.
     pub fn move_and_evaluate(&mut self, moves: &[Move], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
-        if self.pgm.manager().is_some_and(|manager| manager.is_active()) {
-            crate::pgm::not_ported(
-                "the move_and_evaluate of an active PGM (setup_move_and_evaluate_for_pgm and slot 14 of the profile \
-                 manager)",
-                0x81_7df0,
-            );
-        }
         self.assert_no_frustum_reads();
+        if let Some(manager) = self.pgm.shared_manager()
+            && manager.is_active()
+        {
+            let nodes: Vec<Id<GNode>> = moves.iter().map(|m| m.node).collect();
+            self.mande_setup(&nodes);
+            let outcome = manager.move_and_evaluate(self, moves, mode as i32);
+            self.send_frustum_reads();
+            return dcm_types::enums::MAndEOutcome::try_from(dcm_types::ffi::DCM_m_and_e_outcome(outcome))
+                .unwrap_or_else(|_| {
+                    panic!("slot 14 of the profile manager gives {outcome}, which is not a DCM_m_and_e_outcome")
+                });
+        }
         let outcome = self.move_and_evaluate_manager(moves, mode);
         self.send_frustum_reads();
         outcome

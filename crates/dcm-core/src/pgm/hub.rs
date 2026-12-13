@@ -500,6 +500,9 @@ pub(crate) mod tests {
         ) -> (i32, i32) {
             unreachable!("the PGM of the test is not active")
         }
+        fn move_and_evaluate(&self, _: &mut dyn Interface, _: &[crate::system::manager::Move], _: i32) -> i32 {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }
@@ -699,6 +702,32 @@ pub(crate) mod tests {
         assert_eq!(data.satisfied.len(), 2, "the two coincident d nodes");
         assert_eq!(data.result(), SS_SATISFIED);
         assert_eq!(s.model_satisfied(true, 1.0e-8, 1000.0), SS_SATISFIED);
+    }
+
+    /// The pgm seed 3628 (`gdb` on `DCM2_io_handled::DCM2_io_handled`, 0x663950): slot 194 of the hub
+    /// (`DCM2_g_node::initialise`, 0x5fa9b0) deletes the solver of the construct, and `initialise_dependee_solvers`
+    /// (0x727000) of `prepare_for_resolve` makes it again, with new copies and COINCIDENT d nodes that take handles.
+    #[test]
+    fn the_initialise_deletes_the_dependee_solver_and_the_prepare_makes_it_again() {
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([3.0, 0.0]),
+        ];
+        let (mut s, _, h) = loop_system(&shapes, &[(0, 1), (1, 2)], (Some(0), 1, Some(2)));
+        s.process_pgm_loop_dimensions();
+        let hub = s.pgm.nodes[h].hub.expect("the loop has its hub");
+        let p = s.main;
+        s.initialise_g_node(p, hub);
+        assert!(s.g_nodes[hub].dependee_solver.is_none());
+        let before = s.globals.handle_counter;
+        let unknown = s.partitions[p].unknown;
+        s.initialise_dependee_solvers(unknown);
+        let id = s.g_nodes[hub].dependee_solver.expect("a new dependee solver");
+        let copies = nodes_of(&s.g_nodes, &s.g_lists, s.dependee_solvers[id].nodes).len();
+        let d_nodes = nodes_of(&s.d_nodes, &s.d_lists, s.dependee_solvers[id].d_nodes).len();
+        assert_eq!((copies, d_nodes), (3, 2));
+        assert_eq!(s.globals.handle_counter, before.wrapping_add(5));
     }
 
     #[test]

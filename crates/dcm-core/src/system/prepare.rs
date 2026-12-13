@@ -456,7 +456,7 @@ impl<F: Application> System<F> {
     /// which is 2 for 0.0.
     ///
     /// The fields that the port does not keep: geometry +372 bit 4 (`set_being_moved(false)`), +276, +296 to
-    /// +311, +328, +336, +360, +368, +376, +448 (−1), +456 (−1.0), and +464. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
+    /// +311, +328, +336, +360, +376, +448 (−1), +456 (−1.0), and +464. The node data (slot 45, 0x5de470) writes its +16 = 0 and its +24 = `my_set`,
     /// which is null for a partition list. A node of the slice has no p nodes. `modify_type_classes` (0xb32240)
     /// is true only if the types table has the status 1. Interpretation, not read: no writer of 1 runs before
     /// `initialise_nodes`, thus `create_new_type_classes` does not run.
@@ -559,6 +559,11 @@ impl<F: Application> System<F> {
         if last_command != 4 {
             node.flags_492 &= !4;
         }
+        // The decompiled lines 113 thru 120: the dependee solver (+368) goes, and +368 becomes null.
+        if let Some(solver) = self.g_nodes[g].dependee_solver.take() {
+            self.drop_dependee_solver(solver);
+        }
+        let node = &self.g_nodes[g];
         let (kind, fixed) = (self.geometries[node.geometry].kind, node.fixed);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);

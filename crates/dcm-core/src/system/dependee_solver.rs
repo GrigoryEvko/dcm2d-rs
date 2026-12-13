@@ -47,9 +47,11 @@
 //!   Thus the copies take handles and creation numbers as in the original.
 //! - Only a hub reaches the solver: `DCM2_g_node::initialise_dependee_solver` (+368), and the solvers of the
 //!   computing g nodes and of the edge chains of its `resolvable` (`initialise(supporting, computing)`, 0x35a270,
-//!   with `copy_graph(supporting, computing)`, 0x359620). A regenerated parametric needs the
-//!   byte +247 of the manager globals (`initialise_dependee_solvers`, 0x727000, from `prepare_for_resolve`), which
-//!   is 0 in the port.
+//!   with `copy_graph(supporting, computing)`, 0x359620). The solver +368 of a hub comes two times in a solve: the
+//!   construct of the hub makes it, slot 194 (`DCM2_g_node::initialise`, 0x5fa9b0) of `initialise_nodes` deletes
+//!   it, and `initialise_dependee_solvers` (0x727000) of `prepare_for_resolve` makes it again with the byte +247 of
+//!   the manager globals, which is 1 by default (measured with `gdb` in the pgm seed 3628: 88 handles of copies and
+//!   COINCIDENT d nodes in each internal evaluate).
 //! - The paths with no port stop with their address: the copies of the curve types other than a point, a line, and
 //!   a circle, a COINCIDENT with a help point, and a subdiagram of the resolve. The compute is in
 //!   [`super::dependee_compute`].
@@ -159,19 +161,22 @@ impl<F: Application> System<F> {
     /// parametric, gets a new solver (+368), and `initialise()` runs. A `false` result deletes the solver again, and
     /// +368 becomes null.
     ///
+    /// Measured with `gdb` in `cb_parametric_extensions`: the solver of the regenerated parametric (the type 4) fails
+    /// in `copy_graph` (no `add_dependee`), and +368 becomes null.
+    ///
     /// # Panics
     ///
-    /// For a regenerated parametric (the type 4): the copies of a parametric have no port. And for the stops of
+    /// For a regenerated parametric whose `initialise()` succeeds: the solve with its copies (`reset` of the transform
+    /// +24, the compute of the dependees of a parametric) has no port. And for the stops of
     /// [`Self::dependee_solver_initialise`].
     pub(crate) fn initialise_dependee_solver(&mut self, g: Id<GNode>) {
         let kind = self.geometry(g).kind.0;
-        if self.a_regenerated_parametric(g, false) {
+        let regenerated = self.a_regenerated_parametric(g, false);
+        if regenerated {
             if matches!(kind, 5 | 6) {
                 return;
             }
-            not_ported("the dependee solver of a regenerated parametric", 0x35_a660);
-        }
-        if kind != GeometryKind::PGM_LOOP_HUB_NODE.0 {
+        } else if kind != GeometryKind::PGM_LOOP_HUB_NODE.0 {
             return;
         }
         let id = self.new_dependee_solver(g);
@@ -179,6 +184,40 @@ impl<F: Application> System<F> {
         if !self.dependee_solver_initialise(id) {
             self.drop_dependee_solver(id);
             self.g_nodes[g].dependee_solver = None;
+            return;
+        }
+        if regenerated {
+            not_ported(
+                "the dependee solver of a regenerated parametric with its copies (the compute of the dependees of a \
+                 parametric)",
+                0x35_a660,
+            );
+        }
+    }
+
+    /// `DCM2_g_node_list::initialise_dependee_solvers()` (0x727000) of the list `list`, from the head: each node gets
+    /// [`Self::initialise_dependee_solver`], and the member list of a set of the application (slot 208) gets the
+    /// same walk after its set. `prepare_for_resolve` (0x64eaf0) and `constraint_balance` (0x64d670) call it on the
+    /// unknown list when the manager globals byte +247 (`DCM2_set_maintain_dependee_constraints`, 1 by default) is
+    /// set. O(n) in the nodes, plus the solvers of the hubs.
+    ///
+    /// # Panics
+    ///
+    /// For a resolved set (slot 208 of a `DCM2_resolved_set`, which no partition list of the slice holds at this
+    /// point), and where [`Self::initialise_dependee_solver`] panics.
+    pub(crate) fn initialise_dependee_solvers(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.initialise_dependee_solver(g);
+            if self.g_nodes[g].set.is_some() {
+                not_ported(
+                    "initialise_dependee_solvers (0x727000) of the member list of a resolved set",
+                    0x72_7000,
+                );
+            }
+            if self.g_nodes[g].app_set.is_some() {
+                let members = self.set_members_list(g);
+                self.initialise_dependee_solvers(members);
+            }
         }
     }
 

@@ -34,6 +34,9 @@ const RE_EVALUATE: i64 = crate::pgm::mock::evaluate_type::RE_EVALUATE;
 /// The `DCM2_evaluate_type` of the drag script of the mock.
 const DRAG: i64 = crate::pgm::mock::evaluate_type::DRAG;
 
+/// The `DCM2_evaluate_type` of the move script of the mock.
+const MOVE: i64 = crate::pgm::mock::evaluate_type::MOVE;
+
 /// The address of the stand-in object of the journaller (`D3U_journaller`) for slot 5 (`enquire_journaller`). The
 /// log gives the pointer of the original a number at its first output (`ptr#N`), and each later output of the same
 /// object gives the same number. The address is odd, thus no object of the port has it.
@@ -337,6 +340,56 @@ impl ProfileManager for PortManager {
         self.itf_simple(43, &[kind], || itf.int_slot(43, kind as i32));
         self.itf_simple(224, &[], || itf.plain_slot(224));
         (evaluation, result)
+    }
+
+    /// Slot 14: the move script of the mock (`slot14` of [`crate::pgm::mock`]): the entry with the count, the nodes,
+    /// the matrices, the two arrays of values (null when the call has none), and the mode. Then the slots 91 and 92
+    /// (the call entries with the count and the nodes), 41 (type 4), 72 (the `DCM2_PGM_solving_mode`, 0, 1, 0, 0, and
+    /// the evaluation type as its one output), 43 (type 4), and 224. The result is the evaluation type of slot 72.
+    fn move_and_evaluate(&self, itf: &mut dyn Interface, moves: &[dcm_core::system::manager::Move], mode: i32) -> i32 {
+        let n = i64::try_from(moves.len()).unwrap_or(i64::MAX);
+        let nodes: Vec<Id<GNode>> = moves.iter().map(|m| m.node).collect();
+        let numbers: Vec<Value> = {
+            let mut state = self.state.borrow_mut();
+            nodes.iter().map(|&g| state.number(PortPointer::G(g))).collect()
+        };
+        let matrices: Option<Vec<[[f64; 3]; 3]>> = moves.iter().map(|m| m.matrix).collect();
+        let values1: Option<Vec<f64>> = moves.iter().map(|m| m.value1).collect();
+        let values2: Option<Vec<f64>> = moves.iter().map(|m| m.value2).collect();
+        let list = |values: &Option<Vec<f64>>| values.as_deref().map_or(Value::Null, Value::doubles);
+        let flat: Option<Vec<f64>> = matrices
+            .as_ref()
+            .map(|list| list.iter().flat_map(|m| m.as_flattened().to_vec()).collect());
+        let mut args = vec![Value::Int(n)];
+        args.extend(numbers.iter().cloned());
+        args.extend([list(&flat), list(&values1), list(&values2), Value::Int(mode.into())]);
+        self.record(14, args, None);
+        let mut inputs = vec![Value::Int(n)];
+        inputs.extend(numbers);
+        self.itf_entry_call(91, inputs.clone());
+        let per_node: Vec<Option<[[f64; 3]; 3]>> = moves.iter().map(|m| m.matrix).collect();
+        let status = itf.update_moved_internal_parametrics(&nodes, &per_node);
+        self.itf_return(91, Vec::new(), status);
+        self.itf_entry_call(92, inputs);
+        let status = itf.apply_move_transforms(&nodes, matrices.as_deref(), values1.is_some(), values2.is_some());
+        self.itf_return(92, Vec::new(), status);
+        let kind = MOVE;
+        self.itf_call(41, &[kind]);
+        let (status, start) = itf.inform_dcm_of_pgm_compute_start(kind as i32);
+        self.itf_return(41, vec![Value::Int(start.into())], status);
+        let pgm_mode = i32::from(mode != 0);
+        self.itf_call(72, &[pgm_mode.into(), 0, 1, 0, 0]);
+        let args = dcm_core::pgm::move_evaluate::InternalMove {
+            help_points: false,
+            chiralities: true,
+            a4: false,
+            iteration: 0,
+        };
+        let (status, evaluation) = itf.internal_move_and_evaluate(pgm_mode, args);
+        self.itf_return(72, vec![Value::Int(evaluation.into())], status);
+        self.itf_simple(43, &[kind], || itf.int_slot(43, kind as i32));
+        self.itf_simple(224, &[], || itf.plain_slot(224));
+        evaluation
     }
 
     /// Slot 22: the undo script of the mock (`slot22` of [`crate::pgm::mock`]): `needs_undo` (slot 94) and

@@ -654,6 +654,11 @@ impl<F: Application> System<F> {
     /// as [`Self::prepare_for_resolve`].
     pub fn prepare_for_resolve_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
         self.process_simple_dependence_constraints(p);
+        // The manager globals byte +247 (`DCM2_set_maintain_dependee_constraints`, 1 by default).
+        if self.globals.backdoor.maintain_dependee_constraints {
+            let unknown = self.partitions[p].unknown;
+            self.initialise_dependee_solvers(unknown);
+        }
         let drag = self.is_dragging(p);
         if drag {
             self.prepare_drag_nodes(p);
