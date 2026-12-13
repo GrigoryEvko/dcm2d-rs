@@ -20,9 +20,8 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use crate::measure::correct_points::{PointTolerances, readout_dimension_points};
-use crate::measure::dimension_points::{
-    HelpVector, get_dimension_points_with_tolerances, gm_near_point, gm_projected_point, help_point_available,
-};
+use crate::measure::dimension_points::{gm_near_point_with_globals, gm_projected_point, help_point_available};
+use crate::measure::help_point::{HelpPoint, get_dimension_points};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -233,33 +232,36 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_dm_better_dimension_points` with the flag `a7` false:
     ///
+    /// The help points have the help objects of the constructor 0x61c740 ([`HelpPoint::stack`]): a help parameter for
+    /// a curve, a help vector for the types of the mask 0x21007, and none for the types 16 and 25.
+    ///
     /// 1. With no help point for g1 and g2 (`DCM2_dimension_data::help_point_available`): `DCM2_gm_near_point(g2, g1)`
-    ///    gives the point on g1 to h1 and the point on g2 to h2 (`new_vector`).
+    ///    gives the point on g1 to h1 and the point on g2 to h2 (`new_vector`). The help parameter of an ellipse keeps
+    ///    the parameter of the point, thus its vector is the point of the ellipse at that parameter. The help
+    ///    parameter of a spline does not change (`DCM2_help_parameter::new_vector`, 0x61a140), thus its vector is the
+    ///    point of the spline at the parameter 0.0.
     /// 2. With the readout bit of the data (byte +122, bit 0x40): `DCM2_readout_dimension_points` (0x38f7e0). A result
     ///    that is not 0 gives the points. The result 0 goes to `DCM2_get_improved_dimension_points` (0x38ed50).
-    /// 3. Else `DCM2_get_dimension_points` (0x38dea0).
+    /// 3. Else `DCM2_get_dimension_points` (0x38dea0, [`get_dimension_points`]).
+    ///
+    /// Measured with `gdb` (a breakpoint on `DCM2_box::add`, 0x2c22c0) in the feat session of the seed 8: the five
+    /// calls before the stop of the port, two points and the ellipse 3 with a help parameter and three lines and the
+    /// ellipse, give the bits of the port, for example (`0x4068979DB22D0E56`, `0xC02DD6872B020C4A`) and
+    /// (`0x406895E6EBEC77B8`, `0xC02DAA9FF15E0BC3`) for the first call.
     ///
     /// # Panics
     ///
-    /// - For an end with no help vector: a help parameter (the curves, task B.3), or a null help object of a type with
-    ///   no help point.
-    /// - For the result 0 of the readout: `DCM2_get_improved_dimension_points` comes with task G.7.
-    /// - As `gm_near_point`, `readout_dimension_points`, and `get_dimension_points_with_tolerances`.
+    /// - For a null help object (the types 16, 25, and more than 21: the original calls a slot of a null pointer).
+    /// - For the readout with a help parameter (task B.3), and for the result 0 of the readout:
+    ///   `DCM2_get_improved_dimension_points` comes with task G.7.
+    /// - As `gm_near_point`, `readout_dimension_points`, and [`get_dimension_points`].
     pub(crate) fn d_better_help_vectors(&self, d: Id<DNode>, caller: &str) -> [Vec2; 2] {
         let [first, second] = self.d_nodes[d].bonds;
         let (g1, g2) = (
             self.bond_geometry(self.bonds[first].g_node),
             self.bond_geometry(self.bonds[second].g_node),
         );
-        let new = |kind: crate::model::kinds::GeometryKind| {
-            HelpVector::new(kind).unwrap_or_else(|| {
-                panic!(
-                    "the null help point of the type {} in {caller} comes with task B.4",
-                    kind.0
-                )
-            })
-        };
-        let (mut h1, mut h2) = (new(g1.kind), new(g2.kind));
+        let (mut h1, mut h2) = (HelpPoint::stack(g1.kind, false), HelpPoint::stack(g2.kind, false));
         let globals = self.bond_globals();
         let view = globals.view;
         let tol = PointTolerances {
@@ -271,22 +273,31 @@ impl<F: Application> System<F> {
         let data = self.d_nodes[d].data;
         let root = self.d_nodes[d].circle_roots[1];
         if !help_point_available(&data, g1.kind) && !help_point_available(&data, g2.kind) {
-            let (p, q, _) = gm_near_point(&g2, &g1, &view, tol.linear);
-            h1.new_vector(p);
-            h2.new_vector(q);
-        } else if data.flags & DATA_READOUT != 0 {
+            let (p, q, _) = gm_near_point_with_globals(&g2, &g1, tol.linear, &globals);
+            h1.new_vector(&g1, p, &globals);
+            h2.new_vector(&g2, q, &globals);
+            return [h1.vector(&g1, &globals), h2.vector(&g2, &globals)];
+        }
+        if data.flags & DATA_READOUT != 0 {
+            let (HelpPoint::Vector(_), HelpPoint::Vector(_)) = (h1, h2) else {
+                panic!(
+                    "DCM2_readout_dimension_points (0x38f7e0) of the help parameters of the geometry types {} and {} \
+                     in {caller} comes with task B.3",
+                    g1.kind.0, g2.kind.0
+                )
+            };
             let Some((_, [p1, p2])) = readout_dimension_points(&g1, &g2, &data, root, &view, tol) else {
                 panic!(
                     "DCM2_get_improved_dimension_points in DCM2_dm_better_dimension_points (0x38f8d0) of {caller} comes \
                      with task G.7"
                 )
             };
-            h1.new_vector(p1);
-            h2.new_vector(p2);
+            h1.new_vector(&g1, p1, &globals);
+            h2.new_vector(&g2, p2, &globals);
         } else {
-            get_dimension_points_with_tolerances(&g1, &g2, &data, root, &mut h1, &mut h2, &view, tol);
+            get_dimension_points(&g1, &g2, &data, root, &mut h1, &mut h2, &globals, tol);
         }
-        [h1.vector(view.state, true), h2.vector(view.state, true)]
+        [h1.vector(&g1, &globals), h2.vector(&g2, &globals)]
     }
 }
 
