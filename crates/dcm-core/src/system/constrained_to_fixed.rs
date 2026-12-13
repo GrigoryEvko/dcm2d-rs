@@ -86,7 +86,8 @@
 //! - `in_parallel_with_dependence`, the point at a fixed parameter of a symmetric parametric curve (0x4de7b1), and
 //!   `DCM2_geometries_symmetric` of two ellipses
 //! - In `analyse_set`: a scalable set, and in `analyse_set_bond` the moves of a free set, `find_concentric_path`,
-//!   `analyse_set_identity`, `analyse_set_symmetry`, and `analyse_set_t_value`
+//!   `analyse_set_identity`, and `analyse_set_symmetry`
+//! - In `analyse_t_value`: the fix of a t node that is not fixed (`solve_from_defining_bond`)
 //! - In `solve_set_simultaneous_case` (the module `set_simultaneous`): `sort_set_bonds_in_importance` of two or more
 //!   bonds, `remove_redundant_bonds`, and the construction of a set with sufficient rows
 //!
@@ -354,6 +355,11 @@ pub(crate) struct CtfSaved {
     slots: crate::model::view::TransformSlots,
     /// The inversion flag word +376 of its geometry
     inversion: u32,
+    /// The five transforms of the scalar freedom of a t node or of a value g node. Slot 344 of these nodes
+    /// (`DCM2_t_node::save_transform`, 0xb04a00, and `DCM2_scalar_value_g_node::save_transform`, 0x955080) keeps the
+    /// transform of the slot of the present state in the freedom (`DCM2_scalar_freedom::save_transform`, 0x5997d0),
+    /// and the port keeps the freedom in the data of the node. `None` for each other node.
+    scalar: Option<[f64; 5]>,
 }
 
 /// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`). With `false`, the solve skips step 2,
@@ -613,6 +619,9 @@ impl<F: Application> System<F> {
                 let geometry = self.geometry_mut(saved.g);
                 geometry.slots = saved.slots;
                 geometry.inversion_376 = saved.inversion;
+                if let Some(transforms) = saved.scalar {
+                    self.restore_scalar_transforms(saved.g, transforms);
+                }
             }
         }
         self.ctf_saved.pop();
@@ -707,15 +716,32 @@ impl<F: Application> System<F> {
             );
         }
         let geometry = self.geometry(g);
+        let scalar = self.g_nodes[g]
+            .t_node
+            .as_deref()
+            .map(|t| t.transforms)
+            .or_else(|| self.value_node(g).map(|v| v.transforms));
         let saved = CtfSaved {
             g,
             slots: geometry.slots,
             inversion: geometry.inversion_376,
+            scalar,
         };
         self.ctf_saved
             .last_mut()
             .expect("transforming (0x4d4c20) occurs in a live analysis")
             .push(saved);
+    }
+
+    /// Slot 345 (`restore_transform(true)`) of a t node or of a value g node `g`: `DCM2_scalar_freedom::
+    /// restore_transform` (0x5996f0) writes the kept transform back into the slot of the present state. In the apply
+    /// state 1 of an analysis, a copy of the five slots gives the same restore. O(1).
+    fn restore_scalar_transforms(&mut self, g: Id<GNode>, transforms: [f64; 5]) {
+        if let Some(t) = self.g_nodes[g].t_node.as_deref_mut() {
+            t.transforms = transforms;
+        } else {
+            self.value_data_mut(g).transforms = transforms;
+        }
     }
 
     /// `DCM2_constrained_to_fixed::transforming_set(set)` (0x4d50b0): [`Self::ctf_transforming`] of each member of

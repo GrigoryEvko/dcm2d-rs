@@ -462,10 +462,10 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        // `DCM2_prune_rigid_spline_teds` (line 1793) acts only on the ted stars, which the port does not make. Then
-        // `DCM2_prune_t_values` (line 1794, `DCM2_equal_t_occ::prune`, 0xb0cf70) walks the t value g nodes of the
-        // unknown list.
-        self.prune_t_values(p);
+        // `DCM2_prune_rigid_spline_teds` (line 1793) and `DCM2_prune_t_values` (line 1794, `DCM2_equal_t_occ::prune`,
+        // 0xb0cf70): the caller does not read their results.
+        let _ = self.prune_rigid_spline_teds(p);
+        let _ = self.prune_t_values(p);
         if self.abort_tests(1) {
             return false;
         }
@@ -925,7 +925,7 @@ impl<F: Application> System<F> {
     /// The constructor of `DCM2_temp_all_move_transforms(system, name, false)` (0x702660): it keeps the byte +2537
     /// and, if the byte is clear, calls `apply_move_transforms(null)` ([`Self::apply_move_transforms`], which acts only
     /// for the last commands 4 and 7). The result is the kept byte. O(n·m) in the moves.
-    fn temp_apply_move_transforms(&mut self, p: Id<Partition>) -> bool {
+    pub(crate) fn temp_apply_move_transforms(&mut self, p: Id<Partition>) -> bool {
         let applied = self.partitions[p].move_transforms_applied;
         if !applied {
             self.apply_move_transforms(p);
@@ -936,7 +936,7 @@ impl<F: Application> System<F> {
     /// The destructor of `DCM2_temp_all_move_transforms` (0x7026b0) with the byte `applied` of its constructor: a
     /// kept byte with the byte +2537 clear calls `apply_move_transforms(null)`, and a clear kept byte with the byte
     /// +2537 set calls `reset_move_transforms(null)`. O(n·m) in the moves.
-    fn end_temp_move_transforms(&mut self, p: Id<Partition>, applied: bool) {
+    pub(crate) fn end_temp_move_transforms(&mut self, p: Id<Partition>, applied: bool) {
         let now = self.partitions[p].move_transforms_applied;
         if applied && !now {
             self.apply_move_transforms(p);

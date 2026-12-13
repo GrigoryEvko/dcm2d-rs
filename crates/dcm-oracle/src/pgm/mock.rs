@@ -864,8 +864,8 @@ pub const HIGH_LEVEL_SATISFIED: c_int = 3;
 /// after `true`, and 5 after `false`.
 ///
 /// The profile manager of the sessions solves each loop with the PGM interface, thus a loop that the solve keeps is
-/// satisfied: the answer is `true` with [`HIGH_LEVEL_SATISFIED`]. The entry keeps the form of the recorded logs of
-/// the cases (the arguments and the result), thus it does not give the status.
+/// satisfied: the answer is `true` with [`HIGH_LEVEL_SATISFIED`]. The entry gives the arguments, the status as its
+/// output, and the result.
 unsafe extern "C" fn slot51(_this: *mut c_void, node: *mut c_void, status: *mut c_int, linear: f64, size: f64) -> u8 {
     callback(NAMES[51], 1, |session| {
         if status.is_null() {
@@ -878,7 +878,8 @@ unsafe extern "C" fn slot51(_this: *mut c_void, node: *mut c_void, status: *mut 
             Value::F64(linear.into()),
             Value::F64(size.into()),
         ];
-        Ok((Record::args(args).result(Value::Int(1)), 1))
+        let out = vec![Value::Int(HIGH_LEVEL_SATISFIED.into())];
+        Ok((Record::args(args).out(out).result(Value::Int(1)), 1))
     })
 }
 
