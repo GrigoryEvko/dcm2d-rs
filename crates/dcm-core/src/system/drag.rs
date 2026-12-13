@@ -95,6 +95,9 @@ impl<F: Application> System<F> {
     ///
     /// The result is the evaluation type (0 if no partition used its plan again) and the dragging result of the
     /// output argument.
+    ///
+    /// With an active PGM (slot 5 of the profile manager), slot 13 of the profile manager
+    /// ([`crate::pgm::ProfileManager::dynamic_evaluate`]) gets the drag, and its two results are the results.
     pub fn dynamic_evaluate(
         &mut self,
         drags: &[Drag],
@@ -102,7 +105,18 @@ impl<F: Application> System<F> {
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
         self.assert_no_frustum_reads();
-        self.pgm_solve_test(crate::pgm::Solve::DynamicEvaluate);
+        // `dimension_system::dynamic_evaluate` (0x3a7540): with a profile manager whose slot 5 answers `true`, slot 13
+        // of the profile manager gets the drag in place of the manager.
+        if let Some(manager) = self.pgm.shared_manager()
+            && manager.is_active()
+        {
+            let (evaluation, result) = manager.dynamic_evaluate(self, drags, option, mode as i32);
+            let evaluation = EvaluationType::try_from(dcm_types::ffi::DCM_evaluation_type(evaluation))
+                .unwrap_or(EvaluationType::EvalAborted);
+            let result =
+                DraggingResult::try_from(dcm_types::ffi::DCM_dragging_result(result)).unwrap_or(DraggingResult::Failed);
+            return (evaluation, result);
+        }
         self.set_manager_entry_name("DCM2 DYNAMIC_EVALUATE");
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_internal(drags, option, mode as i32);

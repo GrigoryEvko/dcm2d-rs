@@ -31,6 +31,9 @@
 //!   own arena ([`Pgm::nodes`]). They are not d nodes of a partition with a type number: the kind is an enum, and the
 //!   list of the original is [`Pgm::order`].
 
+mod chirality;
+pub mod drag_cache;
+mod drag_evaluate;
 pub mod edit;
 mod erase;
 pub mod evaluate;
@@ -47,7 +50,9 @@ pub mod interface;
 pub mod loop_row;
 pub mod loops;
 pub mod manager;
+pub mod move_evaluate;
 mod nodes;
+mod place;
 pub mod positions;
 mod queries;
 mod slots;
@@ -461,6 +466,9 @@ pub struct Pgm {
     /// The readers and the writers of the caches with no port stop while they exist (refer to
     /// `assert_no_positions_cache`)
     pub positions: Option<positions::Caches>,
+    /// The drag positions cache (manager +2456): the slots 53 thru 56 (`cache_drag_positions`) make it, slot 57
+    /// (`add_drag_links`) adds its links, and it stays until the next of the four slots
+    pub drag: Option<drag_cache::DragCache>,
     /// The nodes info cache (manager +2464): slot 51 (`cache_geometry_positions` with `a2` false) makes it, and slot
     /// 77 (`update_node_undo_statuses_from_internal_cache`) reads and deletes it
     pub info_cache: Option<Vec<InfoEntry>>,
