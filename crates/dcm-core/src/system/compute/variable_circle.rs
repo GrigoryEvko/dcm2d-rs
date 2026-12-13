@@ -12,11 +12,10 @@ use dcm_frustum::app::Application;
 
 use super::{half_space, not_ported};
 use crate::construct::bond::{BondData, RADIUS_TYPE_BITS, flags};
-use crate::construct::circle_centre::{measures_ok, t_c_cp_1d_with, valid_radius_with};
+use crate::construct::circle_centre::{dm_measures_ok_with_globals, measures_ok, t_c_cp_1d_with, valid_radius_with};
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::PointTolerances;
-use crate::measure::dimension_points::dm_measures_ok_with_points;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -259,12 +258,13 @@ impl<F: Application> System<F> {
     /// 2. T moves a copy of the geometry of the node of each bond (h +8, +24). A copy with a radius type bit (0x404)
     ///    and a radius that is not valid (`DCM2_g_misc::valid_radius` with L) gives `Failed`.
     /// 3. Each bond that does not go to the centre needs `dm_measures_ok` of its moved copy and its partner (+8), with
-    ///    the root (+44) and the order byte (+40) of the bond ([`dm_measures_ok_with_points`], with L, the linear
-    ///    accuracy, and the byte +136 of the globals). Else the result is `Failed`.
+    ///    the root (+44) and the order byte (+40) of the bond ([`dm_measures_ok_with_globals`], with the globals of the
+    ///    bond and the byte +136). An end with a help parameter takes the corrections of a curve. Else the result is
+    ///    `Failed`.
     ///
     /// # Panics
     ///
-    /// For a bond with no dimension data, and as [`dm_measures_ok_with_points`].
+    /// For a bond with no dimension data, and as [`dm_measures_ok_with_globals`].
     #[must_use]
     pub fn variable_circle_checks(
         &self,
@@ -305,17 +305,14 @@ impl<F: Application> System<F> {
                 prepare_undone: self.globals.prepare_undone,
                 circle_help_points: b.globals.circle_help_points,
             };
-            if !dm_measures_ok_with_points(
-                &moved[i],
-                b.fixed(),
-                &data,
+            if !dm_measures_ok_with_globals(
+                (&moved[i], b.fixed(), &data),
                 b.root_argument,
                 b.order,
                 false,
                 false,
-                &view,
-                (b.globals.linear, b.globals.angular),
-                Some(points),
+                &b.globals,
+                points,
             ) {
                 return TStatus::Failed;
             }
@@ -471,17 +468,14 @@ impl<F: Application> System<F> {
                 prepare_undone: self.globals.prepare_undone,
                 circle_help_points: b.globals.circle_help_points,
             };
-            dm_measures_ok_with_points(
-                &moved,
-                b.fixed(),
-                &dimension,
+            dm_measures_ok_with_globals(
+                (&moved, b.fixed(), &dimension),
                 b.root_argument,
                 b.order,
                 false,
                 false,
-                &view,
-                (b.globals.linear, b.globals.angular),
-                Some(points),
+                &b.globals,
+                points,
             )
         })
     }

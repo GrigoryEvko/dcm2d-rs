@@ -2166,11 +2166,16 @@ fn spline_point_check_ends(
 /// Measured with `gdb` in 30 generated `wide` models (565 calls from `satisfied` of a TANGENT of a spline and a line
 /// with the option 1): the label 42, `DCM2_gm_turning_point` 1, and `find_help_points` 3.
 ///
+/// The port is [`crate::measure::help_point::get_dimension_points`] with a new help parameter of the spline (the
+/// `unmapped` byte of the end) and a new help vector of the line (the private `curve_line_dimension_points`). Thus a
+/// conic and a parametric curve of the application take the same steps. On the label 42, `DCM2_dm_help_point` of the
+/// line reads its value (slot 169), and the bit 0 reads the direction of the line for the tangent directions: a line
+/// with no cache logs the two reads.
+///
 /// # Panics
 ///
 /// For other types or other help points (task B.3), for an end 0 with no help parameter, for the bit 0 with
-/// `use_best_code` (the turning point with an `nr_info`, task B.3), and for the panics of [`help_parameter_point`]
-/// and [`parametric_line_turning_point`].
+/// `use_best_code` (the turning point with an `nr_info`, task B.3), and for the panics of the general port.
 #[must_use]
 pub fn spline_line_dimension_points(
     spline: &BondGeometry,
@@ -2178,49 +2183,52 @@ pub fn spline_line_dimension_points(
     data: &DimensionData,
     globals: &BondGlobals,
 ) -> (i32, HelpParameter, HelpVector) {
+    curve_line_dimension_points(spline, line, data, 0, globals)
+}
+
+/// The two orders of a curve with a help parameter at the end `curve_end` and a line with no help object, for
+/// [`spline_line_dimension_points`] and [`line_spline_dimension_points`]: the result of
+/// [`crate::measure::help_point::get_dimension_points`] (with the root 0, which two ends with no radius do not read),
+/// the help parameter of the curve, and the help vector of the line. g1 is the geometry of end 0. O(k) in the
+/// iterations of the solve.
+///
+/// # Panics
+///
+/// For a curve that is not a spline, a conic, or a parametric curve of the application, for a g2 that is not a line,
+/// for other help points (task B.3), for a curve end with no help parameter, and for the panics of the general port.
+fn curve_line_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    curve_end: usize,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter, HelpVector) {
+    use crate::measure::correct_points::PointTolerances;
+    use crate::measure::help_point::{HelpPoint, get_dimension_points};
+    let (curve, line) = if curve_end == 0 { (g1, g2) } else { (g2, g1) };
     assert!(
-        spline.kind == GeometryKind::SPLINE
-            && line.kind == GeometryKind::LINE
-            && help_point_available_at(data, true, spline.kind)
-            && !help_point_available_at(data, false, line.kind),
+        matches!(
+            curve.kind,
+            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
+        ) && line.kind == GeometryKind::LINE
+            && help_point_available_at(data, curve_end == 0, curve.kind)
+            && !help_point_available_at(data, curve_end != 0, line.kind),
         "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
-        spline.kind.0,
-        line.kind.0
+        g1.kind.0,
+        g2.kind.0
     );
-    let Some(end) = data.parameters[0] else {
+    let Some(end) = data.parameters[curve_end] else {
         panic!("DCM2_get_dimension_points (0x38dea0) of a spline end with no help parameter comes with task G.7")
     };
-    let ctx = &globals.view;
-    let limits = spline.spline_limits();
-    if end.mask & 1 != 0 {
-        assert!(
-            !globals.best_code,
-            "DCM2_get_dimension_points (0x38dea0) of a spline and a line with use_best_code comes with task B.3"
-        );
-        let mut h1 = HelpParameter::new(end.help.unmapped);
-        h1.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
-        let (q, _) =
-            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h1, ctx), line, globals);
-        let mut h2 = HelpVector::default();
-        h2.new_vector(q);
-        return (3, h1, h2);
-    }
-    let mut w1 = HelpParameter::new(end.help.unmapped);
-    let _ = spline_end_help_point(data, true, &mut w1, limits, globals);
-    let (q, _) =
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), line, globals);
-    let mut w2 = HelpVector::default();
-    w2.new_vector(q);
-    match parametric_line_turning_point(spline, &w1, line, globals, 0) {
-        Some((h1, h2)) => (3, h1, h2),
-        None => {
-            let mut h1 = HelpParameter::new(end.help.unmapped);
-            h1.new_value(&w1, ctx.state);
-            let mut h2 = HelpVector::default();
-            h2.new_vector(w2.vector(ctx.state, true));
-            (0, h1, h2)
-        }
-    }
+    let mut help = [HelpPoint::Vector(HelpVector::default()); 2];
+    help[curve_end] = HelpPoint::Parameter(HelpParameter::new(end.help.unmapped));
+    let [mut h1, mut h2] = help;
+    let result = get_dimension_points(g1, g2, data, 0, &mut h1, &mut h2, globals, PointTolerances::of(globals));
+    let (p, v) = if curve_end == 0 { (h1, h2) } else { (h2, h1) };
+    let (HelpPoint::Parameter(p), HelpPoint::Vector(v)) = (p, v) else {
+        unreachable!("the help points keep the types of their constructors")
+    };
+    (result, p, v)
 }
 
 /// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a line g1 with no help object and a spline
@@ -2244,14 +2252,16 @@ pub fn spline_line_dimension_points(
 ///   [`parametric_line_turning_point`] with the mode 0). A failure gives h1 and h2 `new_value` of w1 and v (slot 6),
 ///   and the result 0. Else `find_help_points(g1, g2, root, h1, h2, 0)` (0x38a0b0): two ends with no radius give 3.
 ///
+/// The port is [`crate::measure::help_point::get_dimension_points`], as for [`spline_line_dimension_points`].
+///
 /// # Panics
 ///
 /// For other types or other help points (task B.3), for an end 1 with no help parameter, for the bit 0 with
 /// `use_best_code` (the turning point with an `nr_info`, task B.3), for the bit 0 with a parametric curve of the
-/// application (task CB.P), and for the panics of [`help_parameter_point`] and [`parametric_line_turning_point`]. A
-/// parametric curve of the application with no bit 0 takes the same steps as a spline. A conic takes the steps of a
-/// spline on each path: its type bit 0x40 is in the masks of the function (as in [`spline_point_dimension_points`]),
-/// and its evaluator calls nothing.
+/// application (the tangent direction of the decompiled lines 404 thru 423 evaluates the curve with the side 0, task
+/// B.3), and for the panics of the general port. A parametric curve of the application with no bit 0 takes the same
+/// steps as a spline. A conic takes the steps of a spline on each path: its type bit 0x40 is in the masks of the
+/// function (as in [`spline_point_dimension_points`]), and its evaluator calls nothing.
 #[must_use]
 pub fn line_spline_dimension_points(
     line: &BondGeometry,
@@ -2259,56 +2269,8 @@ pub fn line_spline_dimension_points(
     data: &DimensionData,
     globals: &BondGlobals,
 ) -> (i32, HelpVector, HelpParameter) {
-    assert!(
-        matches!(
-            spline.kind,
-            GeometryKind::SPLINE | GeometryKind::PARAMETRIC | GeometryKind::CONIC
-        ) && line.kind == GeometryKind::LINE
-            && help_point_available_at(data, false, spline.kind)
-            && !help_point_available_at(data, true, line.kind),
-        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
-        line.kind.0,
-        spline.kind.0
-    );
-    let Some(end) = data.parameters[1] else {
-        panic!("DCM2_get_dimension_points (0x38dea0) of a spline end with no help parameter comes with task G.7")
-    };
-    let ctx = &globals.view;
-    let limits = spline.spline_limits();
-    if end.mask & 1 != 0 {
-        assert!(
-            !globals.best_code,
-            "DCM2_get_dimension_points (0x38dea0) of a line and a spline with use_best_code comes with task B.3"
-        );
-        let mut h2 = HelpParameter::new(end.help.unmapped);
-        h2.new_parameter(end.help.parameter(ctx.state, true), limits, globals.epsilon);
-        let (q, _) =
-            crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &h2, ctx), line, globals);
-        let mut h1 = HelpVector::default();
-        h1.new_vector(q);
-        assert!(
-            spline.kind != GeometryKind::PARAMETRIC,
-            "DCM2_get_dimension_points (0x38dea0) of a line and a solved parametric curve of the application (the \
-             decompiled lines 404 thru 423) comes with task CB.P"
-        );
-        return (3, h1, h2);
-    }
-    let mut w2 = HelpParameter::new(end.help.unmapped);
-    let _ = spline_end_help_point(data, false, &mut w2, limits, globals);
-    let (q, _) =
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w2, ctx), line, globals);
-    let mut w1 = HelpVector::default();
-    w1.new_vector(q);
-    match parametric_line_turning_point(spline, &w2, line, globals, 0) {
-        Some((h2, h1)) => (3, h1, h2),
-        None => {
-            let mut h2 = HelpParameter::new(end.help.unmapped);
-            h2.new_value(&w2, ctx.state);
-            let mut h1 = HelpVector::default();
-            h1.new_vector(w1.vector(ctx.state, true));
-            (0, h1, h2)
-        }
-    }
+    let (result, h2, h1) = curve_line_dimension_points(line, spline, data, 1, globals);
+    (result, h1, h2)
 }
 
 /// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a line g1 and a spline g2 with
@@ -2998,21 +2960,17 @@ mod tests {
     }
 
     /// `DCM2_get_dimension_points` (0x38dea0) with the help points of each type
-    /// ([`crate::measure::help_point::get_dimension_points`]) gives the bits of the paths of a spline and a point
-    /// ([`spline_point_dimension_points`], measured in `b3_comsol_spline` and `x2_comsol_spline`) and of a spline and
-    /// a line ([`spline_line_dimension_points`], measured in 30 `wide` sessions), with bit 0 of the end set and clear.
+    /// ([`crate::measure::help_point::get_dimension_points`]) gives the bits of the path of a spline and a point
+    /// ([`spline_point_dimension_points`], measured in `b3_comsol_spline` and `x2_comsol_spline`), with bit 0 of the
+    /// end set and clear. The paths of a spline and a line are the general port: the tests of
+    /// [`spline_line_dimension_points`] (measured in 30 `wide` sessions) read it.
     #[test]
-    fn the_general_dimension_points_agree_with_the_paths_of_a_spline_and_a_point_or_a_line() {
+    fn the_general_dimension_points_agree_with_the_path_of_a_spline_and_a_point() {
         use crate::measure::correct_points::PointTolerances;
         use crate::measure::help_point::{HelpPoint, get_dimension_points};
         let g = globals();
         let state = g.view.state;
-        let tol = PointTolerances {
-            linear: g.linear,
-            accuracy: g.accuracy,
-            prepare_undone: false,
-            circle_help_points: true,
-        };
+        let tol = PointTolerances::of(&g);
         let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
         let general = |other: &BondGeometry, data: &DimensionData| {
             let (mut h1, mut h2) = (
@@ -3031,16 +2989,6 @@ mod tests {
                 bits(h2.vector(state, true)),
             );
             assert_eq!(general(&q, &data), expected);
-        }
-        let line = crate::construct::bond::tests::line((0.0, 1.5), (1.0, 0.0));
-        for data in [tangent(0.4, false), tangent(0.5, true)] {
-            let (points, h1, h2) = spline_line_dimension_points(&cubic(), &line, &data, &g);
-            let expected = (
-                points,
-                h1.parameter(state, true).to_bits(),
-                bits(h2.vector(state, true)),
-            );
-            assert_eq!(general(&line, &data), expected);
         }
     }
 

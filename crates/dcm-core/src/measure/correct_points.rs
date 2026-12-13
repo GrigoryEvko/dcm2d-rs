@@ -57,6 +57,20 @@ pub struct PointTolerances {
     pub circle_help_points: bool,
 }
 
+impl PointTolerances {
+    /// The tolerances of the globals of a bond: L, the linear accuracy, the byte +136 of the g2 globals, and option
+    /// 17401. O(1).
+    #[must_use]
+    pub const fn of(globals: &BondGlobals) -> Self {
+        Self {
+            linear: globals.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        }
+    }
+}
+
 /// Return `true` if the geometry has a radius: a type bit of 0x404.
 fn has_radius(g: &BondGeometry) -> bool {
     g.type_bit() & RADIUS_TYPE_BITS != 0
