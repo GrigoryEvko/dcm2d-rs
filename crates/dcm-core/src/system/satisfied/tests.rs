@@ -324,7 +324,16 @@ fn the_tangent_alignment_compares_the_line_direction_with_the_circle_side() {
     let mut data = DimensionData::new(ConstraintKind::TANGENT, false, 0.0, 0, None, None);
     let origin = Vec2::new(0.0, 0.0);
     let test = |data: &DimensionData, c: Vec2, inverted: bool| {
-        super::tangent_alignment_satisfied(data, [&line, &circle(c)], [origin, origin], inverted, 1.0e-8, &view)
+        let curve = [(0.0, 2), (0.0, 2)];
+        super::tangent_alignment_satisfied(
+            data,
+            [&line, &circle(c)],
+            [origin, origin],
+            curve,
+            inverted,
+            1.0e-8,
+            &view,
+        )
     };
     let centre = Vec2::new(0.0, 1.0);
     assert!(!test(&data, centre, false));
@@ -333,4 +342,47 @@ fn the_tangent_alignment_compares_the_line_direction_with_the_circle_side() {
     assert!(!test(&data, centre, true));
     data.flags &= !super::MEASURED_SIDE;
     assert!(test(&data, origin, false));
+}
+
+/// The alignment test of a TANGENT of an ellipse end: u1 is P′ of the ellipse at its help parameter. The ellipse of
+/// the centre (0, 0), the direction (1, 0), and the radii 2 and 1 has P′(π/2) = (−2, 0), thus u1 = (−1, 0) against
+/// the line direction (1, 0). With the measured side bit the result is `false`, and without it `true`.
+#[test]
+fn the_tangent_alignment_of_an_ellipse_reads_the_tangent_at_the_help_parameter() {
+    use crate::construct::geometry::{BondGeometry, ViewContext};
+    use crate::model::dimension::DimensionData;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
+    use d3u::geom::Vec2;
+    let line = BondGeometry::new(
+        GeometryKind::LINE,
+        GeometryValue::Line {
+            point: Vec2::new(0.0, 3.0),
+            direction: Vec2::new(1.0, 0.0),
+        },
+    );
+    let ellipse = BondGeometry::new(
+        GeometryKind::ELLIPSE,
+        GeometryValue::Ellipse {
+            centre: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 2.0,
+            minor_radius: 1.0,
+        },
+    );
+    let view = ViewContext {
+        state: ApplyState(0),
+        angular: 1.0e-11,
+        epsilon: 1.0e-10,
+        renorm: false,
+    };
+    let mut data = DimensionData::new(ConstraintKind::TANGENT, false, 0.0, 0, None, None);
+    let origin = Vec2::new(0.0, 0.0);
+    let curve = [(core::f64::consts::FRAC_PI_2, 2), (0.0, 2)];
+    let test = |data: &DimensionData| {
+        super::tangent_alignment_satisfied(data, [&ellipse, &line], [origin, origin], curve, false, 1.0e-8, &view)
+    };
+    assert!(test(&data));
+    data.flags |= super::MEASURED_SIDE;
+    assert!(!test(&data));
 }
