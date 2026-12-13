@@ -108,7 +108,10 @@
 //! `solve_from_fully_defining`, `solve_from_angle`, `compute(tch)`, both `load_compute_bond` functions with
 //! `load_bond_values` and the jiggle of the copies, `compute(i)`, the general `solve(null)` and `define_from` of a
 //! direction, a position, or a full component, and the rest of `compute(S, c)` and `solve_class` with
-//! `unsatisfied(N, copy, i)` (0x4a7150).
+//! `unsatisfied(N, copy, i)` (0x4a7150). Task C.1qi added `load_bond` and `load_compute_bond` of the equivalence
+//! constraints with `move_compute_gnode`, the rigid constraints of `make_implied_angle`, `internal_dof` with the
+//! offsets of the jiggle of a circle copy and `set_internal_freedoms`, `make_equivalent` of the components 1 and 1025,
+//! `scalar_from_defined_dnode`, the walk of `linear_pattern_value_defined`, and the tail of `class_defined`.
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with

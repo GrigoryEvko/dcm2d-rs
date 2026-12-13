@@ -13,8 +13,10 @@
 //! - `DCM2_cte_h_constraint` (constructor 0x4a8f90, vtable 0xdcd7a0) of a bond of a star d node ([`HConstraint`],
 //!   task C.1pt) and `DCM2_cte_equivalence_constraint` (0x4a9140).
 //!
-//! `DCM2_cte_rigid_constraint` is a named stop where the analysis makes it. The case of `unsatisfied(i, g)` with no d
-//! node is for the equivalence and the rigid constraints only.
+//! - `DCM2_cte_rigid_constraint` (constructor 0x4a9520, vtable 0xdcdad0) of `make_implied_angle` ([`RigidConstraint`],
+//!   task C.1qi). `make_angle_from_rigid` and `line_distance_to_line` are named stops where they make one.
+//!
+//! The case of `unsatisfied(i, g)` with no d node is for the equivalence and the rigid constraints only.
 //!
 //! Measured with `gdb` on the original in the `feat` models of the seeds 10, 48, and 58 (size 12): each h constraint
 //! (144, 96, and 56) has a d node of the type 71 (`T_VALUE`), thus `unsatisfied(g)` gives 2 with no measure.
@@ -40,9 +42,10 @@ use super::Excited;
 use super::defined::core_stop;
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
+use crate::numeric::identity::ParallelMode;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::equivalent::GeoView;
@@ -74,6 +77,27 @@ pub(super) enum CteConstraint {
     Equivalence(EquivalenceConstraint),
     /// A `DCM2_cte_h_constraint` (0x4a8f90) of a bond of a star d node with no bond item
     H(HConstraint),
+    /// A `DCM2_cte_rigid_constraint` (0x4a9520) of `make_implied_angle`
+    Rigid(RigidConstraint),
+}
+
+/// A `DCM2_cte_rigid_constraint` (0x1c8 bytes, constructor 0x4a9520, vtable 0xdcdad0) of `make_implied_angle`
+/// (0x4a99b0): the implied PARALLEL (the type 4) of two direction type nodes.
+///
+/// The compute node (+408) and the support node (+416), the type (+424) and the value (+432) are as in
+/// [`EquivalenceConstraint`]. The constructor writes the count +444: the argument, or for an argument of 0 or less
+/// `(type == 2) + 1`. The byte +440 is `true` for the types 0 and 6, and `calculate_and_set_root` (0x49a780) acts
+/// only for the type 0. The vtable (read from the relocations of the library): `type` (0x499020), `value`
+/// (0x499030), `equivalence` (0x499130: no d node gives 0), the classes and the g nodes of the two nodes (0x4991c0,
+/// 0x499050, 0x4991d0, 0x499060), the base support2 (null), `n_constraints` (0x499040, the count +444),
+/// `between_rigid` (0x4bb600: 1), `inside_set` (0x499cd0: `my_set(false)` of the compute g node), `implies_parallel`
+/// (0x49a630), `move_compute_gnode` (0x49a4a0), and `load_bond_data` (0x49a1a0).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct RigidConstraint {
+    /// The two nodes, the type, and the value
+    pub(super) base: EquivalenceConstraint,
+    /// The count +444
+    pub(super) n_constraints: i32,
 }
 
 /// A `DCM2_cte_h_constraint` (0x1b8 bytes, constructor 0x4a8f90, vtable 0xdcd7a0) of the second part of
@@ -207,7 +231,7 @@ impl<F: Application> System<F> {
         match k {
             CteConstraint::Tch(item) => Some(self.type_classes.items[item].bond),
             CteConstraint::H(c) => Some(c.bond),
-            CteConstraint::Equivalence(_) => None,
+            CteConstraint::Equivalence(_) | CteConstraint::Rigid(_) => None,
         }
     }
 
@@ -231,7 +255,7 @@ impl<F: Application> System<F> {
     pub(super) fn cte_type(&self, k: CteConstraint) -> i32 {
         match k {
             CteConstraint::Tch(_) | CteConstraint::H(_) => self.d_nodes[self.cte_tch_dnode(k)].kind.0,
-            CteConstraint::Equivalence(e) => e.kind,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.kind,
         }
     }
 
@@ -240,7 +264,7 @@ impl<F: Application> System<F> {
     pub(super) fn cte_value(&self, k: CteConstraint) -> f64 {
         match k {
             CteConstraint::Tch(_) | CteConstraint::H(_) => self.solved_value(self.cte_tch_dnode(k)),
-            CteConstraint::Equivalence(e) => e.value,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.value,
         }
     }
 
@@ -258,7 +282,7 @@ impl<F: Application> System<F> {
     pub(super) fn cte_compute_class(&self, k: CteConstraint) -> Id<TypeClass> {
         match k {
             CteConstraint::Tch(item) => self.type_classes.items[item].class,
-            CteConstraint::Equivalence(e) => e.compute_class,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.compute_class,
             CteConstraint::H(c) => c.compute_class,
         }
     }
@@ -268,7 +292,7 @@ impl<F: Application> System<F> {
     pub(super) fn cte_support_class(&self, k: CteConstraint) -> Id<TypeClass> {
         match k {
             CteConstraint::Tch(item) => self.excited_partner_class(item),
-            CteConstraint::Equivalence(e) => e.support_class,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.support_class,
             CteConstraint::H(c) => c.support_class,
         }
     }
@@ -278,7 +302,7 @@ impl<F: Application> System<F> {
     pub(super) fn cte_compute_gnode(&self, k: CteConstraint) -> Id<GNode> {
         match k {
             CteConstraint::Tch(item) => self.bonds[self.type_classes.items[item].bond].g_node,
-            CteConstraint::Equivalence(e) => e.compute_g,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.compute_g,
             CteConstraint::H(c) => self.bonds[c.bond].g_node,
         }
     }
@@ -297,7 +321,7 @@ impl<F: Application> System<F> {
                     .expect("support_gnode (0x4999c0) reads the partner item (+80)");
                 self.bonds[self.type_classes.items[partner].bond].g_node
             }
-            CteConstraint::Equivalence(e) => e.support_g,
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => e.support_g,
             CteConstraint::H(c) => c.support_g,
         }
     }
@@ -354,7 +378,7 @@ impl<F: Application> System<F> {
                 let d = self.bonds[self.type_classes.items[item].bond].d_node;
                 self.excited_exciting_value(x, d, x.tt)
             }
-            CteConstraint::Equivalence(_) | CteConstraint::H(_) => false,
+            CteConstraint::Equivalence(_) | CteConstraint::H(_) | CteConstraint::Rigid(_) => false,
         }
     }
 
@@ -370,6 +394,7 @@ impl<F: Application> System<F> {
                     2 * i32::from(e.kind == 2)
                 }
             }
+            CteConstraint::Rigid(r) => r.n_constraints,
         }
     }
 
@@ -385,6 +410,7 @@ impl<F: Application> System<F> {
                 let set = self.my_set(e.compute_g);
                 set.is_some() && set == self.my_set(e.support_g)
             }
+            CteConstraint::Rigid(_) => true,
         }
     }
 
@@ -397,6 +423,7 @@ impl<F: Application> System<F> {
                 let set = self.my_set(e.compute_g)?;
                 (self.my_set(e.support_g) == Some(set)).then_some(set)
             }
+            CteConstraint::Rigid(r) => self.my_set(r.base.compute_g),
         }
     }
 
@@ -419,6 +446,19 @@ impl<F: Application> System<F> {
             }
             CteConstraint::Equivalence(e) => {
                 e.kind & !4 == 2 && self.type_classes.classes[e.compute_class].kind().0 & 1 != 0
+            }
+            CteConstraint::Rigid(RigidConstraint { base: e, .. }) => {
+                let kind = |c: Id<TypeClass>| self.type_classes.classes[c].kind();
+                if !matches!(e.kind, 0 | 6)
+                    || kind(e.compute_class) != GComp::LINE
+                    || kind(e.support_class) != GComp::LINE
+                {
+                    return false;
+                }
+                core_stop(
+                    "DCM2_type_class::same_direction_class of DCM2_cte_rigid_constraint::implies_parallel",
+                    0x49_a630,
+                )
             }
         }
     }
@@ -744,7 +784,7 @@ impl<F: Application> System<F> {
         let compute_kind = self.type_classes.classes[compute].kind();
         let support_kind = self.type_classes.classes[support].kind();
         let moved_to_copy =
-            !(compute_kind.0 & 1 != 0 && r1 == 0) && self.make_equivalent_to_copy(g1, copy, compute_kind);
+            !(compute_kind.0 & 1 != 0 && r1 == 0) && self.make_equivalent_to_copy(g1, copy, compute_kind, r1);
         if !moved_to_copy {
             return 2;
         }
@@ -779,30 +819,58 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_geometry::make_equivalent(copy, c, root)` (0x5c7fe0) of the geometry of `g` with a solved copy, for the
-    /// component 512: `DCM2_gm_make_concentric` (0x5c6d10), the translation `value(copy) − value(g)`
-    /// (`DCM2_t_make_concentric`, 0xb1f370, the position of `g` first) into the slot of the apply state of `g`, and
-    /// the result `true`. O(1).
+    /// component `comp`. O(1).
+    ///
+    /// - 512: `DCM2_gm_make_concentric` (0x5c6d10), the translation `value(copy) − value(g)` (`DCM2_t_make_concentric`,
+    ///   0xb1f370, the position of `g` first) into the slot of the apply state of `g`, and the result `true`.
+    /// - 1: `DCM2_gm_make_parallel(g, copy, root)` (0x5c6800): the rotation of `DCM2_t_make_parallel` with the root
+    ///   goes into `g` (slot 38), and the result `true`.
+    /// - 1025 (`LABEL_36` of the switch): if the type of `g` is the type of the copy or the line (`geometry_type` of
+    ///   1025), `DCM2_gm_make_identical(g, copy, root, false)` (0x5c75b0) and `true`, else `false`.
     ///
     /// # Panics
     ///
-    /// For the other components (`DCM2_gm_make_parallel`, `DCM2_gm_make_identical`, and the radii makers): task K.5.
-    fn make_equivalent_to_copy(&mut self, g: Id<GNode>, copy: &BondGeometry<'static>, comp: GComp) -> bool {
-        if comp != GComp::POSITION {
-            core_stop(
+    /// For the other components (the radii makers and the other identicals, task K.5), and for the identical of a
+    /// geometry that is not a line.
+    fn make_equivalent_to_copy(&mut self, g: Id<GNode>, copy: &BondGeometry<'static>, comp: GComp, root: i32) -> bool {
+        match comp {
+            GComp::POSITION => {
+                let view = self.bond_globals().view;
+                let p = self.bond_geometry(g).value(&view);
+                let q = copy.value(&view);
+                let mut t = Transform2d::IDENTITY;
+                t.then_translate(q - p);
+                self.gm_transform(g, &t);
+                true
+            }
+            GComp::DIRECTION => {
+                let mut t = Transform2d::IDENTITY;
+                self.t_make_parallel_to(g, copy, ParallelMode::Root(root), &mut t);
+                self.gm_transform(g, &t);
+                true
+            }
+            GComp::LINE => {
+                let kind = self.geometry(g).kind;
+                if kind != copy.kind && kind != GeometryKind::LINE {
+                    return false;
+                }
+                if kind != GeometryKind::LINE {
+                    core_stop(
+                        &format!("DCM2_gm_make_identical of the type {} with a solved copy", kind.0),
+                        0x5c_75b0,
+                    );
+                }
+                self.gm_make_identical_aligned_to(g, copy, root);
+                true
+            }
+            _ => core_stop(
                 &format!(
                     "DCM2_geometry::make_equivalent of the component {} with a solved copy",
                     comp.0
                 ),
                 0x5c_7fe0,
-            );
+            ),
         }
-        let view = self.bond_globals().view;
-        let p = self.bond_geometry(g).value(&view);
-        let q = copy.value(&view);
-        let mut t = Transform2d::IDENTITY;
-        t.then_translate(q - p);
-        self.gm_transform(g, &t);
-        true
     }
 
     /// The steps 3 thru 8 of [`Self::cte_unsatisfied_copy`] with the kept transforms: the moves of g1, g2, and g3

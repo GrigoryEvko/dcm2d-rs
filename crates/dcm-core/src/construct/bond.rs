@@ -974,6 +974,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// `DCM2_bond_data()` (0x2bc810): the bytes +40, +88, +120 thru +122, and +129 are 1, the count +124 is 1, bit 0
+    /// of +132 is 1, and the other fields are 0.
+    #[test]
+    fn the_empty_bond_has_the_fields_of_the_default_constructor() {
+        let b = BondData::empty(globals());
+        assert!(b.moving.is_none() && b.fixed.is_none() && b.dimension.is_none());
+        assert!(b.order && b.value_valid && b.positive && b.distance_part && b.angle_part && b.to_centre);
+        assert!(!b.minimum && !b.use_local_root && !b.alignment && !b.offset_offset);
+        assert_eq!(
+            (b.n_constraints, b.root_argument, b.local_root, b.circle_root),
+            (1, 0, 0, 0)
+        );
+        assert!(b.open_pattern);
+        assert_eq!(
+            (b.kind, b.value.to_bits(), b.effective_value.to_bits()),
+            (ConstraintKind(0), 0, 0)
+        );
+    }
+
     /// A point with identity transforms.
     pub(crate) fn point(x: f64, y: f64) -> BondGeometry<'static> {
         BondGeometry::new(

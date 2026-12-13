@@ -24,15 +24,17 @@
 //!   acts (task C.1pp).
 //! - `stack_one_aways_from_number` (0x4a4530), and `propagate_equations` (0x4a9f20) with `required_value`
 //!   (0x49c110) and the excitation of a scalar class by three values (task C.1pt).
+//! - `scalar_from_defined_dnode` (0x4abc10), the walk of `linear_pattern_value_defined` (0x4ab420), and the tail of
+//!   `class_defined` for a defined class (`mark_bond_used` of the subset and `class_now_defined`, task C.1qi).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
 //! that its doc names, the mating transforms of `set_class_defined`, `scalable_set_class_defined` (0x4b0f30), the
 //! scalar classes of `class_defined`, the solve leaves after a `prepare_for_compute` of 1 in `compute` (0x4a2d80),
 //! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
 //! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
-//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `scalar_from_defined_dnode` (0x4abc10) of
-//! `equal_dist_class_defined_by_distances`, the copies of a size class of `propagate_from_point_classes`,
-//! `linear_pattern_value_defined` (0x4ab420), `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack
+//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), the three values of a rigid value in
+//! `scalar_from_defined_dnode`, the copies of a size class of `propagate_from_point_classes`, the merge and the
+//! line pattern of `linear_pattern_value_defined`, `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack
 //! functions, `process_redundant_constraints`
 //! (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90,
 //! the timing 3 only).
@@ -98,7 +100,7 @@ const D_OFFSET_TREE: u32 = 0x4;
 /// `DCM2_g_node::internal_freedom_type(i)` (0x591af0, the switch on the geometry type `kind`): the dimension type of the
 /// internal freedom `i`. A circle (2) gives 3, an ellipse (3) 10 and 11, a pattern (16 and 17) 27, a 2D pattern (25)
 /// 28 and 29, and each other case 0. O(1).
-const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
+pub(super) const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
     match (kind, i) {
         (2, _) => 3,
         (3, 0) => 10,
@@ -2674,19 +2676,57 @@ impl<F: Application> System<F> {
             s1.extend(self.excited_stack_constraints_to_excited(x, c, true, false));
             s2 = self.excited_stack_constraints_to_fixed(x, c, true, false);
         }
-        if self.excited_solve_from(x, c, &s1, &s2) {
-            core_stop(
-                &format!(
-                    "mark_bond_used and class_now_defined of a defined class of the kind {}",
-                    kind.0
-                ),
-                0x4b_7e30,
-            );
+        if let Some(s3) = self.excited_solve_from(x, c, &s1, &s2) {
+            self.excited_class_now_defined_from(x, c, &s3);
+            return true;
         }
         if kind == GComp::LINE && !first && x.flagged(self.sub_class_of(c, GComp::DIRECTION)) {
             core_stop("line_class_defined_from_circle of class_defined", 0x4b_2690);
         }
         false
+    }
+
+    /// The tail of `class_defined` (0x4b7e30, decompiled lines 186 thru 243) for the class `c` that `solve_from`
+    /// defines with the subset `s3`. O(n) in the constraints.
+    ///
+    /// X is `true` if `c` is not a direction class, its direction class D exists and is not flagged (+2168 or
+    /// +3264), and the byte +14009 is clear. Each constraint of S3 from its data (the newest first): with one
+    /// constraint and X, a d node (slot 30) of a rigid star (slot 280) whose third node is not of the type 16 gets
+    /// `DCM2_rigid_star_node::active_angle` (a named stop). Then a d node with the byte +14009 clear gets
+    /// `mark_bond_used(d, e)` ([`Self::excited_mark_bond_used`]) with e the kind of the compute class (slot 34). A d
+    /// node of a rigid star marks the star d node +528 with `g_comp` of the star (a named stop). Then
+    /// `class_now_defined(c)`.
+    ///
+    /// # Panics
+    ///
+    /// For the rigid stars (task K.5), and for the panics of [`Self::excited_rigid_star_of_d`].
+    fn excited_class_now_defined_from(&mut self, x: &mut Excited, c: Id<TypeClass>, s3: &[CteConstraint]) {
+        let direction = self.sub_class_of(c, GComp::DIRECTION);
+        let star_test = self.type_classes.classes[c].kind() != GComp::DIRECTION
+            && direction.is_some_and(|d| !x.flagged(Some(d)))
+            && !x.solving_stack;
+        for &k in s3.iter().rev() {
+            let Some(d) = self.cte_dnode(k) else {
+                continue;
+            };
+            let active_angle = s3.len() == 1 && star_test;
+            if (active_angle || !x.solving_stack) && self.excited_rigid_star_of_d(d).is_some() {
+                core_stop(
+                    if active_angle {
+                        "DCM2_rigid_star_node::active_angle of class_defined"
+                    } else {
+                        "the rigid star d node of mark_bond_used in class_defined"
+                    },
+                    0x4b_7e30,
+                );
+            }
+            if !x.solving_stack {
+                let comp = self.type_classes.classes[self.cte_compute_class(k)].kind();
+                self.excited_mark_bond_used(x, d, comp);
+            }
+        }
+        let state = self.type_classes.classes[c].state;
+        x.class_now_defined(c, state);
     }
 
     /// `DCM2_constrained_to_excited::stack_rigidities_to_defined(c, S, defined)` (0x4b5b50): the constraints of the

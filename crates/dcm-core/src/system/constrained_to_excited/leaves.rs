@@ -24,7 +24,7 @@ use core::f64::consts::{PI, TAU};
 
 use dcm_frustum::app::Application;
 
-use super::constraints::{CteConstraint, EquivalenceConstraint};
+use super::constraints::{CteConstraint, EquivalenceConstraint, RigidConstraint};
 use super::defined::core_stop;
 use super::{Excited, INTERNAL_FREEDOM_BITS, MovingNode, SolveTarget, equiv_g_comp};
 use crate::branch::jbe;
@@ -33,12 +33,12 @@ use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::MEASURED_SIDE;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::{ViewModelMode, view_state};
 use crate::resolve::s_index::SIndexCase;
-use crate::system::jiggle::PerturbationGenerator;
+use crate::system::jiggle::{PerturbationGenerator, then_offset_1_of};
 use crate::system::move_evaluate::G_MOVE_TRANSFORM;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::patterns::circular::map_into_range;
@@ -59,10 +59,41 @@ const BEST_CODE_TYPES: u32 = 0xF_0000;
 const ANGLE: i32 = 1;
 /// The constraint type SYMMETRIC
 const SYMMETRIC: i32 = 40;
+/// The table `CSWTCH_160` (0xb97c60) of `DCM2_g_node::internal_dof` (0x591a60): the internal freedoms of the
+/// geometry types 2 thru 25
+const INTERNAL_DOF: [i32; 24] = [1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 2];
 /// The `relative_alignment` ALIGN
 const ALIGN: i32 = 2;
 /// The `relative_alignment` ANTI_ALIGN
 const ANTI_ALIGN: i32 = 3;
+
+/// `DCM2_geometry::set_internal_freedom(j, v)` (0x5bb600) of the geometry `geometry` in the view `view`: a circle (the
+/// types 2 and 12) gets `then_offset_1(v − r)` (`DCM2_geometry::then_offset_1(x, false)`) on the slot `k` of the apply
+/// state, with r the radius (slot 54 with `true`) and the relative tolerance `epsilon`. O(1).
+///
+/// # Panics
+///
+/// For the other types (the ellipse, the patterns, and the offset curves: task K.5).
+fn excited_set_internal_freedom(
+    geometry: &mut BondGeometry<'static>,
+    j: i32,
+    v: f64,
+    view: &crate::construct::geometry::ViewContext,
+    k: usize,
+    epsilon: f64,
+) {
+    if !matches!(geometry.kind.0, 2 | 12) {
+        core_stop(
+            &format!(
+                "DCM2_geometry::set_internal_freedom {j} of the type {}",
+                geometry.kind.0
+            ),
+            0x5b_b600,
+        );
+    }
+    let delta = v - geometry.radius(view);
+    then_offset_1_of(&mut geometry.slots.slots[k], delta, epsilon);
+}
 
 /// `DCM2_cte_equivalence_constraint::n_constraints()` (slot 42, 0x499aa0) of the dimension type `kind`: 1 for the
 /// types 4 and 6 (PARALLEL and the type 6), 2 for the type 2 (CONCENTRIC), and 0 for each other type. O(1).
@@ -226,17 +257,30 @@ impl<F: Application> System<F> {
     /// `add_moving_gnode`, and `load_compute_bond` reads it again after `transform_node`
     /// ([`Self::excited_load_compute_bond_cte`]).
     ///
+    /// A rigid constraint `r` (`rigid` is `Some(r)`) has its own `move_compute_gnode` (0x49a4a0,
+    /// [`Self::excited_move_rigid_compute_gnode`]) and `load_bond_data` (0x49a1a0): the same loads with its count
+    /// +444, then the rigid supports of the kind 512 (named stops) and the root of the type 0 (the byte +452).
+    ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (task K.5), and for the errors of `relative_alignment`.
+    /// For the modes 4 and 5 and the named stops of the rigid constraint (task K.5), and for the errors of
+    /// `relative_alignment`.
     pub(super) fn excited_load_bond_equivalence(
         &mut self,
         x: &Excited,
         st: &mut ComputeState,
         e: &mut EquivalenceConstraint,
+        rigid: Option<i32>,
     ) -> bool {
-        if e.compute_g != st.node && !self.excited_move_compute_gnode(x, e, st.node) {
-            return false;
+        if e.compute_g != st.node {
+            let moved = if rigid.is_some() {
+                self.excited_move_rigid_compute_gnode(x, e, st.node)
+            } else {
+                self.excited_move_compute_gnode(x, e, st.node)
+            };
+            if !moved {
+                return false;
+            }
         }
         if matches!(x.mode, 4 | 5) {
             core_stop("slot 28 of the copy of load_bond in the modes 4 and 5", 0x49_fc20);
@@ -246,9 +290,66 @@ impl<F: Application> System<F> {
             self.add_moving_gnode(st.p, &mut st.moving, f);
         }
         let mut b = self.cte_load_bond_data(e);
+        if let Some(n) = rigid {
+            b.n_constraints = n;
+            let kind = |c: Id<TypeClass>| self.type_classes.classes[c].kind();
+            if (kind(e.support_class) == GComp::POSITION && b.gm_type_f().0 == 3)
+                || (kind(e.compute_class) == GComp::POSITION && b.moving_kind.0 == 3)
+            {
+                core_stop(
+                    "the ellipse supports of DCM2_cte_rigid_constraint::load_bond_data",
+                    0x49_a1a0,
+                );
+            }
+            if e.kind == 0 {
+                core_stop(
+                    "calculate_and_set_root of a DCM2_cte_rigid_constraint of the type 0",
+                    0x49_a780,
+                );
+            }
+        }
         b.load_geom(st.copies[0], true);
         st.bonds.push(b);
         st.hs.push(None);
+        true
+    }
+
+    /// `DCM2_cte_rigid_constraint::move_compute_gnode(N)` (slot 46, 0x49a4a0) of the rigid constraint with the nodes
+    /// and the value `e`. The result is `false` for the result 0. O(1).
+    ///
+    /// With the byte +440 (the types 0 and 6) the compute type node becomes the type node of N for the kind of the
+    /// compute class, and the result is 1. Else the type 4 reads `relative_alignment(N, support g node)`: ALIGN (2)
+    /// gives the value 0, ANTI_ALIGN (3) gives π, and each other alignment gives 0 with no change. The types 1 and 5
+    /// give the value `DCM2_geometry::measured_angle` of the geometries of N and of the support g node. Then the
+    /// compute type node becomes the type node of N for the component 1, and the result is 1.
+    ///
+    /// # Panics
+    ///
+    /// For a node N with no class, and for the errors of `relative_alignment`.
+    fn excited_move_rigid_compute_gnode(&self, x: &Excited, e: &mut EquivalenceConstraint, n: Id<GNode>) -> bool {
+        let comp = if matches!(e.kind, 0 | 6) {
+            self.type_classes.classes[e.compute_class].kind()
+        } else {
+            if e.kind == 4 {
+                let p = self.partition_of(n);
+                let alignment = self
+                    .relative_alignment(p, x.tt, n, e.support_g)
+                    .unwrap_or_else(|reason| panic!("{reason} in move_compute_gnode (0x49a4a0)"));
+                e.value = match alignment {
+                    ALIGN => 0.0,
+                    ANTI_ALIGN => PI,
+                    _ => return false,
+                };
+            } else if e.kind & !4 == 1 {
+                e.value = self.measured_angle(n, e.support_g);
+            }
+            GComp::DIRECTION
+        };
+        e.compute_g = n;
+        e.compute_class = self
+            .type_classes
+            .type_class(n, comp, x.tt)
+            .expect("move_compute_gnode (0x49a4a0) reads the type node of N");
         true
     }
 
@@ -453,12 +554,16 @@ impl<F: Application> System<F> {
     /// `make_transform4(0.8)` goes into the slot of the apply state, unless "use best code" (manager globals +19) is
     /// set and the type bit of the geometry has a bit of 0xF0000. O(1).
     ///
+    /// A circle copy (the type 2) then gets the offset 1 `(r + o1) − r` in the slot of the apply state, with r the
+    /// radius of the copy (slot 54, read two times after the transform) and o1 the first offset of
+    /// `make_transform4` (0 with `zero_offsets`), as [`System::gm_jiggle`] does for a g node.
+    ///
     /// # Panics
     ///
-    /// For a geometry with offsets (a type other than a point and a line): task K.5.
-    fn excited_jiggle_copy(&self, copy: &mut BondGeometry<'static>, node: Id<GNode>) {
+    /// For a geometry of another type than a point, a line, and a circle (the other offsets): task K.5.
+    fn excited_jiggle_copy(&self, copy: &mut BondGeometry<'static>, node: Id<GNode>, zero_offsets: bool) {
         let geometry = self.geometry(node);
-        if !matches!(geometry.kind.0, 0 | 1) {
+        if !matches!(geometry.kind.0, 0..=2) {
             core_stop(
                 &format!("DCM2_gm_jiggle of a copy of the geometry type {}", geometry.kind.0),
                 0x5c_25c0,
@@ -471,27 +576,97 @@ impl<F: Application> System<F> {
         {
             generator.model_box_rule = true;
         }
-        let (t, _, _) = generator.make_transform4(COPY_JIGGLE_FACTOR);
+        let (t, offset_1, _) = generator.make_transform4(COPY_JIGGLE_FACTOR);
+        let offset_1 = if zero_offsets { 0.0 } else { offset_1 };
+        let view = self.bond_globals().view;
         if !self.globals.use_best_code || geometry.type_bit & BEST_CODE_TYPES == 0 {
-            let view = self.bond_globals().view;
             copy.apply_transform(&t, &view);
+        }
+        if geometry.kind == GeometryKind::CIRCLE {
+            let sum = copy.radius(&view) + offset_1;
+            let delta = sum - copy.radius(&view);
+            let k = self.globals.apply_state.slot();
+            then_offset_1_of(&mut copy.slots.slots[k], delta, self.globals.resolutions.relative);
         }
     }
 
-    /// `DCM2_g_node::internal_dof()` (0x591a60) of a point or a line: 0 (the type is less than 2). O(1).
+    /// `LABEL_6` of `load_compute_bond` (0x4a1380 and 0x4a1630) with the byte +14010 and `last`: the copy `i` of `st`
+    /// gets `reset_original(copy 0)` (an exact copy of the node of the compute), `DCM2_gm_jiggle(copy, 0.8, 1.0, true,
+    /// internal_dof(g) == 0)` ([`Self::excited_jiggle_copy`]), and `set_internal_freedoms(g, i)`
+    /// ([`Self::excited_set_internal_freedoms`]). O(1).
+    fn excited_jiggle_copy_of(&mut self, x: &Excited, st: &mut ComputeState, i: usize, g: Id<GNode>) {
+        let mut copy = self.excited_copy(st.node);
+        let zero_offsets = self.excited_internal_dof(g) == 0;
+        self.excited_jiggle_copy(&mut copy, st.node, zero_offsets);
+        st.copies[i] = copy;
+        self.excited_set_internal_freedoms(x, st, g, i);
+    }
+
+    /// `set_internal_freedoms(g, i)` (0x4a1250): with C the class of `g` for its own component (slot 334 with
+    /// `g_comp`), each internal freedom j < `internal_dof(g)` whose `internal_fc_state(C, internal_freedom_type(j),
+    /// &v)` ([`Self::excited_internal_fc_values`]) is 2 or 3 gets `add_moving_gnode(g)` and
+    /// `set_internal_freedom_value(j, v)` of `g` ([`Self::excited_set_internal_freedom`]), with v the value `i` (the
+    /// state 2) or the value 0 (the state 3). Then the copy `i` gets the value `i` (the state 2), or each copy k gets
+    /// the value k (the state 3). Each other state has no effect. O(1).
     ///
     /// # Panics
     ///
-    /// For the other types: the table `CSWTCH_160` and slot 94 (task K.5).
-    fn excited_internal_dof(&self, g: Id<GNode>) -> i32 {
-        let kind = self.geometry(g).kind.0;
-        if !matches!(kind, 0 | 1) {
-            core_stop(
-                &format!("DCM2_g_node::internal_dof of the geometry type {kind}"),
-                0x59_1a60,
-            );
+    /// For the panics of [`Self::excited_internal_fc_values`] and [`Self::excited_set_internal_freedom`].
+    fn excited_set_internal_freedoms(&mut self, x: &Excited, st: &mut ComputeState, g: Id<GNode>, i: usize) {
+        let kind = self.geometry(g).kind;
+        let Some(class) = self.type_classes.type_class(g, GComp::of_kind(kind), x.tt) else {
+            return;
+        };
+        let mut j = 0;
+        while j < self.excited_internal_dof(g) {
+            let dim = super::defined::internal_freedom_type(kind.0, j);
+            let (state, values) = self.excited_internal_fc_values(x, class, dim);
+            if matches!(state, 2 | 3) {
+                self.add_moving_gnode(st.p, &mut st.moving, g);
+                let own = if state == 2 { values[i] } else { values[0] };
+                let view = self.bond_globals().view;
+                let k = self.globals.apply_state.slot();
+                let epsilon = self.globals.resolutions.relative;
+                let mut geometry = self.bond_geometry(g).detached(
+                    "set_internal_freedom_value of set_internal_freedoms",
+                    0x4a_1250,
+                    "K.5",
+                );
+                excited_set_internal_freedom(&mut geometry, j, own, &view, k, epsilon);
+                self.geometry_mut(g).slots.slots[k] = geometry.slots.slots[k];
+                if state == 2 {
+                    excited_set_internal_freedom(&mut st.copies[i], j, values[i], &view, k, epsilon);
+                } else {
+                    for (copy, v) in st.copies.iter_mut().zip(values) {
+                        excited_set_internal_freedom(copy, j, v, &view, k, epsilon);
+                    }
+                }
+            }
+            j += 1;
         }
-        0
+    }
+
+    /// `DCM2_g_node::internal_dof()` (0x591a60): the internal freedoms of `g`. O(1), or O(m) for a member of a set.
+    ///
+    /// The table `CSWTCH_160` (0xb97c60) for the geometry types 2 thru 25 gives the count: 1 for a circle (2), the
+    /// types 7, 8, 18, and 19, 2 for an ellipse (3) and the types 9 and 25, and 0 for each other type. A count of 0
+    /// or an unmovable node (slot 94 with null, [`Self::unmovable`]) gives 0. Then the set of `g` (`my_set(false)`):
+    /// no set gives the count, a set of the type 8 gives 0 for the count 1, and a set of the type 10 gives 0.
+    pub(super) fn excited_internal_dof(&self, g: Id<GNode>) -> i32 {
+        let kind = self.geometry(g).kind.0;
+        let count = kind
+            .checked_sub(2)
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| INTERNAL_DOF.get(i).copied())
+            .unwrap_or(0);
+        if count == 0 || self.unmovable(g) {
+            return 0;
+        }
+        match self.my_set(g).map(|s| self.geometry(s).kind.0) {
+            Some(8) if count == 1 => 0,
+            Some(10) => 0,
+            _ => count,
+        }
     }
 
     /// `load_compute_bond(index, item, i, comp, last)` (0x4a1380) of the tch item `item` into the bond `index` of
@@ -569,12 +744,7 @@ impl<F: Application> System<F> {
                 }
             } else if x.jiggle_copies && last {
                 let g = self.bonds[h].g_node;
-                let mut copy = self.excited_copy(st.node);
-                if self.excited_internal_dof(g) != 0 {
-                    core_stop("the offsets of DCM2_gm_jiggle of a copy", 0x4a_1380);
-                }
-                self.excited_jiggle_copy(&mut copy, st.node);
-                st.copies[i] = copy;
+                self.excited_jiggle_copy_of(x, st, i, g);
             }
         }
         b.load_geom(st.copies[i], true);
@@ -614,7 +784,9 @@ impl<F: Application> System<F> {
         let mut b = st.bonds[index];
         let loaded = match k {
             CteConstraint::Tch(item) => self.excited_load_compute_values_tch(x, st, item, i, &mut b),
-            CteConstraint::Equivalence(e) => self.excited_load_compute_support(&e, i, &mut b),
+            CteConstraint::Equivalence(e) | CteConstraint::Rigid(RigidConstraint { base: e, .. }) => {
+                self.excited_load_compute_support(&e, i, &mut b)
+            }
             CteConstraint::H(_) => core_stop("load_compute_bond of an h constraint", 0x4a_1630),
         };
         if !loaded {
@@ -622,12 +794,7 @@ impl<F: Application> System<F> {
         }
         if x.jiggle_copies && last {
             let g = self.cte_compute_gnode(k);
-            if self.excited_internal_dof(g) != 0 {
-                core_stop("the offsets of DCM2_gm_jiggle of a copy", 0x4a_1630);
-            }
-            let mut copy = self.excited_copy(st.node);
-            self.excited_jiggle_copy(&mut copy, st.node);
-            st.copies[i] = copy;
+            self.excited_jiggle_copy_of(x, st, i, g);
         } else if x.solving_stack && matches!(x.mode, 4 | 5) {
             core_stop(
                 "slot 28 of the copy of load_compute_bond in the modes 4 and 5",
@@ -1064,12 +1231,32 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
-    use super::{COMPUTE_S_INDEX, COPY_JIGGLE_FACTOR};
+    use super::{COMPUTE_S_INDEX, COPY_JIGGLE_FACTOR, INTERNAL_DOF, equivalence_n_constraints};
 
     /// The constants of `compute(tch)` (the double at 0xb883f0) and of `load_compute_bond` (0x4a1380).
     #[test]
     fn the_constants_have_the_bits_of_the_original() {
         assert_eq!(COMPUTE_S_INDEX.to_bits(), 0x3fb9_9999_9999_999a);
         assert_eq!(COPY_JIGGLE_FACTOR.to_bits(), 0x3fe9_9999_9999_999a);
+    }
+
+    /// The table `CSWTCH_160` at 0xb97c60 (read with `xxd` from the library): the 24 dwords of the geometry types 2
+    /// thru 25.
+    #[test]
+    fn the_internal_dof_table_has_the_dwords_of_the_original() {
+        let bytes: [u32; 24] = [1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 2];
+        for (t, (&a, &b)) in INTERNAL_DOF.iter().zip(&bytes).enumerate() {
+            assert_eq!(u32::try_from(a).ok(), Some(b), "the type {}", t + 2);
+        }
+    }
+
+    /// `DCM2_cte_equivalence_constraint::n_constraints` (0x499aa0): `(type & ~2) == 4` gives 1, the type 2 gives 2.
+    #[test]
+    fn the_count_of_an_equivalence_constraint_follows_its_type() {
+        assert_eq!(equivalence_n_constraints(4), 1);
+        assert_eq!(equivalence_n_constraints(6), 1);
+        assert_eq!(equivalence_n_constraints(2), 2);
+        assert_eq!(equivalence_n_constraints(0), 0);
+        assert_eq!(equivalence_n_constraints(5), 0);
     }
 }
