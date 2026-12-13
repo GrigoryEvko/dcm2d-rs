@@ -22,6 +22,42 @@ use crate::system::nodes::GNode;
 use crate::system::{Partition, System};
 
 impl<F: Application> System<F> {
+    /// `DCM2_idim_sys_manager::recompute_equal_size_values()` (0x81a530) of slot 197 (0x813490): the result is `false`
+    /// for an empty resolved list (+72) of the main partition, else `true`. O(n) in the nodes of the list, plus the
+    /// computes.
+    ///
+    /// Each node of the list, from the head (the plain list walk, not the walk into the members of a set), that is
+    /// an equal size (slot 266, `equal_size`) gets slot 367 of the equal size (`compute_size`): the size takes the
+    /// value of its d nodes in the present state. The results of slot 367 are not read. A `DCM2_external_equal_dist`
+    /// has no slot 367 of its own.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the `compute_size` functions.
+    pub fn pgm_recompute_equal_size_values(&mut self) -> bool {
+        use crate::system::equal_distance::EqualSizeKind;
+        let resolved = self.partitions[self.main].resolved;
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
+        if nodes.is_empty() {
+            return false;
+        }
+        for g in nodes {
+            if self.g_nodes[g].equal_size.is_none() {
+                continue;
+            }
+            match self.equal_size(g).kind {
+                // `DCM2_external_equal_dist` does not have its own slot 367: it is `DCM2_equal_dist::compute_size`.
+                EqualSizeKind::Dist | EqualSizeKind::External => self.equal_dist_compute_size(g),
+                EqualSizeKind::Dir => self.equal_dir_compute_size(g),
+                EqualSizeKind::Cur => self.equal_cur_compute_size(g),
+                EqualSizeKind::CurD => self.equal_cur_d_compute_size(g),
+                EqualSizeKind::Para => self.equal_para_compute_size(g),
+                EqualSizeKind::First | EqualSizeKind::Second => self.equal_der_compute_size(g),
+            };
+        }
+        true
+    }
+
     /// Run `work` in the scope of `DCM2_internal_evaluate_manager(globals, true)` (0x553080, the destructor 0x5530b0).
     pub(super) fn in_internal_evaluate_manager<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.pgm.in_pgm_internal_evaluate;

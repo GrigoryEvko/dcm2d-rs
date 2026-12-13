@@ -149,7 +149,7 @@ pub(crate) fn derivatives(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side:
 /// # Panics
 ///
 /// For the panics of [`derivatives`] and of the evaluator of a parametric curve.
-fn derivative(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f64, second: bool) -> Vec2 {
+pub(crate) fn derivative(b: &BondGeometry<'_>, ctx: &ViewContext, t: f64, side: i32, lg: f64, second: bool) -> Vec2 {
     if b.kind == GeometryKind::PARAMETRIC {
         let wanted = [false, !second, second];
         let e = b.parametric_app_evaluator(ctx, t, true, side, wanted);

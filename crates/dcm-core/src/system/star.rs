@@ -48,6 +48,11 @@ pub enum StarKind {
     /// (`DCM2_t_star_d_node`, vtable 0xe2c678) on the curve, on the other g node of the bond, and on the t node. The
     /// originating d node is the d node of the bond (+552 holds the bond). Refer to [`super::t_nodes`].
     T,
+    /// `DCM2_ted_star` (0x240 bytes, vtable 0xe257e8): the star of a t node of a `DCM2_t_equal_derivative_d_node`,
+    /// with three star d nodes (`DCM2_ted_star_d_node`, vtable 0xe24d58) on the t node, on its curve, and on the
+    /// scalar value g node. The originating d node is the t equal derivative d node (+552). Refer to
+    /// [`super::t_nodes::TedDNodeClass`].
+    Ted,
 }
 
 /// The data of a star g node: `DCM2_star_node` (0x230 bytes, constructor 0x9cce20) +528 thru +559.
@@ -60,6 +65,10 @@ pub struct StarData {
     pub d_nodes: [Option<Id<DNode>>; 3],
     /// The d node that made the star (`DCM2_midpt_star` +552, slot 368 `originating`, 0x599210)
     pub origin: Id<DNode>,
+    /// The byte +560 of a `DCM2_ted_star`: the constructors (0xaf4140, 0xaf4180) write 1, and
+    /// `DCM2_ted_star::set_aligned` (0xaf4240) writes it. The other star classes have no such byte, and the port keeps
+    /// `true` for them.
+    pub aligned: bool,
 }
 
 /// The slots of the g node vtable that `DCM2_midpt_star` (0xdd8db0) overrides, without the destructors: the slot, the
@@ -197,6 +206,7 @@ impl<F: Application> System<F> {
             kind,
             d_nodes: [None; 3],
             origin,
+            aligned: true,
         }));
         star
     }
@@ -255,6 +265,7 @@ impl<F: Application> System<F> {
             equal_derivative: None,
             t_d: None,
             app_equal_t: None,
+            ted: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));
@@ -283,7 +294,13 @@ impl<F: Application> System<F> {
         let star = self
             .star_of_d(d)
             .expect("a star d node has its star at its second bond");
-        let origin = self.g_nodes[star].star.as_ref().expect("the star has its data").origin;
+        let data = self.g_nodes[star].star.as_ref().expect("the star has its data");
+        // `DCM2_ted_star::originating` (0xaf40c0) gives the first star d node (+528) while +552 is null, and
+        // `make_ted_star` (0xaf5530) runs this initialise before its caller writes +552.
+        let origin = match (data.kind, data.d_nodes[0]) {
+            (StarKind::Ted, Some(first)) => first,
+            _ => data.origin,
+        };
         let rigidity = i32::from(self.d_nodes[origin].rigid);
         let kind = self.d_nodes[d].kind;
         self.d_nodes[d].data = DimensionData::new(kind, false, 0.0, rigidity, None, None);

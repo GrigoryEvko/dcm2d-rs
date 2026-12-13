@@ -122,6 +122,9 @@ mod lifecycle;
 mod occ;
 mod parallel;
 mod subdiagram;
+mod ted;
+
+pub use ted::{TedDNodeClass, value_type_of};
 
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";

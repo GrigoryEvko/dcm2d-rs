@@ -796,10 +796,16 @@ impl<F: Application> System<F> {
         }
         if let Some(star) = self.star_of_d(d) {
             let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
-            // A `DCM2_tcl_star_d_node` has the base slot 60 (0x4013c0): its type 25 (CURVE_LENGTH) has the bit 0 of
-            // `ROOT_NUMBER_SKIPPED_TYPES`, thus the function returns before the star branch.
-            if kind == Some(super::star::StarKind::TCurveLength) && self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH
-            {
+            // A `DCM2_tcl_star_d_node` and a `DCM2_ted_star_d_node` have the base slot 60 (0x4013c0): the type 25
+            // (CURVE_LENGTH) and the value types 73 thru 77 and 80 have their bits in `ROOT_NUMBER_SKIPPED_TYPES`,
+            // thus the function returns before the star branch.
+            let base_slot = matches!(
+                kind,
+                Some(super::star::StarKind::TCurveLength | super::star::StarKind::Ted)
+            );
+            let skipped = u32::try_from(self.d_nodes[d].kind.0 - 25)
+                .is_ok_and(|bit| bit <= 56 && ROOT_NUMBER_SKIPPED_TYPES & (1 << bit) != 0);
+            if base_slot && skipped {
                 return;
             }
             // Slot 60 of `DCM2_midstar_d_node` (0x6f0650) and of `DCM2_t_star_d_node` (0xb2d4e0) does nothing.
