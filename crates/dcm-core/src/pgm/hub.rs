@@ -498,6 +498,9 @@ pub(crate) mod tests {
         fn model_satisfied(&self, _: bool, _: bool, _: f64, _: f64) -> (bool, i32) {
             (false, 3)
         }
+        fn high_level_satisfied(&self, _: Id<crate::pgm::loops::HighLevelD>, _: f64, _: f64) -> (bool, i32) {
+            (true, 3)
+        }
         fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
             app
         }
@@ -662,6 +665,26 @@ pub(crate) mod tests {
         s.process_pgm_loop_dimensions();
         assert!(s.actively_constrained_by_hub_node(g[0]));
         assert_eq!(s.rigid_set_resolvable(set), 0);
+    }
+
+    /// `check_dl` (0x6f9200) walks the high-level list after the d nodes: slot 51 of the test manager answers `true`
+    /// with `DCM_SS_SATISFIED`, which goes onto no stack of the port and keeps the check satisfied.
+    #[test]
+    fn the_model_check_asks_slot_51_for_a_loop_after_the_d_nodes() {
+        use crate::system::model_satisfied::{ModelSatisfiedData, SS_SATISFIED};
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([3.0, 0.0]),
+        ];
+        let (mut s, _, h) = loop_system(&shapes, &[(0, 1), (1, 2)], (Some(0), 1, Some(2)));
+        assert_eq!(s.pgm.order, vec![h]);
+        let p = s.main;
+        let mut data = ModelSatisfiedData::default();
+        s.check_model(p, true, 1.0e-8, 1000.0, &mut data);
+        assert_eq!(data.satisfied.len(), 2, "the two coincident d nodes");
+        assert_eq!(data.result(), SS_SATISFIED);
+        assert_eq!(s.model_satisfied(true, 1.0e-8, 1000.0), SS_SATISFIED);
     }
 
     #[test]

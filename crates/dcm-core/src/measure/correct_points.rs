@@ -57,6 +57,20 @@ pub struct PointTolerances {
     pub circle_help_points: bool,
 }
 
+impl PointTolerances {
+    /// The tolerances of the globals of a bond: L, the linear accuracy, the byte +136 of the g2 globals, and option
+    /// 17401. O(1).
+    #[must_use]
+    pub const fn of(globals: &BondGlobals) -> Self {
+        Self {
+            linear: globals.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        }
+    }
+}
+
 /// Return `true` if the geometry has a radius: a type bit of 0x404.
 fn has_radius(g: &BondGeometry) -> bool {
     g.type_bit() & RADIUS_TYPE_BITS != 0
@@ -146,8 +160,18 @@ pub fn find_help_points(
     if !(first || second) {
         return 3;
     }
-    let base = if case == 0 { 4 } else { 0 };
-    let mask = base + i32::from(first) + 2 * i32::from(second);
+    if case == 0 {
+        return help_points_agree(
+            g1,
+            g2,
+            root,
+            h1.vector(view.state, true),
+            h2.vector(view.state, true),
+            view,
+            tol,
+        );
+    }
+    let mask = i32::from(first) + 2 * i32::from(second);
     let c1 = if first {
         g1.value(view)
     } else {
@@ -168,7 +192,7 @@ pub fn find_help_points(
         _ => 1,
     };
     let (mirror_1, mirror_2, undo) = match case {
-        0 | 1 => (false, false, false),
+        1 => (false, false, false),
         2 if first && root & 0x08 != 0 => (true, false, true),
         3 if second && root & 0x10 != 0 => (false, true, true),
         4 if first && second && root & 0x18 == 0x18 => (true, true, true),
@@ -193,6 +217,36 @@ pub fn find_help_points(
         }
     }
     outcome(e)
+}
+
+/// The case 0 of `find_help_points(g1, g2, root, h1, h2, 0)` (0x38a0b0) with the vectors `v1` and `v2` of the two help
+/// points (`vector(true)`, which the original reads first): 3 if the help points agree with the root, 2 if they agree
+/// with the opposite reference vector, else 1. The case 0 mirrors no help point. O(1).
+///
+/// Two ends with no radius give 3. Else c1 and c2 are the centres of the circles, or `v1` and `v2` for an end with
+/// no radius, and the mask of [`dm_equal_roots`] is 4, plus 1 for a circle g1 and 2 for a circle g2.
+#[must_use]
+pub fn help_points_agree(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: i32,
+    v1: Vec2,
+    v2: Vec2,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    let (first, second) = (has_radius(g1), has_radius(g2));
+    if !(first || second) {
+        return 3;
+    }
+    let mask = 4 + i32::from(first) + 2 * i32::from(second);
+    let c1 = if first { g1.value(view) } else { v1 };
+    let c2 = if second { g2.value(view) } else { v2 };
+    match dm_equal_roots(v1, v2, c1, c2, root, mask, tol.linear, tol.accuracy) {
+        0 => 3,
+        1 => 2,
+        _ => 1,
+    }
 }
 
 /// The ends of a curve: `check_ends(g1, g2, target, h1, h2)` (0x389c80). The result is 0 or 1. O(1).
