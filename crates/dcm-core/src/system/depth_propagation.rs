@@ -168,7 +168,10 @@ impl<F: Application> System<F> {
         match v {
             SeedOwner::D(d) => {
                 let mut o = d;
-                while let Some(super::equal_distance::EqualLink::Handler { origin, .. }) = self.d_nodes[o].equal {
+                while let Some(super::equal_distance::EqualLink::Handler {
+                    origin: Some(origin), ..
+                }) = self.d_nodes[o].equal
+                {
                     o = origin;
                 }
                 self.d_system(o)
@@ -197,7 +200,10 @@ impl<F: Application> System<F> {
         match data.kind {
             StarKind::Symmetry | StarKind::Pattern => {
                 let mut o = data.origin;
-                while let Some(EqualLink::Handler { origin, .. }) = self.d_nodes[o].equal {
+                while let Some(EqualLink::Handler {
+                    origin: Some(origin), ..
+                }) = self.d_nodes[o].equal
+                {
                     o = origin;
                 }
                 o

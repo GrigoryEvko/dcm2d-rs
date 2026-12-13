@@ -26,11 +26,12 @@
 //! | `imply_ed_constraints_from_lines` (0x8ca0e0): a SYMMETRIC of two lines | 0 | 0 | 0 | port ([`System::imply_ed_constraints_from_lines`]): the `matrix` seed 1035 (task C.1og) |
 //!
 //! `imply_ed_case_3` (0x8c60f0), a PERPENDICULAR and a prune, has a port ([`System::imply_ed_case_3_all`]): it acts
-//! in the `matrix` seeds 350 and 3373 (measured with `gdb`).
+//! in the `matrix` seeds 350 and 3373 (measured with `gdb`). `imply_ed_constraints_case_14` (0x8c8650), an internal
+//! distance between a point and a concentric circle, has a port ([`System::imply_ed_constraints_case_14`]): it acts in
+//! the `matrix` seed 2726 (measured with `gdb`).
 //!
 //! The rules with no act in the measure and no port: `imply_ed_case_4` (0x8beb60), `_8` (0x8beee0),
-//! `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_14`
-//! (0x8c8650), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
+//! `_20` (0x8c0660), and `_25` (0x8c1390), `imply_ed_constraints_case_6` (0x8c7e70), `_22` (0x8c2af0), `_24` (0x8cabc0), `_28` (0x8ca010), `_29` (0x8c9f40), `_31` (0x8c9860), `_32`
 //! (0x8c9e90), `_33` (0x8c67c0), and `_34` (0x8cfb20), `DCM2_prune_imply_equal_distance_case_1` (0x8aa2e0), `_2`
 //! (0x897700), and `_12` (0x8a8f60), `imply_ed_constraints_from_circles` (0x8cb3f0), `imply_tangents_on_offset_profile`
 //! (0x8c87e0), `DCM2_imply_equal_distance_rectangle_symmetries`
@@ -100,6 +101,7 @@ impl<F: Application> System<F> {
         let case_5 = self.imply_ed_case_5_all(p);
         let case_9 = self.imply_ed_case_9_all(p);
         let case_12 = self.imply_ed_case_12_all(p);
+        let case_14 = self.imply_ed_constraints_case_14(p);
         let case_18 = self.imply_ed_case_18_all(p);
         let case_23 = self.imply_ed_constraints_case_23(p);
         let midpoints = self.imply_midpoints_from_equal_distances(p);
@@ -112,6 +114,7 @@ impl<F: Application> System<F> {
             || case_5
             || case_9
             || case_12
+            || case_14
             || case_18
             || case_23
             || midpoints
@@ -240,6 +243,141 @@ impl<F: Application> System<F> {
                 return None;
             }
             self.fixed_set_node(other, None)
+        })
+    }
+
+    /// The static `imply_ed_constraints_case_14(unknown_list, system_dimension_list)` (0x8c8650, the call after the
+    /// loop of `imply_ed_case_12` in 0x8d03c0). The result is `true` if a call of [`Self::imply_ed_case_14`] makes a
+    /// d node. O(n·h) calls in the nodes of the unknown list and their hes nodes.
+    ///
+    /// Each node E of the unknown list from the head, with a flag (a `DCM2_auto_reset_flag`), that is an equal size
+    /// (slot 270, `equal_dist`) with no flag: E and its identicals get the flag (`set_flag_on_identicals`). Then each
+    /// active hes node of E (`DCM2_equal_size_util::get_next_hes`) whose internal distance D has a line (the type 1)
+    /// at its two ends gets `imply_ed_case_14` of the first bond of D (+120), and then of its pair (+64).
+    ///
+    /// The walk of the hes nodes reads the list +528 of each size from the head. A make puts its hes node at the head
+    /// of the list, thus the walk does not see it, as a copy of the active hes nodes at the start of the walk.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 2726: the rule makes the internal distances 119 and 120 between a
+    /// point and a concentric circle (`make_equal_distance` from 0x8bf64e) in the first `re_evaluate`. With no body
+    /// for the rule, `DCM2_prune_equal_distances_defined_by_rigid_radius` (0x880710) did not prune the internal
+    /// distances 81 and 119, and the radius steps of the first Newton iteration differed.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::imply_ed_case_14`], and for an identical of an equal size that is not an equal size.
+    pub(crate) fn imply_ed_constraints_case_14(&mut self, p: Id<Partition>) -> bool {
+        let unknown = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let mut flagged = HashSet::new();
+        let mut result = false;
+        for e in unknown {
+            if !self.is_equal_dist(e) || flagged.contains(&e) {
+                continue;
+            }
+            self.flag_active_identicals(e, &mut flagged);
+            let hes: Vec<Id<DNode>> = self
+                .stack_all_identicals(e)
+                .into_iter()
+                .flat_map(|s| {
+                    let es = self.equal_size(s);
+                    es.hes[..es.active].to_vec()
+                })
+                .collect();
+            for d in hes {
+                let [h1, h2] = self.d_nodes[d].bonds;
+                let line = |s: &Self, h: Id<Bond>| s.geometry(s.bonds[h].g_node).kind == GeometryKind::LINE;
+                if line(self, h1) && line(self, h2) {
+                    result |= self.imply_ed_case_14(p, h1);
+                    result |= self.imply_ed_case_14(p, h2);
+                }
+            }
+        }
+        result
+    }
+
+    /// The static `imply_ed_case_14(h, system_dimension_list)` (0x8bf430) of the bond `h` of an internal distance D
+    /// between two lines. The result is `true` after a make. O(t·c·b) in the TANGENT bonds of the first line, the
+    /// COINCIDENT bonds of the second line, and the bonds of the tests.
+    ///
+    /// L1 is the node of `h` (+8 → +24), L2 the node of its pair (+64), and S the equal size of D (slot 77). For each
+    /// active TANGENT bond t of L1 (`store_all_active(7)`, from the top) to a circle C (the types 2 and 12), and each
+    /// active COINCIDENT bond k of L2 (`store_all_active(6)`, from the top) to a point P (the type 0): if P and C are
+    /// concentric (`DCM2_g_node::concentric`, 0x48d0f0), P is not coincident to C (`coincident_to`, 0x5f2150), and
+    /// P has no equal distance of S to C (`equal_distance_with_es`, 0x464e40), then:
+    ///
+    /// 1. `DCM2_g_node::make_equal_distance(P, C, S, list, null)` (0x464870): an internal distance of S between P
+    ///    and C with no EQUAL_DISTANCE d node, slot 39 (`just_constructed`), slot 51 (`initialise(false, true,
+    ///    false)`), and slot 253 (`add_implied_parallel(list, true, null, true, NOT_SPECIFIED, false)`), which acts
+    ///    only on two lines.
+    /// 2. With `collect_constraint_loops(2)`: a `DCM2_constraint_loop` ("imply_ed_case_fourteen") with D, the d
+    ///    nodes of t and k, `add_path(P, C, 512)`, `add_path(L1, node of t, 1024)`, `add_path(L2, node of k, 1024)`,
+    ///    and the new d node.
+    ///
+    /// The function stops after the first make.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with no equal size, and as [`Self::add_implied_parallel_slot`].
+    fn imply_ed_case_14(&mut self, p: Id<Partition>, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        let first = self.bonds[h].g_node;
+        let pair = self.bonds[h]
+            .pair
+            .expect("a bond of an internal distance has its pair (+64)");
+        let second = self.bonds[pair].g_node;
+        let size = self
+            .equal_size_of_d(d)
+            .expect("slot 77 of an internal distance gives its equal size");
+        for t in self.active_stack(first, ConstraintKind::TANGENT) {
+            let circle = self.other_node(t);
+            if !matches!(self.geometry(circle).kind.0, 2 | 12) {
+                continue;
+            }
+            for k in self.active_stack(second, ConstraintKind::COINCIDENT) {
+                let point = self.other_node(k);
+                if self.geometry(point).kind != GeometryKind::POINT
+                    || !self.concentric(point, circle)
+                    || self.coincident_to(point, circle)
+                    || self.equal_distance_with_es(point, circle, size)
+                {
+                    continue;
+                }
+                let list = self.partitions[p].system_dimensions;
+                let new = self.new_internal_distance(p, point, circle, size, None);
+                self.just_constructed(new);
+                self.initialise_d_node(new);
+                let _ = self.add_implied_parallel_slot(new, list, true, true, false);
+                if self.collect_constraint_loops(p, 2) {
+                    let mut members = vec![d, self.bonds[t].d_node, self.bonds[k].d_node];
+                    members.extend(self.equivalence_path(point, circle, GComp::POSITION));
+                    members.extend(self.equivalence_path(first, self.bonds[t].g_node, GComp::LINE_OFFSET));
+                    members.extend(self.equivalence_path(second, self.bonds[k].g_node, GComp::LINE_OFFSET));
+                    members.push(new);
+                    self.partitions[p].plan.ed_case_14_loops.push(members);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_g_node::equal_distance_with_es(g, es, null)` (0x464e40) of `a`: `true` if a bond of
+    /// `store_all_active_equal_dist(a)` (from the top) goes to a node with an identity class (+144) more than 0 that
+    /// is the class of `g`, and its d node has an equal size (slot 77) with an identity class more than 0 that is the
+    /// class of `es`. O(b) in the bonds of `a` and its identicals.
+    fn equal_distance_with_es(&self, a: Id<GNode>, g: Id<GNode>, es: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_all_active_equal_dist(a, None, &mut stack);
+        let class = self.g_nodes[g].identity_class;
+        let size_class = self.g_nodes[es].identity_class;
+        stack.iter().rev().any(|&h| {
+            let other = self.g_nodes[self.other_node(h)].identity_class;
+            other > 0
+                && other == class
+                && self
+                    .equal_size_of_d(self.bonds[h].d_node)
+                    .map(|s| self.g_nodes[s].identity_class)
+                    .is_some_and(|c| c > 0 && c == size_class)
         })
     }
 
