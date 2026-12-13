@@ -391,3 +391,58 @@ fn the_walk_of_the_star_partners_finds_the_end_of_the_chain() {
     s.passify_bond(h);
     assert_eq!(s.end_of_chain(g[0], along, kind), None, "no active star");
 }
+
+/// The circles 1 (radius 1.0) and 2 (radius 1.5) symmetric about the fixed x axis 3, a DISTANCE between them, and the
+/// radius node with the value `radius` on the circle 1. The result is the system, the three g nodes, and the pair of
+/// the constructor `make_symmetric_pair` (0xae4c80) with the bonds of the circle 2.
+fn circle_pair(radius: f64) -> (System<TestApp>, Vec<Id<GNode>>, Id<GNode>) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Circle([0.0, 2.0], 1.0));
+    s.app.shapes.insert(2, Shape::Circle([0.0, -2.0], 1.5));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.dimensions.insert(10, (DType::Distance, 4.0));
+    s.app.dimensions.insert(11, (DType::Symmetric, 0.0));
+    s.app.dimensions.insert(12, (DType::Radius, radius));
+    let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+    let symmetric = s
+        .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+        .expect("two circles and an axis");
+    s.add_r(AppPtr::from_addr(12), g[0]).expect("a radius");
+    s.fix(g[2]);
+    s.prepare_symmetric_for_resolve(symmetric, true);
+    let p = s.partition_of_d(symmetric);
+    let star = s.d_nodes[symmetric].star.expect("the star");
+    let (stack, _) = s.get_symmetric_pair_bonds(g[1], true, true);
+    let pair = s.make_symmetric_pair(p, &stack, star);
+    (s, g, pair)
+}
+
+/// The radius of a circle in the present state.
+fn radius_of(s: &System<TestApp>, g: Id<GNode>) -> f64 {
+    s.bond_geometry(g).radius(&s.bond_globals().view)
+}
+
+/// `DCM2_symmetric_pair::apply_internal` (0xae32a0): the radius node of the circle 1 goes into the two circles, the
+/// circle 1 first (`then_offset_1` with the difference to the radius in the present view).
+#[test]
+fn the_internal_radius_of_a_pair_goes_into_the_two_circles() {
+    let (mut s, g, pair) = circle_pair(2.0);
+    s.globals.apply_state = ApplyState(1);
+    assert_eq!(s.pair_apply_internal(pair), TStatus::Exact);
+    assert_eq!([radius_of(&s, g[0]), radius_of(&s, g[1])], [2.0, 2.0]);
+}
+
+/// The radius 0.0 is not valid without option 10050 (`DCM2_g_misc::valid_radius`, 0x5d5a20, asks
+/// `allow_zero_radius`): the result is 0 and no circle changes.
+#[test]
+fn a_radius_that_is_not_valid_gives_0_and_changes_no_circle() {
+    let (mut s, g, pair) = circle_pair(0.0);
+    let _ = s
+        .globals
+        .options
+        .set_key(crate::options::keys::ALLOW_ZERO_RADIUS, 0, || false);
+    s.globals.apply_state = ApplyState(1);
+    assert_eq!(s.pair_apply_internal(pair), TStatus::Failed);
+    assert_eq!([radius_of(&s, g[0]), radius_of(&s, g[1])], [1.0, 1.5]);
+}

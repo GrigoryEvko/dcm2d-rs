@@ -1592,8 +1592,9 @@ impl<F: Application> System<F> {
     ///    becomes the reflection of the other end ([`Self::gm_make_symmetric`] with `root(1)` of the dimension data
     ///    of the SYMMETRIC d node).
     /// 2. Two circles with no internal constraint (slot 200) on gact and goth: the radius of goth becomes the
-    ///    radius of gact (`make_radii_equal`, `DCM2_gm_make_radii_equal`, 0x5c6e10). Then, with +560, the
-    ///    supports select a construction (`pair_between_supports`).
+    ///    radius of gact (`make_radii_equal`, `DCM2_gm_make_radii_equal`, 0x5c6e10). Two circles with an internal
+    ///    constraint: slot 188 ([`Self::pair_apply_internal`]), whose result 0 is the result, with no step 3. Then,
+    ///    with +560, the supports select a construction (`pair_between_supports`).
     /// 3. A result that is not 0 applies the transform of the supports (the identity, because the constructions of
     ///    step 2 apply their transforms themselves) to gact (`DCM2_gm_transform`), and goth becomes the reflection of
     ///    gact (`gm_make_symmetric(goth, gact, A, r)`).
@@ -1602,17 +1603,16 @@ impl<F: Application> System<F> {
     ///
     /// The original does not read `prop` and does not write T.
     ///
+    /// Measured with `gdb` (task C.1px) in the `matrix` seed 621: the drag of `DCM_old_transform_and_evaluate2`
+    /// resolves the pair of the circles 14 and 12 (`symmetric_pair_resolve`, 0x918b10), and `compute_node` calls
+    /// `DCM2_symmetric_pair::compute` (0xae4080) and this function one time. The two circles have internal
+    /// constraints, thus slot 188 runs.
+    ///
     /// # Panics
     ///
-    /// Open (task C.1ps): in the `matrix` seed 621 the drag of `DCM_old_transform_and_evaluate2` resolves the pair of
-    /// the circles 14 and 12 (code 8, one support on the circle 14). Measured with `gdb`, the original then never calls
-    /// `DCM2_symmetric_pair::compute` (0xae4080) or this function: the circle 12 is computed by
-    /// `DCM2_g_node::compute_root` (0x8fe870) with its EQUAL_RADIUS support (`DCM2_gm_make_radii_equal(12, 14)`). The
-    /// port calls [`Self::symmetric_pair_compute`] and stops at the internal constraints of the two circles.
-    ///
-    /// For two circles with an internal constraint (slot 188 of the pair) or without +560 (the flag of
-    /// `DCM2_star_set_base_g_g_compute`): task B.4. As `make_radii_equal`. With +560 as
-    /// `pair_between_supports`, and without +560 as [`Self::pair_star_set_compute`].
+    /// For two circles with no internal constraint, without +560, and with two supports (the flag of
+    /// `DCM2_star_set_base_g_g_compute`): task B.4. As `make_radii_equal` and [`Self::pair_apply_internal`]. With +560
+    /// as `pair_between_supports`, and without +560 as [`Self::pair_star_set_compute`].
     pub fn pair_compute_root(&mut self, pair: Id<GNode>, supports: &[Id<Bond>]) -> TStatus {
         let data = self.pair_data(pair).clone();
         let (gact, goth, axis) = (
@@ -1637,21 +1637,25 @@ impl<F: Application> System<F> {
                 self.gm_make_symmetric(goth, gact, axis, root);
             }
         }
-        // Two circles: with no internal constraint (slot 200) on gact and on goth, the radius of goth becomes the
-        // radius of gact (`DCM2_gm_make_radii_equal(goth, gact)`), and the flag `v59` of
-        // `DCM2_star_set_base_g_g_compute` is set. Else slot 188 of the pair decides.
-        let circles = matches!(self.geometry(gact).kind.0, 2 | 12);
-        if circles {
-            assert!(
-                self.n_internal_constraints(gact) == 0 && self.n_internal_constraints(goth) == 0,
-                "slot 188 of DCM2_symmetric_pair for two circles with internal constraints in compute_root (0xae34b0) \
-                 comes with task B.4"
-            );
-            self.make_radii_equal(goth, gact);
+        // Two circles (the type field +24 of the geometry of gact): with no internal constraint (slot 200) on gact and
+        // on goth, the radius of goth becomes the radius of gact (`DCM2_gm_make_radii_equal(goth, gact)`), and the
+        // flag `v59` of `DCM2_star_set_base_g_g_compute` is set. Else slot 188 of the pair
+        // ([`Self::pair_apply_internal`]) applies the radius node, and its result 0 ends the compute with no transform
+        // (decompiled lines 120 thru 131 and `LABEL_25`).
+        let mut equalised = false;
+        if matches!(self.geometry(gact).kind.0, 2 | 12) {
+            if self.n_internal_constraints(gact) == 0 && self.n_internal_constraints(goth) == 0 {
+                self.make_radii_equal(goth, gact);
+                equalised = true;
+            } else if self.pair_apply_internal(pair) == TStatus::Failed {
+                return TStatus::Failed;
+            }
         }
         if !data.between {
+            // The flag goes only to `DCM2_star_set_base_g_g_compute`, the construction of two supports.
+            let k = supports.len().saturating_sub(usize::from(data.line_three));
             assert!(
-                !circles,
+                !(equalised && k == 2),
                 "the flag of DCM2_star_set_base_g_g_compute for two circles in compute_root (0xae34b0) comes with task \
                  B.4"
             );
@@ -1671,6 +1675,47 @@ impl<F: Application> System<F> {
             self.gm_make_symmetric(goth, gact, axis, root);
         }
         result
+    }
+
+    /// `DCM2_symmetric_pair::apply_internal()` (slot 188, 0xae32a0): the radius node of one end goes into the two
+    /// circles. O(1), plus the frustum calls of `valid_radius`.
+    ///
+    /// 1. The radius bond list (+176) of gact with the active count (+16) 1, else that of goth with the count 1.
+    ///    With neither, the result is 2 (`Exact`).
+    /// 2. R is slot 158 (`effective_value`) of the r node of the head of that list (`DCM2_hr_node::radius_node`).
+    /// 3. If `DCM2_g_misc::valid_radius` (0x5d5a20) accepts R for gact and then for goth: each circle gets
+    ///    `then_offset_1(R − r)`, with r its radius in the present view (slot 54, `radius(true)`), gact first. The
+    ///    result is 2. Else the result is 0 (`Failed`) and no circle changes.
+    ///
+    /// Unlike `DCM2_g_node::apply_internal` (0x8fd530), the function does not test the status of the r node and has no
+    /// failure path for the r node.
+    pub fn pair_apply_internal(&mut self, pair: Id<GNode>) -> TStatus {
+        let star = self.pair_data(pair).star;
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let single = |s: &Self, g: Id<GNode>| {
+            let node = &s.g_nodes[g];
+            node.radius_bonds.filter(|_| node.radius_bond_counts.0[0] == 1)
+        };
+        let Some(list) = single(self, gact).or_else(|| single(self, goth)) else {
+            return TStatus::Exact;
+        };
+        let head = self.radius_bond_lists[list]
+            .head()
+            .expect("a radius bond list with an active count has a head");
+        let r = self.radius_bonds[head].r_node;
+        // Slot 158 of a renormalise r node (0x93f750) measures the radius of the circle of its radius freedom.
+        let value = self
+            .renormalise_effective_value(r)
+            .unwrap_or_else(|| self.r_nodes[r].data.value());
+        if !(self.valid_radius(gact, value) && self.valid_radius(goth, value)) {
+            return TStatus::Failed;
+        }
+        let view = self.bond_globals().view;
+        for g in [gact, goth] {
+            let radius = self.bond_geometry(g).radius(&view);
+            self.then_offset_1(g, value - radius);
+        }
+        TStatus::Exact
     }
 
     /// The SYMMETRIC d node of a symmetry star (+560 of the star). O(1).

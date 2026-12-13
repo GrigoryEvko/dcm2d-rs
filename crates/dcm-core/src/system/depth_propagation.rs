@@ -161,9 +161,12 @@ impl<F: Application> System<F> {
     /// - A d node: `DCM2_d_node::originating` (0x3ffd30) gives the originating d node of its equal distance handler
     ///   (+288, the EQUAL_DISTANCE of an internal distance), else the d node. `DCM2_d_node::system` (0x3fe2b0).
     /// - An r node: `original_vn` (0xb85490) gives the r node. `DCM2_r_node::system` (0x93de20).
-    /// - An e node: `DCM2_e_node::originating` (0x458260) gives the object +280 of an e node with one, else the e
-    ///   node. The port has no e node with that object. `DCM2_e_node::system` (0x458210): the e node is not in the
-    ///   equation list (+184).
+    /// - An e node: `DCM2_e_node::originating` (0x458260) gives slot 72 of the object +280 of an e node with one,
+    ///   else the e node. The e node of an arc length (`create_arc_length_enode`, 0x285fe0) has its arc length d node
+    ///   at +280, whose slot 72 is `DCM2_d_node::originating` and slot 129 `DCM2_d_node::system` (measured with `gdb`
+    ///   in the vtable of `DCM2_arc_length_d_node`, `matrix` seed 1484, task C.1px). `DCM2_e_node::system`
+    ///   (0x458210): the e node is not in the equation list (+184) and not in the list +192, which the port does
+    ///   not have.
     fn originating_is_system(&self, v: SeedOwner) -> bool {
         match v {
             SeedOwner::D(d) => {
@@ -178,6 +181,9 @@ impl<F: Application> System<F> {
             }
             SeedOwner::R(r) => self.r_system(r),
             SeedOwner::E(e) => {
+                if let Some(d) = self.arc_length_of_e(e) {
+                    return self.originating_is_system(SeedOwner::D(d));
+                }
                 let p = self.partition_of_e(e);
                 self.e_nodes[e].links.list_field() != self.partitions[p].equations
             }
