@@ -157,6 +157,7 @@ impl<F: Application> System<F> {
             constrained_geometry: None,
             solved: None,
             scalar_value: None,
+            vector_value: None,
             perpendicular: None,
         });
         if let Some(tables) = self.type_classes.local_tables.get_mut(&set) {

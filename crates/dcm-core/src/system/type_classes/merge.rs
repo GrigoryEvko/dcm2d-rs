@@ -179,6 +179,10 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::merge_states`]. Then the classes do not change.
     pub(crate) fn merge_constrained_geometry(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        if self.type_classes.classes[this].flavour == ClassFlavour::Vector {
+            self.merge_vector_classes(this, a1);
+            return Ok(());
+        }
         self.merge_states(this, a1)?;
         let (a, b) = (
             self.type_classes.classes[this].state,
@@ -217,6 +221,10 @@ impl<F: Application> System<F> {
     ///
     /// For the states (2, 2): refer to [`Self::freedoms_can_be_merged`].
     pub(crate) fn merge_states(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        // `DCM2_constrained_vector::merge` (0x305020) of a vector class has each case.
+        if self.type_classes.classes[this].flavour == ClassFlavour::Vector {
+            return Ok(());
+        }
         let states = (
             self.type_classes.classes[this].state,
             self.type_classes.classes[a1].state,
@@ -324,7 +332,7 @@ impl<F: Application> System<F> {
     pub(crate) fn scalar_values_identical(&self, this: Id<TypeClass>, u: f64, v: f64) -> bool {
         let scalar = match self.type_classes.classes[this].flavour {
             ClassFlavour::Scalar(scalar) => scalar,
-            ClassFlavour::Dir | ClassFlavour::Pos => 0,
+            ClassFlavour::Dir | ClassFlavour::Pos | ClassFlavour::Vector => 0,
         };
         let r = &self.globals.resolutions;
         let fixed = |x: f64| ConstrainedValue::fixed(x, scalar, -1, r.linear, r.angular);
@@ -461,6 +469,9 @@ impl<F: Application> System<F> {
         if let ClassFlavour::Scalar(own) = classes[this].flavour {
             return self.scalar_can_be_merged(this, own, a1);
         }
+        if classes[this].flavour == ClassFlavour::Vector {
+            return self.vector_can_be_merged(this, a1);
+        }
         if classes[this].flavour != ClassFlavour::Dir {
             return self.pos_can_be_merged(this, a1);
         }
@@ -526,7 +537,7 @@ impl<F: Application> System<F> {
         // (0xb3db20), which gives 0.
         let scalar = match other.flavour {
             ClassFlavour::Scalar(scalar) => scalar,
-            ClassFlavour::Dir | ClassFlavour::Pos => 0,
+            ClassFlavour::Dir | ClassFlavour::Pos | ClassFlavour::Vector => 0,
         };
         if other.kind() != GComp::SCALAR || scalar != own {
             return Ok(false);
@@ -918,6 +929,9 @@ impl<F: Application> System<F> {
         let c = &self.type_classes.classes[class];
         if let ClassFlavour::Scalar(_) = c.flavour {
             return Ok(true);
+        }
+        if c.flavour == ClassFlavour::Vector {
+            return Ok(self.vector_satisfied(class, true));
         }
         if c.flavour != ClassFlavour::Dir {
             return self.pos_satisfied(class);

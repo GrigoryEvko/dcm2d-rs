@@ -16,6 +16,8 @@
 
 use std::collections::HashMap;
 
+use d3u::geom::Vec2;
+
 use super::Partition;
 use super::nodes::{Bond, GNode};
 use crate::model::arena::{Arena, Id};
@@ -30,6 +32,7 @@ pub(crate) mod local;
 pub(crate) mod make;
 pub(crate) mod merge;
 pub(crate) mod symmetric_about;
+pub(crate) mod vector;
 
 pub use alignment::{AlignmentClass, AlignmentNode};
 pub use coincident::MutualCoincident;
@@ -38,6 +41,7 @@ pub use internal_freedom::{
     intf_index, n_constrainable_internal_freedoms,
 };
 pub use make::sub_class;
+pub use vector::ConstrainedVector;
 
 /// The count of the types tables of one `DCM2_types_tables` (+16 thru +168): one for each index of
 /// [`GComp::index`].
@@ -98,6 +102,8 @@ impl GComp {
     pub const RELATIVE_TRANSFORM: Self = Self(0x8000);
     /// A scalar: the value of a variable g node (the sub class of the type 13, the table of the index 17)
     pub const SCALAR: Self = Self(0x40000);
+    /// A 2D vector: the value of a vector value g node (the sub class of the type 14, the table of the index 18)
+    pub const VECTOR: Self = Self(0x80000);
     /// A rigid set (`DCM_SET`, the type 10): the sub class of the type, the table of the index 16
     pub const RIGID_SET: Self = Self(196_608);
     /// A scalable set (`DCM_SCALABLE_SET`, the type 7): the sub class of the type, the table of the index 19
@@ -265,6 +271,13 @@ pub enum ClassFlavour {
     /// with the scalar type of the node (class +120, slot 335 of the node: `DCM2_variable_g_node::scalar_type`,
     /// 0x287bd0, which gives +556)
     Scalar(i32),
+    /// `DCM2_vec_2d_type_class` (0x78 bytes, vtable 0xe2ecc0, constructor 0xb3a0f0): the class of a vector value g
+    /// node (the table of the index 18), with a `DCM2_constrained_vector` (0x70 bytes, constructor 0x304780) as its
+    /// constrained freedom. Its own slots are `can_be_merged` (slot 36, 0xb33190), `satisfied` (slot 43, 0xb31590),
+    /// the excitations (slots 44 and 45, 0xb3d8b0 and 0xb3d990), and `fixed_solution_is_identical_to` (0xb3da70).
+    /// The other slots are the slots of the scalar class, except `symmetric` (slot 33, the base 0xb32050). Refer to
+    /// the module `type_classes/vector.rs`.
+    Vector,
 }
 
 /// A `DCM2_type_class` (notes 124.3).
@@ -301,6 +314,12 @@ pub struct TypeClass {
     /// (0xb3d7b0) three times, the three required values of `DCM2_constrained_to_excited::propagate_equations`
     /// (0x4a9f20), or the copy of a merge. `None` for the other classes.
     pub scalar_value: Option<[f64; 3]>,
+    /// The three vectors (+64, +80, +96) of the `DCM2_constrained_vector` of a vector class in the states 2 thru 4:
+    /// the value of the vector value g node at `DCM2_vec_2d_type_class::set_fixed_excitation` (0xb3d8b0) or
+    /// `set_frozen_excitation` (0xb3d990) three times, or the copy of a merge. `None` for the other classes, and for
+    /// a vector class in the states 0, 1, and 5 that never had a copy (the constructor 0x304780 writes (0, 0) three
+    /// times).
+    pub vector_value: Option<[Vec2; 3]>,
     /// The perpendicular class of a dir class (+120)
     pub perpendicular: Option<Id<TypeClass>>,
 }
