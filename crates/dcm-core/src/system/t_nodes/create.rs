@@ -606,6 +606,33 @@ mod tests {
         assert_eq!(ends.map(|t| s.t_discon_side(t)), [1, 0]);
     }
 
+    /// `DCM2_t_curve_length_d_node::satisfied` (0xaf2220) and the three star d nodes of its tcl star
+    /// (`DCM2_tcl_star_d_node::satisfied`, 0xaec210) compare the value of the dimension with the length of the curve
+    /// between the values of the two llt nodes.
+    #[test]
+    fn the_tcl_star_d_nodes_are_satisfied_with_the_t_curve_length() {
+        let (mut s, g) = ellipse_with_t_nodes();
+        let d = s.add_d(AppPtr::from_addr(10), g, g).expect("a curve length");
+        s.activate_t_curve_length(d);
+        let star = s.d_nodes[d].t_d.and_then(|c| c.tcl_star).expect("a tcl star");
+        let stars = s.star_d_nodes(star);
+        let [t1, t2] = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        let globals = s.bond_globals();
+        let length = crate::numeric::curve_length_row::total_curve_length(
+            &s.bond_geometry(g),
+            &globals,
+            s.t_value(t1),
+            s.t_value(t2),
+        )
+        .expect("a length of the ellipse");
+        for (value, satisfied) in [(length, true), (length + 1.0e-3, false)] {
+            s.d_nodes[d].data.value = value;
+            assert_eq!(s.t_curve_length_satisfied(d), satisfied);
+            assert!(stars.iter().all(|&x| s.star_d_node_satisfied(x) == satisfied));
+            assert!(stars.iter().all(|&x| s.d_node_satisfied_option(x, 1) == satisfied));
+        }
+    }
+
     #[test]
     fn the_curve_length_with_t_nodes_is_a_t_d_node_between_two_llt_nodes() {
         let (mut s, g) = ellipse_with_t_nodes();
@@ -633,6 +660,11 @@ mod tests {
         );
         assert_eq!(s.g_nodes[g].app_d_nodes, [d]);
         assert_eq!(node.rows, 1, "the base slot 158 gives 1 row for the type 25");
+        assert_eq!(
+            s.ends_solvability_state(d, 1),
+            4,
+            "slot 279 of the two free llt nodes leaves no set, and a free node gives 4"
+        );
         assert_eq!(
             s.partitions[p].global_data.t_nodes, 0,
             "only activate and initialise count a t node"

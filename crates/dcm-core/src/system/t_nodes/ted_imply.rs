@@ -29,6 +29,7 @@
 use std::collections::HashSet;
 use std::f64::consts::PI;
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
@@ -154,9 +155,10 @@ impl<F: Application> System<F> {
         state != CONTRADICTED
     }
 
-    /// Slot 283 (`scalar_value_g_node`) of `g` is not null: a scalar value, a curvature value, or a t value. O(1).
+    /// Slot 283 (`scalar_value_g_node`) of `g` is not null: a scalar value, a curvature value, or a t value. A vector
+    /// value takes the base slot, which gives null. O(1).
     fn is_scalar_value(&self, g: Id<GNode>) -> bool {
-        self.value_node(g).is_some()
+        self.value_node(g).is_some_and(|v| v.kind != ValueKind::Vector)
     }
 
     /// The dimension type (+528) of the value `v`. O(1).
@@ -328,6 +330,73 @@ impl<F: Application> System<F> {
         match self.value_node(v).expect("a value g node has its data").kind {
             ValueKind::T => self.t_value_verify(v),
             ValueKind::Scalar | ValueKind::Curvature => self.scalar_value_verify(v),
+            ValueKind::Vector => self.vector_value_verify(v),
+        }
+    }
+
+    /// `DCM2_vec_2d_value_g_node::verify()` (0xb804c0) of the vector value `v`: the fixed vector (+536) and the verify
+    /// state (+532) from its bonds. O(b) in the active bonds of `v`, plus the derivatives.
+    ///
+    /// A node in the state 5 does not change. A node that is not fixed (+140 is not 0) gets the state 0 and the fixed
+    /// vector (0, 0). Then each active bond of `v` (the count +16 of the bond list, read at each step, from the head)
+    /// with the d node X gives a vector D:
+    ///
+    /// - X is a ted star d node (slot 223): with T the t node of its star (`my_t_node`), a T that is not fixed (+140)
+    ///   and not effectively fixed (the byte +564, 0 in the port) gives no D, and a curve of the star (`my_parametric`)
+    ///   that is a regenerated parametric (`a_regenerated_parametric(false)`) gives no D. Else D is
+    ///   `derivative_vec_2d(T, X)` ([`Self::derivative_vec_2d`]).
+    /// - Each other d node gives D = (0, 0).
+    ///
+    /// Then by the state: 0 gives the state 3 and the fixed vector D, 3 compares (`D3U_vec2::length(D − fixed) <= L`,
+    /// L the linear resolution, keeps it), and 4 is a contradiction. A contradiction (also a compare that fails, and a
+    /// NaN) gives the state 5 and slot 29 (`DCM2_g_node::set_status(2, false)`). The vector verify does not call
+    /// `force_contradicted`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the derivatives.
+    fn vector_value_verify(&mut self, v: Id<GNode>) {
+        if self.value_node(v).expect("a value g node has its data").state == CONTRADICTED {
+            return;
+        }
+        if self.g_nodes[v].fixed.0 != 0 {
+            let data = self.value_data_mut(v);
+            data.state = 0;
+            data.fixed_vector = Vec2::ZERO;
+        }
+        for h in self.active_bonds(v) {
+            let x = self.bonds[h].d_node;
+            let d = match self.ted_star_of(x) {
+                Some(star) => {
+                    let t = self.gact_node(star);
+                    if self.g_nodes[t].fixed.0 != 0 || self.a_regenerated_parametric(self.goth_node(star), false) {
+                        continue;
+                    }
+                    self.derivative_vec_2d(t, x)
+                }
+                None => Vec2::ZERO,
+            };
+            let data = self.value_node(v).expect("a value g node has its data");
+            match data.state {
+                FIXED_END => {
+                    // `comisd` with `jbe` to the end of the step: a NaN length is a contradiction.
+                    let equal = (d - data.fixed_vector).length() <= self.globals.resolutions.linear;
+                    if !equal {
+                        self.value_data_mut(v).state = CONTRADICTED;
+                        self.set_g_status(v, 2);
+                    }
+                }
+                FROZEN_END => {
+                    self.value_data_mut(v).state = CONTRADICTED;
+                    self.set_g_status(v, 2);
+                }
+                0 => {
+                    let data = self.value_data_mut(v);
+                    data.state = FIXED_END;
+                    data.fixed_vector = d;
+                }
+                _ => {}
+            }
         }
     }
 

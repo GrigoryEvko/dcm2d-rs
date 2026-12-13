@@ -1373,6 +1373,42 @@ impl<F: Application> System<F> {
         self.computer_solvability_state(d, None, &[], graph, true)
     }
 
+    /// `DCM2_d_node::constraint_solvability_state(1, graph, false)` (slot 276 with the bond members 1) of the d node
+    /// `d`: the computer (0x540420) holds only the two ends, thus the axis of a SYMMETRIC d node does not count. O(1).
+    ///
+    /// A `DCM2_var_para_d_node` (0xb7fd70) and a d node with an equal parameter handler (+288, slot 8 of the handler)
+    /// give 4. A t d node (`DCM2_t_d_node` and `DCM2_t_curve_length_d_node`) has the base slot (0x3ffe90, read in
+    /// the vtables 0xe23848 and 0xe22dc0): its two ends are t nodes, which slot 279 of the computer reads.
+    ///
+    /// # Panics
+    ///
+    /// For a star d node (0x9cb1e0), an EQUAL_PARAMETER d node (0x468d10), a `DCM2_curve_length_d_node` (0x2f4ec0),
+    /// and a `DCM2_t_equal_derivative_d_node` (0xaf4510): their slot 276 with the bond members 1 is not measured
+    /// (task C.1ml).
+    #[must_use]
+    pub fn ends_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
+        if self.var_para_pnode(d).is_some() {
+            return 4;
+        }
+        let node = &self.d_nodes[d];
+        let curve_length = node.kind == ConstraintKind::CURVE_LENGTH && node.t_d.is_none();
+        let equal_derivative = node
+            .t_d
+            .is_some_and(|c| c.kind == super::t_nodes::TDKind::EqualDerivative);
+        assert!(
+            self.star_of_d(d).is_none()
+                && !self.p_nodes.equal_parameters.contains_key(&d)
+                && !curve_length
+                && !equal_derivative,
+            "slot 276 with the bond members 1 of a star, an EQUAL_PARAMETER, a curve length, or a t equal derivative \
+             d node (0x9cb1e0, 0x468d10, 0x2f4ec0, 0xaf4510) comes with task C.1ml"
+        );
+        if matches!(node.equal, Some(super::equal_distance::EqualLink::Parameter { .. })) {
+            return 4;
+        }
+        self.computer_solvability_state(d, None, &[], graph, false)
+    }
+
     /// `DCM2_equal_parameter_d_node::constraint_solvability_state(0, graph, false)` (slot 276, 0x468d10) of the
     /// EQUAL_PARAMETER d node `d` with the p nodes `p_nodes` (+328, +336) and the geometry `g4` (+320). O(1).
     ///
@@ -1442,9 +1478,10 @@ impl<F: Application> System<F> {
     /// the node of slot 172 (the base `third_node`, 0x61f1f0, reads the hx node +304, and the MIDPOINT override,
     /// 0x6f05f0, reads +320: the two give `extra[0]`), the node of slot 173 (`fourth_node`: the base, 0x61f240, gives
     /// null, and the equal dimension d node, 0x61f250, reads the hx node +360: `extra[1]`), the variable g node of a
-    /// dimension variable (the cf node +128, `DCM2_v_node::variable_g`), and the equal size of slot 77. The result
-    /// does not depend on the sequence of the nodes. Measured with `gdb` in the generated CAD model of seed 544 (step
-    /// 40): the DISTANCE 7 between two fixed points keeps the status 1.
+    /// dimension variable (the cf node +128, `DCM2_v_node::variable_g`), and the equal size of slot 77. Each caller
+    /// with `all_members` has the bond members 0, thus the computer then also holds its t nodes
+    /// (`add_t_nodes`, 0x540190). The result does not depend on the sequence of the nodes. Measured with `gdb`
+    /// in the generated CAD model of seed 544 (step 40): the DISTANCE 7 between two fixed points keeps the status 1.
     #[must_use]
     pub fn computer_solvability_state(
         &self,
@@ -1466,6 +1503,7 @@ impl<F: Application> System<F> {
             [third, fourth, variable, self.solvability_equal_size(d)]
                 .into_iter()
                 .flatten()
+                .chain(self.solvability_t_nodes(d))
                 .collect()
         } else {
             Vec::new()
@@ -1488,6 +1526,34 @@ impl<F: Application> System<F> {
         Self::solvability_of_states(&states)
     }
 
+    /// The t nodes that `DCM2_constraint_solvability_computer::add_t_nodes(d)` (0x540190) adds to the computer of the
+    /// bond members 0: the t node (+80) of the first bond (+120), then the t node of its pair (+64). An equal
+    /// derivative d node (slot 242, `equal_derivative_d_node`, is not null) adds each t node. Each other d node adds
+    /// a t node only with a bond (+528) and a t star (+536). O(1).
+    fn solvability_t_nodes(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        let equal_derivative = self.equal_derivative_class(d).is_some();
+        [first, pair]
+            .into_iter()
+            .filter_map(|h| self.bonds[h].t_node)
+            .filter(|&t| {
+                equal_derivative
+                    || self.g_nodes[t]
+                        .t_node
+                        .as_deref()
+                        .is_some_and(|data| data.bond.is_some() && data.star.is_some())
+            })
+            .collect()
+    }
+
+    /// Slot 279 of the g node `g` (`t_node`): the node itself for a t node (`DCM2_t_node::t_node`, 0xb04990), else
+    /// null (`DCM2_g_node::t_node`, 0x2775c0). The cf node of a dimension variable (0xaebce0) gives slot 279 of the g
+    /// node of its variable, which is not a t node. O(1).
+    fn slot_279_t_node(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        self.g_nodes[g].t_node.is_some().then_some(g)
+    }
+
     /// The node of slot 77 (`DCM2_d_node::equal_size`) that the computer (0x540420) holds: the equal size of an
     /// EQUAL_DISTANCE d node or of an internal equal dimension ([`Self::equal_size_of_d`]), or the equal parameter
     /// (+344) of an EQUAL_PARAMETER d node. O(1).
@@ -1501,11 +1567,12 @@ impl<F: Application> System<F> {
     /// computer is in one set, else `None` (the original then gives `global_state`). The nodes of `fixed` are not
     /// frozen. O(n) in the nodes.
     ///
-    /// Slot 279 (`t_node`) of each node is null in the port, thus each node must have a set: with the graph 0 its
-    /// original set (`DCM2_g_node::original_set`, [`GNode::original_set`]), else `my_set`. The sets must be one set S.
-    /// Then the state is 4 if slot 370 of S (`solvable_in_set(d)`, [`Self::solvable_in_set`]) gives `true`, or if `d`
-    /// has the type 49 and slot 254 (`an_interp_d_node`) gives `false`. Else the state is 2 if a node is frozen (+140
-    /// is 1), else 0.
+    /// Each node whose slot 279 (`t_node`, [`Self::slot_279_t_node`]) is null or a t node that is not fixed (+140 is
+    /// not 0) must have a set: with the graph 0 its original set (`DCM2_g_node::original_set`,
+    /// [`GNode::original_set`]), else `my_set`. The sets must be one set S, and no such node gives `None`. Then the
+    /// state is 4 if slot 370 of S (`solvable_in_set(d)`, [`Self::solvable_in_set`]) gives `true`, or if `d` has the
+    /// type 49 and slot 254 (`an_interp_d_node`) gives `false`. Else the state is 2 if a node with a null slot 279 is
+    /// frozen (+140 is 1), else 0.
     fn solvability_state_in_set(
         &self,
         d: Id<DNode>,
@@ -1522,17 +1589,26 @@ impl<F: Application> System<F> {
                 self.my_set(g)
             }
         };
-        let set = set_of(nodes[0])?;
-        if nodes.iter().any(|&g| set_of(g) != Some(set)) {
-            return None;
+        let tested = |g: &Id<GNode>| {
+            self.slot_279_t_node(*g)
+                .is_none_or(|t| self.g_nodes[t].fixed != FixedState::FIXED)
+        };
+        let mut set = None;
+        for &g in nodes.iter().filter(|g| tested(g)) {
+            let s = set_of(g)?;
+            if set.is_some_and(|x| x != s) {
+                return None;
+            }
+            set = Some(s);
         }
+        let set = set?;
         // The port has no `DCM2_interp_d_node` (0x53f5b0), thus slot 254 is the base function (0x2878c0): `false`.
         if self.solvable_in_set(set, d) || self.d_nodes[d].kind.0 == 49 {
             return Some(4);
         }
-        let frozen = nodes
-            .iter()
-            .any(|&g| !fixed.contains(&g) && self.g_nodes[g].fixed == FixedState::FROZEN);
+        let frozen = nodes.iter().any(|&g| {
+            self.slot_279_t_node(g).is_none() && !fixed.contains(&g) && self.g_nodes[g].fixed == FixedState::FROZEN
+        });
         Some(if frozen { 2 } else { 0 })
     }
 

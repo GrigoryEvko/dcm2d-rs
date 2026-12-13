@@ -56,6 +56,7 @@
 //!
 //! The other slots of the classes are named stops at their callers.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -68,6 +69,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::model::scalar_freedom;
 use crate::model::status::TStatus;
+use crate::model::vector_freedom::VectorFreedom;
 
 /// The task of the value g nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1pj";
@@ -83,6 +85,10 @@ pub enum ValueKind {
     /// 75 (`T_CURVATURE`) with a second `DCM2_scalar_freedom` (+576) for the reciprocal of the value. The equal
     /// curvatures with t nodes make it (`make_value_g_node`, 0xaf53a0).
     Curvature,
+    /// `DCM2_vec_2d_value_g_node` (0x248 bytes, vtable 0xe30a88, constructor 0xb815a0): a 2D vector value of the type
+    /// 76 (`TANGENT_VEC`) or 77 (`TANGENT_VEC_DERIVATIVE`) with a `DCM2_vec_2d_freedom` (the type 14) as its geometry.
+    /// The equal first and second derivatives with t nodes make it (`make_value_g_node`, 0xaf53a0).
+    Vector,
 }
 
 /// The data of a value g node: the fields +528 thru +575 of the classes, and the value of its geometry, a
@@ -120,6 +126,15 @@ pub struct ValueNodeData {
     /// +568 ([`Self::radius_first`]) is 0, thus the fixed value is a curvature. The numeric
     /// `initialise_variable` (0x31ebf0) reads it.
     pub fixed_is_curvature: bool,
+    /// The `DCM2_vec_2d_freedom` (+208) of a vector value: its start vector and its transforms. The constructor writes
+    /// (0, 0).
+    pub vector: VectorFreedom,
+    /// The fixed vector (+536) of a vector value: the constructor writes (0, 0), and `verify` (0xb804c0) writes it.
+    /// The byte +552 (the value comes from an ic node at +560) is 0: no path of the port sets it.
+    pub fixed_vector: Vec2,
+    /// The vector +568 of a vector value: the constructor and `initialise` (0xb80790) write (0, 0). The numeric
+    /// value (`numerical_value(true)`, 0xb81c30) of a fixed node adds it.
+    pub vector_offset: Vec2,
 }
 
 impl ValueNodeData {
@@ -140,8 +155,29 @@ impl ValueNodeData {
             second_start: 0.0,
             second_transforms: [0.0; 5],
             fixed_is_curvature: false,
+            vector: VectorFreedom {
+                start: [0.0; 2],
+                transforms: [[0.0; 5]; 2],
+                undo_for_dynamic: true,
+            },
+            fixed_vector: Vec2::ZERO,
+            vector_offset: Vec2::ZERO,
         }
     }
+}
+
+/// Stop at a slot of a scalar value (`slot`) on a vector value: the slot of `DCM2_vec_2d_value_g_node` takes a vector
+/// or has no such slot, and the caller has no vector path.
+///
+/// # Panics
+///
+/// For a vector value.
+#[track_caller]
+fn assert_scalar(data: Option<&ValueNodeData>, slot: &str) {
+    assert!(
+        data.is_none_or(|d| d.kind != ValueKind::Vector),
+        "the scalar {slot} of a DCM2_vec_2d_value_g_node (vtable 0xe30a88) has no port (task {TASK})"
+    );
 }
 
 /// Stop with the name and the address of a function of the original that reads or changes value g nodes, which the
@@ -194,11 +230,35 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn scalar_value_of(&self, v: Id<GNode>) -> f64 {
         let data = self.value_node(v).expect("a value g node has its data");
+        assert!(
+            data.kind != ValueKind::Vector,
+            "slot 380 (value) of a scalar value on a DCM2_vec_2d_value_g_node (0xb81bd0) has no port (task {TASK})"
+        );
         let state = self.globals.apply_state;
         if data.kind == ValueKind::Curvature && data.radius_first {
             return scalar_freedom::value(data.second_start, &data.second_transforms, state);
         }
         scalar_freedom::value(data.start, &data.transforms, state)
+    }
+
+    /// `DCM2_vec_2d_value_g_node::value()` (0xb81bd0) and `vec_2d_value()` (0xb80b30) of the vector value `v`: the
+    /// byte +552 is 0 in the port, thus `DCM2_vec_2d_freedom::value(true)` (0x59ac40) in the present apply state.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a value g node.
+    #[must_use]
+    pub fn vector_value_of(&self, v: Id<GNode>) -> Vec2 {
+        let data = self.value_node(v).expect("a value g node has its data");
+        data.vector.value(self.globals.apply_state)
+    }
+
+    /// `DCM2_vec_2d_value_g_node::set_vec_2d_value(x)` (0xb80770) of the vector value `v`: with the byte +552 clear,
+    /// `DCM2_vec_2d_freedom::set_value(x, false)` (0x59ad00) in the present apply state. O(1).
+    pub(crate) fn vector_value_set_value(&mut self, v: Id<GNode>, x: Vec2) {
+        let state = self.globals.apply_state;
+        self.value_data_mut(v).vector.set_value(state, x);
     }
 
     /// The two values of the freedoms of the curvature value `v` for the value `x` (the code of
@@ -228,6 +288,7 @@ impl<F: Application> System<F> {
     /// A curvature value (`DCM2_curvature_value_g_node::set_start_value`, 0x31ea50) writes the two values of
     /// [`Self::curvature_pair`]: the first into the base freedom, the second into the second freedom (+576).
     pub(crate) fn scalar_value_set_start_value(&mut self, v: Id<GNode>, x: f64) {
+        assert_scalar(self.value_node(v), "set_start_value");
         if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
             let (a, b) = self.curvature_pair(v, x);
             let data = self.value_data_mut(v);
@@ -244,6 +305,7 @@ impl<F: Application> System<F> {
     /// A curvature value (`DCM2_curvature_value_g_node::set_value`, 0x31eb20) writes the two values of
     /// [`Self::curvature_pair`] into the two freedoms with `set_value(x, false)`.
     pub(crate) fn scalar_value_set_value(&mut self, v: Id<GNode>, x: f64) {
+        assert_scalar(self.value_node(v), "set_value");
         let state = self.globals.apply_state;
         if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
             let (a, b) = self.curvature_pair(v, x);
@@ -369,6 +431,11 @@ impl<F: Application> System<F> {
     /// For the panics of [`Self::value_from`] and [`Self::value_update_caches`].
     pub(crate) fn scalar_value_initialise_value(&mut self, v: Id<GNode>, a1: bool) {
         use std::f64::consts::PI;
+        if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Vector) {
+            // Slot 367 of a vector value is its own function (0xb80820).
+            self.vector_value_initialise_value(v, a1);
+            return;
+        }
         if self.g_nodes[v].fixed.0 > 1 {
             let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[v].bonds);
             let angle = self.value_node(v).expect("a value g node has its data").dimension_type
@@ -431,7 +498,13 @@ impl<F: Application> System<F> {
     /// has 1 freedom and the fixed state 2 (free), as each node of the g node constructor with these arguments. The
     /// identity class (+144) and the concentric class (+152) are 0 from the constructor of the base.
     pub(super) fn new_value_g_node(&mut self, p: Id<Partition>, data: ValueNodeData) -> Id<GNode> {
-        let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
+        // A vector value has a `DCM2_vec_2d_freedom` (0x59ab60) of the type 14 as its geometry.
+        let kind = if data.kind == ValueKind::Vector {
+            GeometryKind::VECTOR
+        } else {
+            GeometryKind::NUMBER
+        };
+        let mut geometry = Geometry::new(kind, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());
         let v = self.insert_g_node(geometry, bonds);
@@ -454,7 +527,12 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of [`Self::scalar_value_initialise_value`].
     pub(crate) fn initialise_value_g_node(&mut self, p: Id<Partition>, v: Id<GNode>) {
-        let fixed = self.value_node(v).expect("a value g node has its data").fixed_value;
+        let data = self.value_node(v).expect("a value g node has its data");
+        if data.kind == ValueKind::Vector {
+            self.vector_value_initialise(p, v);
+            return;
+        }
+        let fixed = data.fixed_value;
         self.scalar_value_set_start_value(v, fixed);
         self.scalar_value_initialise_value(v, false);
         if self.modify_type_classes(p) {
@@ -462,6 +540,83 @@ impl<F: Application> System<F> {
             self.create_new_type_classes_of_node(p, v, tt);
         }
         self.initialise_base_g_node(p, v);
+    }
+
+    /// `DCM2_vec_2d_value_g_node::initialise()` (slot 194, 0xb80790) of the vector value `v` in the partition `p`.
+    /// O(b) in the bonds, plus the caches.
+    ///
+    /// 1. With the byte +552 clear (always in the port): the start vector of the freedom (+56) becomes the fixed vector
+    ///    (+536), then `DCM2_vec_2d_freedom::set_value(+536, false)` in the present apply state.
+    /// 2. `DCM2_value_g_node::initialise` (0xb7b340): slot 367 (`initialise_value(false)`,
+    ///    [`Self::vector_value_initialise_value`]), then the base `DCM2_g_node::initialise` (0x5fa9b0).
+    /// 3. The vector +568 becomes (0, 0).
+    ///
+    /// Measured with `gdb` in the feat session of the seed 12: the first slot 367 has no bond and keeps (0, 0).
+    ///
+    /// # Panics
+    ///
+    /// With `modify_type_classes`: the type class data of a vector value (`verify_g_type_class_data`, 0x615aa0, the
+    /// vtable 0xd96278) has no port. For the panics of [`Self::vector_value_initialise_value`].
+    fn vector_value_initialise(&mut self, p: Id<Partition>, v: Id<GNode>) {
+        let state = self.globals.apply_state;
+        let data = self.value_data_mut(v);
+        let fixed = data.fixed_vector;
+        data.vector.start = [fixed.x, fixed.y];
+        data.vector.set_value(state, fixed);
+        self.vector_value_initialise_value(v, false);
+        assert!(
+            !self.modify_type_classes(p),
+            "the type class data of a DCM2_vec_2d_value_g_node (verify_g_type_class_data, 0x615aa0) has no port \
+             (task {TASK})"
+        );
+        self.initialise_base_g_node(p, v);
+        self.value_data_mut(v).vector_offset = Vec2::ZERO;
+    }
+
+    /// `DCM2_vec_2d_value_g_node::initialise_value(a1)` (slot 367, 0xb80820) of the vector value `v`. O(b) in the bonds
+    /// of `v`, plus the caches of [`Self::value_update_caches`].
+    ///
+    /// For a free node (`DCM2_g_node::free`, +140 more than 1 as an unsigned value): the mean of
+    /// `derivative_vec_2d` ([`Self::derivative_vec_2d`]) of the t node of the ted star of each bond (slot 223 of its d
+    /// node, `ted_star_d_node`), from the head of the bond list (all the bonds, `DCM2_node_list::node_count`). The sum
+    /// starts at (0, 0) and adds each vector in the sequence of the list (`D3U_vec2::operator+=`), and the mean is
+    /// `D3U_vec2::operator/(n)` (0xb5f130: each component divided by n). A node with no bond gets (0, 0). Then with
+    /// `a1` `DCM2_vec_2d_freedom::set_value(mean, false)`, else the start vector (+56) becomes the mean. Then
+    /// `update_caches` (0xb7b2b0).
+    ///
+    /// Measured with `gdb` in the feat session of the seed 12: the two derivatives of the type 77 give the start vector
+    /// (0x4005e353f7ceda00, 0x40396147ae147ad4).
+    ///
+    /// # Panics
+    ///
+    /// For a bond whose d node is not a ted star d node (the original reads the star of a null node), and for the
+    /// panics of the derivatives and of [`Self::value_update_caches`].
+    pub(crate) fn vector_value_initialise_value(&mut self, v: Id<GNode>, a1: bool) {
+        if !matches!(self.g_nodes[v].fixed.0, 0 | 1) {
+            let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[v].bonds);
+            let mut sum = Vec2::ZERO;
+            for &h in &bonds {
+                let x = self.bonds[h].d_node;
+                let star = self
+                    .ted_star_of(x)
+                    .expect("DCM2_ted_star_d_node::ted_star (slot 223) of a bond of a vector value");
+                let t = self.gact_node(star);
+                sum = sum + self.derivative_vec_2d(t, x);
+            }
+            let mut mean = Vec2::ZERO;
+            if !bonds.is_empty() {
+                // `cvtsi2sd` of the count, then `divpd` of the two components.
+                #[allow(clippy::cast_precision_loss)]
+                let n = bonds.len() as f64;
+                mean = Vec2::new(sum.x / n, sum.y / n);
+            }
+            if a1 {
+                self.vector_value_set_value(v, mean);
+            } else {
+                self.value_data_mut(v).vector.start = [mean.x, mean.y];
+            }
+        }
+        self.value_update_caches(v);
     }
 
     /// `DCM2_t_node::make_t_value_g_node()` (0xb044f0) of the t node `t`. O(1).

@@ -728,8 +728,14 @@ impl<F: Application> System<F> {
                 (self.g_fixed_freedoms(g, true).0, 0)
             } else if t_like {
                 // Slot 88 with `true` of a node that is not a geometry: a free node (+140 more than 1,
-                // `DCM2_g_node::free`) gives 1, each other node 0, and no rigid freedoms.
-                (i32::from(node.fixed.0 > 1), 0)
+                // `DCM2_g_node::free`) gives 1, each other node 0, and no rigid freedoms. A vector value
+                // (`DCM2_vec_2d_value_g_node::fixed_freedoms`, 0xb80480) gives 2 for a free node.
+                let vector = node
+                    .value_node
+                    .as_deref()
+                    .is_some_and(|v| v.kind == crate::system::value_nodes::ValueKind::Vector);
+                let n = if vector { 2 } else { 1 };
+                (n * i32::from(node.fixed.0 > 1), 0)
             } else if star {
                 assert!(
                     node.fixed == FixedState::FREE && node.freedoms == 0,
