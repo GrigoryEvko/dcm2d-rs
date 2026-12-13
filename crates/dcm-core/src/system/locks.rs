@@ -327,6 +327,14 @@ impl<F: Application> System<F> {
             }
             // 0x273e70 and 0x272fb0 with `transformed`: (c, s) of the transform of the set (`DCM2_geometry::
             // transform`), x' = s·y + c·x and y' = c·y + (−s)·x, with no test of the identity.
+            // A set has no value, thus `bond_geometry` of the set stops here (the `matrix` seeds 4182 and 3685, the set
+            // 16 of 4182 in its second evaluate). The read of the slot with no bond geometry,
+            // `self.geometry(set).slots.read(view.state, view.angular, view.epsilon)`, takes both sessions further.
+            // Then 4182 stops at `analyse_set_symmetry` (0x4e56e0), but 3685 differs before its later stop
+            // (`analyse_set_bond`, 0x4e5e2f): `mark_misc_unresolvable_case_9` of `DCM2_mark_miscellaneous_unresolvable`
+            // (0x6b3b90) has no port, and its `DCM2_st_same_circle_line_tangent_side` (0xa88490) reads the part child
+            // line 16 two times more (`circle_near_point`, 0x5cdca0). Measured with `gdb` (task C.1qc). Thus the read
+            // waits for the port of that case.
             let t = self.bond_geometry(set).transform(&view);
             Vec2::new(t.s * d.y + t.c * d.x, t.c * d.y + (-t.s) * d.x)
         });

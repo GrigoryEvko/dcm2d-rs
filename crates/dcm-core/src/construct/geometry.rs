@@ -564,7 +564,8 @@ impl BondGeometry<'_> {
     ///
     /// A line gives slot 52 with `(true, true)`, and a linear pattern slot 94 with `(true, true)`. An ellipse gives slot
     /// 56 and a spline slot 65 ([`Self::spline_direction`]), each with `(true, true)`. An offset ellipse gives the
-    /// direction of its base ellipse. A point and a circle give (0.0, 0.0).
+    /// direction of its base ellipse. A point and a circle give (0.0, 0.0), and a copy of a point or of a circle gives
+    /// (1.0, 0.0).
     ///
     /// # Panics
     ///
@@ -616,6 +617,14 @@ impl BondGeometry<'_> {
             // base with `(true, true)`, which is the direction (slot 172) of the base: the types 4 thru 6 take slot
             // 65 in `DCM2_geometry::direction`.
             kind if super::spline_root::is_offset_curve(kind) => self.offset_base().direction(ctx),
+            // `DCM2_copy_geometry::direction(true, true)` (0x5bcff0) normalises the direction (0, 0) of its original
+            // with `D3U_vec2::normalise` (0xb5f710), which gives (1, 0) for a zero vector. Measured with `gdb` in the
+            // `matrix` seed 4182: `DCM2_t_l_l_a` of the copy of the point 5 in the compute of a symmetric pair turns
+            // the copy by the value of its bond (c = −0.98730653364989784, s = 0.1588263473489937), and the propagation
+            // of `DCM2_rigid_set_g_compute` gives that turn to the line 12.
+            GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE if self.copy => {
+                Vec2::new(1.0, 0.0)
+            }
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }
@@ -683,6 +692,21 @@ mod tests {
                 direction: Vec2::new(3.0, 4.0),
             },
         )
+    }
+
+    /// `DCM2_copy_geometry::direction(true, true)` (0x5bcff0) normalises (0, 0) to (1, 0) (`D3U_vec2::normalise`,
+    /// 0xb5f710). A point that is not a copy gives (0, 0) (`DCM2_geometry::direction`, 0x5b0bd0).
+    #[test]
+    fn a_copy_of_a_point_has_the_direction_1_0() {
+        let point = BondGeometry::new(
+            GeometryKind::POINT,
+            GeometryValue::Point {
+                position: Vec2::new(2.0, 3.0),
+            },
+        );
+        assert_eq!(point.direction(&ctx(1)), Vec2::ZERO);
+        let copy = BondGeometry { copy: true, ..point };
+        assert_eq!(copy.direction(&ctx(1)), Vec2::new(1.0, 0.0));
     }
 
     #[test]

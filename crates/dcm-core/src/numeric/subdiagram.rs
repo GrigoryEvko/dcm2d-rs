@@ -184,11 +184,13 @@ pub struct NumericG {
     /// The byte +68: `post_iteration_check` (0x75d8a0) sets it when `DCM2_invert_circle` inverts the circle of the
     /// record. Thus the bound test inverts the circle of a record one time at most. `initialise` (0x74cfc0) writes 0.
     pub inverted: bool,
-    /// `true` after the first `DCM2_numeric_geometry::zero_derivatives(L, A)` (0x74f260) of a row on the numeric
-    /// geometry (+136) of the record. The constructor (0x74dca0) calls `init` (0x74f440), which zeroes the
-    /// derivatives with the angle scale 1.0 at +40, before it writes the angle scale. A derivative function that does
-    /// not zero the derivatives (`dm_derivatives_special`, 0x3f4240) leaves the step limits (+104) of the last zero.
-    pub derivatives_zeroed: Cell<bool>,
+    /// The step limits (+104) of the numeric geometry (+136) of the record that the last derivative function of a row
+    /// wrote, or `None` before the first one. `DCM2_numeric_geometry::zero_derivatives(L, A)` (0x74f260) writes L/A
+    /// and π/8·Lg, and the function can then write its own limit (2π·Lg for the angle of two lines in
+    /// `dm_derivatives`). The constructor (0x74dca0) calls `init` (0x74f440), which zeroes the derivatives with the
+    /// angle scale 1.0 at +40, before it writes the angle scale. A derivative function that does not zero the
+    /// derivatives (`dm_derivatives_special`, 0x3f4240, and `fa_derivative`, 0x4c0100) reads these limits.
+    pub last_step_limits: Cell<Option<[f64; crate::measure::derivative::COMPONENTS]>>,
 }
 
 impl NumericG {
@@ -219,7 +221,7 @@ impl NumericG {
             minor_radius_to: 0,
             scale_scale: 1.0,
             inverted: false,
-            derivatives_zeroed: Cell::new(false),
+            last_step_limits: Cell::new(None),
         }
     }
 
