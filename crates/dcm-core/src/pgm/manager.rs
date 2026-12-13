@@ -35,6 +35,13 @@ pub trait ProfileManager: PgmFrustum {
         mode: i32,
     ) -> (i32, i32);
 
+    /// Slot 14: `move_and_evaluate(n, gs, mats, values1, values2, mode)` of an active PGM
+    /// (`dimension_system::move_and_evaluate`, 0x3a8320, after `setup_move_and_evaluate_for_pgm`, 0x817df0, in place
+    /// of `DCM2_idim_sys_manager::move_and_evaluate`). The profile manager moves with the slots of the interface
+    /// `itf`. `mode` is the `DCM_solving_mode` value of the call. The result is the `DCM_m_and_e_outcome` value of the
+    /// call.
+    fn move_and_evaluate(&self, itf: &mut dyn Interface, moves: &[crate::system::manager::Move], mode: i32) -> i32;
+
     /// Slot 22: `undo_evaluation(mode)` of an active PGM (`dimension_system::undo_evaluation`, 0x3aabc0, in place of
     /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)`). The profile manager undoes with the slots of the
     /// interface `itf`. `mode` is the `DCM_undo_mode` value of the call.

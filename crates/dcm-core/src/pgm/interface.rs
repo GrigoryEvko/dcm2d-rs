@@ -12,6 +12,7 @@ use dcm_types::ffi;
 
 use super::{not_ported, slot_not_ported};
 use crate::model::arena::Id;
+use crate::system::nodes::GNode;
 use crate::system::refresh::ManagerCall;
 use crate::system::{Partition, System};
 
@@ -39,6 +40,24 @@ pub trait Interface {
     /// Slot 71 `internal_transform_and_evaluate(mode, &evaluation, &result, a5, a6, iteration)` (0x8107e0): the
     /// status (always 0), the `DCM_evaluation_type`, and the `DCM_dragging_result`.
     fn internal_transform_and_evaluate(&mut self, mode: i32, a5: bool, a6: bool, iteration: i32) -> (u8, i32, i32);
+
+    /// Slot 91 `update_moved_internal_parametrics(n, gs, mats)` (0x810f50): the status of the slot. `matrices` has an
+    /// entry for each node, `None` for a null array.
+    fn update_moved_internal_parametrics(&mut self, nodes: &[Id<GNode>], matrices: &[Option<[[f64; 3]; 3]>]) -> u8;
+
+    /// Slot 92 `apply_move_transforms(n, gs, mats, values1, values2)` (0x810fc0): the status of the slot. `values1` and
+    /// `values2` tell if the two arrays of values are not null.
+    fn apply_move_transforms(
+        &mut self,
+        nodes: &[Id<GNode>],
+        matrices: Option<&[[[f64; 3]; 3]]>,
+        values1: bool,
+        values2: bool,
+    ) -> u8;
+
+    /// Slot 72 `internal_move_and_evaluate(mode, a2, &evaluation, a5, a6, iteration)` (0x810860): the status (always
+    /// 0) and the `DCM_evaluation_type` of the output.
+    fn internal_move_and_evaluate(&mut self, mode: i32, args: super::move_evaluate::InternalMove) -> (u8, i32);
 
     /// Slot 46 `update_geometry_cache(type)` (0x80faf0).
     fn update_geometry_cache(&mut self, kind: i32) -> u8;
@@ -555,6 +574,30 @@ impl<F: Application> Interface for System<F> {
         let (evaluation, result) = self.pgm_internal_transform_and_evaluate(mode, a5, a6, iteration);
         self.send_frustum_reads();
         (0, evaluation, result as i32)
+    }
+
+    fn update_moved_internal_parametrics(&mut self, nodes: &[Id<GNode>], matrices: &[Option<[[f64; 3]; 3]>]) -> u8 {
+        let ok = System::update_moved_internal_parametrics(self, nodes, matrices);
+        self.send_frustum_reads();
+        status(ok)
+    }
+
+    fn apply_move_transforms(
+        &mut self,
+        nodes: &[Id<GNode>],
+        matrices: Option<&[[[f64; 3]; 3]]>,
+        values1: bool,
+        values2: bool,
+    ) -> u8 {
+        let ok = self.pgm_apply_move_transforms(nodes, matrices, values1, values2);
+        self.send_frustum_reads();
+        status(ok)
+    }
+
+    fn internal_move_and_evaluate(&mut self, mode: i32, args: super::move_evaluate::InternalMove) -> (u8, i32) {
+        let evaluation = self.pgm_internal_move_and_evaluate(mode, args);
+        self.send_frustum_reads();
+        (0, evaluation)
     }
 
     fn set_pgm_main_solving_loop_flag(&mut self, flag: bool) {

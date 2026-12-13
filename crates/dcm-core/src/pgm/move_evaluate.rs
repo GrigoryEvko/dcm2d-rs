@@ -45,9 +45,10 @@
 //!   `solve_numerically` (each J and r before agree in all bits, also of the pre-solves): r agrees, J(1, 0) and J(0, 1)
 //!   differ by 1 ULP (`bfd051a75a63ff75` in the original, `…74` in the port), and the entries of the columns 6 and 7
 //!   in the last 16 bits. Thus a derivative of the rows differs in its last bits after the 7th loop.
-//! - The `NODE_HANDLE` numbers (the seeds 1035, 1143, 1393, 2010, 2823, 4992): the handle counter counts the s
-//!   nodes, the equal handlers, and the interpolation conditions. Not measured; the copies of the dependee solvers take
-//!   handles.
+//! - The `NODE_HANDLE` numbers (the seeds 1035, 1143, 1393, 2010, 2823, 4992): fixed in task C.1qj. `gdb` in 3628
+//!   (a break on `DCM2_io_handled::DCM2_io_handled`, 0x663950): each internal evaluate of the original takes 88
+//!   more handles, the copies and the COINCIDENT d nodes of a second `initialise` of the dependee solver of each hub.
+//!   Refer to `initialise_dependee_solvers` of the module `dependee_solver`.
 //! - The other seeds of the debug transmit (592, 947, 2725, 3100, 3933): the line `IS PNODE 1`, fixed in task C.1qj.
 
 use dcm_frustum::app::Application;

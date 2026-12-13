@@ -2017,9 +2017,12 @@ impl<F: Application> System<F> {
         if s.rigid {
             self.update_rigid_spline_entry(g, s);
         }
+        // `store_computed` (0x5dd350) is `DCM2_spl_2d::reload` of the copy of the apply state: the control points with
+        // the transform of the spline in the state (the pgm seeds 1830 and 3162: a rigid spline entry with the solved
+        // transforms in the slots 0 and 1 gives the transformed control points to the next debug transmit).
         let i = crate::system::spline_regenerate::computed_index(self.globals.apply_state);
-        let spline = self.spline_mut(g);
-        spline.computed[i] = spline.curve.clone();
+        let copy = self.reload_curve(g);
+        self.spline_mut(g).computed[i] = copy;
     }
 
     /// The path of the flag +872 of `DCM2_spline_position_cache::update_geometry_transforms_from_cache(true, false)`

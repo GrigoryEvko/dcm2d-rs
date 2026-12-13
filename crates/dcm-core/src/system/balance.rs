@@ -302,8 +302,9 @@ impl<F: Application> System<F> {
     /// 4. The resolving biases of the unknown list, as in `initialise_nodes`: the propagation flag (+2532) and
     ///    `count_resolving_bias_data`. `initialise_after_constraints` and `initialise_before_preprocess` do nothing
     ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
-    /// 5. [`Self::process_simple_dependence_constraints`]. The manager globals byte +247 is 0, thus
-    ///    `initialise_dependee_solvers` does not run. The apply-transforms state 2,
+    /// 5. [`Self::process_simple_dependence_constraints`]. With the manager globals byte +247 (1 by default),
+    ///    `initialise_dependee_solvers` (0x727000) on the unknown list. The
+    ///    apply-transforms state 2,
     ///    `reset_geometry_for_compute` and `reset_positioned` on the unknown list. The d node `reset_transform` has no
     ///    state in the port.
     /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained(false)`, and the
@@ -376,6 +377,10 @@ impl<F: Application> System<F> {
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
         self.process_simple_dependence_constraints(p);
+        if self.globals.backdoor.maintain_dependee_constraints {
+            let unknown = self.partitions[p].unknown;
+            self.initialise_dependee_solvers(unknown);
+        }
         self.globals.apply_state = ApplyState(2);
         for &g in &nodes {
             self.reset_geometry_for_compute(g);
