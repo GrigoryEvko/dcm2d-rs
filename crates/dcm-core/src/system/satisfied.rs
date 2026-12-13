@@ -318,6 +318,21 @@ impl<F: Application> System<F> {
             // Slot 107 of `DCM2_t_star_d_node` (0xb2d620).
             return self.t_star_satisfied(d);
         }
+        if node.ted.is_some() {
+            // Slot 107 of `DCM2_ted_d_node` (0xaf35c0).
+            return self.ted_d_satisfied(d);
+        }
+        if let Some(star) = self.ted_star_of(d) {
+            // Slot 107 of `DCM2_ted_star_d_node` (0xaf3a00).
+            return self.ted_star_satisfied(star);
+        }
+        if node
+            .t_d
+            .is_some_and(|class| class.kind == super::t_nodes::TDKind::EqualDerivative)
+        {
+            // Slot 107 of `DCM2_t_equal_derivative_d_node` (0xaf4b10).
+            return self.t_equal_derivative_satisfied(d);
+        }
         // Decompiled lines 324 thru 328: after the handler +288 and the transforms of the two ends, slot 122
         // (`is_a_minimum`, 0x6f2670 of a `DCM2_minimum_d_node`) goes to LABEL_20, the result `true`. Measured with `gdb`
         // in the CAD model 1168: the minimum d node of a last chance after `minimise` gives 1.

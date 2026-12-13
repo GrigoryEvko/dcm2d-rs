@@ -335,6 +335,7 @@ impl<F: Application> System<F> {
             kind: StarKind::Symmetry,
             d_nodes: [None; 3],
             origin: d,
+            aligned: true,
         }));
         node.rigid_star = Some(RigidStarData {
             component: BOTH_COMPONENTS,
@@ -548,6 +549,10 @@ impl<F: Application> System<F> {
     /// For a star d node of a different type.
     #[must_use]
     pub fn star_d_node_satisfied(&self, d: Id<DNode>) -> bool {
+        if let Some(star) = self.ted_star_of(d) {
+            // Slot 107 of `DCM2_ted_star_d_node` (0xaf3a00).
+            return self.ted_star_satisfied(star);
+        }
         match self.d_nodes[d].kind.0 {
             40 | 41 => self.symmetry_star_satisfied(d),
             62 => self.patt2d_star_satisfied(d),

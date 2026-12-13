@@ -964,6 +964,13 @@ impl<F: Application> System<F> {
         if self.equal_relative_transform_d(d).is_some() {
             return self.equal_relative_transform_compute_output_status(d, s);
         }
+        if self.d_nodes[d]
+            .t_d
+            .is_some_and(|c| c.kind == super::t_nodes::TDKind::EqualDerivative)
+        {
+            // Slot 42 of `DCM2_t_equal_derivative_d_node` (0xaf4ee0).
+            return self.t_equal_derivative_output_status(d, s);
+        }
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }

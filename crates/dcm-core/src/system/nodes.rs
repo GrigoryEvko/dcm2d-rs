@@ -835,6 +835,10 @@ pub struct DNode {
     /// The fields of a `DCM2_application_equal_t_node` (vtable 0xe26e48): the EQUAL_T (72) of `DCM_add_dp` between two
     /// t parameter nodes. `None` for a d node of a different class. Refer to [`super::t_nodes::AppEqualT`].
     pub app_equal_t: Option<super::t_nodes::AppEqualT>,
+    /// The fields of a `DCM2_ted_d_node` (vtable 0xe242d0): the d node between a geometry with no t node and the
+    /// scalar value g node of a `DCM2_t_equal_derivative_d_node`. `None` for a d node of a different class. Refer to
+    /// [`super::t_nodes::TedDNodeClass`].
+    pub ted: Option<super::t_nodes::TedDNodeClass>,
 }
 
 impl Linked for DNode {
