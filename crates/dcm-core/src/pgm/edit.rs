@@ -1,14 +1,12 @@
 //! The edit slots of the interface that change a node or a partition with no solve: 12 `set_rigidity`, 26
-//! `restore_all_application_bonds`, 97 `undo_geometry_and_help_point_positions`, 115 `set_constraint`, 122
-//! `set_status`, and 198 `reset`.
+//! `restore_all_application_bonds`, 95 `internal_undo`, 97 `undo_geometry_and_help_point_positions`, 115
+//! `set_constraint`, 122 `set_status`, and 198 `reset`.
 //!
-//! Slot 95 (`internal_undo`, 0x811130) stays a stop: `DCM2_idim_sys_manager::undo_evaluation(mode, false)` with the
-//! port of `DCM_undo_evaluation` gave 18 differences in the `pgm` profile (the seed 45: the internal status 16 in
-//! place of 11 after the undo to the previous state, thus the stored statuses of the PGM solves before it differ).
-//! Task C.1ou measured the port again: 27 differences of 321 sessions and no agreement. The usual first difference
-//! is the internal status after `internal_undo(DCM_UNDO_TO_PREVIOUS)`: the original gives 10 for a g node
-//! (`g_internal_status`, the seeds 45, 2281, 2880) and for a d node (`d_internal_status`, the seeds 1490, 2247), where
-//! the port gives the inter status 15 or 1. Thus the inter status slot (+88) after the PGM evaluate script differs.
+//! The earlier differences after slot 95 (task C.1ou: the internal status 15 or 1 in place of 10 after
+//! `internal_undo(DCM_UNDO_TO_PREVIOUS)`) had two causes in the solve before the undo, both measured with `gdb` (task
+//! C.1pq): the entries of the nodes info cache of slot 51 that `end_of_resolve` updates
+//! (`System::update_info_entries_from_current`, the seed 45), and the members of a set that the numeric resolve gives
+//! the status 11 (`DCM2_set_g_node::resolve_numerically`, the seeds 500 and 3341).
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::UndoMode;
@@ -159,6 +157,15 @@ impl<F: Application> System<F> {
                 _ => return,
             }
         }
+    }
+
+    /// Slot 95 `internal_undo(mode)` (0x811130): `DCM2_idim_sys_manager::undo_evaluation(mode, false)` (0x69b740).
+    /// The virtual `allowed_to_undo` of the base class is true, thus the manager calls
+    /// `undo_evaluation_internal(0, null, mode, false, false)` (0x69b440, [`Self::undo_evaluation_internal`]) with no
+    /// output. The timer gives no callback, and the status is 0. O(n) in the partitions and the nodes.
+    pub fn pgm_internal_undo(&mut self, mode: UndoMode) {
+        self.undo_evaluation_internal(mode, false);
+        self.send_frustum_reads();
     }
 
     /// Slot 92 `apply_move_transforms(n, gs, mats, values1, values2)` (0x810fc0):

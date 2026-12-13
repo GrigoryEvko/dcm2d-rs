@@ -564,6 +564,39 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The cache part of `DCM2_s_node::set_statuses_from_current(true)` (0x9d6ae0) for the nodes `walked` of
+    /// `end_of_resolve`, each with its status in the apply state. O(n + w) in the entries and the walked nodes.
+    ///
+    /// The constructor of an entry of the nodes info cache (0x723f00, `set_cache_pointer` 0x9d6ef0) keeps the entry in
+    /// the status record of its node (+104). With the argument `true`, if the internal status of the entry (+24) and
+    /// its stored status (+28) are each 16 or 1, the two get the status of the node in the apply state. Thus slot 77
+    /// (`update_node_undo_statuses_from_internal_cache`) writes the statuses of the resolve into the stored statuses
+    /// of a node that was new or not consistent at the time of slot 51. Measured with `gdb` in the `pgm` seed 45: the
+    /// point of app#12 gets +84 = +88 = 11 from `end_of_resolve` in the internal evaluate of slot 70, and slot 77
+    /// writes 11 again from its entry. Thus `internal_undo(DCM_UNDO_TO_PREVIOUS)` gives back 11, and slot 142 gives
+    /// 10.
+    pub(crate) fn update_info_entries_from_current(&mut self, walked: &[(InfoNode, i32)]) {
+        let Some(cache) = self.pgm.info_cache.as_mut() else {
+            return;
+        };
+        if walked.is_empty() {
+            return;
+        }
+        // The first entry of each node: `set_cache_pointer` keeps only one entry in the record of a node.
+        let mut index = std::collections::HashMap::with_capacity(cache.len());
+        for (i, entry) in cache.iter().enumerate() {
+            index.entry(entry.node).or_insert(i);
+        }
+        for &(node, status) in walked {
+            let Some(&i) = index.get(&node) else { continue };
+            let entry = &mut cache[i];
+            if matches!(entry.stored, 16 | 1) && matches!(entry.status, 16 | 1) {
+                entry.status = status;
+                entry.stored = status;
+            }
+        }
+    }
+
     /// `DCM2_idim_sys_manager::toggle_status_caches()` (0x818580) of slot 76 (0x8109f0): with a nodes info cache
     /// (+2464), `toggle_status` of each entry with a node (`DCM2_nodes_info_cache::toggle_status_caches`, 0x7239b0).
     /// The result is `true`. O(n) in the entries.
@@ -965,6 +998,29 @@ mod tests {
             node.stored_status,
             [7, 13],
             "+84 gets +28 and +88 the cached internal status"
+        );
+    }
+
+    #[test]
+    fn the_resolve_writes_its_statuses_into_the_entries_of_new_nodes() {
+        let (mut s, g) = system();
+        let p = s.main;
+        // `gdb` measured the pgm seed 45: slot 51 caches the point of app#12 with the constructor statuses 16 and 16.
+        // `end_of_resolve` of slot 70 gives the point 11, and slot 77 then writes +84 = +88 = 11.
+        s.g_nodes[g[1]].s_status = [16, 16, 16];
+        s.g_nodes[g[1]].stored_status = [16, 16];
+        s.g_nodes[g[0]].s_status = [10, 16, 16];
+        s.g_nodes[g[0]].stored_status = [11, 16];
+        let mut cache = Vec::new();
+        s.cache_node_statuses(p, &mut std::collections::HashSet::new(), &mut cache);
+        s.pgm.info_cache = Some(cache);
+        s.update_info_entries_from_current(&[(InfoNode::G(g[1]), 11), (InfoNode::G(g[0]), 12)]);
+        assert!(s.update_node_undo_statuses_from_internal_cache());
+        assert_eq!(s.g_nodes[g[1]].stored_status, [11, 11]);
+        assert_eq!(
+            s.g_nodes[g[0]].stored_status,
+            [11, 10],
+            "an entry whose statuses are not 16 or 1 keeps them"
         );
     }
 

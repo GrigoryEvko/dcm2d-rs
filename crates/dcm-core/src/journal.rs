@@ -879,7 +879,7 @@ pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, flush:
         s,
         "DCM_debug_xmit",
         write,
-        |s| crate::journal_xmit::debug_xmit(s, name, n, true, flush != 0),
+        |s| crate::journal_xmit::debug_xmit(s, name, n, true, true, flush != 0),
         |l, &written| {
             write(l);
             l.returning().boolean(i32::from(written));

@@ -36,9 +36,16 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)` (0x69b740). The virtual `allowed_to_undo` of the base
     /// class is true, thus the manager calls [`Self::undo_evaluation_internal`] with the output. The timer gives no
     /// callback. O(n) in the partitions and the nodes.
+    ///
+    /// With a profile manager whose slot 5 answers `true` (an active PGM), slot 22 of the profile manager gets the
+    /// undo in place of the manager function, with the interface.
     pub fn undo_evaluation(&mut self, mode: UndoMode) {
         self.assert_no_frustum_reads();
-        self.pgm_solve_test(crate::pgm::Solve::UndoEvaluation);
+        if let Some(manager) = self.pgm.shared_manager().filter(|m| m.is_active()) {
+            manager.undo_evaluation(self, mode as i32);
+            self.send_frustum_reads();
+            return;
+        }
         self.undo_evaluation_internal(mode, true);
         self.send_frustum_reads();
     }

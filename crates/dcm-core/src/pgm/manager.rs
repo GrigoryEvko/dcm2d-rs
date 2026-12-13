@@ -22,6 +22,11 @@ pub trait ProfileManager: PgmFrustum {
     /// [`Self::evaluate`], with the integer `flag` of the call.
     fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
 
+    /// Slot 22: `undo_evaluation(mode)` of an active PGM (`dimension_system::undo_evaluation`, 0x3aabc0, in place of
+    /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)`). The profile manager undoes with the slots of the
+    /// interface `itf`. `mode` is the `DCM_undo_mode` value of the call.
+    fn undo_evaluation(&self, itf: &mut dyn Interface, mode: i32);
+
     /// Slot 5: is the PGM active. `dimension_system::evaluate` (0x3a9350) and the other solves of the C++ layer send
     /// the solve to the profile manager when the answer is `true`.
     fn is_active(&self) -> bool;
@@ -51,7 +56,24 @@ pub trait ProfileManager: PgmFrustum {
     /// Slot 112: the PGM part `kind` of the debug transmit file (`DCM2_debug_xmit::xmit_pgm_list(kind)`, 0x348aa0,
     /// which returns the C++ `bool` of the slot). `dimension_system::debug_xmit` (0x3b0c20) gives the answer of the
     /// part 0x400 to the application.
-    fn xmit_pgm_list(&self, kind: u32) -> bool;
+    ///
+    /// `counters` are the four counters of the writer (+16, +20, +28, and +24, the input buffer of the slot after
+    /// `pshufd 0xB4`). The second result is the output buffer: the writer fills it with −1 (`pcmpeqd`) before the
+    /// call, and the profile manager writes the counters of its part into it. The writer then takes its counters
+    /// from it (refer to `Writer::pgm_list` in the module `journal_xmit`).
+    fn xmit_pgm_list(&self, kind: u32, counters: [i32; 4]) -> (bool, [i32; 4]);
+
+    /// Slot 110: the PGM part of a debug transmit starts (`DCM2_debug_xmit::initialise`, 0x337830, after the header).
+    /// The profile manager can ask the transmit tags of the interface `itf` (the slots 205 thru 207).
+    fn start_pgm_xmit(&self, itf: &mut dyn Interface);
+
+    /// Slot 1: the text of the PGM version for the display list (`debug_xmit_ostream`, 0x6942a9), in a buffer of
+    /// `size` bytes that holds "-1". The result is the text that the profile manager writes, or `None` for no write.
+    fn pgm_version_text(&self, size: i32) -> Option<String>;
+
+    /// Slot 111: the PGM part of a debug transmit ends (`DCM2_debug_xmit::end_pgm_xmit`, 0x349ff0, in the destructor
+    /// 0x337490 before the footer).
+    fn end_pgm_xmit(&self);
 
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
@@ -78,4 +100,8 @@ pub trait ProfileManager: PgmFrustum {
     /// Slot 107: does the profile manager write the lines of `DCM_journal_by_ptr` itself. With `true`,
     /// `journal_by_ptr` (0x3b22d0) writes no lines and sends no message of the resolutions.
     fn writes_journal_by_ptr(&self) -> bool;
+
+    /// Slot 2: the manager of the dimension system goes. The destructor of `DCM2_idim_sys_manager` (0x689b20) calls it
+    /// first, after `erase_all` of `DCM_delete_dimension_system`.
+    fn manager_deleted(&self);
 }

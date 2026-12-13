@@ -168,7 +168,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::add_pgm_loop_*_d` (0x68f140) asks the slot `allowed_to_add_v` of the manager (the base
     /// function, thus always), and calls the add of the main partition: the reset `reset(false, false, true, false)`
     /// (0x641bd0), the constructor of the node with the frustum pointer of slot 98 of the profile manager, the head of
-    /// the high-level list, and `update_cache_for_PGM(true)` (0x80e160): the value from the frustum function
+    /// the high-level list, the next s node handle (`DCM2_io_handled`, refer to `take_handle`), and
+    /// `update_cache_for_PGM(true)` (0x80e160): the value from the frustum function
     /// `dimension_value` of the frustum pointer, except for a centroid. Then the manager deletes its two checkers.
     ///
     /// # Panics
@@ -190,6 +191,10 @@ impl<F: Application> System<F> {
             node.value = self.app.dimension_value(frustum);
         }
         let h = self.pgm.nodes.insert(node);
+        // The constructor of `DCM2_d_node` (0x405980) is an s node constructor (0x9d6c40): the node takes the next
+        // handle. Measured in the `pgm` seed 1779: with no handle of the loop nodes, the NODE_HANDLE of the equation
+        // of slot 21 in a later transmit section was 7 less than in the original, for the 7 adds of loops before it.
+        self.take_handle(crate::system::delete::l_handle(h));
         self.pgm.order.insert(0, h);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
