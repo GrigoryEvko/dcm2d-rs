@@ -227,7 +227,7 @@ use last_evaluation_type_p_row as ub5;
 
 /// The models with a proven undefined behaviour of the original, one row for each model. A row comes only from a
 /// measurement with `gdb`. There is no pattern: each row names one (profile, seed) pair, and each seed of the API rows
-/// has its own measurement (tasks C.1oa, C.1ol, C.1ox, and C.1pf: 249 seeds of `DCM_help_parameters`, 103 seeds of
+/// has its own measurement (tasks C.1oa, C.1ol, C.1ox, C.1pf and C.1py: 250 seeds of `DCM_help_parameters`, 103 seeds of
 /// `DCM_last_evaluation_type_p`; task C.1ph: 3 wide seeds of `DCM2_r_node::satisfied`).
 #[rustfmt::skip]
 pub const ORIGINAL_UB: &[OriginalUb] = &[
@@ -275,6 +275,8 @@ pub const ORIGINAL_UB: &[OriginalUb] = &[
     ub2(439), ub2(3782), ub2(4216), ub2(4851),
     // The seed that reaches the path after the merge of task C.1ow (the proof of task C.1pf).
     ub2(3754),
+    // The seed that reaches the path after the general help points of task C.1py (its proof).
+    ub2(83),
     ub5(53), ub5(74), ub5(162), ub5(222), ub5(240), ub5(323), ub5(327), ub5(432), ub5(434), ub5(697),
     ub5(715), ub5(839), ub5(845), ub5(954), ub5(1009), ub5(1101), ub5(1142), ub5(1183), ub5(1200), ub5(1312),
     ub5(1330), ub5(1392), ub5(1486), ub5(1551), ub5(1567), ub5(1620), ub5(1666), ub5(1718), ub5(1793), ub5(1867),
@@ -331,7 +333,7 @@ mod tests {
         keys.sort();
         keys.dedup();
         assert_eq!(keys.len(), count);
-        assert_eq!(count, 1 + 249 + 103 + 3);
+        assert_eq!(count, 1 + 250 + 103 + 3);
     }
 
     #[test]
