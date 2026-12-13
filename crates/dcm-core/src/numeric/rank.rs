@@ -623,25 +623,29 @@ impl<F: Application> System<F> {
     }
 
     /// The step limits (+104) of the numeric geometry `g` of the record `r` for a derivative function that does not
-    /// zero the derivatives (`dm_derivatives_special`, 0x3f4240, and `fa_derivative`, 0x4c0100): the step limits of
-    /// the last `zero_derivatives` (0x74f260). After a row of another function ([`NumericG::derivatives_zeroed`])
-    /// that is `zero_derivatives` with the angle scale of `g`. Else it is the one of `init` (0x74f440) in the
-    /// constructor (0x74dca0), with the angle scale 1.0 at +40. O(1).
+    /// zero the derivatives (`dm_derivatives_special`, 0x3f4240, and `fa_derivative`, 0x4c0100): the step limits that
+    /// the last derivative function of a row wrote ([`NumericG::last_step_limits`]). Before the first one, they are
+    /// the limits of `init` (0x74f440) in the constructor (0x74dca0), with the angle scale 1.0 at +40. O(1).
     ///
     /// Measured with `gdb` in the `matrix` session of the seed 1343 (the first `solve_constraints` of a
     /// `seek_numerical`, the compare at 0x708e64): the line of two TANGENT rows with a specified alignment has the
     /// step limit π/8 (0.39269908169872414) for its angle component, with the angle scale 1.0642888637611128 at +40
     /// of its numeric geometry. Thus the scale of the step of that Newton iteration is 0.56346088988609788.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 2644 (the second step of a subdiagram of 14 columns): the line 10 has
+    /// the angle scale 0.71308995202306336. The ANGLE row of two lines (`dm_derivatives`) comes first and writes the
+    /// step limit 4.4804763092487079 (2π·Lg) of its angle component. Then four calls of `fa_derivative` read that
+    /// limit. π/8·Lg (0.28002976932804424) scaled the step of the port.
     #[must_use]
     pub fn stale_step_limits(
         &self,
         r: &NumericG,
         g: &NumericGeometry,
     ) -> [f64; crate::measure::derivative::COMPONENTS] {
-        let res = &self.globals.resolutions;
-        if r.derivatives_zeroed.get() {
-            return zero_derivatives(g, res.linear, res.angular).step_limits;
+        if let Some(limits) = r.last_step_limits.get() {
+            return limits;
         }
+        let res = &self.globals.resolutions;
         let init = NumericGeometry { angle_scale: 1.0, ..*g };
         zero_derivatives(&init, res.linear, res.angular).step_limits
     }
@@ -1012,7 +1016,13 @@ impl<F: Application> System<F> {
     /// The record of a set member (`in_numerical_set`, [`Self::numerical_set_record`]) first changes its derivatives
     /// into the derivatives of its set (`convert_to_set_derivatives`, [`Self::convert_to_set_derivatives`]). Then the
     /// record of the set (`use_numericg` of the member) gives the components and the columns. Each row calls the
-    /// conversion of an end immediately before the write of that end.
+    /// conversion of an end immediately before the write of that end. A child record (+60 not 0) writes with the
+    /// record of its parent, as `use_numericg` (0xab0670) gives it.
+    ///
+    /// Measured with `gdb` in the `matrix` seed 4899: in the third Newton step of a 33-column subdiagram,
+    /// `post_iteration_check` gave the radius of the circle record 8 the fixed type 4, and its three child records kept
+    /// the type 0. The J of the original has no entry in the radius column 9. The port wrote −1 in the rows 9 and 15
+    /// from the child records, and the step differed by 2e-14.
     pub(crate) fn write_derivative_terms(
         &self,
         s: &Subdiagram,
@@ -1026,8 +1036,9 @@ impl<F: Application> System<F> {
     }
 
     /// [`Self::write_derivative_terms`] with `zeroed`: `true` if the derivative function of the row zeroed the
-    /// derivatives of the numeric geometry of `r` (`zero_derivatives`, 0x74f260), which then counts for
-    /// [`NumericG::derivatives_zeroed`]. `dm_derivatives_special` (0x3f4240) gives `false`. O(k) in the freedoms.
+    /// derivatives of the numeric geometry of `r` (`zero_derivatives`, 0x74f260). Then the step limits of
+    /// `derivatives` become [`NumericG::last_step_limits`]. `dm_derivatives_special` (0x3f4240) and `fa_derivative`
+    /// (0x4c0100) give `false`: they read those limits and write no new ones. O(k) in the freedoms.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn write_derivative_terms_of(
         &self,
@@ -1040,7 +1051,7 @@ impl<F: Application> System<F> {
         zeroed: bool,
     ) {
         if zeroed {
-            r.derivatives_zeroed.set(true);
+            r.last_step_limits.set(Some(derivatives.step_limits));
         }
         let converted;
         let (r, derivatives) = match self.numerical_set_record(s, r) {
@@ -1049,6 +1060,13 @@ impl<F: Application> System<F> {
                 (set, &converted)
             }
             None => (r, derivatives),
+        };
+        // `use_numericg(g)` (0xab0670) gives the parent record (+60) of a child record. The fixed types, the columns,
+        // and the byte +52 come from that record: after `radius_bounds` fixes a radius of the parent (the type 4), the
+        // children keep the type 0, and the original writes no derivative of that radius.
+        let r = match r.children {
+            0 => r,
+            parent => s.record(super::children::index_record(parent)),
         };
         let angle = if r.angle_reversed {
             self.subdiagram_angle_component(s, r.node)
@@ -1302,6 +1320,40 @@ mod tests {
         let rank = s.subdiagram_matrix_rank(&sub, false, 1);
         assert_eq!((rank.rank, rank.count), (4, 0));
         assert!(rank.estimate > 0.0 && rank.estimate < 1.0);
+    }
+
+    /// A child record (+60) writes its derivatives with the fixed types of its parent, as `use_numericg` (0xab0670)
+    /// gives it: a component that the parent has fixed (the type 4) gets no entry, although the child keeps the
+    /// type 0 (the `matrix` seed 4899).
+    #[test]
+    fn a_child_record_writes_with_the_fixed_types_of_its_parent() {
+        let (s, mut sub) = jiggled();
+        let i = sub
+            .g
+            .iter()
+            .position(|r| s.geometry(r.node).kind.0 == 0)
+            .expect("a point member");
+        let mut child = sub.g[i].clone();
+        let derivatives = GeometryDerivatives {
+            values: [1.0, -2.0, 0.0, 0.0, 0.0, 0.0],
+            step_limits: [1.0e9; crate::measure::derivative::COMPONENTS],
+        };
+        let side = sub.g.iter().map(|r| r.columns.len()).sum::<usize>().max(4);
+        let write = |sub: &Subdiagram, child: &NumericG| {
+            let mut j = Matrix::zeros(side, side);
+            let mut limits = vec![1.0e9; side];
+            s.write_derivative_terms(sub, child, 0, &derivatives, &mut j, &mut limits);
+            (0..side).filter(|&c| j.get(0, c) != Some(0.0)).collect::<Vec<_>>()
+        };
+        let columns: Vec<usize> = child
+            .columns
+            .iter()
+            .map(|&c| usize::try_from(c).expect("a column"))
+            .collect();
+        assert_eq!(write(&sub, &child), columns);
+        sub.g[i].fixed[1] = 4;
+        child.children = i32::try_from(i + 1).expect("a small index");
+        assert_eq!(write(&sub, &child), [columns[0]]);
     }
 
     /// The step limit is `2·S_o` for a small model, and the model size L/A for a large box.
