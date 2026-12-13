@@ -260,21 +260,16 @@ impl<F: Application> System<F> {
     /// ([`value_type_of`]). The constructor writes +536 = 0.0, +544 = 0, and +552 = +560 = null, and slot 41
     /// (`verify_g_type_class_data`, 0x615a00) makes the type class data, which the port makes when it reads it. The
     /// type 20 makes a `DCM2_curvature_value_g_node` (constructor 0x31eeb0): the scalar value of the type 75 with +568
-    /// = 0 and the second scalar freedom (+576, `DCM2_scalar_freedom(null, g2, globals, 1, 13)`).
-    ///
-    /// # Panics
-    ///
-    /// For the types 21 and 22 (`DCM2_vec_2d_value_g_node`, constructor of 0x248 bytes).
+    /// = 0 and the second scalar freedom (+576, `DCM2_scalar_freedom(null, g2, globals, 1, 13)`). The types 21 and 22
+    /// make a `DCM2_vec_2d_value_g_node` (constructor 0xb815a0) of the value type 76 or 77: a new
+    /// `DCM2_vec_2d_freedom(null, g2, globals, 1)` (0x59ab60) as its geometry, +536 = (0, 0), +552 = 0, +560 = null,
+    /// and +568 = (0, 0).
     pub(crate) fn make_ted_value_g_node(&mut self, p: Id<Partition>, kind: ConstraintKind) -> Option<Id<GNode>> {
         let value_type = value_type_of(kind)?;
         let class = match kind.0 {
             19 | 36 => ValueKind::Scalar,
             20 => ValueKind::Curvature,
-            _ => super::t_node_stop(
-                "the DCM2_vec_2d_value_g_node of an EQUAL_FIRST_DERIVATIVE or an EQUAL_SECOND_DERIVATIVE in \
-                 DCM2_t_equal_derivative_d_node::make_value_g_node",
-                0xaf_53a0,
-            ),
+            _ => ValueKind::Vector,
         };
         let data = ValueNodeData::new(class, value_type, None);
         Some(self.new_value_g_node(p, data))
@@ -654,26 +649,78 @@ impl<F: Application> System<F> {
     /// The value V is the end of the third star d node (slot 281 `value_g_node`, then slot 283
     /// `scalar_value_g_node`). For a scalar value: D = `derivative_scalar(T, x)` ([`Self::ted_star_derivative`]) with
     /// T the t node (slot 279 of `gact_node`) and x the second star d node (+536, slot 223 `ted_star_d_node`), then
-    /// slot 381 of V (`equal_values(D, value)`, 0x952a50, [`Self::scalar_equal_values`]) with slot 380 (`value`).
+    /// slot 381 of V (`equal_values(D, value)`, 0x952a50, [`Self::scalar_equal_values`]) with slot 380 (`value`). For a
+    /// vector value (slot 283 gives null): L > |`derivative_vec_2d(T, x)` − `value()`| (`D3U_vec2::length`), with L the
+    /// linear resolution ([`Self::derivative_vec_2d`], [`Self::vector_value_of`]).
     ///
     /// # Panics
     ///
-    /// For a vector value (`derivative_vec_2d`, 0xaf67f0), and for the panics of the derivative.
+    /// For the panics of the derivatives.
     pub(crate) fn ted_star_satisfied(&self, star: Id<GNode>) -> bool {
         let v = self.star_third_node(star);
-        let scalar = self
-            .value_node(v)
-            .is_some_and(|data| matches!(data.kind, ValueKind::Scalar | ValueKind::Curvature));
-        if !scalar {
-            super::t_node_stop(
-                "the vector value of DCM2_ted_star::satisfied (derivative_vec_2d)",
-                0xaf_4250,
-            );
-        }
         let t = self.gact_node(star);
         let x = self.star_data_of(star).d_nodes[1].expect("a ted star has three star d nodes");
+        let vector = self.value_node(v).is_some_and(|data| data.kind == ValueKind::Vector);
+        if vector {
+            // The second branch (slot 283 gives null): L > |`derivative_vec_2d(T, x)` − `value()` of slot 282|.
+            let delta = self.derivative_vec_2d(t, x) - self.vector_value_of(v);
+            return self.globals.resolutions.linear > delta.length();
+        }
         let derivative = self.ted_star_derivative(t, x);
         self.scalar_equal_values(v, derivative, self.scalar_value_of(v))
+    }
+
+    /// `DCM2_g_node::derivative_vec_2d(x)` (0xaf67f0) of the t node `t` with the ted star d node `x`. O(p²) in the
+    /// degree of a spline.
+    ///
+    /// The type 76 gives slot 352 of `t` (`DCM2_t_node::tangent_vec(null)`, 0xaf6370, [`Self::t_tangent_vec`]), the
+    /// type 77 slot 353 (`tangent_vec_derivative(null)`, 0xaf6430), and each other type (0, 0). Then `operator-` of
+    /// the vector if the aligned byte (+560) of the ted star of `x` is 0. Measured with `gdb` in the feat session of the
+    /// seed 12: the type 77 at the two ted stars of one value.
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is not a ted star d node, and for the panics of the derivatives.
+    pub(crate) fn derivative_vec_2d(&self, t: Id<GNode>, x: Id<DNode>) -> Vec2 {
+        let star = self
+            .ted_star_of(x)
+            .expect("DCM2_ted_star_d_node::ted_star of a ted star d node");
+        let r = match self.d_nodes[x].kind.0 {
+            76 => self.t_tangent_vec(t, false),
+            77 => self.t_tangent_vec(t, true),
+            _ => Vec2::ZERO,
+        };
+        if self.star_data_of(star).aligned { r } else { -r }
+    }
+
+    /// `DCM2_t_node::tangent_vec(null)` (slot 352, 0xaf6370), or with `second` `tangent_vec_derivative(null)` (slot
+    /// 353, 0xaf6430), of the t node `t`: slot 61 of the curve of `t` (slot 377) with the output P′ (or P″) only, at
+    /// slot 382 (`value`) with the side of slot 381 (`discon_side`). The vector starts at (0, 0). O(p²) in the degree
+    /// of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For a t node with no curve, and for the panics of the evaluators.
+    fn t_tangent_vec(&self, t: Id<GNode>, second: bool) -> Vec2 {
+        let curve = self.t_parametric(t).expect("a t node has its curve");
+        let b = self.bond_geometry(curve);
+        let globals = self.bond_globals();
+        let (value, side) = (self.t_value(t), self.t_discon_side_slot(t));
+        crate::system::equal_derivative::derivative(&b, &globals.view, value, side, globals.accuracy, second)
+    }
+
+    /// Slot 352 (`tangent_vec(null)`), or with `second` slot 353 (`tangent_vec_derivative(null)`), of the g node `g`:
+    /// [`Self::t_tangent_vec`] of a t node. The base slot 352 is the code of `tangent_direction` (0xaf6070, read in the
+    /// vtable 0xe2f2d0): the direction of a line, else (0, 0). The base slot 353 (0xaf6410) gives (0, 0). O(p²) in the
+    /// degree of a spline.
+    fn tangent_vec_of(&self, g: Id<GNode>, second: bool) -> Vec2 {
+        if self.g_nodes[g].t_node.is_some() {
+            return self.t_tangent_vec(g, second);
+        }
+        if second {
+            return Vec2::ZERO;
+        }
+        self.tangent_direction_of(g)
     }
 
     /// `DCM2_scalar_value_g_node::equal_values(a, b)` (slot 381, 0x952a50) of the scalar value `v`. O(1).
@@ -732,10 +779,12 @@ impl<F: Application> System<F> {
     /// - The type 36: k₁ = slot 354 of g1 ([`Self::curvature_derivative_of`]), negated without Z (`xorpd`), and k₂ of
     ///   g2. The result is L > |k₁ − k₂|.
     /// - The type 20: the same as the type 36 with slot 351 (`t_curvature`, [`Self::t_curvature_of`]).
+    /// - The types 21 and 22: the vectors a and b of slot 352 (`tangent_vec`), or slot 353 for 22, of g1 and of g2
+    ///   ([`Self::tangent_vec_of`]), a multiplied by −1.0 without Z. The result is L > |aₓ − bₓ| and L > |a_y − b_y|.
     ///
     /// # Panics
     ///
-    /// For the types 21 and 22 (the slots 352 and 353 of the t nodes), and for the panics of the derivatives.
+    /// For the panics of the derivatives.
     pub(crate) fn t_equal_derivative_satisfied(&self, d: Id<DNode>) -> bool {
         let h1 = self.d_nodes[d].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
@@ -770,10 +819,16 @@ impl<F: Application> System<F> {
                 }
                 r.linear > (k1 - k2).abs()
             }
-            21 | 22 => super::t_node_stop(
-                "the types 21 and 22 of DCM2_t_equal_derivative_d_node::satisfied",
-                0xaf_4b10,
-            ),
+            21 | 22 => {
+                let second = self.d_nodes[d].kind.0 == 22;
+                let mut a = self.tangent_vec_of(g1, second);
+                let b = self.tangent_vec_of(g2, second);
+                if !aligned {
+                    // `D3U_vec2::operator*=(-1.0)`.
+                    a = a * -1.0;
+                }
+                r.linear > (a.x - b.x).abs() && r.linear > (a.y - b.y).abs()
+            }
             _ => false,
         }
     }
@@ -957,6 +1012,69 @@ mod tests {
         s.scalar_value_set_start_value(v, -1.0e-300);
         let second = s.value_node(v).expect("a value g node").second_start;
         assert_eq!(second.to_bits(), (-1.0 / s.globals.linear_accuracy).to_bits());
+    }
+
+    /// The EQUAL_FIRST_DERIVATIVE of two ellipses with t nodes: a vector value (`DCM2_vec_2d_value_g_node`) of the
+    /// type 76 with a ted star on each llt node, and the mean of the two tangent vectors as its start vector.
+    #[test]
+    fn the_equal_first_derivative_of_two_ellipses_has_a_vector_value() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0)),
+            (2, Shape::Ellipse([5.0, 0.0], [1.0, 0.0], 3.0, 1.0)),
+        ]);
+        app.dimensions.insert(9, (DType::EqualFirstDerivative, 0.0));
+        app.help_parameters.borrow_mut().insert((9, 1), FRAC_PI_2);
+        app.help_parameters.borrow_mut().insert((9, 2), FRAC_PI_2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+        s.globals.backdoor.create_t_nodes = true;
+        let d = s
+            .add_d(AppPtr::from_addr(9), g1, g2)
+            .expect("an EQUAL_FIRST_DERIVATIVE");
+        s.activate_t_equal_derivative(d);
+        let v = value_of(&s, d);
+        let data = s.value_node(v).expect("a value g node").clone();
+        assert_eq!(
+            (data.kind, data.dimension_type),
+            (ValueKind::Vector, ConstraintKind::TANGENT_VEC)
+        );
+        assert_eq!(s.geometry(v).kind, GeometryKind::VECTOR);
+        let stars: Vec<_> = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[v].bonds)
+            .into_iter()
+            .map(|h| {
+                s.ted_star_of(s.bonds[h].d_node)
+                    .expect("a ted star d node at each bond")
+            })
+            .collect();
+        assert_eq!(
+            stars.len(),
+            2,
+            "both ends are llt nodes: two ted stars and no ted d node"
+        );
+        // The derivatives at π/2 are (−a, b cos π/2) along the major axis, with the sign of the aligned byte.
+        let derivatives: Vec<_> = stars
+            .iter()
+            .map(|&star| {
+                let x = s.star_data_of(star).d_nodes[1].expect("three star d nodes");
+                s.derivative_vec_2d(s.gact_node(star), x)
+            })
+            .collect();
+        let sum = derivatives[0] + derivatives[1];
+        let mean = Vec2::new(sum.x / 2.0, sum.y / 2.0);
+        assert_eq!(
+            data.vector.start.map(f64::to_bits),
+            [mean.x.to_bits(), mean.y.to_bits()]
+        );
+        let mut lengths = [derivatives[0].x.abs(), derivatives[1].x.abs()];
+        lengths.sort_by(f64::total_cmp);
+        assert_eq!(lengths, [2.0, 3.0], "the major radii of the two ellipses");
+        assert!(
+            stars.iter().all(|&star| !s.ted_star_satisfied(star)),
+            "|(−2, 0)| and |(−3, 0)| differ"
+        );
+        assert!(!s.t_equal_derivative_satisfied(d));
     }
 
     #[test]
