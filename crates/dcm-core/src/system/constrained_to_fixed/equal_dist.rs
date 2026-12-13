@@ -102,7 +102,7 @@ impl<F: Application> System<F> {
             self.prg_prune_d_node(d);
         }
         if first.is_some() {
-            self.g_nodes[n].number |= 0x80;
+            self.ctf_set_int(n, self.g_nodes[n].number | 0x80);
         }
     }
 

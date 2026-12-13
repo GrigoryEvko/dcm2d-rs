@@ -993,7 +993,8 @@ impl<F: Application> System<F> {
     ///    thus the sets get it first, from the head of the list ([`Self::clean_up_set`]). The nodes go back into the
     ///    unknown list from its tail, and each node that is not a set gets slot 37 (`DCM2_g_node::clean_up`,
     ///    0x5fb440) after its move ([`Self::clean_up_listed_g_node`]). Slot 255, slot 315
-    ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
+    ///    (`null_system_pointers`) and `restore_cf_list` have no effect on a plain g node, and `restore_offset_tree`
+    ///    gives the offsets of a split child back to its parent ([`Self::restore_offset_tree`]).
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
     ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a child of
     ///    `make_split_child` or a marker ([`Self::clean_up_split_node`], before the test of `system`), a chain g node and its
@@ -1078,6 +1079,9 @@ impl<F: Application> System<F> {
             }
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(gtemp), None);
         }
+        for g in nodes_of(&self.g_nodes, &self.g_lists, gtemp) {
+            self.restore_offset_tree(g);
+        }
         let gtemp2 = self.g_lists.insert(NodeList::new());
         while let Some(head) = self.g_lists[gtemp].head() {
             let tail = self.g_nodes[head].links.prev().unwrap_or(head);
@@ -1094,6 +1098,30 @@ impl<F: Application> System<F> {
         }
         self.g_lists.remove(gtemp);
         self.g_lists.remove(gtemp2);
+    }
+
+    /// `restore_offset_tree(g)` (0x62f880) of a node of "gtemp" in `clean_up_nodes` (0x640850, decompiled line 121),
+    /// after slot 315 and `restore_cf_list`. O(n·k) in the nodes of the offset tree.
+    ///
+    /// A set g node (slot 26, `glist`) gives each member of its list from the head the same function. A node with
+    /// offsets (`n_offsets`) that is not an offset node (slot 12 of the node data), and that is not its own slot 62
+    /// (the parent of a split child), gives its offset tree back to that parent: each offset node of
+    /// `gather_offset_tree(g, stack, true, false)` from the top that is not a system node (slot 55 with `false`) gets
+    /// `reconnect_offset(parent)` ([`Self::reconnect_offset_tree_to`]). Only `split_off_one_point` gives a split child
+    /// offsets, and the offset nodes are nodes of the application.
+    fn restore_offset_tree(&mut self, g: Id<GNode>) {
+        if self.is_app_set(g) {
+            for m in self.set_members(g) {
+                self.restore_offset_tree(m);
+            }
+            return;
+        }
+        if self.g_nodes[g].offsets.is_empty() || self.g_nodes[g].offset_parent.is_some() {
+            return;
+        }
+        if let Some(parent) = self.split_parent(g) {
+            self.reconnect_offset_tree_to(g, parent);
+        }
     }
 
     /// Slot 37 of a node of the unknown list in step 5 of [`Self::clean_up_nodes`]. O(b) in the bonds of the node.

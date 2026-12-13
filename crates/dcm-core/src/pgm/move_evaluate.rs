@@ -24,10 +24,14 @@
 //! - Seed 3162: the debug transmit at the start of the next `DCM_re_evaluate` (journal command 3407) has the control
 //!   point (170.7470102253405, 15.99408306183026) of the spline `app#44` in the original and (170.75, 16) in the
 //!   port. The transmit at the end has (170.75, 16) in both.
-//!   `gdb` (task C.1qj): the original stores the "computed" copy of the rigid spline in the state 4 at the end of the
-//!   fully incremental `DCM_re_evaluate` before the journal (`store_conic_and_spline_positions_list` from `tidy_up`,
-//!   then the transmit reads +3528), thus its copy holds the control points with a transform of the spline in the
-//!   state 4. The copy of the port holds the control points with no transform. The port side is not measured.
+//!   The same in the seed 1830 (the transmit of slot 204). `gdb` in 1830 (task C.1qj, breaks on `write_spline`,
+//!   `DCM2_spline::set_current_control_point_positions` 0x8266a0, and `store_computed` 0x5dd350): `write_spline`
+//!   reads the point list +224 (data pointer +384) of the "computed" copy +3528, which is not the control point
+//!   array of its curve (+184, 24 bytes for each point). `set_current_control_point_positions` writes that list with
+//!   `spline_control_point(i, false, true)`, the control points with the transform of the present state (here the
+//!   state 1, many calls before the transmit), and `set_cp(point, i)` builds no curve. The port keeps one curve for
+//!   the copy ([`crate::system::spline::SplineGeometry::computed`]) and writes no list, thus its transmit writes the
+//!   control points with no transform. A port needs the list +224 of the three copies beside their curves.
 //! - Seed 1048: the transforms of the output of a later `DCM_re_evaluate` differ in the last bits (about 1e-14).
 //! - Seed 3577: one more call of slot 20 of the profile manager in a later internal evaluate (slot 70), as in the
 //!   seed 1187. `gdb` in 1187 (task C.1qj): slot 20 comes one time for each walk of

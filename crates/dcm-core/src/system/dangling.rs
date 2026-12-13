@@ -75,7 +75,7 @@ impl Flagged {
 
 impl<F: Application> System<F> {
     /// The bond at the other end of the d node of `h` (`h` +64). O(1).
-    fn pair_of(&self, h: Id<Bond>) -> Id<Bond> {
+    pub(super) fn pair_of(&self, h: Id<Bond>) -> Id<Bond> {
         self.bonds[h].pair.expect("a bond of a d node has a pair")
     }
 

@@ -105,7 +105,12 @@ impl<F: Application> System<F> {
     /// 3. Slot 13 of the node data of g (`DCM2_g_node_data::offset_base`, 0x2813f0, measured) gives g, thus the
     ///    split has no offset base and no renormalised d node. `reconnect_offset_tree` (0x9bfb50) acts only on a set
     ///    or a node with offsets, and for a set only with an edge to an offset node (`split_offset_at_cut`).
-    ///    The bonds of the edges at a set are on its members, thus they move to the children of the members.
+    ///    The bonds of the edges at a set are on its members, thus they move to the children of the members. A node g
+    ///    with offsets and an edge of `c` to an offset node of its tree (`split_offset_of_cut`) gives its offset tree
+    ///    to its split child (`reconnect_offset_tree_to`). Measured with `gdb` in the api session of the seed
+    ///    259 (size 30): the offset ellipse (type 19) moves to the split child of the ellipse, and `restore_offset_tree`
+    ///    of `clean_up_nodes` gives it back. Without the move, `resolvable` of the child gave 4 in place of 6
+    ///    (`unresolved_offsets`), and the journal command number of the transmit file differed by 1.
     /// 4. Each edge of `c` goes off the stack from the top. An edge of the type 0 with a bond at v (the bond +56 if v
     ///    is the end +72, else the other bond +64 if v is the end +80) moves that bond to the split child of the node
     ///    that holds it (`DCM2_h_node::move_to_g_node`). `replace_cf_nodes` and `replace_ref` change nothing in the
@@ -130,6 +135,12 @@ impl<F: Application> System<F> {
         self.split_all_equivalent(p, g, g_new, flags);
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 && self.split_offset_at_cut(s, c, v) {
             not_ported("reconnect_offset_tree of a set with an offset", 0x9b_fb50);
+        }
+        if !self.g_nodes[g].offsets.is_empty() && self.split_offset_of_cut(s, c, v, g) {
+            let child = self
+                .split_child(g)
+                .expect("the node of the cut vertex has a split child (reconnect_offset_tree, 0x9bfb50)");
+            self.reconnect_offset_tree_to(g, child);
         }
         let mut pending = Vec::new();
         while let Some(e) = s.components[c].edges.pop() {
@@ -167,6 +178,63 @@ impl<F: Application> System<F> {
             },
         );
         s.markers.push(marker);
+    }
+
+    /// The test of `DCM2_split::reconnect_offset_tree(v, c)` (0x9bfb50) for the node `g` with offsets at the cut vertex
+    /// `v`: `true` if an edge of the component `c` (from the top of its stack) joins `v` to the vertex of an offset node
+    /// (slot 12 of the node data) whose offset base (slot 13, [`Self::offset_root`]) has the vertex `v` (+280 of its
+    /// graph node), that is the base is `g`. Each such edge pushes the base onto the stack of the bases, but the flag
+    /// of the base keeps it one time. O(e) in the edges of `c`.
+    fn split_offset_of_cut(&self, s: &Split, c: ComponentId, v: usize, g: Id<GNode>) -> bool {
+        s.components[c].edges.iter().rev().any(|&e| {
+            let (from, to) = (s.edges[e].from, s.edges[e].to);
+            let offset_of_g = |x: usize| {
+                let w = s.vertices[x].g;
+                self.g_nodes[w].offset_parent.is_some() && self.offset_root(w) == g
+            };
+            (from == v && offset_of_g(to)) || (to == v && offset_of_g(from))
+        })
+    }
+
+    /// The loop of the bases in `reconnect_offset_tree` (0x9bfb50) and the loop of `restore_offset_tree` (0x62f880)
+    /// for the base `g` and the new base `to`: `gather_offset_tree(g, stack, true, false)` (0x76aa90), then each offset
+    /// node of the stack from its top (the pre-order of [`Self::offset_tree`]) gets `reconnect_offset(to)`
+    /// ([`Self::reconnect_offset`]). O(n·k) in the nodes of the tree and the offsets of a parent.
+    pub(crate) fn reconnect_offset_tree_to(&mut self, g: Id<GNode>, to: Id<GNode>) {
+        for o in self.offset_tree(g) {
+            self.reconnect_offset(o, to);
+        }
+    }
+
+    /// `DCM2_offset_g_node_data::reconnect_offset(to)` (0x76ae20) of the offset node `o`. O(k) in the offsets of the
+    /// parent.
+    ///
+    /// With P the parent of `o` (+32 of the node data): a P that is no offset node (slot 15, `offset_parent`, of the node
+    /// data of P gives P) loses `o` from its offset list (+192, the first entry from the head, `DCM2_offset_ref_node::
+    /// erase`), `to` gets `o` at the head of its list (`add_offset`, 0x76a210), the parent of `o` becomes `to`, and the
+    /// offset geometry gets `set_offset_g_data(geometry of to, geometry of to)` (slot 119, 0x5d6c10: the parent +400
+    /// and the base +392). A P that is an offset node gives the geometry `set_offset_g_data(geometry of P, geometry of
+    /// the offset base of P)`.
+    fn reconnect_offset(&mut self, o: Id<GNode>, to: Id<GNode>) {
+        let parent = self.g_nodes[o]
+            .offset_parent
+            .expect("reconnect_offset (0x76ae20) of an offset node reads its parent");
+        let (new_parent, new_base) = if self.g_nodes[parent].offset_parent.is_none() {
+            super::erase::remove_first(&mut self.g_nodes[parent].offsets, &o);
+            self.g_nodes[to].offsets.push(o);
+            self.g_nodes[o].offset_parent = Some(to);
+            (self.g_nodes[to].geometry, self.g_nodes[to].geometry)
+        } else {
+            let root = self.offset_root(parent);
+            (self.g_nodes[parent].geometry, self.g_nodes[root].geometry)
+        };
+        let geometry = self.g_nodes[o].geometry;
+        let offset = self.geometries[geometry]
+            .offset
+            .as_mut()
+            .expect("an offset node has an offset geometry (set_offset_g_data, 0x5d6c10)");
+        offset.parent = new_parent;
+        offset.base = new_base;
     }
 
     /// The test of `DCM2_split::reconnect_offset_tree(v, c)` (0x9bfb50) for a set at the cut vertex `v`: `true` if

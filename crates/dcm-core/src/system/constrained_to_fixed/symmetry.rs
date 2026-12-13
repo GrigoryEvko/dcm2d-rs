@@ -690,18 +690,21 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_constrained_to_fixed::mark_centre_component_used(d)` (0x4d4320): bit 2 of the integer +48 of the three
-    /// star d nodes of the star of `d` (+528, +536, +544). The object has no occ stacks (+48 is null). O(1).
+    /// star d nodes of the star of `d` (+528, +536, +544), each pushed onto the v stack of the occ stacks (if any).
+    /// O(1).
     pub(super) fn ctf_mark_centre_component_used(&mut self, d: Id<DNode>) {
         for x in self.star_d_nodes(self.ctf_star_of(d)) {
             self.d_nodes[x].number |= CENTRE_USED;
+            self.ctf_push_v(crate::system::nodes::VNode::D(x));
         }
     }
 
     /// `DCM2_constrained_to_fixed::mark_angle_component_used(d)` (0x4d46b0): bit 1 of the integer +48 of the three star
-    /// d nodes of the star of `d`. O(1).
+    /// d nodes of the star of `d`, each pushed onto the v stack of the occ stacks (if any). O(1).
     pub(super) fn ctf_mark_angle_component_used(&mut self, d: Id<DNode>) {
         for x in self.star_d_nodes(self.ctf_star_of(d)) {
             self.d_nodes[x].number |= ANGLE_USED;
+            self.ctf_push_v(crate::system::nodes::VNode::D(x));
         }
     }
 

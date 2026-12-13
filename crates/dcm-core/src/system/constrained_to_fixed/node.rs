@@ -266,7 +266,7 @@ impl<F: Application> System<F> {
     /// [`Self::ctf_stack_all_dependees`]: a dependee that is not fixed ([`Self::ctf_all_components_fixed`]) stops the
     /// function with no change. A fixed point with no flag counts 1, and its identicals get the flag
     /// (`set_flag_on_identicals(F, null, null, false)`). With a count of 2 or more, the integer +48 of `g` becomes 1
-    /// (the object has no occ stacks, +48 is null).
+    /// (`set_int` with the occ stacks, [`Self::ctf_set_int`]).
     pub(super) fn ctf_analyse_dependence_bonds(&mut self, g: Id<GNode>) {
         if self.ctf_all_components_fixed(g) {
             return;
@@ -284,7 +284,7 @@ impl<F: Application> System<F> {
             }
         }
         if points > 1 {
-            self.g_nodes[g].number = 1;
+            self.ctf_set_int(g, 1);
         }
     }
 
@@ -420,7 +420,7 @@ impl<F: Application> System<F> {
         t.offset_1 = value - radius;
         self.ctf_transform_stack(identicals, &t);
         self.ctf_matching_one(g, bond_type::RADII, Make::RadiiEqual, comp::RADIUS, None);
-        self.r_nodes[r].number |= 1;
+        self.ctf_mark_r_used(r);
         1
     }
 

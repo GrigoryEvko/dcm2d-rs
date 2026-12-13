@@ -355,7 +355,7 @@
 //! | 1568, 2304 | `modify_type_classes` (0xb32240) | 0 | 0 | 0 | none (reads only) |
 //! | 1570, 1571 | `erase_empty_classes` of the types tables and of the direction alignment table | 35,225 and 27,302 | 6,165 and 2,121 | off | port |
 //! | 1577 | `DCM2_prune_identical(.., true)` (0xa405e0) | 0 | 0 | 0 | port (`graph_rules::prune_identical`) |
-//! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | 0 | 0 | none |
+//! | 1578 | `DCM2_prune_rigid_radii` (0xa19930) | 0 | 0 | 0 | port (`prune_rigid_radii`, the `matrix` seed 4401) |
 //! | 1579 | `DCM2_occ_circle_radius_distances(.., 0)` (0xa10d50) | 0 | 0 | 0 | guard (`guard_occ_circle_radius_distances`) |
 //! | 1610 | `DCM2_pp_alignment_handler::free_stage` (0x85de10) | 16,632 | 1,423 | off | port (`pp_alignment`) |
 //! | 1612 to 1632 | the nine rules of the table of the lines 1612 to 1633 above | 1: 13921 (line 1619) | 0 | 0 | none, and a port of the first part of the line 1619 (`circle_tangents_null_list`, task C.1iz) |
@@ -385,7 +385,7 @@
 //! | 2026 | `DCM2_prune_constrained_to_fixed` (0x4fc030) | 168 | 195 | 423 | port (`constrained_to_fixed`) |
 //! | 2046 | `DCM2_prune_set_parallels` (0x4eae00) | 0 | 0 | 0 | port (`set_parallels`): it acts only with a set in the unknown list |
 //! | 2054 | `DCM2_prune_sym_fixed_occ` (0xa96b70) | 1: 7725 (`prune_occ_to_fixed_3`) | 0 | 0 | guard |
-//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | guard of the point branch of the third loop (`guard_prune_rigid_dimensions`, the `matrix` seed 1763) |
+//! | 2058 | `DCM2_prune_rigid_dimensions` (0x4fad80), without the byte +19 | 0 | 0 | 0 | port of the third loop with the occ stacks (`prune_rigid_dimensions_third_loop`, the module `constrained_to_fixed::occ_stacks`), none for the first and the second loop |
 //! | 2060, 2062 | `prune_scal_spline_tan` (0xa07990), `prune_spline_cp_dep_symmetries` (0xa66390) | 0 | 0 | 0 | none |
 //! | 2071, 2075 | `prune_between_parametric_bonds` (0x6332a0) | 0, 6,430 | 0, 0 | 405, 1,708 | port |
 //! | 2079 to 2091 | `prune_over_rigid_ts` (0xb0b020), `prune_parametric_tangents` (0xa188c0), `prune_tangent_cases` (0x8e93e0), `prune_equal_directions` (0xa0df00) | 0 | 0 | 0 | none |
@@ -410,9 +410,10 @@
 //!   and the second has the guard of the module `graph_rules::symmetry_cases`.
 //! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): a breakpoint on each slot 29 call of the function and of its
 //!   cases, in the 198 CAD and the 41 `wide` models of the effect files, sees only the cases 2, 3, 6, and 12, which
-//!   have a port. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to 1135), the
-//!   point cases (lines 1136 to 1725), and `mark_misc_unresolvable_case_8` (the second loop) have no port and do not
-//!   act in the measure.
+//!   have a port. The point cases (lines 1136 to 1592) and `mark_misc_unresolvable_case_8` (the second loop) have no
+//!   port and do not act in the measure. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled
+//!   lines 570 to 1065) have a port since task C.1qg (the module `graph_rules::mark_misc_circles`), because case 9
+//!   reads the geometries of part children (the `matrix` seed 3685).
 //! - The `wide` profile: the gdb effect script ran on 663 of the 9,776 models after the first 10,222 (the 163 models
 //!   that differ on main and 500 other models). No rule with the state "none" acts there. The other call sites with a
 //!   change are rules with a port or a guard.
@@ -947,8 +948,9 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the generated CAD models of the seeds 2646, 5185, 17677, 4617, 16082, 9165, 11127,
     /// 13055, 18365, and 7496 of the baseline ef4b909b: each status 2 of the function comes from this case (the
     /// return addresses 0x6b4d3a, 0x6b4d4e, and 0x6b4d63). Then `not_resolvable` (0xab9bb0) of a subdiagram with
-    /// these nodes is true. The other cases of the function (the lines 373 to 1748: `mark_misc_unresolvable_case_3`,
-    /// `find_unres_case_12`, `mark_misc_unresolvable_case_8`, and others) are not read.
+    /// these nodes is true. A circle (the types 2 and 12) gets the circle branch (the decompiled lines 566 to 1065,
+    /// `mark_misc_unresolvable_circle` of the module `graph_rules::mark_misc_circles`). The line cases and the point
+    /// case have the functions below.
     pub fn mark_miscellaneous_unresolvable(&mut self, p: Id<Partition>) {
         let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         let mut flag = HashSet::new();
@@ -959,6 +961,10 @@ impl<F: Application> System<F> {
             self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
             if self.geometry(g).kind == GeometryKind::POINT {
                 self.mark_misc_unresolvable_point(p, g);
+                continue;
+            }
+            if matches!(self.geometry(g).kind.0, 2 | 12) {
+                self.mark_misc_unresolvable_circle(p, g);
                 continue;
             }
             if self.geometry(g).kind != GeometryKind::LINE {

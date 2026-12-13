@@ -595,6 +595,21 @@ impl<F: Application> System<F> {
     ///
     /// For a locked partner end with a help vector, and for the panics of [`Self::parameter_values_equal`].
     fn st_same_coincident_of_ellipse(&self, a: Id<Bond>, b: Id<Bond>) -> Option<bool> {
+        self.st_same_coincident_of_ellipse_in(a, b, self.bond_globals().view.state)
+    }
+
+    /// [`Self::st_same_coincident_of_ellipse`] with the help parameters read in the apply state `state`: the status
+    /// of the g2 globals at the call (11 in `DCM2_t_node_occ_base::equal_t_chirality_ok`, 0xb07ce0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::st_same_coincident_of_ellipse`].
+    pub(crate) fn st_same_coincident_of_ellipse_in(
+        &self,
+        a: Id<Bond>,
+        b: Id<Bond>,
+        state: crate::model::view::ApplyState,
+    ) -> Option<bool> {
         let partner_end = |x: Id<Bond>| {
             let node = &self.d_nodes[self.bonds[x].d_node];
             let end = usize::from(node.bonds[0] == x);
@@ -606,7 +621,6 @@ impl<F: Application> System<F> {
         };
         if partner_locked(a) && partner_locked(b) {
             let globals = self.bond_globals();
-            let state = globals.view.state;
             // `dm_help_point_f` (0x38c340): a new help point of the partner gets `new_parameter(parameter(true))` of
             // the help object of the end.
             let [ta, tb] = [a, b].map(|x| {
@@ -695,7 +709,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. A d node between fixed geometries (bit 1 of +296) gives 7.
     /// 2. A parallel dependence ([`Self::in_parallel_with_dependence`]) gives 5, or 6 with a fixed parameter (bit 5).
-    /// 3. With `use_t_nodes`, a t node of a bond (+80) whose byte +584 is set gives 9: a named stop.
+    /// 3. With `use_t_nodes`, a t node (+80) of the first bond or of its pair whose byte +584 is set
+    ///    ([`crate::system::t_nodes::TNodeData::interp_parameter`]) gives 9.
     /// 4. A fixed parameter (bit 5) gives 4, bit 7 gives 3, and the equal parameter bonds (bit 6) give 2.
     /// 5. An ellipse end with help points (`n_help_points` more than 0) gives 1.
     /// 6. Else 8 for a half space (`half_space_set`, 0x40e730: +92 or +96 of the data), or 0.
@@ -704,7 +719,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For t nodes (task B.5), and for an EQUAL_DISTANCE with no half space in its data (slots 319 and 320 of
+    /// For an EQUAL_DISTANCE with no half space in its data (slots 319 and 320 of
     /// `half_space_set`, task B.5).
     fn identity_rank(&self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
@@ -714,10 +729,23 @@ impl<F: Application> System<F> {
         if self.in_parallel_with_dependence(d) {
             return if node.flags & D_FIXED_PARAMETER != 0 { 6 } else { 5 };
         }
-        assert!(
-            !self.use_t_nodes(p),
-            "the t nodes of DCM2_id_pruner::ranking (0xa2e5e0) come with task B.5"
-        );
+        // With `use_t_nodes`: the t node (+80) of the first bond (+120), then of its pair (+64), with the byte +584
+        // set gives 9.
+        if self.use_t_nodes(p) {
+            let first = node.bonds[0];
+            let pair = self.bonds[first]
+                .pair
+                .expect("a bond of a d node has the other bond (+64)");
+            let interp = |h: Id<Bond>| {
+                self.bonds[h]
+                    .t_node
+                    .and_then(|t| self.g_nodes[t].t_node.as_deref())
+                    .is_some_and(|data| data.interp_parameter)
+            };
+            if interp(first) || interp(pair) {
+                return 9;
+            }
+        }
         if node.flags & D_FIXED_PARAMETER != 0 {
             return 4;
         }

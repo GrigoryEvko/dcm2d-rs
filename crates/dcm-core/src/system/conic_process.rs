@@ -502,7 +502,7 @@ impl<F: Application> System<F> {
 
     /// Slot 58 of a plain r node: `DCM2_r_node::prune(st)` (0x942a40): `DCM2_hr_node::passify` of its radius bond,
     /// then slot 29 with the status 11 (`mov esi, 0Bh`, whatever the argument). O(1).
-    fn prune_r_node(&mut self, r: Id<RNode>) {
+    pub(crate) fn prune_r_node(&mut self, r: Id<RNode>) {
         self.passify_radius_bond(self.r_nodes[r].bond);
         self.set_r_status(r, R_PRUNED);
     }

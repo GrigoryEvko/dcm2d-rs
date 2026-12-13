@@ -24,7 +24,7 @@ use std::f64::consts::PI;
 
 use dcm_frustum::app::Application;
 
-use super::constraints::{CteConstraint, EquivalenceConstraint};
+use super::constraints::{CteConstraint, EquivalenceConstraint, RigidConstraint};
 use super::defined::core_stop;
 use super::heap::BasicHeap;
 use super::leaves::ComputeState;
@@ -36,7 +36,7 @@ use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::resolve::s_index::SIndexCase;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::GNode;
 use crate::system::patterns::circular::map_into_range;
 use crate::system::type_classes::make::centre;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
@@ -141,6 +141,8 @@ impl<F: Application> System<F> {
     /// 5. `sort_constraints(L)` ([`Self::excited_sort_constraints`]), then `solve_from_sub_set(c, L, S3)`
     ///    ([`Self::excited_solve_from_sub_set`]).
     ///
+    /// The result is the subset S3 that defines `c` (in the sequence of its pushes), or `None` for the result 0.
+    ///
     /// # Panics
     ///
     /// For the panics of the callees.
@@ -150,13 +152,13 @@ impl<F: Application> System<F> {
         c: Id<TypeClass>,
         s1: &[CteConstraint],
         s2: &[CteConstraint],
-    ) -> bool {
+    ) -> Option<Vec<CteConstraint>> {
         let mut l: Vec<CteConstraint> = s2.iter().rev().chain(s1.iter().rev()).copied().collect();
         let kind = self.type_classes.classes[c].kind();
         let direction = self.sub_class_of(c, GComp::DIRECTION);
         if l.is_empty() || kind != GComp::DIRECTION {
             if l.is_empty() && kind.0 & 0x11E == 0 {
-                return false;
+                return None;
             }
             self.excited_collect_from_sub_classes(x, c, &mut l);
             if let Some(k) = self.excited_make_equivalence_concentric(x, c) {
@@ -495,8 +497,8 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `solve_from_sub_set(c, L, S3)` (0x4b2aa0). The result is `true` if a subset of L defines `c`. O(n⁴) subsets
-    /// of L.
+    /// `solve_from_sub_set(c, L, S3)` (0x4b2aa0). The result is the subset S3 of L that defines `c`, or `None` for the
+    /// result 0. O(n⁴) subsets of L.
     ///
     /// Without the byte +14009, `could_well_define(c, L)` ([`Self::excited_could_well_define`]) must be `true`, with
     /// it `could_partially_define` ([`Self::excited_could_partially_define`]). Then the subsets of one to four
@@ -510,33 +512,45 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the callees.
-    fn excited_solve_from_sub_set(&mut self, x: &mut Excited, c: Id<TypeClass>, l: &[CteConstraint]) -> bool {
+    fn excited_solve_from_sub_set(
+        &mut self,
+        x: &mut Excited,
+        c: Id<TypeClass>,
+        l: &[CteConstraint],
+    ) -> Option<Vec<CteConstraint>> {
         let able = if x.solving_stack {
             self.excited_could_partially_define(x, c, l)
         } else {
             self.excited_could_well_define(x, c, l)
         };
         if !able {
-            return false;
+            return None;
         }
-        let order: Vec<CteConstraint> = l.iter().rev().copied().collect();
+        let mut order: Vec<CteConstraint> = l.iter().rev().copied().collect();
         let mut subset: Vec<CteConstraint> = Vec::new();
-        self.excited_sub_sets(x, c, &order, 0, &mut subset).unwrap_or(false)
+        // The walk returns at once at the end, thus `subset` holds the subset of the `solve_class` that ended it
+        // (`copy_stack(S3, subset)`).
+        (self.excited_sub_sets(x, c, &mut order, 0, &mut subset) == Some(true)).then_some(subset)
     }
 
     /// The walk of the subsets of [`Self::excited_solve_from_sub_set`] from the index `start` of `order`, with the
     /// constraints of the subset `subset` (in the sequence of the pushes). `Some(flag)` ends the walk with the flag
-    /// of `solve_class`. O(n⁴) subsets.
+    /// of `solve_class`, and `subset` then keeps the subset of that `solve_class`. O(n⁴) subsets.
+    ///
+    /// The original keeps pointers to the constraint objects, thus a change of an equivalence constraint in a
+    /// `compute` (`move_compute_gnode`) stays for the next subsets: the port writes the changed constraints of the
+    /// subset back into `order` ([`sync_equivalences`]).
     fn excited_sub_sets(
         &mut self,
         x: &mut Excited,
         c: Id<TypeClass>,
-        order: &[CteConstraint],
+        order: &mut [CteConstraint],
         start: usize,
         subset: &mut Vec<CteConstraint>,
     ) -> Option<bool> {
         let depth = subset.iter().filter(|&&k| !self.excited_is_implied(k)).count();
-        for (i, &k) in order.iter().enumerate().skip(start) {
+        for i in start..order.len() {
+            let k = order[i];
             let first_parallel = subset.first().is_some_and(|&f| self.cte_type(f) == PARALLEL);
             let implied = if !first_parallel && self.cte_implies_parallel(k) {
                 self.excited_make_implied_angle(x, k)
@@ -550,8 +564,10 @@ impl<F: Application> System<F> {
             let deeper = match case {
                 2 => true,
                 1 | 3 => {
-                    if let Some(flag) = self.excited_solve_class(x, c, subset) {
-                        return Some(flag);
+                    let flag = self.excited_solve_class(x, c, subset);
+                    sync_equivalences(order, subset);
+                    if flag.is_some() {
+                        return flag;
                     }
                     case == 1
                 }
@@ -567,10 +583,11 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `true` for an implied angle of `make_implied_angle` in a subset. The port makes none (it stops at its
-    /// constructor), thus each constraint of a subset is a constraint of L. O(1).
-    const fn excited_is_implied(&self, _k: CteConstraint) -> bool {
-        false
+    /// `true` for an implied angle of `make_implied_angle` in a subset: a rigid constraint. The list L holds no rigid
+    /// constraint (the port has no `make_angle_from_rigid` and no `line_distance_to_line`), thus each other
+    /// constraint of a subset is a constraint of L. O(1).
+    const fn excited_is_implied(&self, k: CteConstraint) -> bool {
+        matches!(k, CteConstraint::Rigid(_))
     }
 
     /// `DCM2_cte_constraint::make_implied_angle()` (0x4a99b0) of `k`: a `DCM2_cte_rigid_constraint` of the type 4
@@ -579,11 +596,13 @@ impl<F: Application> System<F> {
     ///
     /// Two g nodes in one rigid set (`my_set(true)`) give `make_angle_from_rigid` (0x4a97c0). Else `implies_parallel`
     /// (slot 45) must be `true`, and `relative_alignment` gives the value: ANTI_ALIGN (3) gives π, 0 and the
-    /// alignments 4 and 5 give `None`, and each other value gives 0.
+    /// alignments 4 and 5 give `None`, and each other value gives 0. The constructor (0x4a9520) gets the type nodes
+    /// of the two g nodes for the component 1 (slot 333), the type 4, the value, and the count −1, thus the count
+    /// +444 is 1. `calculate_and_set_root` acts only for the type 0.
     ///
     /// # Panics
     ///
-    /// At `make_angle_from_rigid`, and at the constructor of the rigid constraint (0x4a9520, task K.5).
+    /// At `make_angle_from_rigid` (task K.5), and for a g node with no direction class.
     fn excited_make_implied_angle(&self, x: &Excited, k: CteConstraint) -> Option<CteConstraint> {
         let (g1, g2) = (self.cte_compute_gnode(k), self.cte_support_gnode(k));
         let set = self.excited_rigid_set(g1);
@@ -597,10 +616,27 @@ impl<F: Application> System<F> {
         let alignment = self
             .relative_alignment(p, x.tt, g1, g2)
             .unwrap_or_else(|reason| panic!("{reason} in make_implied_angle (0x4a99b0)"));
-        if matches!(alignment, 0 | 4 | 5) {
-            return None;
-        }
-        core_stop("the DCM2_cte_rigid_constraint of make_implied_angle", 0x4a_9520)
+        let value = match alignment {
+            0 | 4 | 5 => return None,
+            3 => PI,
+            _ => 0.0,
+        };
+        let class = |g: Id<GNode>| {
+            self.type_classes
+                .type_class(g, GComp::DIRECTION, x.tt)
+                .expect("make_implied_angle (0x4a99b0) reads the direction type node of a g node")
+        };
+        Some(CteConstraint::Rigid(RigidConstraint {
+            base: EquivalenceConstraint {
+                compute_g: g1,
+                compute_class: class(g1),
+                support_g: g2,
+                support_class: class(g2),
+                kind: PARALLEL,
+                value,
+            },
+            n_constraints: 1,
+        }))
     }
 
     /// `could_well_define(c, L)` (0x4a8820): `true` if the constraints of L can remove the freedoms of `c`. O(n) in
@@ -1012,6 +1048,25 @@ impl<F: Application> System<F> {
     /// For a flagged class (the three copies of its constrained geometry), and for a variable with a scalar class in
     /// the state 2 (task K.5).
     pub(super) fn excited_internal_fc_state(&self, x: &Excited, c: Id<TypeClass>, dim: i32) -> i32 {
+        self.excited_internal_fc_values(x, c, dim).0
+    }
+
+    /// `internal_fc_state(c, dim, &v)` with the values v: the state of [`Self::excited_internal_fc_state`], and for
+    /// the states 2 and 3 the three values of the internal freedom (each other state leaves v as it is, the port gives
+    /// 0). O(m·r) in the members and their radius bonds.
+    ///
+    /// A fixed internal freedom gives `DCM2_constrained_value::value(0)` three times. A flagged internal freedom gives
+    /// `freedom_constrained_state` (0x65ec50): the three values for the state 2, and the value 0 three times for the
+    /// state 3. An unmovable member or a member of a rigid set gives `measured_internal_freedom(dim)` (geometry slot
+    /// 49, 0x5b0470) three times: the radius (slot 54) of a circle for the type 3. A rigid r node gives its value
+    /// (slot 95, [`Self::r_solved_value`]) three times (`internal_fcs_from_r_node`, 0x49d130). A variable gives the
+    /// three values of the constrained value of its fixed scalar class (`internal_fcs_from_variable`, 0x49d220).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::excited_internal_fc_state`], and for `measured_internal_freedom` of another geometry
+    /// than a circle (task K.5).
+    pub(super) fn excited_internal_fc_values(&self, x: &Excited, c: Id<TypeClass>, dim: i32) -> (i32, [f64; 3]) {
         if x.flagged(Some(c)) {
             core_stop("the copies of a flagged class in internal_fc_state", 0x49_dd90);
         }
@@ -1019,17 +1074,31 @@ impl<F: Application> System<F> {
         if let Some(&first) = class.members.first()
             && let Some(i) = self.internal_freedom_of(first, dim, x.tt)
         {
-            let state = self.type_classes.freedoms[i].value.state;
+            let value = &self.type_classes.freedoms[i].value;
+            let state = value.state;
             if x.mode != 2 && x.mode <= 5 && x.intf_fixed.contains(i) && state == FcState::Fixed {
-                return 3;
+                return (3, [value.values[0]; 3]);
             }
             if x.intf_defined.contains(i) || x.intf_fixed.contains(i) {
-                return fc_state_number(state);
+                let values = match state {
+                    FcState::Defined => value.values,
+                    FcState::Fixed => [value.values[0]; 3],
+                    _ => [0.0; 3],
+                };
+                return (fc_state_number(state), values);
             }
         }
         for &g in &class.members {
             if self.unmovable(g) || self.excited_rigid_set(g).is_some() {
-                return 3;
+                let kind = self.geometry(g).kind.0;
+                if !(matches!(kind, 2 | 12) && dim == RADIUS) {
+                    core_stop(
+                        &format!("measured_internal_freedom of the type {kind} for the dimension type {dim}"),
+                        0x5b_0470,
+                    );
+                }
+                let view = self.bond_globals().view;
+                return (3, [self.bond_geometry(g).radius(&view); 3]);
             }
             let Some(list) = self.g_nodes[g].radius_bonds else {
                 continue;
@@ -1040,7 +1109,11 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let Some(v) = self.r_nodes[r].variable else {
-                    return if self.r_nodes[r].rigid { 3 } else { 0 };
+                    return if self.r_nodes[r].rigid {
+                        (3, [self.r_solved_value(r); 3])
+                    } else {
+                        (0, [0.0; 3])
+                    };
                 };
                 let Some(scalar) = self.type_classes.type_class(v, GComp::SCALAR, x.tt) else {
                     continue;
@@ -1051,10 +1124,10 @@ impl<F: Application> System<F> {
                 if self.type_classes.classes[scalar].state != FcState::Fixed {
                     core_stop("internal_fcs_from_variable of a scalar class in the state 2", 0x49_d220);
                 }
-                return 3;
+                return (3, self.type_classes.classes[scalar].scalar_value.unwrap_or([0.0; 3]));
             }
         }
-        0
+        (0, [0.0; 3])
     }
 
     /// `usable_r_node(r)` (0x49cbe0): a variable needs a flagged scalar class. The modes 0, 1, and 3 need the active
@@ -1232,7 +1305,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At `root_curve_class` (0xb33…), and for the panics of [`Self::excited_solve_class_compute`] (task K.5).
-    fn excited_solve_class(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &[CteConstraint]) -> Option<bool> {
+    fn excited_solve_class(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &mut [CteConstraint]) -> Option<bool> {
         let mut excited = self.excited_intf_excited(x, c);
         let mut set: Option<Id<GNode>> = None;
         let mut support_g: Option<Id<GNode>> = None;
@@ -1286,7 +1359,7 @@ impl<F: Application> System<F> {
         &mut self,
         x: &mut Excited,
         c: Id<TypeClass>,
-        s: &[CteConstraint],
+        s: &mut [CteConstraint],
         set: Option<Id<GNode>>,
     ) -> Option<bool> {
         let (node, copies) = self.excited_compute_stack(x, s, c)?;
@@ -1356,9 +1429,7 @@ impl<F: Application> System<F> {
     /// 2. `init_compute(N)` and `make_geometry_solver(n, N, c)` ([`Self::excited_init_compute`]), with n the
     ///    constraints that are not of the types 12 and 71. The original writes the byte +15673 before
     ///    `init_compute`, and `make_geometry_solver` writes 0 into it.
-    /// 3. `load_bonds(S)` (0x4a0960): `load_bond` (0x49fc20 and 0x49f900, [`Self::excited_load_bond_h`]) of each
-    ///    constraint from the newest that is not of the type 71, which gets the index of its bond (+400). Then
-    ///    `load_t_value_bond` of each constraint of the type 71 (a named stop).
+    /// 3. `load_bonds(S)` (0x4a0960, [`Self::excited_load_bonds`]): the result 0 gives 0 (with `clean_up_compute`).
     /// 4. `add_support_relationships(S)` (0x4a1fe0), and the root ([`Self::excited_compute_root`]).
     /// 5. With a root of 0 or more: `prepare_for_compute(c, S, 0, N, k, false)`
     ///    ([`Self::excited_prepare_for_compute`]). 0 gives 0.
@@ -1390,13 +1461,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the parts that the port does not have (task K.5): the offsets of the copies (an internal freedom in the
-    /// state 2 or 3), an ellipse class, an equivalence constraint (`load_bond_data`), a t value bond, a bond on
-    /// another node than N (`add_moving_hnode`), a star d node, the modes 4 and 5, an `intf_excited` class, and the
-    /// named stops of the callees.
+    /// state 2 or 3), an ellipse class, a t value bond, a bond on another node than N (`add_moving_hnode`), a star d
+    /// node, the modes 4 and 5, an `intf_excited` class, and the named stops of the callees.
     fn excited_compute_stack(
         &mut self,
         x: &mut Excited,
-        s: &[CteConstraint],
+        s: &mut [CteConstraint],
         c: Id<TypeClass>,
     ) -> Option<(Id<GNode>, [BondGeometry<'static>; 3])> {
         let kind = self.type_classes.classes[c].kind();
@@ -1412,18 +1482,11 @@ impl<F: Application> System<F> {
             }
         }
         let mut st = self.excited_init_compute(x, c, node);
+        let Some(loaded) = self.excited_load_bonds(x, &mut st, s) else {
+            self.excited_clean_up_compute(&mut st);
+            return None;
+        };
         let order: Vec<CteConstraint> = s.iter().rev().copied().collect();
-        let mut loaded: Vec<(usize, Id<Bond>)> = Vec::new();
-        for (pos, &k) in order.iter().enumerate() {
-            if self.cte_type(k) == T_VALUE {
-                core_stop("load_t_value_bond of load_bonds", 0x4a_0880);
-            }
-            let Some(h) = self.cte_hnode(k) else {
-                core_stop("load_bond_data of an equivalence constraint in load_bond", 0x49_fc20);
-            };
-            self.excited_load_bond_h(x, &mut st, h);
-            loaded.push((pos, h));
-        }
         self.excited_add_support_relationships(&order, &loaded, &mut st.bonds);
         let root = self.excited_compute_root(&mut st);
         let indexed: Vec<(usize, CteConstraint)> = loaded
@@ -1434,6 +1497,57 @@ impl<F: Application> System<F> {
         let solved = root >= 0 && self.excited_compute_stack_loaded(x, &mut st, c, &indexed, s);
         self.excited_clean_up_compute(&mut st);
         solved.then_some((node, st.copies))
+    }
+
+    /// `load_bonds(S)` (0x4a0960) of the constraints `s` (from the newest). The result is the index in the sequence
+    /// from the newest and the partner g node of each loaded constraint, in the sequence of the bonds of the solver,
+    /// or `None` for the result 0. O(n) plus the moves.
+    ///
+    /// Each constraint that is not of the type 71 gets `load_bond` (0x49fc20): a tch or an h constraint loads its bond
+    /// (`load_bond(h)`, [`Self::excited_load_bond_h`]), and an equivalence constraint the bond of `load_bond_data`
+    /// ([`Self::excited_load_bond_equivalence`]), which can change the constraint in `s` (`move_compute_gnode`). The
+    /// first result 0 gives 0. Then each constraint of the type 71 gets `load_t_value_bond` (0x4a0880, a named stop).
+    ///
+    /// # Panics
+    ///
+    /// For a constraint of the type 71 (task K.5), and for the panics of the callees.
+    fn excited_load_bonds(
+        &mut self,
+        x: &Excited,
+        st: &mut ComputeState,
+        s: &mut [CteConstraint],
+    ) -> Option<Vec<(usize, Id<GNode>)>> {
+        let n = s.len();
+        let mut loaded: Vec<(usize, Id<GNode>)> = Vec::new();
+        let mut t_values = false;
+        for pos in 0..n {
+            let k = &mut s[n - 1 - pos];
+            if self.cte_type(*k) == T_VALUE {
+                t_values = true;
+                continue;
+            }
+            let ends = match k {
+                CteConstraint::Equivalence(e) => Some((e, None)),
+                CteConstraint::Rigid(RigidConstraint { base, n_constraints }) => Some((base, Some(*n_constraints))),
+                _ => None,
+            };
+            if let Some((e, rigid)) = ends {
+                if !self.excited_load_bond_equivalence(x, st, e, rigid) {
+                    return None;
+                }
+                loaded.push((pos, e.support_g));
+            } else {
+                let h = self
+                    .cte_hnode(*k)
+                    .expect("load_bond (0x49fc20) reads the h node of a tch or an h constraint");
+                self.excited_load_bond_h(x, st, h);
+                loaded.push((pos, self.partner(h)));
+            }
+        }
+        if t_values {
+            core_stop("load_t_value_bond of load_bonds", 0x4a_0880);
+        }
+        Some(loaded)
     }
 
     /// The steps 5 thru 7 of [`Self::excited_compute_stack`] with the loaded constraints `indexed` (each with its bond
@@ -1495,11 +1609,11 @@ impl<F: Application> System<F> {
     fn excited_add_support_relationships(
         &self,
         order: &[CteConstraint],
-        loaded: &[(usize, Id<Bond>)],
+        loaded: &[(usize, Id<GNode>)],
         bonds: &mut [BondData<'static>],
     ) {
         let distance = |k: CteConstraint| effective_type(ConstraintKind(self.cte_type(k))).0 == 0;
-        let key = |h: Id<Bond>| u32::try_from(self.partner(h).slot()).expect("a slot fits in 32 bits");
+        let key = |g: Id<GNode>| u32::try_from(g.slot()).expect("a slot fits in 32 bits");
         for (i, &(pi, hi)) in loaded.iter().enumerate() {
             let ki = order[pi];
             if !distance(ki) {
@@ -1528,6 +1642,26 @@ impl<F: Application> System<F> {
                 bonds[j].support_key = Some(kb);
                 bonds[i].add_support_relationship(kb, kind, 0.0);
                 bonds[j].add_support_relationship(ka, kind, 0.0);
+            }
+        }
+    }
+}
+
+/// Write each equivalence constraint of `subset` into the entries of `order` for the same constraint object. The
+/// list L of `solve_from` (0x4b7720) has at most one equivalence constraint of each type (one of
+/// `make_equivalence_concentric` and one of `make_equivalence_parallel`), and `move_compute_gnode` changes only the
+/// compute node and the value, thus the type and the support node identify the object. O(n·m).
+fn sync_equivalences(order: &mut [CteConstraint], subset: &[CteConstraint]) {
+    for k in subset {
+        let CteConstraint::Equivalence(moved) = k else {
+            continue;
+        };
+        for entry in order.iter_mut() {
+            if let CteConstraint::Equivalence(e) = entry
+                && e.kind == moved.kind
+                && e.support_g == moved.support_g
+            {
+                *e = *moved;
             }
         }
     }
@@ -1645,7 +1779,8 @@ mod tests {
         assert!(s.excited_could_partially_define(&x, c7, &k));
         assert_eq!(s.excited_allowed_case(&x, c7, &k), 1);
         let before = s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags;
-        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &k, None), None);
+        let mut l = k;
+        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &mut l, None), None);
         assert_eq!(s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags, before);
     }
 }

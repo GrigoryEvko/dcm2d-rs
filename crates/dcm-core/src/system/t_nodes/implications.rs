@@ -10,8 +10,9 @@
 //!
 //! The t value g nodes are the module [`crate::system::value_nodes`]: `make_equal_t_value` makes and merges them. The
 //! walks of the rules have their port, with the steps that start at a t value g node (`imply_from_t_value`, 0xb0e080,
-//! and `imply_from_identities`, 0xb08760). Each call that makes a constraint, and each rule of `imply_from` (0xb0dcb0)
-//! that would act, is a named stop with its name and address.
+//! and `imply_from_identities`, 0xb08760). The IDENTICAL and the COINCIDENT of `imply_from` (0xb0dcb0, with
+//! `make_coincident`, 0xb0d160) have their port. Each other call that makes a constraint, and each other rule of
+//! `imply_from` that would act, is a named stop with its name and address.
 //!
 //! # Measured
 //!
@@ -27,6 +28,7 @@ use dcm_frustum::app::Application;
 use super::occ::{COINCIDENT, TANGENT};
 use super::t_node_stop;
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::GComp;
@@ -260,17 +262,12 @@ impl<F: Application> System<F> {
             (COINCIDENT, TANGENT) | (TANGENT, COINCIDENT) => {
                 let tangent_end = if k2 == TANGENT { p2 } else { p1 };
                 match index {
-                    1 => stop("DCM2_equal_t_occ::make_coincident (0xb0d160)"),
+                    1 => self.equal_t_coincident_loops(p1, p2, a1, a2),
                     2 if corner(self, tangent_end) => stop("DCM2_equal_t_occ::make_equal_t_on_corner"),
                     _ => false,
                 }
             }
-            (COINCIDENT, COINCIDENT) if pk(p1) != pk(p2) => {
-                if index == 1 {
-                    stop("DCM2_equal_t_occ::make_coincident (0xb0d160)");
-                }
-                false
-            }
+            (COINCIDENT, COINCIDENT) if pk(p1) != pk(p2) => index == 1 && self.equal_t_coincident_loops(p1, p2, a1, a2),
             (TANGENT, TANGENT) if !(pk(p1) == 1 && pk(p2) == 1) => match index {
                 1 => stop("DCM2_equal_t_occ::imply_tangent_from_two_tangents"),
                 2 => stop("DCM2_equal_t_occ::imply_equal_t_from_two_tangents"),
@@ -300,6 +297,143 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
+    }
+
+    /// `DCM2_g_node::make_constraint(kind, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `g1` in
+    /// the partition `p`, for a type `kind` with no class step (not 2, 4, 5, 8, or 12): the new d node at the head of
+    /// `list`. O(b·(m + b)) for the type classes of the new d node.
+    ///
+    /// The function calls `make_constraint(g1, g2, kind, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
+    /// (0x5f0ff0): the d node constructor, slot 39 (`just_constructed`), slot 51 (`initialise(0, true, false)`) with
+    /// slot 210 (`update_type_classes(true, true)`, [`Self::update_type_classes_of_new_d`]), and the prune of a new
+    /// identity ([`Self::prune_new_identity`]). The alignment is not specified, thus
+    /// `DCM2_pp_alignment_handler::add_constraint` does not occur.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the called functions.
+    pub(crate) fn make_constraint_without_class_step(
+        &mut self,
+        p: Id<Partition>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        kind: ConstraintKind,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        assert!(
+            !matches!(kind.0, 2 | 4 | 5 | 8 | 12),
+            "make_constraint (0x5f12d0) of the type {} has a class step",
+            kind.0
+        );
+        let d = self.make_unpruned_constraint(g1, g2, kind, list);
+        self.update_type_classes_of_new_d(p, d);
+        self.prune_new_identity(g1, g2, d);
+        d
+    }
+
+    /// The `make_coincident` path of `DCM2_equal_t_occ::imply_from` (0xb0dcb0, `LABEL_19`) in the pass 1 for the nodes
+    /// P1 and P2 at the other ends of the bonds `a1` and `a2`. O(1) until a rule acts.
+    ///
+    /// `make_coincident(P1, P2, a1, a2)` ([`Self::equal_t_make_coincident`]). No new d node gives `false`. Else
+    /// `collect_constraint_loops(2)` (0x316130) with `false` gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a `true` of `collect_constraint_loops(2)`: the `DCM2_constraint_loop` "equal_t_occ::imply_from" (with the
+    /// two d nodes of the bonds and the new d node as the implied one) has no port. For the panics of
+    /// [`Self::equal_t_make_coincident`].
+    fn equal_t_coincident_loops(&mut self, p1: Id<GNode>, p2: Id<GNode>, a1: Id<Bond>, a2: Id<Bond>) -> bool {
+        if self.equal_t_make_coincident(p1, p2, a1, a2).is_none() {
+            return false;
+        }
+        let p = self.partition_of(p1);
+        if self.collect_constraint_loops(p, 2) {
+            t_node_stop(
+                "the DCM2_constraint_loop \"equal_t_occ::imply_from\" of a COINCIDENT of make_coincident of \
+                 DCM2_equal_t_occ::imply_from",
+                0xb0_dcb0,
+            );
+        }
+        true
+    }
+
+    /// `DCM2_equal_t_occ::make_coincident(a1, a2, a3, a4)` (0xb0d160) of the g nodes `a1` and `a2` with the bonds
+    /// `a3` and `a4` of the t nodes: the new COINCIDENT d node, or `None`. O(b) in the bond items of the classes.
+    ///
+    /// The loop of the function:
+    ///
+    /// 1. With C1 and C2 the classes of `a1` and `a2` (`DCM2_g_node::type_class`, 0xb39120): slot 32 of C1
+    ///    (`coincident(C2, false, null, null)`) `true` gives `None`. Slot 37 of C1 (`can_be_coincident(C2)`) that is
+    ///    not the base function (0x600490) and gives `false` also gives `None`. Only a pos class has the two slots
+    ///    (`DCM2_pos_type_class::coincident`, 0xb30240, [`Self::coincident_bond`], and `can_be_coincident`, 0xb3c140,
+    ///    [`Self::can_be_coincident`]). The base slot 32 (0xb301e0) gives `false`.
+    /// 2. If no node is an alias parametric (0x591380): `make_constraint(a1, COINCIDENT, a2, list +16 of the
+    ///    DCM2_equal_t_occ, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) gives the result. The list is the
+    ///    system dimension list (+144). The type 6 has no class step and the alignment is not specified, thus the
+    ///    steps are the d node of 0x5f0ff0 with slot 210 and the prune of a new identity
+    ///    ([`Self::make_constraint_without_class_step`]).
+    /// 3. A geometry type of `a1` that is not 0 (a point): with a type of `a2` that is not 0 either, the result is
+    ///    `None`. Else the function exchanges `a1` with `a2` and `a3` with `a4`, and the loop starts again.
+    ///
+    /// After the loop (`a1` is a point and a node is an alias parametric): `supports_t_node` of the other bond of
+    /// `a4` `false` gives `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a node with no type class (the original calls a slot of a null class), for the errors of
+    /// `can_be_coincident`, and for the COINCIDENT of a point and a parametric with a help point (the
+    /// `DCM2_help_point_dimension` with a help parameter at the parameter of `a4`, slot 197 of its d node), which has
+    /// no port.
+    pub(crate) fn equal_t_make_coincident(
+        &mut self,
+        mut a1: Id<GNode>,
+        mut a2: Id<GNode>,
+        mut a3: Id<Bond>,
+        mut a4: Id<Bond>,
+    ) -> Option<Id<DNode>> {
+        loop {
+            let class = |s: &Self, g: Id<GNode>| {
+                s.own_type_class(g)
+                    .expect("DCM2_equal_t_occ::make_coincident (0xb0d160) calls a slot of the class of each node")
+            };
+            let (c1, c2) = (class(self, a1), class(self, a2));
+            if self.type_classes.class(c1).flavour == crate::system::type_classes::ClassFlavour::Pos {
+                if self.coincident_bond(c1, c2, false).is_some() {
+                    return None;
+                }
+                let can = self.can_be_coincident(c1, c2).unwrap_or_else(|e| {
+                    panic!("can_be_coincident of DCM2_equal_t_occ::make_coincident (0xb0d160) stops at {e}")
+                });
+                if !can {
+                    return None;
+                }
+            }
+            if !self.an_alias_parametric(a1) && !self.an_alias_parametric(a2) {
+                let p = self.partition_of(a1);
+                let list = self.partitions[p].system_dimensions;
+                return Some(self.make_constraint_without_class_step(p, a1, a2, ConstraintKind::COINCIDENT, list));
+            }
+            if self.geometry(a1).kind.0 == 0 {
+                break;
+            }
+            if self.geometry(a2).kind.0 != 0 {
+                return None;
+            }
+            std::mem::swap(&mut a1, &mut a2);
+            std::mem::swap(&mut a3, &mut a4);
+        }
+        let _ = a3;
+        let pair = self.bonds[a4]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        if !self.supports_t_node(pair) {
+            return None;
+        }
+        t_node_stop(
+            "the COINCIDENT with a help parameter (DCM2_help_point_dimension) of a point and a parametric of \
+             DCM2_equal_t_occ::make_coincident",
+            0xb0_d160,
+        )
     }
 
     /// `DCM2_equal_t_occ::imply_extra_tangent_to_line(a1, a2)` (0xb05b30) of two bonds of t nodes: the TANGENT to a line
