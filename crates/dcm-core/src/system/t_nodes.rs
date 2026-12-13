@@ -85,6 +85,9 @@
 //!   original does. `make_equal_t_value` makes the t value g nodes ([`super::value_nodes`]), and each call that makes
 //!   a constraint is a named stop.
 //! - The satisfied test of a t star d node (`DCM2_t_star::satisfied`, 0xb2d7f0) and of an `EQUAL_T` d node.
+//! - Task C.1pr: the prune in parallel with a DEPENDENCE (the submodule `parallel`), the ic t node of a `G_COI`
+//!   condition (the submodule `interp`), the t node steps of `not_resolvable` (the submodule `subdiagram`), the clean
+//!   up and the erase of a t node with a bond, and the t stars of `DCM2_d_node::prune` (0x4145f0).
 //!
 //! Each other function of the original that makes a t node, or that acts only on t nodes, is a named stop with its
 //! name and address (`t_node_stop` and `System::stop_with_t_nodes`), at the first point where the path of the
@@ -114,8 +117,11 @@ mod create;
 mod fixed_parameter;
 mod implications;
 mod imply_equal_t;
+mod interp;
 mod lifecycle;
 mod occ;
+mod parallel;
+mod subdiagram;
 
 /// The task of the t nodes, for the texts of the named stops.
 pub const TASK: &str = "C.1ml";
@@ -127,6 +133,9 @@ pub enum TNodeKind {
     Bond,
     /// `DCM2_llt_node` (0x278 bytes, vtable 0xe29508): a long-lived t node with no bond, on a curve
     LongLived,
+    /// `DCM2_ic_t_node` (0x270 bytes, vtable 0xe2a120): the t node of the COINCIDENT bond of a `G_COI` interpolation
+    /// condition of a spline (`process_t_interp_g_coi`, 0x620fa0). Its value is the parameter of the condition.
+    Interp,
 }
 
 /// The data of a t node: the fields +528 thru +624 of `DCM2_t_node` and `DCM2_llt_node`, and the value of its
@@ -156,6 +165,19 @@ pub struct TNodeData {
     pub parametric_end: i32,
     /// The start value (+568): −1.0 from the constructors
     pub start_value: f64,
+    /// The byte +584: the node is the defined parameter of an interpolation condition (the ic node goes to +592). Only
+    /// `DCM2_ic_node::process_interp_dependent` (0x627ab0) writes 1, for a point whose bond has a defined parameter
+    /// (`has_defined_parameter`), a path that the port stops at. The constructors, `init_common` (0xafec00), and
+    /// `clean_up` (0xb026b0) write 0. `t_node_prune_in_parallel_with_dependence` (0xb144b0) and `prune_over_rigid`
+    /// (0xb008a0) read it.
+    pub interp_parameter: bool,
+    /// The interpolation condition (+592, a `DCM2_ic_node`): the spline and the index of the condition. The writers
+    /// are `process_interp_dependent` (0x627ab0, with the byte +584) and the constructor of a `DCM2_ic_t_node`
+    /// (0xb04040), two paths that the port stops at. `not_resolvable` (0xab9bb0) reads it.
+    pub interp_condition: Option<(Id<GNode>, usize)>,
+    /// The parameter of the condition at the constructor of a `DCM2_ic_t_node` (+616). `update_frozen_value`
+    /// (0xb01530) compares it. 0.0 for the other classes.
+    pub interp_start: f64,
     /// The start value of the scalar freedom (+56 of the geometry). The constructor writes 0.
     pub start: f64,
     /// The five transforms of the scalar freedom (+64 thru +96), refer to [`crate::model::scalar_freedom`]. The
@@ -181,6 +203,9 @@ impl TNodeData {
             value_set: false,
             parametric_end: 0,
             start_value: -1.0,
+            interp_parameter: false,
+            interp_condition: None,
+            interp_start: 0.0,
             start: 0.0,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
@@ -427,7 +452,7 @@ impl<F: Application> System<F> {
         let data = self.g_nodes[t].t_node.as_deref()?;
         match data.kind {
             TNodeKind::LongLived => data.curve,
-            TNodeKind::Bond => data.bond.map(|h| self.bonds[h].g_node),
+            TNodeKind::Bond | TNodeKind::Interp => data.bond.map(|h| self.bonds[h].g_node),
         }
     }
 

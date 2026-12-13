@@ -244,30 +244,23 @@ pub enum Source {
 /// The original opens an `std::fstream` and does not examine it. Thus a file that does not open gives no error: the
 /// writer writes to no file and gives the result of [`debug_xmit_ostream`].
 ///
+/// `dimension_system::debug_xmit` (0x3b0c20) gives `query` and `pgm` as `true`. Slot 204 of the PGM interface
+/// (0x813500) gives its own three flags.
+///
 /// # Panics
 ///
-/// For a system with a profile manager (the PGM parts of the file have no port), and refer to
-/// [`debug_xmit_ostream`].
-pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, query: bool, flush: bool) -> bool {
-    if s.pgm.manager.is_some() {
-        // `debug_xmit_ostream` (0x694160) gives the PGM flag to `DCM2_debug_xmit::initialise` (0x337830) when the
-        // system has a profile manager: the manager writes its parts (slots 110, 1, 112, and 111 of the manager).
-        crate::pgm::not_ported(
-            "the PGM parts of a debug transmit file with a profile manager (DCM2_debug_xmit::initialise, \
-             xmit_pgm_list 0x348aa0, end_pgm_xmit 0x349ff0)",
-            0x69_4160,
-        );
-    }
+/// Refer to [`debug_xmit_ostream`].
+pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, query: bool, pgm: bool, flush: bool) -> bool {
     let source = if query { Source::Query } else { Source::Present };
     match std::fs::File::create(Path::new(OsStr::from_bytes(name.to_bytes()))) {
         Ok(file) => {
             let mut out = BufWriter::new(file);
-            let written = debug_xmit_ostream(s, &mut out, n, source, flush);
+            let written = debug_xmit_ostream(s, &mut out, n, source, pgm, flush);
             // The original closes the `filebuf` and ignores its result.
             let _ = out.flush();
             written
         }
-        Err(_) => debug_xmit_ostream(s, &mut std::io::sink(), n, source, flush),
+        Err(_) => debug_xmit_ostream(s, &mut std::io::sink(), n, source, pgm, flush),
     }
 }
 
@@ -302,6 +295,29 @@ pub enum XmitSection {
     StartAutoDim = 11,
     /// `end_auto_dim`: `autodim_completed` (0x2a4260)
     EndAutoDim = 12,
+}
+
+impl XmitSection {
+    /// Return the section of the `D3U_xmit_in_jou` value `value`, or `None` for a value that the port does not have.
+    #[must_use]
+    pub const fn from_value(value: i32) -> Option<Self> {
+        Some(match value {
+            0 => Self::StartEval,
+            1 => Self::EndEval,
+            2 => Self::StartReEval,
+            3 => Self::EndReEval,
+            4 => Self::StartMoveEval,
+            5 => Self::EndMoveEval,
+            6 => Self::StartDynEval,
+            7 => Self::EndDynEval,
+            8 => Self::StartJournal,
+            9 => Self::StartAutoCon,
+            10 => Self::EndAutoCon,
+            11 => Self::StartAutoDim,
+            12 => Self::EndAutoDim,
+            _ => return None,
+        })
+    }
 }
 
 /// The bit `DCM_JOU_OPT_XMIT` of the journal options (manager +2208).
@@ -366,15 +382,6 @@ impl<F: Application> System<F> {
         if !journaller.is_open() {
             return;
         }
-        if self.pgm.manager.is_some() {
-            // `debug_xmit_ostream` (0x694160) gives the PGM flag to `DCM2_debug_xmit::initialise` (0x337830): slot 110
-            // of the profile manager starts its part, and it asks the transmit tags of the interface.
-            crate::pgm::not_ported(
-                "the PGM parts of a transmit section of the journal with a profile manager (DCM2_debug_xmit::\
-                 initialise, xmit_pgm_list 0x348aa0, end_pgm_xmit 0x349ff0)",
-                0x69_9790,
-            );
-        }
         // The reads of the geometries with no cache before the section come before its first comment, and the reads
         // of the writer come between the two comments.
         self.send_frustum_reads();
@@ -389,7 +396,7 @@ impl<F: Application> System<F> {
             Vec::new()
         };
         let mut text = Vec::new();
-        debug_xmit_ostream(self, &mut text, n, Source::Present, options & JOU_FLUSH_OFF == 0);
+        debug_xmit_ostream(self, &mut text, n, Source::Present, true, options & JOU_FLUSH_OFF == 0);
         self.send_frustum_reads();
         journaller.with_file(|file| {
             file.write_comment("DCM2: End of journal xmt frustum calls");
@@ -550,9 +557,13 @@ impl<F: Application> System<F> {
 
 /// `DCM2_idim_sys_manager::debug_xmit_ostream(out, n, query, pgm, flush, end_configure, not_configure_view)`
 /// (0x694160): write the model to `out` with the values of `source`. The result is the result of the PGM list of the
-/// preferences (`xmit_pgm_list(0x400)`, 0x348aa0), which is 1 with no PGM interface.
+/// preferences (`xmit_pgm_list(0x400)`, 0x348aa0), which is 1 with no PGM part.
 ///
-/// The port has no PGM interface, thus the argument `pgm` has no effect. `end_configure` (the writer byte +175) is
+/// With `pgm` and a profile manager (manager globals +344), the writer has a PGM part (the byte +173 of
+/// `DCM2_debug_xmit`): slot 110 of the profile manager after the header (the byte +174 then holds the end), slot 1
+/// for the text of the PGM version (a text that is not a number of 0 or more writes no line, as the buffer "-1"),
+/// `xmit_pgm_list` (slot 112) with 0x40 before the g nodes, 0x300 before the d nodes, and 0x400 after the e nodes,
+/// and slot 111 (`end_pgm_xmit`) before the footer. `end_configure` (the writer byte +175) is
 /// set only for the section `end_configure` of the PGM, and `not_configure_view` (+176) is clear only for the
 /// sections 23 and 25 of the PGM: the callers of the port give 0 and 1, thus the port has no argument for them.
 ///
@@ -571,14 +582,18 @@ impl<F: Application> System<F> {
 /// # Panics
 ///
 /// If a call before the debug transmit file took a journal line number with no known rule (the number in the header
-/// can be incorrect), and for each part of the writers with no port (task B.7, part b).
+/// can be incorrect), for each part of the writers with no port (task B.7, part b), for a PGM version text of a
+/// number, and for the nodes of the PGM frustum (the list type 1 of the list functions, refer to
+/// `assert_no_pgm_frustum_nodes`).
 pub fn debug_xmit_ostream<F: Application>(
     s: &mut System<F>,
     out: &mut dyn Write,
     n: i32,
     source: Source,
+    pgm: bool,
     flush: bool,
 ) -> bool {
+    assert_no_pgm_frustum_nodes(s);
     let journaller = s.app.journaller().clone();
     if let Some(call) = journaller.guessed() {
         panic!(
@@ -590,6 +605,19 @@ pub fn debug_xmit_ostream<F: Application>(
     let partitions = i32::try_from(s.partition_list.len()).unwrap_or(i32::MAX);
     let mut lines = Lines::new(out, flush);
     write_header(&mut lines, &s.globals.resolutions, line, partitions);
+    let manager = if pgm { s.pgm.shared_manager() } else { None };
+    if let Some(manager) = &manager {
+        s.send_frustum_reads();
+        manager.start_pgm_xmit(s);
+        // `xmit_dislis` (0x33b4d0) writes `PGM_VERSION` only for a text that `sscanf("%d")` reads as 0 or more.
+        let text = manager.pgm_version_text(20);
+        if text.is_some_and(|t| t.trim().parse::<i64>().is_ok_and(|v| v >= 0)) {
+            crate::pgm::not_ported(
+                "the line PGM_VERSION of the display list of a debug transmit (xmit_dislis)",
+                0x33_b4d0,
+            );
+        }
+    }
     let mut g_nodes: Vec<Id<GNode>> = Vec::new();
     let mut d_nodes: Vec<Id<DNode>> = Vec::new();
     let mut r_nodes: Vec<Id<RNode>> = Vec::new();
@@ -640,19 +668,58 @@ pub fn debug_xmit_ostream<F: Application>(
     if s.partitions.get(owner).is_some() {
         s.use_g2(owner);
     }
+    let written;
     {
+        let pgm_part = manager.as_deref();
         let mut writer = nodes::Writer::new(s, &mut lines, variables, model_box, n, source);
         writer.display_list();
+        writer.pgm_list(pgm_part, 0x40);
         writer.with_walk_state(|w| w.g_nodes(&g_nodes));
+        writer.pgm_list(pgm_part, 0x300);
         writer.d_nodes(&d_nodes);
         writer.with_walk_state(|w| w.r_nodes(&r_nodes));
         writer.with_walk_state(|w| w.e_nodes(&e_nodes));
+        // The base `xmit_preferences` (slot 17 of the manager) writes nothing: only the PGM list of the preferences.
+        written = writer.pgm_list(pgm_part, 0x400);
     }
     for p in s.partition_list.clone() {
         s.list_ints(p, &mut ints, true);
     }
+    // The destructor (0x337490): slot 111 of the profile manager with the byte +174, then the footer.
+    if let Some(manager) = &manager {
+        manager.end_pgm_xmit();
+    }
     lines.footer();
-    true
+    written
+}
+
+/// Stop for a node of the PGM frustum: the list functions of `debug_xmit_ostream` use the list type 1, which also
+/// gives the g nodes of the PGM frustum (`collect_g_list`, 0x277980: slot 9 of the geometry, the bit 1 of +32) and
+/// the d nodes of the PGM frustum in the dimension list (`list_d_nodes`, 0x277e40: the flag 0x20 of the data). The
+/// writers of these nodes (for example `PGM_INTERNAL` of `xmit_gnodes`, 0x348be0) have no port. O(n) in the nodes.
+///
+/// # Panics
+///
+/// For a g node of the PGM frustum (the slots 27 and 31 of the PGM interface), or a d node of the PGM frustum with
+/// no application pointer of its data (the slots 8 thru 10).
+fn assert_no_pgm_frustum_nodes<F: Application>(s: &System<F>) {
+    if s.g_nodes.iter().any(|(g, _)| s.geometry(g).pgm.frustum) {
+        crate::pgm::not_ported(
+            "the g nodes of the PGM frustum in a debug transmit (the list type 1 of collect_g_list, PGM_INTERNAL of \
+             xmit_gnodes 0x348be0)",
+            0x27_7980,
+        );
+    }
+    let flag = crate::model::dimension::flags::VALUE_ARGUMENT;
+    if s.d_nodes
+        .iter()
+        .any(|(_, d)| d.data.flags & flag != 0 && !d.data.has_app)
+    {
+        crate::pgm::not_ported(
+            "the d nodes of the PGM frustum in a debug transmit (the list type 1 of list_d_nodes)",
+            0x27_7e40,
+        );
+    }
 }
 
 #[cfg(test)]

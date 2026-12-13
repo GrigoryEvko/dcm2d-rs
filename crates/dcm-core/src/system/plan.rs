@@ -1299,7 +1299,9 @@ impl<F: Application> System<F> {
     /// radius list (+152), `resolved_list` (+72), `unresolved_list` (+80), and `e_node_list` (+184). The status of the
     /// slot of the apply-transforms state goes into each slot. Slot 35 of a d node and of an e node is the same s node
     /// function (the vtables 0xdb7590 and 0xdbea40), and slot 26 (`glist`) of the two is null, thus the walk has no
-    /// member list. The status record at s node +104 is null in the slice. The port has no system equation list
+    /// member list. With the nodes info cache of the PGM (manager +2464), the status record at s node +104 points to
+    /// the entry of the node, and slot 35 also writes the entry (`update_info_entries_from_current`). The port
+    /// has no system equation list
     /// (+200). Then `end_of_resolving` on `unknown_list`, `resolved_list`, and `unresolved_list`, also on the members
     /// of each set: the five transform slots of each geometry become the identity, or the directed identity of the
     /// scale direction for the types 8 and 9.
@@ -1324,11 +1326,18 @@ impl<F: Application> System<F> {
             },
         );
         let k = super::edit::status_slot(self.globals.apply_state.0);
+        // The nodes of `set_statuses_from_current(true)` with their present status, for the entries of the nodes info
+        // cache of the PGM (refer to `update_info_entries_from_current`). Empty with no cache.
+        let cached = self.pgm.info_cache.is_some();
+        let mut walked = Vec::new();
         for list in [dimensions, system_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 let node = &mut self.d_nodes[d];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
+                if cached {
+                    walked.push((crate::pgm::InfoNode::D(d), node.s_status[k]));
+                }
             }
         }
         // The radius list (+160) comes after `system_dimension_list` (0x637e30, task G.7). Then the system radius list
@@ -1341,6 +1350,9 @@ impl<F: Application> System<F> {
                 let node = &mut self.r_nodes[r];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
+                if cached {
+                    walked.push((crate::pgm::InfoNode::R(r), node.s_status[k]));
+                }
             }
         }
         // `DCM2_s_node_list::copy_status_to_computing_slots` (0x9d75c0) and `set_statuses_from_current` (0x9d7220) also
@@ -1351,6 +1363,9 @@ impl<F: Application> System<F> {
                 let node = &mut self.g_nodes[g];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
+                if cached {
+                    walked.push((crate::pgm::InfoNode::G(g), node.s_status[k]));
+                }
             }
         }
         if let Some(list) = equations {
@@ -1358,8 +1373,12 @@ impl<F: Application> System<F> {
                 let node = &mut self.e_nodes[e];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
+                if cached {
+                    walked.push((crate::pgm::InfoNode::E(e), node.s_status[k]));
+                }
             }
         }
+        self.update_info_entries_from_current(&walked);
         // `DCM2_s_node_list::copy_status_to_computing_slots` (0x9d75c0) of the auto-dimension r list (+2920) and d list
         // (+2912): the status of the slot of the state goes into the three slots. The stored statuses do not change.
         if let Some(list) = self.partitions[p].auto_radii {

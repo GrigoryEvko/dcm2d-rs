@@ -124,4 +124,51 @@ impl<F: Application> System<F> {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
     }
+
+    /// The PGM d list (+2392) of `DCM2_idimension_system::erase_all()` (0x630fb0): slot 21 of the head until the list
+    /// is empty. O(n) in the high-level nodes, plus O(e) in their edges.
+    ///
+    /// Slot 21 of a loop node is `DCM2_pgm_loop_d_node::erase` (0x828a60) with no reset and no change of the pointers
+    /// (refer to [`Self::erase_high_level_d`] for its steps). `DCM2_high_frustum_wrapper::erased_node` (0x61d6e0) of a
+    /// node with no dimension data acts only with a profile manager (manager globals +344): with an application
+    /// pointer (+312), slot 25 of the profile manager with (1, node), and the register rcx holds +312 at the call
+    /// (0x61d780). Then, with a frustum pointer (+320, `app_pointer`), slot 121 (`a_pgm_loop_d_node`, 0x82ba10) is
+    /// true, thus the application frustum gets `erased_node(1, node, frustum)`. Measured in the `pgm` seed 419: the
+    /// delete of the dimension system sends `pgm.25(1, ptr#71, app#84)` and `erased_node(1, ptr#72, app#84)` for each
+    /// loop node, from the head of the list, after the d nodes and before the r nodes. The new pointer number comes
+    /// from the mock, whose slot 25 forgets the number of the node.
+    ///
+    /// # Panics
+    ///
+    /// For a node that keeps its hub or that has a variable (+400).
+    pub(crate) fn erase_all_high_level(&mut self) {
+        while let Some(&h) = self.pgm.order.first() {
+            let node = &self.pgm.nodes[h];
+            if node.hub.is_some() {
+                not_ported(
+                    "the erase of a loop d node whose hub stays in erase_all (DCM2_pgm_loop_d_node::erase)",
+                    0x82_8a60,
+                );
+            }
+            if node.variable.is_some() {
+                not_ported(
+                    "the erase of a loop d node with a variable (+400, DCM2_pgm_loop_d_node::erase)",
+                    0x82_8a60,
+                );
+            }
+            let (app, frustum) = (node.app, node.frustum);
+            if let Some(manager) = self.pgm.shared_manager() {
+                if !app.is_null() {
+                    self.app.send_frustum_reads();
+                    manager.pgm_erased_node(1, l_handle(h), app);
+                }
+                if !frustum.is_null() {
+                    self.app.erased_node(NodeType::DNode, l_handle(h), frustum);
+                }
+            }
+            self.pgm.order.remove(0);
+            self.clear_loop_edges(h);
+            self.pgm.nodes.remove(h);
+        }
+    }
 }
