@@ -61,11 +61,18 @@
 //!
 //! # What the port has
 //!
-//! - The activate (0xaf70b0) with the scalar value, the ted stars, and the ted d nodes, and the slot 375 of a scalar
-//!   value (`value_from`, 0x952ad0) with the two `derivative_scalar` functions for the value types 73 and 80.
+//! - The activate (0xaf70b0) with the scalar value, the curvature value (its two freedoms, [`ValueKind::Curvature`]),
+//!   the ted stars, and the ted d nodes, and the slot 375 of a scalar value (`value_from`, 0x952ad0) with the two
+//!   `derivative_scalar` functions for the value types 73, 75, and 80.
+//! - The satisfied tests of the three classes, slot 210 of a ted star d node, slot 42 of the t equal derivative d
+//!   node, and the stop tables of the unported slots ([`TED_STAR_D_OVERRIDES`], [`TED_D_OVERRIDES`], and
+//!   [`T_EQUAL_DERIVATIVE_D_OVERRIDES`]).
 //!
-//! The curvature value (the type 20), the vector values (the types 21 and 22), and the constraint loops of the
-//! activate are named stops.
+//! The vector values (the types 21 and 22) and the constraint loops of the activate are named stops. The walk of
+//! `DCM2_equal_t_occ::imply_from_equal_derivatives` (0xb0efa0) with the value g nodes (`verify`, the curve joins of
+//! the t values, `merge_equal_derivatives`, `imply_equal_t_from_equal_derivatives`, and `imply_equivalences`) is the
+//! next stop of most sessions: measured with `gdb` in the feat session of the seed 194, the curve joins collect
+//! nothing (120 calls of `collect_from`, 96 of `collect_from_coincident_point`, no `imply`).
 
 use std::f64::consts::PI;
 
@@ -188,12 +195,14 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the feat sessions of the seeds 2, 36, and 56: two ted stars for each t equal derivative
     /// d node, and no constraint loop and no `DCM2_tc_h_node` (the types tables do not modify) in the activate. The
     /// start value of the value of the type 73 after step 8 (`set_start_value`, 0x952d30) has the bits of the port:
-    /// 0xc002dfbaa7602b52 in the seed 36 and 0xc002668679eda290 in the seed 56.
+    /// 0xc002dfbaa7602b52 in the seed 36 and 0xc002668679eda290 in the seed 56. The curvature value of the type 75 has
+    /// the bits of the port in the seeds 2 (0xbfe092e195a781b6), 194 (0xbfc25005d8799732), and 313
+    /// (0xbfd0797f9f2f842a).
     ///
     /// # Panics
     ///
     /// With `collect_constraint_loops(2)`, with the types tables that modify (slot 210 of the new d nodes), for the
-    /// types 20 thru 22 (the curvature and the vector values), and for the panics of the callees.
+    /// types 21 and 22 (the vector values), and for the panics of the callees.
     pub(crate) fn activate_t_equal_derivative(&mut self, d: Id<DNode>) {
         let h1 = self.d_nodes[d].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
@@ -249,28 +258,25 @@ impl<F: Application> System<F> {
     ///
     /// The types 19 and 36 make a `DCM2_scalar_value_g_node` (constructor 0x953cf0) of the value type 73 or 80
     /// ([`value_type_of`]). The constructor writes +536 = 0.0, +544 = 0, and +552 = +560 = null, and slot 41
-    /// (`verify_g_type_class_data`, 0x615a00) makes the type class data, which the port makes when it reads it.
+    /// (`verify_g_type_class_data`, 0x615a00) makes the type class data, which the port makes when it reads it. The
+    /// type 20 makes a `DCM2_curvature_value_g_node` (constructor 0x31eeb0): the scalar value of the type 75 with +568
+    /// = 0 and the second scalar freedom (+576, `DCM2_scalar_freedom(null, g2, globals, 1, 13)`).
     ///
     /// # Panics
     ///
-    /// For the type 20 (`DCM2_curvature_value_g_node`, constructor of 0x2d0 bytes) and the types 21 and 22
-    /// (`DCM2_vec_2d_value_g_node`, constructor of 0x248 bytes).
+    /// For the types 21 and 22 (`DCM2_vec_2d_value_g_node`, constructor of 0x248 bytes).
     pub(crate) fn make_ted_value_g_node(&mut self, p: Id<Partition>, kind: ConstraintKind) -> Option<Id<GNode>> {
         let value_type = value_type_of(kind)?;
-        match kind.0 {
-            19 | 36 => {}
-            20 => super::t_node_stop(
-                "the DCM2_curvature_value_g_node of an EQUAL_CURVATURE in \
-                 DCM2_t_equal_derivative_d_node::make_value_g_node",
-                0xaf_53a0,
-            ),
+        let class = match kind.0 {
+            19 | 36 => ValueKind::Scalar,
+            20 => ValueKind::Curvature,
             _ => super::t_node_stop(
                 "the DCM2_vec_2d_value_g_node of an EQUAL_FIRST_DERIVATIVE or an EQUAL_SECOND_DERIVATIVE in \
                  DCM2_t_equal_derivative_d_node::make_value_g_node",
                 0xaf_53a0,
             ),
-        }
-        let data = ValueNodeData::new(ValueKind::Scalar, value_type, None);
+        };
+        let data = ValueNodeData::new(class, value_type, None);
         Some(self.new_value_g_node(p, data))
     }
 
@@ -370,30 +376,69 @@ impl<F: Application> System<F> {
     /// - The type 73: `D3U_vec2::argument` of slot 348 of `t` (`DCM2_t_node::tangent_direction(C)`, 0xaf60d0,
     ///   [`Self::t_tangent_direction`]), minus π if A is 0.
     /// - The type 80: slot 354 of `t` (`DCM2_t_node::t_curvature_derivative(C)`, 0xaf4750), negated if A is 0.
-    /// - The types 74 and 75 read slots that have no port. Each other type gives 0.0.
+    /// - The type 75: with +568 of the value V of the star clear (slot 285, `curvature_value_g_node`), slot 351 of
+    ///   `t` (`DCM2_t_node::t_curvature(C)`, 0xaf46f0), else slot 350 (`t_radius_of_curvature(C)`, 0xaf4690),
+    ///   negated if A is 0. Refer to [`Self::t_curvature_of`].
+    /// - The type 74 reads a slot that has no port. Each other type gives 0.0.
     ///
     /// # Panics
     ///
-    /// For the types 74 and 75, and for the panics of the derivatives of the curve.
+    /// For the type 74, and for the panics of the derivatives of the curve.
     fn ted_star_derivative(&self, t: Id<GNode>, x: Id<DNode>) -> f64 {
         let star = self.star_of_d(x).expect("a ted star d node has its star");
         let curve = self.goth_node(star);
         let aligned = self.star_data_of(star).aligned;
+        let signed = |k: f64| if aligned { k } else { -k };
         match self.d_nodes[x].kind.0 {
             73 => {
                 let a = self.t_tangent_direction(t, curve).argument();
                 if aligned { a } else { a - std::f64::consts::PI }
             }
-            80 => {
-                let k = self.t_curvature_derivative(t, curve);
-                if aligned { k } else { -k }
+            80 => signed(self.t_curvature_derivative(t, curve)),
+            75 => {
+                let radius = self.radius_first(self.star_third_node(star));
+                signed(self.t_curvature_of(t, Some(curve), radius))
             }
-            74 | 75 => super::t_node_stop(
-                "DCM2_g_node::derivative_scalar of a ted star d node of the type 74 (tangent_magnitude) or 75 \
-                 (t_curvature, t_radius_of_curvature)",
+            74 => super::t_node_stop(
+                "DCM2_g_node::derivative_scalar of a ted star d node of the type 74 (tangent_magnitude)",
                 0xaf_6680,
             ),
             _ => 0.0,
+        }
+    }
+
+    /// The byte +568 of the curvature value `v` (slot 285, `curvature_value_g_node`): `true` if its first freedom
+    /// holds the radius. `false` for each other node. O(1).
+    fn radius_first(&self, v: Id<GNode>) -> bool {
+        self.value_node(v)
+            .is_some_and(|data| data.kind == ValueKind::Curvature && data.radius_first)
+    }
+
+    /// Slot 351 (`t_curvature(C)`), or slot 350 (`t_radius_of_curvature(C)`) with `radius`, of the g node `g`. O(p²)
+    /// in the degree of a spline.
+    ///
+    /// - A t node (0xaf46f0, 0xaf4690): `DCM2_geometry::curvature(v, true, s)` (0x773870) or
+    ///   `radius_of_curvature(v, true, s)` (0x773bc0) of the curve C (slot 377 for a null C) with v slot 382 and s
+    ///   slot 381 (`discon_side`).
+    /// - Another g node (0xaf62c0, 0xaf6210): the same functions of its own geometry with v = 0.0 and the side 2
+    ///   (`DCM_PN_DEFAULT`).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two measures.
+    fn t_curvature_of(&self, g: Id<GNode>, curve: Option<Id<GNode>>, radius: bool) -> f64 {
+        let globals = self.bond_globals();
+        let (geometry, v, side) = if self.g_nodes[g].t_node.is_some() {
+            let c = curve.or_else(|| self.t_parametric(g)).expect("a t node has its curve");
+            (c, self.t_value(g), self.t_discon_side_slot(g))
+        } else {
+            (g, 0.0, crate::construct::spline_root::PN_DEFAULT)
+        };
+        let b = self.bond_geometry(geometry);
+        if radius {
+            crate::measure::curvature::radius_of_curvature(&b, v, side, &globals)
+        } else {
+            crate::measure::curvature::curvature(&b, v, side, &globals)
         }
     }
 
@@ -405,11 +450,14 @@ impl<F: Application> System<F> {
     ///   `direction(true, true)` of a line, else (0, 0)), minus π if A is 0.
     /// - The type 80: slot 354 of `g` (`DCM2_g_node::t_curvature_derivative(null)`, 0xaf64d0) makes a copy of the
     ///   geometry (slot 19) and deletes it, and gives 0.0. The `xorpd` with the sign mask makes −0.0 if A is 0.
-    /// - The type 75 reads slots that have no port. Each other type gives 0.0.
+    /// - The type 75: with +568 of the value (the g node of the pair bond, slot 285) clear, slot 351 of `g`
+    ///   (`DCM2_g_node::t_curvature(null)`, 0xaf62c0), else slot 350 (`t_radius_of_curvature(null)`, 0xaf6210),
+    ///   negated with `xorpd` if A is 0. Refer to [`Self::t_curvature_of`].
+    /// - Each other type gives 0.0.
     ///
     /// # Panics
     ///
-    /// For the type 75.
+    /// For the panics of the curvature measures.
     fn ted_d_derivative(&self, g: Id<GNode>, x: Id<DNode>) -> f64 {
         let aligned = self.d_nodes[x].ted.is_none_or(|class| class.aligned);
         match self.d_nodes[x].kind.0 {
@@ -430,10 +478,11 @@ impl<F: Application> System<F> {
                     -0.0
                 }
             }
-            75 => super::t_node_stop(
-                "DCM2_g_node::derivative_scalar of a ted d node of the type 75 (t_curvature, t_radius_of_curvature)",
-                0xaf_6590,
-            ),
+            75 => {
+                let value = self.bonds[self.d_nodes[x].bonds[1]].g_node;
+                let k = self.t_curvature_of(g, None, self.radius_first(value));
+                if aligned { k } else { -k }
+            }
             _ => 0.0,
         }
     }
@@ -612,7 +661,9 @@ impl<F: Application> System<F> {
     /// For a vector value (`derivative_vec_2d`, 0xaf67f0), and for the panics of the derivative.
     pub(crate) fn ted_star_satisfied(&self, star: Id<GNode>) -> bool {
         let v = self.star_third_node(star);
-        let scalar = self.value_node(v).is_some_and(|data| data.kind == ValueKind::Scalar);
+        let scalar = self
+            .value_node(v)
+            .is_some_and(|data| matches!(data.kind, ValueKind::Scalar | ValueKind::Curvature));
         if !scalar {
             super::t_node_stop(
                 "the vector value of DCM2_ted_star::satisfied (derivative_vec_2d)",
@@ -680,10 +731,11 @@ impl<F: Application> System<F> {
     ///   same of g2 with no change. The result is A > |`DCM2_map_into_range(a₁ − a₂, −π, π)`|.
     /// - The type 36: k₁ = slot 354 of g1 ([`Self::curvature_derivative_of`]), negated without Z (`xorpd`), and k₂ of
     ///   g2. The result is L > |k₁ − k₂|.
+    /// - The type 20: the same as the type 36 with slot 351 (`t_curvature`, [`Self::t_curvature_of`]).
     ///
     /// # Panics
     ///
-    /// For the types 20 thru 22 (the slots 350 thru 353 of the t nodes), and for the panics of the derivatives.
+    /// For the types 21 and 22 (the slots 352 and 353 of the t nodes), and for the panics of the derivatives.
     pub(crate) fn t_equal_derivative_satisfied(&self, d: Id<DNode>) -> bool {
         let h1 = self.d_nodes[d].bonds[0];
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
@@ -707,8 +759,19 @@ impl<F: Application> System<F> {
                 }
                 r.linear > (k1 - k2).abs()
             }
-            20..=22 => super::t_node_stop(
-                "the types 20 thru 22 of DCM2_t_equal_derivative_d_node::satisfied",
+            20 => {
+                // +328 (`is_curvature`, 0x50f740) is 1 from `make_t_equal_derivative_d_node`: only
+                // `DCM2_curvature_value_g_node::set_is_curvature` (0x31ef80) of the numeric rows changes it. Thus
+                // slot 351 (`t_curvature`) of g1 and then of g2.
+                let mut k1 = self.t_curvature_of(g1, None, false);
+                let k2 = self.t_curvature_of(g2, None, false);
+                if !aligned {
+                    k1 = -k1;
+                }
+                r.linear > (k1 - k2).abs()
+            }
+            21 | 22 => super::t_node_stop(
+                "the types 21 and 22 of DCM2_t_equal_derivative_d_node::satisfied",
                 0xaf_4b10,
             ),
             _ => false,
@@ -850,6 +913,50 @@ mod tests {
         let v = value_of(&s, d);
         assert!(s.scalar_equal_values(v, PI - 1.0e-12, -PI + 1.0e-12));
         assert!(!s.scalar_equal_values(v, 0.5, -0.5));
+    }
+
+    #[test]
+    fn the_curvature_value_keeps_the_reciprocal_in_its_second_freedom() {
+        // The circle 1 (radius 4) is not an alias parametric: its end gets a ted d node. The ellipse 2 gets a ted star
+        // on its llt node at the help parameter π/2, where its curvature is a/b² = 2.
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Circle([0.0, 5.0], 4.0)),
+            (2, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0)),
+        ]);
+        app.dimensions.insert(9, (DType::EqualCurvature, 0.0));
+        app.help_parameters.borrow_mut().insert((9, 2), FRAC_PI_2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("an ellipse");
+        s.globals.backdoor.create_t_nodes = true;
+        let d = s.add_d(AppPtr::from_addr(9), g1, g2).expect("an EQUAL_CURVATURE");
+        s.activate_t_equal_derivative(d);
+        let v = value_of(&s, d);
+        let data = s.value_node(v).expect("a value g node").clone();
+        assert_eq!(
+            (data.kind, data.dimension_type),
+            (ValueKind::Curvature, ConstraintKind::T_CURVATURE)
+        );
+        // The mean of the two curvatures with the signs of the alignment, and its reciprocal in the second freedom.
+        let x = s.scalar_value_of(v);
+        assert_eq!(data.second_start.to_bits(), (1.0 / x).to_bits());
+        let ted = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[v].bonds)
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .find(|&x| s.d_nodes[x].ted.is_some())
+            .expect("a ted d node on the circle");
+        assert_eq!(s.bonds[s.d_nodes[ted].bonds[0]].g_node, g1);
+        let k1 = s.ted_d_derivative(g1, ted);
+        assert_eq!(k1.to_bits(), 0.25_f64.to_bits(), "the curvature of the circle");
+        assert!(s.ted_d_satisfied(ted) == (s.globals.resolutions.linear > (k1 - x).abs()));
+        // A value less than Lg in magnitude takes ±1/Lg as its reciprocal.
+        s.scalar_value_set_start_value(v, -0.0);
+        let second = s.value_node(v).expect("a value g node").second_start;
+        assert_eq!(second.to_bits(), (1.0 / s.globals.linear_accuracy).to_bits());
+        s.scalar_value_set_start_value(v, -1.0e-300);
+        let second = s.value_node(v).expect("a value g node").second_start;
+        assert_eq!(second.to_bits(), (-1.0 / s.globals.linear_accuracy).to_bits());
     }
 
     #[test]

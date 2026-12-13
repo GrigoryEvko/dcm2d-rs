@@ -77,6 +77,10 @@ pub enum ValueKind {
     Scalar,
     /// `DCM2_t_value_g_node` (0x240 bytes, vtable 0xe2d180)
     T,
+    /// `DCM2_curvature_value_g_node` (0x2d0 bytes, vtable 0xda9858, constructor 0x31eeb0): a scalar value of the type
+    /// 75 (`T_CURVATURE`) with a second `DCM2_scalar_freedom` (+576) for the reciprocal of the value. The equal
+    /// curvatures with t nodes make it (`make_value_g_node`, 0xaf53a0).
+    Curvature,
 }
 
 /// The data of a value g node: the fields +528 thru +575 of the classes, and the value of its geometry, a
@@ -103,6 +107,13 @@ pub struct ValueNodeData {
     pub transforms: [f64; 5],
     /// The byte +128 of the scalar freedom (`undo_for_dynamic`): the constructor writes the dword 1
     pub undo_for_dynamic: bool,
+    /// The dword +568 of a curvature value: 1 if the first freedom holds the radius and the second freedom the
+    /// curvature. The constructor writes 0, and only `set_is_curvature` (0x31ef80) of the numeric rows writes it.
+    pub radius_first: bool,
+    /// The start value of the second scalar freedom (+576 +56) of a curvature value
+    pub second_start: f64,
+    /// The five transforms of the second scalar freedom (+576 +64 thru +96) of a curvature value
+    pub second_transforms: [f64; 5],
 }
 
 impl ValueNodeData {
@@ -119,6 +130,9 @@ impl ValueNodeData {
             start: 0.0,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
+            radius_first: false,
+            second_start: 0.0,
+            second_transforms: [0.0; 5],
         }
     }
 }
@@ -164,25 +178,73 @@ impl<F: Application> System<F> {
     /// in the port, thus the value of the scalar freedom in the present apply state (`DCM2_scalar_freedom::value(1)`,
     /// 0x59a650). O(1).
     ///
+    /// `DCM2_curvature_value_g_node::value` (0x31e9b0) reads the second freedom (+576, `value(1)`) with +568 set, else
+    /// the base function.
+    ///
     /// # Panics
     ///
     /// If `v` is not a value g node.
     #[must_use]
     pub fn scalar_value_of(&self, v: Id<GNode>) -> f64 {
         let data = self.value_node(v).expect("a value g node has its data");
-        scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state)
+        let state = self.globals.apply_state;
+        if data.kind == ValueKind::Curvature && data.radius_first {
+            return scalar_freedom::value(data.second_start, &data.second_transforms, state);
+        }
+        scalar_freedom::value(data.start, &data.transforms, state)
+    }
+
+    /// The two values of the freedoms of the curvature value `v` for the value `x` (the code of
+    /// `DCM2_curvature_value_g_node::set_start_value`, 0x31ea50, `set_value`, 0x31eb20, and `values`, 0x31f030):
+    /// x and its reciprocal r, swapped with +568 set. O(1).
+    ///
+    /// With Lg the linear accuracy of the freedom (+584 → +88, the g2 globals): `comisd Lg, |x|` with `ja` gives
+    /// r = ±1/Lg with the sign of x (`cmpltsd` against 0 and `blendvpd`), else r = 1/x. Thus a NaN gives 1/x.
+    fn curvature_pair(&self, v: Id<GNode>, x: f64) -> (f64, f64) {
+        let lg = self.globals.linear_accuracy;
+        let r = if lg > x.abs() {
+            let r = 1.0 / lg;
+            if x < 0.0 { -r } else { r }
+        } else {
+            1.0 / x
+        };
+        if self.value_node(v).is_some_and(|data| data.radius_first) {
+            (r, x)
+        } else {
+            (x, r)
+        }
     }
 
     /// Slot 376 (`set_start_value`) of the scalar value `v`: `DCM2_scalar_value_g_node::set_start_value` (0x952d30).
     /// The byte +544 is 0, thus `DCM2_scalar_freedom::set_start_value` (0x59a400) writes the start value. O(1).
+    ///
+    /// A curvature value (`DCM2_curvature_value_g_node::set_start_value`, 0x31ea50) writes the two values of
+    /// [`Self::curvature_pair`]: the first into the base freedom, the second into the second freedom (+576).
     pub(crate) fn scalar_value_set_start_value(&mut self, v: Id<GNode>, x: f64) {
+        if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
+            let (a, b) = self.curvature_pair(v, x);
+            let data = self.value_data_mut(v);
+            data.start = a;
+            data.second_start = b;
+            return;
+        }
         self.value_data_mut(v).start = x;
     }
 
     /// Slot 377 (`set_value`) of the scalar value `v`: `DCM2_scalar_value_g_node::set_value` (0x952cf0). The byte +544
     /// is 0, thus `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the present apply state. O(1).
+    ///
+    /// A curvature value (`DCM2_curvature_value_g_node::set_value`, 0x31eb20) writes the two values of
+    /// [`Self::curvature_pair`] into the two freedoms with `set_value(x, false)`.
     pub(crate) fn scalar_value_set_value(&mut self, v: Id<GNode>, x: f64) {
         let state = self.globals.apply_state;
+        if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
+            let (a, b) = self.curvature_pair(v, x);
+            let data = self.value_data_mut(v);
+            scalar_freedom::set_value(data.start, &mut data.transforms, state, a);
+            scalar_freedom::set_value(data.second_start, &mut data.second_transforms, state, b);
+            return;
+        }
         let data = self.value_data_mut(v);
         scalar_freedom::set_value(data.start, &mut data.transforms, state, x);
     }
