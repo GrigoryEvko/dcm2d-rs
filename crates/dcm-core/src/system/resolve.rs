@@ -1024,6 +1024,49 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 165 (`resolvable(alt, stack, want, stack)`) of the value g node `v`: the code. O(b) in the bonds of `v`.
+    ///
+    /// With n = `n_constraints(true)` (slot 199, the base 0x5e73f0) and f the freedoms (+136):
+    ///
+    /// - `DCM2_value_g_node::resolvable` (0xb7ae60, the scalar, the vector, and the curvature values): f counts if
+    ///   the node is free (`DCM2_g_node::free`, 0x5e5510: +140 more than 1, unsigned), else 0. Less than n gives 0.
+    ///   Slot 200 (`n_internal_constraints`, 0x5e74d0) counts the radius nodes, and a value g node has none, thus
+    ///   the test of slot 164 does not occur. Else the code is 4.
+    /// - `DCM2_t_value_g_node::resolvable` (0xb2f890): f counts if +140 is not 0. Not less than n gives 4. Else no
+    ///   active cf node (`n_active_cf`) and more than one active bond give `DCM2_g_node::equal_t_resolvable`
+    ///   (0xb102d0), and each other case gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For `equal_t_resolvable` (with `collect_bonds_on_equal_t`), which has no port.
+    fn value_g_node_resolvable(&self, v: Id<GNode>) -> i32 {
+        let t = self
+            .value_node(v)
+            .is_some_and(|data| data.kind == crate::system::value_nodes::ValueKind::T);
+        let node = &self.g_nodes[v];
+        let counts = if t {
+            node.fixed.0 != 0
+        } else {
+            // The unsigned compare: a negative state is more than 1.
+            !(0..=1).contains(&node.fixed.0)
+        };
+        let freedoms = if counts {
+            i32::try_from(node.freedoms).unwrap_or(i32::MAX)
+        } else {
+            0
+        };
+        if freedoms >= self.n_constraints(v, true) {
+            return 4;
+        }
+        if t && self.n_active_cf(v) == 0 && node.bond_counts.0[0] > 1 {
+            crate::system::value_nodes::value_node_stop(
+                "DCM2_g_node::equal_t_resolvable of slot 165 (resolvable) of DCM2_t_value_g_node",
+                0xb1_02d0,
+            );
+        }
+        0
+    }
+
     /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9). The tests before
     /// `locally_numerical_resolvable` give 0 for the slice. Then [`Self::locally_numerical_resolvable`] (0x909090),
     /// `arc_height_resolvable` (0 with no arc height, measured with `gdb` in `x2_comsol_params`), and the tail call of
@@ -1093,10 +1136,8 @@ impl<F: Application> System<F> {
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].value_node.is_some() {
-            crate::system::value_nodes::value_node_stop(
-                "slot 165 (resolvable) of DCM2_t_value_g_node and DCM2_value_g_node",
-                0xb2_f890,
-            );
+            // Slot 165 of a value g node fills no stack, and writes the node into the alt for the code 4.
+            return (self.value_g_node_resolvable(g), Vec::new(), g);
         }
         if self.g_nodes[g].pgm_hub.is_some() {
             // Slot 165 of a hub (0x83fe10, 0x840080) fills no stack and writes no alt.

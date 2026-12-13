@@ -1218,6 +1218,18 @@ impl<F: Application> System<F> {
         (r.radius_to, r.minor_radius_to) = (0, 0);
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
+        if kind == 27 {
+            // The case 0x1B (a t node): slot 279 (`t_node`) of the node is the node itself, and slot 377
+            // (`parametric`) gives its curve. `set_parameter_scale` of the curve (LABEL_28) writes +48, then LABEL_9:
+            // the reference point (0, 0) and the angle scale 1.0 of the constructor stay.
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.angle_scale = 1.0;
+            let curve = self
+                .t_parametric(r.node)
+                .expect("init_numeric_g (0xab7f00) of a t node with a curve (slot 377)");
+            r.parameter_scale = self.curve_parameter_scale(curve, flagged, scales.size);
+            return;
+        }
         assert!(
             matches!(kind, 0..=5 | 7..=16 | 24),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
