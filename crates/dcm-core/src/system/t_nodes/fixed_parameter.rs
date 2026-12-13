@@ -118,29 +118,52 @@ impl<F: Application> System<F> {
     ///
     /// With `use_t_nodes`, each d node of `dimension_list` (+104) from the head with an active first bond (the dword
     /// +52 is not one) and a t node (+80) at its first bond or at the pair of that bond: if slot 276
-    /// (`constraint_solvability_state(1, 1, false)`) gives 1 or less and `in_parallel_with_dependence(false)` is
-    /// `false`, `process_defined_t_node` (0x25c980) of the two bonds. That function acts only on a free t node (+140 is
-    /// more than 1): `DCM2_t_node::compute_from_defining_bond` (0xb00240) in the apply states of the system and 0, and
+    /// (`constraint_solvability_state(1, 1, false)`, [`Self::ends_solvability_state`]) gives 1 or less and
+    /// `in_parallel_with_dependence(false)` is `false`, `process_defined_t_node` (0x25c980) of the two bonds. That
+    /// function acts only on a free t node (`DCM2_g_node::free`, +140 is more than 1):
+    /// `DCM2_t_node::compute_from_defining_bond` (0xb00240) in the apply states of the system and 0, and
     /// `DCM2_t_node::effectively_fix` (0xb019d0) if the two values agree and the constrained value of the class can
     /// merge.
     ///
     /// # Panics
     ///
-    /// For a d node with a free t node at a bond: the computer of slot 276 with t nodes and `process_defined_t_node`
-    /// have no port (task C.1ml).
+    /// For a free t node in `process_defined_t_node`: `compute_from_defining_bond` and `effectively_fix` have no port
+    /// (task C.1ml). For the panics of [`Self::ends_solvability_state`].
     pub(crate) fn mark_defined_t_nodes(&self, p: Id<Partition>) {
         if !self.use_t_nodes(p) {
             return;
         }
-        let free = |h: Id<Bond>| self.bonds[h].t_node.is_some_and(|t| self.g_nodes[t].fixed.0 > 1);
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            let [h1, h2] = self.d_nodes[d].bonds;
-            if !self.bonds[h1].passive && (free(h1) || free(h2)) {
-                super::t_node_stop(
-                    "process_defined_t_node (0x25c980) of a free t node in DCM2_between_fixed::mark_defined_t_nodes",
-                    0x25_cab0,
-                );
+            let h1 = self.d_nodes[d].bonds[0];
+            let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+            if self.bonds[h1].passive || (self.bonds[h1].t_node.is_none() && self.bonds[h2].t_node.is_none()) {
+                continue;
             }
+            if self.ends_solvability_state(d, 1) <= 1 && !self.in_parallel_with_dependence(d) {
+                for h in [h1, h2] {
+                    self.process_defined_t_node(h);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_between_fixed::process_defined_t_node(h)` (0x25c980) of the bond `h`: no change without a free t node
+    /// (+80, `DCM2_g_node::free`: +140 is more than 1). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a free t node: `DCM2_t_node::compute_from_defining_bond` (0xb00240) and `DCM2_t_node::effectively_fix`
+    /// (0xb019d0) have no port (task C.1ml).
+    fn process_defined_t_node(&self, h: Id<Bond>) {
+        // `DCM2_g_node::free` (0x5e5510) compares +140 as an unsigned value: each value other than 0 and 1 is free.
+        if self.bonds[h]
+            .t_node
+            .is_some_and(|t| !matches!(self.g_nodes[t].fixed.0, 0 | 1))
+        {
+            super::t_node_stop(
+                "process_defined_t_node (0x25c980) of a free t node in DCM2_between_fixed::mark_defined_t_nodes",
+                0x25_cab0,
+            );
         }
     }
 
