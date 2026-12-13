@@ -1531,7 +1531,77 @@ impl PortPlay {
                 self.pgm_return(slot, vec![Value::doubles(&values)], None);
                 Ok(())
             }
-            172..=176 => {
+            181 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let (hi, lo, result) = self.guarded(|s| s.pgm_parametric_limits(g))?;
+                self.pgm_return(slot, vec![Value::doubles(&[hi]), Value::doubles(&[lo])], byte(result));
+                Ok(())
+            }
+            185 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let period = self.guarded(|s| s.pgm_parametric_period(g))?;
+                self.pgm_return(slot, Vec::new(), Some(Value::F64(period.into())));
+                Ok(())
+            }
+            186 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let direction = self.guarded(|s| s.pgm_parametric_direction(g))?;
+                self.pgm_return(slot, vec![Value::doubles(&direction)], None);
+                Ok(())
+            }
+            182..=184 => {
+                let g = match args.first() {
+                    Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
+                        PortPointer::G(g) | PortPointer::V(g) => Some(g),
+                        _ => return Err(dcm_core::pgm::slot_stop_text(index) + " for a node that is not a g node"),
+                    },
+                    _ => None,
+                };
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                match index {
+                    // `parametric_accuracy(g, &accuracy)` (0x80e9e0): the result 0 leaves the output unwritten.
+                    182 => {
+                        let accuracy = self.guarded(|s| s.pgm_parametric_accuracy(g))?;
+                        let (value, result) = accuracy.map_or((crate::calls::DOUBLE_SENTINEL, 0), |a| (a, 1));
+                        self.pgm_return(slot, vec![Value::doubles(&[value])], byte(result));
+                    }
+                    183 => {
+                        let periodic = self.guarded(|s| s.pgm_parametric_is_periodic(g))?;
+                        self.pgm_return(slot, Vec::new(), byte(periodic));
+                    }
+                    _ => {
+                        let regenerated = self.guarded(|s| s.pgm_parametric_is_regenerated(g))?;
+                        self.pgm_return(slot, Vec::new(), byte(regenerated));
+                    }
+                }
+                Ok(())
+            }
+            172..=180 => {
                 let g = match args.first() {
                     Some(Arg::Node(id)) => match self.pgm_object(*id, 'g')? {
                         PortPointer::G(g) | PortPointer::V(g) => g,
@@ -1542,7 +1612,7 @@ impl PortPlay {
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
                 let value = self.guarded(|s| s.pgm_geometry_read(index, g))?;
-                if index == 176 {
+                if matches!(index, 176 | 179 | 180) {
                     self.pgm_return(slot, Vec::new(), Some(Value::F64(value[0].into())));
                 } else {
                     self.pgm_return(slot, vec![Value::doubles(&value)], None);

@@ -122,13 +122,12 @@ impl<F: Application> System<F> {
     /// (`COINCIDENT`), with an internal status more than 3 (`OVER_DEF`, unsigned), not "not consistent" (6 thru 9),
     /// not 10, and not 16, and whose other end is an alias parametric (`an_alias_parametric`). The help point of the
     /// end of the other bond (`DCM2_d_node::enquire_help_point(h)`, 0x407620: the end 0 if the other bond is the first
-    /// bond of `d`) gives q (slot 3, `vector(true)`). With L ≤ |p − q| (L the linear resolution), the original moves
-    /// the help point with `DCM2_gm_turning_point`.
+    /// bond of `d`) gives q (slot 3, `vector(true)`). With L ≤ |p − q| (L the linear resolution), the help parameter
+    /// moves with `DCM2_gm_turning_point` (the function `edge_turning_point` of this module).
     ///
     /// # Panics
     ///
-    /// For a help point that is L or more away from the point (`DCM2_gm_turning_point` and slot 28 of the help object
-    /// have no port), and for a help object that is not a help parameter.
+    /// For a help object that is not a help parameter, and for the panics of `DCM2_gm_turning_point`.
     pub fn pgm_update_edge_help_points(&mut self, g: Option<Id<GNode>>) -> u8 {
         let Some(g) = g else {
             return 0;
@@ -170,13 +169,64 @@ impl<F: Application> System<F> {
             let q = crate::construct::spline_root::help_parameter_point(&curve, &end.help, &view);
             let distance = (point - q).length().abs();
             if linear <= distance {
-                not_ported(
-                    "update_edge_help_points of a help point away from its point (DCM2_gm_turning_point and slot 28 \
-                     of the help object)",
-                    0x82_6c00,
-                );
+                if let Some(t) = self.edge_turning_point(g, other, &end.help, q) {
+                    let state = self.globals.apply_state;
+                    if let Some(end) = self.d_nodes[d].data.parameters[i].as_mut() {
+                        end.help.set_value(state, t);
+                    }
+                }
             }
         }
         1
+    }
+
+    /// The move of a help parameter of `update_edge_help_points` (0x826c00, the decompiled lines 57 thru 79) on the
+    /// curve `curve` toward the point `g` (at `point`). The result is the new parameter, or `None` for no change.
+    /// O(k) in the iterations of the solve.
+    ///
+    /// A temporary help parameter of the curve with the base 0.0 (`DCM2_help_parameter(geometry, 0.0)`, 0x61ca10),
+    /// with the byte +128 (`unmapped`, slot 11) of the help parameter `help`, and a temporary help vector of the g2
+    /// globals of the point: `new_vector(point)`, then `new_value(help)` (0x619ad0), thus its vector is q, the
+    /// point of `help` on the curve. `DCM2_gm_turning_point(curve, h1, point, h2, h1, h2, null)` (0x5cf0e0) moves the
+    /// two. If it succeeds and the point of the new parameter on the curve (`vector(true)`) is less than the linear
+    /// resolution away from `point`, the result is `parameter(true)` of the temporary help parameter, which slot 28 of
+    /// the help object (`DCM2_help_parameter::set_value(help point)`, 0x61aac0) writes into the slot of the state.
+    fn edge_turning_point(
+        &self,
+        g: Id<GNode>,
+        curve: Id<GNode>,
+        help: &crate::model::help_parameter::HelpParameter,
+        q: d3u::geom::Vec2,
+    ) -> Option<f64> {
+        use crate::measure::help_point::HelpPoint;
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let point_geometry = self.bond_geometry(g);
+        let curve_geometry = self.bond_geometry(curve);
+        let point = point_geometry.value(&view);
+        let mut parameter = crate::model::help_parameter::HelpParameter::new(help.unmapped);
+        parameter.base = 0.0;
+        let mut h1 = HelpPoint::Parameter(parameter);
+        let mut h2 = HelpPoint::Vector(crate::measure::dimension_points::HelpVector::default());
+        h2.new_vector(&point_geometry, point, &globals);
+        h2.new_vector(&point_geometry, q, &globals);
+        let (in1, in2) = (h1, h2);
+        let ok = crate::measure::help_point::gm_turning_point(
+            &curve_geometry,
+            &in1,
+            &point_geometry,
+            &in2,
+            &mut h1,
+            &mut h2,
+            &globals,
+        );
+        if !ok {
+            return None;
+        }
+        let on_curve = h1.vector(&curve_geometry, &globals);
+        if (point - on_curve).length() >= self.globals.resolutions.linear {
+            return None;
+        }
+        Some(h1.parameter(view.state))
     }
 }
