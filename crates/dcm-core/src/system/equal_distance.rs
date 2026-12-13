@@ -856,6 +856,7 @@ impl<F: Application> System<F> {
             equal_derivative: None,
             t_d: None,
             app_equal_t: None,
+            ted: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));

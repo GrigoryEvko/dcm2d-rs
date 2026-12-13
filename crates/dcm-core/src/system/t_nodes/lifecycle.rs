@@ -466,11 +466,22 @@ impl<F: Application> System<F> {
     /// `DCM2_t_equal_derivative_d_node::set_alignment(null)` (slot 258, 0xaf59a0) of the t d node `d`. O(1).
     ///
     /// The ed alignment of the dimension data (its slot, `ed_alignment`). The value 2 takes `current_alignment`
-    /// (0xaf56f0, [`Self::t_current_alignment`]). The result 0 sets the flag 0x10 of the data (+120), and each other
-    /// result clears it.
+    /// (0xaf56f0): slot 197 (`initialise_after_constraints`, 0xafe380, [`Self::t_initialise_after_constraints`]) of
+    /// `tact` and then of `toth` (slot 279 of the g nodes of the two bonds), then [`Self::t_current_alignment`]. The
+    /// result 0 sets the flag 0x10 of the data (+120), and each other result clears it.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two functions.
     pub(crate) fn t_equal_derivative_set_alignment(&mut self, d: Id<DNode>) {
         let mut a = self.d_nodes[d].data.alignments[1];
         if a == 2 {
+            for h in self.d_nodes[d].bonds {
+                let g = self.bonds[h].g_node;
+                if self.g_nodes[g].t_node.is_some() {
+                    self.t_initialise_after_constraints(g);
+                }
+            }
             a = i32::from(self.t_current_alignment(d));
         }
         let data = &mut self.d_nodes[d].data;
@@ -482,20 +493,17 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 52 (`activate(a1)`) of the t d node `d`: [`Self::activate_t_curve_length`] for a
-    /// `DCM2_t_curve_length_d_node`. O(1).
+    /// `DCM2_t_curve_length_d_node`, and [`Self::activate_t_equal_derivative`] for a `DCM2_t_equal_derivative_d_node`.
+    /// O(1), plus the activate of the class.
     ///
     /// # Panics
     ///
-    /// For a `DCM2_t_equal_derivative_d_node`: its `activate` (0xaf70b0, the scalar value g node and the ted stars)
-    /// has no port.
+    /// For the panics of the two functions.
     pub(crate) fn activate_t_d_node(&mut self, d: Id<DNode>) {
         let kind = self.d_nodes[d].t_d.expect("a t d node has its class").kind;
         match kind {
             TDKind::CurveLength => self.activate_t_curve_length(d),
-            TDKind::EqualDerivative => super::t_node_stop(
-                "DCM2_t_equal_derivative_d_node::activate (the scalar value g node and the ted stars)",
-                0xaf_70b0,
-            ),
+            TDKind::EqualDerivative => self.activate_t_equal_derivative(d),
         }
     }
 
