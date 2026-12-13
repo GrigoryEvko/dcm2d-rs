@@ -456,6 +456,22 @@ fn direction(g: &GeometryValue) -> Vec2 {
     }
 }
 
+/// The ANGLE of `DCM2_dm_measured_value` (0x38aaa0, the decompiled lines 89 to 103) of the two directions `d1` and
+/// `d2` of slot 172: `atan2(d1 × d2, d1 · d2)` in `[0, 2π)`, with no zero test. O(1).
+#[must_use]
+pub fn measured_angle(d1: Vec2, d2: Vec2) -> f64 {
+    let theta = maths::atan2(d1.cross(d2), d1.dot(d2));
+    if 0.0 > theta { theta + TAU } else { theta }
+}
+
+/// `direction(true, true)` (slot 172) of a line or an ellipse, and `None` for each other geometry. O(1).
+const fn slot_172_direction(g: &GeometryValue) -> Option<Vec2> {
+    match *g {
+        GeometryValue::Line { direction, .. } | GeometryValue::Ellipse { direction, .. } => Some(direction),
+        _ => None,
+    }
+}
+
 /// The measure of `dm_residual` (0x3d3320) for a pair with an ellipse end (the type 3). O(1) plus `curve`.
 ///
 /// `curve` gives the point of the ellipse end at its help parameter (refer to [`dm_residual_with_curve`]). The cases of
@@ -565,8 +581,16 @@ pub fn dm_minimum_residual(g1: &GeometryValue, g2: &GeometryValue) -> f64 {
 /// - Two lines with ANGLE: the angle in `[0, 2π)`, with no zero test. [`dm_residual`] has a zero test.
 /// - Two lines with a different type: `None` if `|d1 × d2| > A` (the original writes 0.0 and returns `false`).
 ///   If not, `|(q1 − q2) × d1|`.
+/// - A line or an ellipse with a line or an ellipse, with ANGLE: the angle of the two directions of slot 172 (the
+///   decompiled lines 89 to 103), as for two lines. The alias of an ellipse is 3, thus it takes neither the distance
+///   cases of the aliases 0 and 1 nor the aliases 10, 16, and 17.
 #[must_use]
 pub fn dm_measured_value(kind: ConstraintKind, g1: &GeometryValue, g2: &GeometryValue, angular: f64) -> Option<f64> {
+    if kind == ConstraintKind::ANGLE
+        && let (Some(d1), Some(d2)) = (slot_172_direction(g1), slot_172_direction(g2))
+    {
+        return Some(measured_angle(d1, d2));
+    }
     match (*g1, *g2) {
         (
             GeometryValue::Line {

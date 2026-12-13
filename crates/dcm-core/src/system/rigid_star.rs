@@ -281,30 +281,6 @@ impl<F: Application> System<F> {
         vec![radius]
     }
 
-    /// `DCM2_d_node::constraint_solvability_state(1, graph, false)` (slot 276, 0x3ffe90) with the bond members 1: the
-    /// solvability state of the two ends of `d`. O(1).
-    ///
-    /// The computer (0x540420) holds g1 (+1016) and g2 (+1008). Only the bond members 0 and 2 (`(a2 & ~2) == 0` at
-    /// line 79 of the decompiled constructor) add the third node (slot 172), the fourth node (slot 173), the variable,
-    /// and the node of slot 77, and only the members 0 add the t nodes. Thus the axis of a SYMMETRIC d node does not
-    /// count. The states of the two ends give the result as for [`Self::constraint_solvability_state`].
-    ///
-    /// # Panics
-    ///
-    /// For a star d node (slot 276 of its class, 0x9cb1e0) and for a d node with the equal distance handler (+288,
-    /// whose slot 8 can give 4): task B.4.
-    #[must_use]
-    pub fn ends_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
-        assert!(
-            self.star_of_d(d).is_none() && self.d_nodes[d].equal.is_none(),
-            "constraint_solvability_state(1, {graph}, false) (0x3ffe90) of a star d node or of a d node with +288 \
-             comes with task B.4"
-        );
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let states = [self.bonds[h2].g_node, self.bonds[h1].g_node].map(|g| self.solvability_global_state(g, graph));
-        Self::solvability_of_states(&states)
-    }
-
     /// `DCM2_symmetric_d_node::make_star(a1)` (0x40e0a0). The result is the star g node. O(1).
     ///
     /// 1. The star g node: `DCM2_symmetry_star(this, unknown_list, global data, globals)` (0xae2450). The constructor
@@ -552,6 +528,10 @@ impl<F: Application> System<F> {
         if let Some(star) = self.ted_star_of(d) {
             // Slot 107 of `DCM2_ted_star_d_node` (0xaf3a00).
             return self.ted_star_satisfied(star);
+        }
+        if let Some(origin) = self.tcl_star_origin(d) {
+            // Slot 107 of `DCM2_tcl_star_d_node` (0xaec210).
+            return self.t_curve_length_satisfied(origin);
         }
         match self.d_nodes[d].kind.0 {
             40 | 41 => self.symmetry_star_satisfied(d),

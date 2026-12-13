@@ -103,7 +103,12 @@
 //! removed the named stop of that `compute` (refer to `excited_compute_stack` for the cause of the difference of the
 //! `feat` session 2491, which was in the internal freedoms of the members of scalable sets), and added
 //! `set_class_defined` up to its mating transforms (the submodule `set_class`) and the walks of
-//! `propagate_from_point_classes` and `equal_dist_class_defined_by_distances`.
+//! `propagate_from_point_classes` and `equal_dist_class_defined_by_distances`. Task C.1qf added the solve leaves (the
+//! submodule `leaves`): `propagates_fully_defining_tch` with `mark_bond_used` and `mark_redundant`, the tch path of
+//! `solve_from_fully_defining`, `solve_from_angle`, `compute(tch)`, both `load_compute_bond` functions with
+//! `load_bond_values` and the jiggle of the copies, `compute(i)`, the general `solve(null)` and `define_from` of a
+//! direction, a position, or a full component, and the rest of `compute(S, c)` and `solve_class` with
+//! `unsatisfied(N, copy, i)` (0x4a7150).
 //!
 //! The inner `process_defined_classes` pops the classes of S: `stack_one_aways` and `propagate_fully_defining(c, A,
 //! B, true)` (0x4b4510). The result 1 stops with `false`, and the result 3 pushes the new classes A onto S (each with
@@ -172,7 +177,8 @@ use dcm_frustum::app::Application;
 
 use super::e_node::ENode;
 use super::move_evaluate::{G_MOVE_TRANSFORM, G_MOVED};
-use super::nodes::{Bond, GNode, Geometry};
+use super::nodes::{Bond, DNode, GNode, Geometry};
+use super::rigid_freedoms::{RigidFreedoms, has_gm_value, rigid_geometry_type};
 use super::type_classes::equivalent::GeoView;
 use super::type_classes::{FcState, GComp, InternalFreedom, TcItem, TypeClass};
 use super::{Partition, System};
@@ -189,6 +195,7 @@ use crate::resolve::s_index::{LOW_S_INDEX, SIndexCase};
 mod constraints;
 mod defined;
 mod heap;
+mod leaves;
 mod set_class;
 mod solve;
 
@@ -284,12 +291,33 @@ pub(super) struct Excited {
     direction_only: bool,
     /// The byte +14009: `solve_stack` runs
     solving_stack: bool,
+    /// The byte +14010: `load_compute_bond` with its last argument gives the copies 1 and 2 a jiggle, and
+    /// `define_from` gives 0 for three copies that are not the same. `propagate_fully_defining` writes it before
+    /// `propagates_fully_defining_tch` (the class is not in the flagged nodes +1104), and `solve_from_angle` before
+    /// `solve`.
+    jiggle_copies: bool,
+    /// The byte +14011: `process_defined_classes` writes `timing <= 3`, and `process_new_star` writes 0. With it,
+    /// `solve_from_fully_defining` (0x4af340) does not test the flags of the class that it defines.
+    early_timing: bool,
+    /// The class that `solve` defines (+13992)
+    solve_class: Option<Id<TypeClass>>,
+    /// The g node of the copies of `solve` (+14000)
+    solve_node: Option<Id<GNode>>,
+    /// The state (+32) of the constrained freedom of the class of the source (+20232), which `define_from` reads.
+    /// `None` for a null freedom.
+    end_state: Option<FcState>,
+    /// The d nodes of the used bond records (+6512, `mark_bond_used`, 0x4a3200). The destructor writes 0 into their
+    /// integer +48.
+    used_bonds: Vec<Id<DNode>>,
+    /// The d nodes of the redundant bond records (+7568, `mark_redundant`, 0x4a3670). The destructor writes 0 into
+    /// their integer +48.
+    redundant_bonds: Vec<Id<DNode>>,
 }
 
 impl Excited {
-    /// The constructor (0x49aed0) with the mode `mode` for the active tt `tt`: empty flagged nodes and stacks, and the
-    /// bytes +13976 thru +14010 at 0. `process_defined_classes` writes `timing <= 3` into the byte +14011, which no
-    /// ported function reads. O(1).
+    /// The constructor (0x49aed0) with the mode `mode` for the active tt `tt`: empty flagged nodes and stacks, the
+    /// bytes +13976 thru +14010 at 0, and null pointers +13992, +14000, and +20232. The byte +14011 is 0, as
+    /// `process_new_star` writes it: `process_defined_classes` writes `timing <= 3` after the constructor. O(1).
     fn new(mode: i32, tt: u8) -> Self {
         Self {
             mode,
@@ -303,6 +331,13 @@ impl Excited {
             stops: [false; 4],
             direction_only: false,
             solving_stack: false,
+            jiggle_copies: false,
+            early_timing: false,
+            solve_class: None,
+            solve_node: None,
+            end_state: None,
+            used_bonds: Vec::new(),
+            redundant_bonds: Vec::new(),
         }
     }
 
@@ -365,15 +400,20 @@ impl Excited {
     }
 }
 
-/// A `DCM2_rigid_freedoms` of one geometry: the type (+40), the position (+8), and the direction (+24).
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct RigidFreedoms {
-    /// The rigid geometry type (+40): 3 for a position and a direction
-    kind: i32,
-    /// The position (+8)
-    position: Vec2,
-    /// The direction (+24)
-    direction: Vec2,
+/// The fields of the object that `solve(null)` (0x4ad790) and `define_from` (0x4ad2c0) read.
+#[derive(Clone, Copy, Debug)]
+struct SolveTarget {
+    /// The class that the solve defines (+13992)
+    class: Id<TypeClass>,
+    /// The g node of the copies (+14000). The reference copy of `solve(null)` is the node of `init_compute`
+    /// (+15712), which is the same node for each caller of the port.
+    node: Id<GNode>,
+    /// The state of the constrained freedom of the class of the source (+20232), or `None`
+    end_state: Option<FcState>,
+    /// The byte +14009 (`solve_stack` runs)
+    solving_stack: bool,
+    /// The byte +14010 ([`Excited::jiggle_copies`])
+    jiggle_copies: bool,
 }
 
 /// The kept transforms of a g node of `add_moving_gnode` (0x49ef30): slot 341 of the g node (`save_transform`).
@@ -623,9 +663,16 @@ impl<F: Application> System<F> {
         let third = self.star_d_nodes(star)[2];
         let h = self.d_nodes[third].bonds[0];
         let axis = self.star_third_node(star);
+        let target = SolveTarget {
+            class: axis_class,
+            node: axis,
+            end_state: Some(end_state),
+            solving_stack: false,
+            jiggle_copies: false,
+        };
         let solved = self
             .excited_compute(p, h, GComp::LINE)
-            .is_some_and(|copies| self.excited_solve(axis_class, axis, end_state, &copies) == 1);
+            .is_some_and(|copies| self.excited_solve(&target, &copies).0 == 1);
         if let (Some(data), Some(component)) = (self.g_nodes[star].rigid_star.as_mut(), old) {
             data.component = component;
         }
@@ -693,7 +740,7 @@ impl<F: Application> System<F> {
     ///    of the SYMMETRIC d node, which the bond shares: the port writes the copy of the bond back.
     /// 4. With a root of 0 or more: `load_compute_bond(0, h, c, 0, false)` ([`Self::excited_transform_node`] of the
     ///    two ends), then `s_index(false)` of the solver. The case 1 (no value) becomes the value 0.3. The solve
-    ///    continues for a value of 0.01 or more (`comisd`: a NaN stops).
+    ///    gives 0 for a value less than 0.01 (`comisd 0.01, v` with `ja` at 0x4a2a09: a NaN continues).
     /// 5. For i = 0, 1, 2: `load_compute_bond(0, h, c, i, true)` and `compute(i, null, null)` (0x4a2250): the solver
     ///    constructs T from the identity, and the copy i gets T (`apply_transform(T, false)`). A load that fails, or
     ///    a construction that fails, gives the result 0.
@@ -775,7 +822,7 @@ impl<F: Application> System<F> {
         if s.case == SIndexCase::NO_VALUE {
             s.define_from_single_double(NO_VALUE_S_INDEX);
         }
-        if !(s.case.has_value() && s.value >= LOW_S_INDEX) {
+        if !(s.case.has_value() && crate::branch::jbe(LOW_S_INDEX, s.value)) {
             return false;
         }
         for (i, copy) in copies.iter_mut().enumerate() {
@@ -908,94 +955,95 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_constrained_to_excited::solve(null)` (0x4ad790) with the three solved copies `copies` of the axis `axis`
-    /// (the third node of the star, +14000). The result is 1 if the class `axis_class` gets the excitation, else 0.
-    /// O(1).
+    /// `DCM2_constrained_to_excited::solve(null)` (0x4ad790) with the three solved copies `copies` of the node of
+    /// `target`. The result is the result of `define_from` (1 if the class gets the excitation, 2 in `solve_stack`,
+    /// else 0), and `true` if the class then includes a contradiction (the byte +13976). O(1).
     ///
-    /// 1. With k the kind of `axis_class`: the rigid freedoms of each copy and of R, an exact copy of the axis with
+    /// 1. With k the kind of the class: the rigid freedoms of each copy and of R, an exact copy of the node with
     ///    `reset_current_transform` ([`rigid_freedoms`]). The mating transform M_i of each copy and R
     ///    ([`mating_transform`]). A mating transform that fails gives 0.
     /// 2. The internal freedoms (the bits 0x18A, or 0x14 without 0x80, of k) are 0 here.
-    /// 3. `solve(M, freedoms, null, k)` (0x4ad590): three new exact copies of the axis, each with
+    /// 3. `solve(M, freedoms, null, k)` (0x4ad590): three new exact copies of the node, each with
     ///    `reset_current_transform` and M_i (`apply_transform(M_i, false)`). The inversion flags (+17040) are 0.
     /// 4. `define_from` ([`Self::excited_define_from`]).
-    ///
-    /// `end_state` is the state of the constrained freedom of the class of the end (+20232).
     ///
     /// # Panics
     ///
     /// For a class with internal freedoms, and for the panics of the callees.
-    fn excited_solve(
-        &mut self,
-        axis_class: Id<TypeClass>,
-        axis: Id<GNode>,
-        end_state: FcState,
-        copies: &[BondGeometry<'static>; 3],
-    ) -> i32 {
-        let kind = self.type_classes.classes[axis_class].kind();
+    fn excited_solve(&mut self, target: &SolveTarget, copies: &[BondGeometry<'static>; 3]) -> (i32, bool) {
+        let kind = self.type_classes.classes[target.class].kind();
         if kind.0 & INTERNAL_FREEDOM_BITS != 0 || (kind.0 & 0x14 != 0 && kind.0 & 0x80 == 0) {
             not_ported("the internal freedoms of solve", 0x4a_d790);
         }
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
-        let reference = rigid_freedoms(kind, &self.excited_copy(axis), &view);
+        let reference = rigid_freedoms(kind, &self.excited_copy(target.node), &view, &r);
         let mut finals = [
-            self.excited_copy(axis),
-            self.excited_copy(axis),
-            self.excited_copy(axis),
+            self.excited_copy(target.node),
+            self.excited_copy(target.node),
+            self.excited_copy(target.node),
         ];
         for (copy, last) in copies.iter().zip(finals.iter_mut()) {
-            let Some(m) = mating_transform(&rigid_freedoms(kind, copy, &view), &reference, &r) else {
-                return 0;
+            let Some(m) = mating_transform(&rigid_freedoms(kind, copy, &view, &r), &reference, &r) else {
+                return (0, false);
             };
             last.apply_transform(&m, &view);
         }
-        self.excited_define_from(axis_class, axis, end_state, &finals)
+        self.excited_define_from(target, &finals)
     }
 
-    /// `DCM2_constrained_to_excited::define_from(copies, k, null)` (0x4ad2c0) for the class `axis_class` of the axis
-    /// `axis`. O(1).
+    /// `DCM2_constrained_to_excited::define_from(copies, k, null)` (0x4ad2c0) for the class and the node of
+    /// `target`. The result is 1 for an excitation, 2 in `solve_stack`, else 0, and `true` if the class then includes
+    /// a contradiction (the original writes the byte +13976). O(1).
     ///
     /// 1. The three copies are the same if `DCM2_geometry::equivalent(c0, k, c1, k, L, A)` (0x5c4530) and the same of
-    ///    c0 and c2 are true: for a line, `DCM2_geometry::identical(c0, c1, L, A, false)` ([`identical`]). L and A are
-    ///    the linear and the angular resolutions (manager globals +88 and +96).
-    /// 2. Copies that are not the same make a `DCM2_constrained_geometry` of the three (0x3029a0): task B.4.
-    /// 3. A class in the state 3 merges the copy with its own (task B.4, refer to [`Self::set_excitation`]).
-    /// 4. With an end class that is not in the state 3 (+20232), the copies must also be the same with the g2 linear
-    ///    accuracy (+88) and the relative tolerance (manager globals +104), else the result is 0.
-    /// 5. `set_excitation` (0xb327b0) of the class with `DCM2_constrained_geometry(axis, k, c0, 0)` (0x302ca0): the
-    ///    state 3 ([`Self::set_solved_excitation`]). The result is 1.
+    ///    c0 and c2 are true ([`copies_equivalent`]). L and A are the linear and the angular resolutions (manager
+    ///    globals +88 and +96).
+    /// 2. The same copies: the byte +14009 gives 2. A class in the state 3 merges the copy with its own (task B.4,
+    ///    refer to [`Self::set_excitation`]). Else, with an end freedom (+20232) that is not in the state 3, the
+    ///    copies must also be the same with the g2 linear accuracy (+88) and the relative tolerance (manager globals
+    ///    +104), else the result is 0. Then `set_excitation` (0xb327b0) of the class with
+    ///    `DCM2_constrained_geometry(node, k, c0, 0)` (0x302ca0): the state 3 ([`Self::set_solved_excitation`]).
+    /// 3. Copies that are not the same: the byte +14010 gives 0. The byte +14009 gives `set_partially_excited`, and
+    ///    else the class gets the `DCM2_constrained_geometry` of the three copies (0x3029a0): task K.5.
+    /// 4. The result is 1, with the test of `includes_contradiction` of the class.
     ///
     /// # Panics
     ///
-    /// For the steps 2 and 3, and for the panics of [`Self::set_solved_excitation`].
-    fn excited_define_from(
-        &mut self,
-        axis_class: Id<TypeClass>,
-        axis: Id<GNode>,
-        end_state: FcState,
-        copies: &[BondGeometry<'static>; 3],
-    ) -> i32 {
+    /// For the merge of step 2 and the paths of step 3 that the port does not have, and for the panics of
+    /// [`Self::set_solved_excitation`].
+    fn excited_define_from(&mut self, target: &SolveTarget, copies: &[BondGeometry<'static>; 3]) -> (i32, bool) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
-        let same = |linear: f64, angular: f64, ctx: &ViewContext| {
-            identical(&copies[0], &copies[1], linear, angular, false, ctx)
-                && identical(&copies[0], &copies[2], linear, angular, false, ctx)
+        let kind = self.type_classes.classes[target.class].kind();
+        let same = |linear: f64, angular: f64| {
+            copies_equivalent(kind, &copies[0], &copies[1], linear, angular, &view)
+                && copies_equivalent(kind, &copies[0], &copies[2], linear, angular, &view)
         };
-        if !same(r.linear, r.angular, &view) {
+        if !same(r.linear, r.angular) {
+            if target.jiggle_copies {
+                return (0, false);
+            }
             not_ported(
-                "the constrained geometry of three different copies in define_from",
+                if target.solving_stack {
+                    "set_partially_excited of three different copies in define_from"
+                } else {
+                    "the constrained geometry of three different copies in define_from"
+                },
                 0x4a_d2c0,
             );
         }
-        if self.type_classes.classes[axis_class].state == FcState::Fixed {
+        if target.solving_stack {
+            return (2, false);
+        }
+        if self.type_classes.classes[target.class].state == FcState::Fixed {
             not_ported("the merge of the excitation of a fixed class in define_from", 0x4a_d2c0);
         }
-        if end_state != FcState::Fixed && !same(self.bond_globals().accuracy, r.relative, &view) {
-            return 0;
+        if target.end_state.is_some_and(|s| s != FcState::Fixed) && !same(self.bond_globals().accuracy, r.relative) {
+            return (0, false);
         }
-        self.set_solved_excitation(axis_class, axis);
-        1
+        self.set_solved_excitation(target.class, target.node);
+        (1, self.type_classes.classes[target.class].includes_contradiction())
     }
 
     /// `set_excitation` (0xb327b0) of `class` with `DCM2_constrained_geometry(axis, k, c0, 0)` (0x302ca0): the state 3,
@@ -1034,26 +1082,67 @@ impl<F: Application> System<F> {
     }
 }
 
-/// `DCM2_rigid_freedoms::add(k, g, false)` (0x92db30) on a new object for a line class (k = 1025): the position is
-/// slot 169 of `g` (`value(true)`, `has_gm_value` of 1025 is true), and the direction is slot 172
-/// (`direction(true, true)`). `rigid_geometry_type(1025)` (0x92d3c0) is 3, and `add(3, position, direction)`
-/// (0x92d730) of the type 0 writes the type 3, the position (+8), and the direction (+24). O(1).
+/// `DCM2_rigid_freedoms::add(k, g, false)` (0x92db30) on a new object: the position is slot 169 of `g`
+/// (`value(true)`) for a component with a position (`has_gm_value`), and the direction is slot 172
+/// (`direction(true, true)`) for a component with the bit 0. Then `add(rigid_geometry_type(k), position,
+/// direction)` (0x92d730) of the kind 0: a line class (1025) gives the kind 3, a direction class (1) the kind 1, and
+/// a position class (512) the kind 2. O(1).
 ///
 /// # Panics
 ///
-/// For a kind other than 1025 (task B.4).
-fn rigid_freedoms(kind: GComp, g: &BondGeometry, view: &ViewContext) -> RigidFreedoms {
+/// For the components of a set and of a relative transform (task K.5).
+fn rigid_freedoms(kind: GComp, g: &BondGeometry, view: &ViewContext, r: &crate::manager::Resolutions) -> RigidFreedoms {
+    let comp = i32::try_from(kind.0).unwrap_or(i32::MAX);
     assert!(
-        kind == GComp::LINE,
-        "DCM2_rigid_freedoms::add (0x92db30) of the kind {} in DCM2_constrained_to_excited::solve comes with task B.4",
-        kind.0
+        !matches!(comp, 0x8000 | 196_608),
+        "DCM2_rigid_freedoms::add (0x92db30) of the component {comp} in DCM2_constrained_to_excited::solve comes with \
+         task K.5"
     );
-    let position = g.value(view);
-    let direction = g.direction(view);
-    RigidFreedoms {
-        kind: 3,
-        position,
-        direction,
+    let position = if has_gm_value(comp) { g.value(view) } else { Vec2::ZERO };
+    let direction = if comp & 1 != 0 { g.direction(view) } else { Vec2::ZERO };
+    let mut rf = RigidFreedoms::new();
+    rf.add(rigid_geometry_type(comp), position, direction, r.linear, view.angular);
+    rf
+}
+
+/// `DCM2_geometry::equivalent(a, k, b, k, linear, angular)` (0x5c4530) of two copies with the same component `k`.
+/// O(1).
+///
+/// - A direction (1): `angular > |d_a × d_b|` with the directions of slot 172 (`direction(true, true)`), of `b`
+///   first. A NaN gives `false`.
+/// - A position (512): `linear > |p_a − p_b|` with the positions of slot 169 (`value(true)`), of `b` first.
+/// - The full component of the two geometry types: `DCM2_geometry::identical(a, b, linear, angular, false)`
+///   ([`identical`]).
+///
+/// # Panics
+///
+/// For each other component: `DCM2_geometries_equivalent` (task K.5).
+fn copies_equivalent(
+    kind: GComp,
+    a: &BondGeometry,
+    b: &BondGeometry,
+    linear: f64,
+    angular: f64,
+    view: &ViewContext,
+) -> bool {
+    match kind {
+        GComp::DIRECTION => {
+            let db = b.direction(view);
+            let da = a.direction(view);
+            angular > da.cross(db).abs()
+        }
+        GComp::POSITION => {
+            let pb = b.value(view);
+            let pa = a.value(view);
+            linear > (pa - pb).length()
+        }
+        _ if kind == GComp::of_kind(a.kind) && kind == GComp::of_kind(b.kind) => {
+            identical(a, b, linear, angular, false, view)
+        }
+        _ => not_ported(
+            &format!("DCM2_geometries_equivalent of the component {}", kind.0),
+            0x5c_4530,
+        ),
     }
 }
 
@@ -1132,6 +1221,76 @@ mod tests {
         }
     }
 
+    /// The view of the state 0, with the angular resolution of the profile `comsol_batch` (0x3da5fd7fe1796496).
+    fn view() -> crate::construct::geometry::ViewContext {
+        crate::construct::geometry::ViewContext {
+            state: crate::model::view::ApplyState(0),
+            angular: f64::from_bits(0x3da5_fd7f_e179_6496),
+            epsilon: 1.0e-13,
+            renorm: false,
+        }
+    }
+
+    fn line(p: [f64; 2], d: [f64; 2]) -> crate::construct::geometry::BondGeometry<'static> {
+        crate::construct::geometry::BondGeometry::new(
+            crate::model::kinds::GeometryKind::LINE,
+            crate::model::geometry::GeometryValue::Line {
+                point: Vec2::new(p[0], p[1]),
+                direction: Vec2::new(d[0], d[1]),
+            },
+        )
+    }
+
+    /// `DCM2_geometry::equivalent` (0x5c4530) of the direction component: `A > |d1 × d2|`, thus two parallel lines
+    /// at a distance are the same direction, two lines that turn by more than A are not, and two opposite directions
+    /// are the same. The position component compares the base points with L.
+    #[test]
+    fn the_equivalence_of_two_copies_reads_only_the_component() {
+        let v = view();
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        let b = line([0.0, 5.0], [1.0, 0.0]);
+        let c = line([0.0, 0.0], [1.0, 1.0e-9]);
+        let d = line([3.0, 0.0], [-1.0, 0.0]);
+        assert!(super::copies_equivalent(
+            GComp::DIRECTION,
+            &a,
+            &b,
+            1.0e-8,
+            v.angular,
+            &v
+        ));
+        assert!(!super::copies_equivalent(
+            GComp::DIRECTION,
+            &a,
+            &c,
+            1.0e-8,
+            v.angular,
+            &v
+        ));
+        assert!(super::copies_equivalent(
+            GComp::DIRECTION,
+            &a,
+            &d,
+            1.0e-8,
+            v.angular,
+            &v
+        ));
+        assert!(!super::copies_equivalent(GComp::LINE, &a, &b, 1.0e-8, v.angular, &v));
+        assert!(super::copies_equivalent(GComp::LINE, &a, &a, 1.0e-8, v.angular, &v));
+    }
+
+    /// `DCM2_rigid_freedoms::add(1, line, false)` (0x92db30) of a direction class gives the kind 1 with the direction
+    /// of slot 172 and no position, and the mating transform of two directions turns about (0, 0).
+    #[test]
+    fn the_rigid_freedoms_of_a_direction_class_have_no_position() {
+        let v = view();
+        let r = resolutions();
+        let a = super::rigid_freedoms(GComp::DIRECTION, &line([2.0, 3.0], [0.0, 2.0]), &v, &r);
+        assert_eq!((a.kind, a.position, a.direction), (1, Vec2::ZERO, Vec2::new(0.0, 1.0)));
+        let b = super::rigid_freedoms(GComp::LINE, &line([2.0, 3.0], [0.0, 2.0]), &v, &r);
+        assert_eq!((b.kind, b.position), (3, Vec2::new(2.0, 3.0)));
+    }
+
     #[test]
     fn equiv_g_comp_clears_the_direction_bit_of_a_line() {
         assert_eq!(equiv_g_comp(GComp::LINE), GComp::LINE_OFFSET);
@@ -1145,6 +1304,7 @@ mod tests {
             kind: 3,
             position: Vec2::new(1.0, 2.0),
             direction: Vec2::new(0.6, 0.8),
+            transform: None,
         };
         let m = mating_transform(&line, &line, &resolutions()).expect("the same type");
         assert_eq!(m.apply(Vec2::new(3.0, -4.0)), Vec2::new(3.0, -4.0));
@@ -1156,11 +1316,13 @@ mod tests {
             kind: 3,
             position: Vec2::new(0.0, 1.0),
             direction: Vec2::new(1.0, 0.0),
+            transform: None,
         };
         let other = RigidFreedoms {
             kind: 3,
             position: Vec2::new(2.0, 3.0),
             direction: Vec2::new(1.0, 0.0),
+            transform: None,
         };
         let m = mating_transform(&this, &other, &resolutions()).expect("the same type");
         assert_eq!(m.apply(other.position), Vec2::new(2.0, 1.0));
@@ -1177,6 +1339,7 @@ mod tests {
             kind: 1,
             position: zero,
             direction: Vec2::new(1.0, 0.0),
+            transform: None,
         };
         let other = RigidFreedoms {
             direction: Vec2::new(1.0, 0.0),
@@ -1188,6 +1351,7 @@ mod tests {
             kind: 2,
             position: Vec2::new(1.0, 2.0),
             direction: zero,
+            transform: None,
         };
         let b = RigidFreedoms {
             position: Vec2::new(4.0, -1.0),
