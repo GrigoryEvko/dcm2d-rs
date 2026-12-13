@@ -7,8 +7,9 @@
 //! Then `ret` (0x6f9090) sends the statuses of the stacks of the failures (`output_satisfied_status`, slot 49) and
 //! gives the result.
 //!
-//! The port has no rigid set g node (`DCM2_g_node::my_set` gives null, refer to [`System::my_set`]), no extension
-//! object (manager globals +344), and no high level d node (slot 168 gives `false`).
+//! The port has no rigid set g node (`DCM2_g_node::my_set` gives null, refer to [`System::my_set`]). The high-level
+//! PGM d nodes of the main partition get slot 51 of the profile manager (manager globals +344) at the end of
+//! `check_dl` (refer to `check_high_level`).
 
 pub(super) mod help_points;
 
@@ -514,8 +515,9 @@ impl<F: Application> System<F> {
     ///   107 (`satisfied(1, 0, false)`, [`Self::r_node_satisfied`]) is `true`, else 1.
     /// - An e node: 3 if slot 107 ([`Self::e_node_satisfied`]) is `true`, else 1.
     ///
-    /// With the fast quit (option 10275), a status that is not 3 or 5 stops the check. The port has no extension
-    /// object, thus `check_dl` asks no extension list (+2392).
+    /// With the fast quit (option 10275), a status that is not 3 or 5 stops the check. After the d nodes, `check_dl`
+    /// asks the profile manager for the high-level list (+2392) of the main partition (refer to
+    /// `check_high_level`).
     ///
     /// # Panics
     ///
@@ -536,6 +538,7 @@ impl<F: Application> System<F> {
             true
         };
         let mut ok = true;
+        let has_dimensions = !dimensions.is_empty();
         for d in dimensions {
             let status = if !all && self.d_application_between_rigid(d) {
                 SS_NOT_CHECKED
@@ -550,15 +553,11 @@ impl<F: Application> System<F> {
                 break;
             }
         }
-        // The end of `check_dl` (LABEL_21, which a stop of the fast quit does not reach): slot 51 of a registered
-        // profile manager for each node of the high-level list (+2392).
+        // The end of `check_dl` (LABEL_21): a partition with no d node returns at the start (0x6f9220), and a stop of
+        // the fast quit does not come here.
         let stopped = fast_quit && !ok;
-        if !stopped && p == self.main && self.pgm.manager().is_some() && !self.pgm.order.is_empty() {
-            crate::pgm::not_ported(
-                "slot 51 of the profile manager for a high-level PGM d node in DCM2_model_satisfied::check_dl (the \
-                 mock writes no output status, thus the original pushes the value of the stack)",
-                0x6f_9200,
-            );
+        if !stopped && has_dimensions && p == self.main {
+            ok = self.check_high_level(ok, next);
         }
         if ok || !fast_quit {
             ok = true;
@@ -600,6 +599,51 @@ impl<F: Application> System<F> {
         self.globals.resolutions = kept;
         self.restore_pattern_values(saved);
         self.send_frustum_reads();
+    }
+
+    /// The end of `DCM2_model_satisfied::check_dl` (LABEL_21, 0x6f9358): slot 51 of the registered profile manager
+    /// (manager globals +344) for each node of the high-level list (+2392), from the head. `ok` is the result of the
+    /// d nodes, and `next` is the rule of the fast quit of [`Self::check_model`]. The result is the new `ok`, which is
+    /// also the result of `check_dl`. O(h) in the high-level d nodes.
+    ///
+    /// The arguments of slot 51 are the node, the linear resolution of the manager globals (+88), and its quotient by
+    /// the angular resolution (+96, `divsd` at 0x6f93d4). With the answer `true`, a status other than 0 goes onto
+    /// its stack (0x6f9400). Then each answer reads the status (0x6f93e3): a status that is not 3 or 5 makes the
+    /// result `false`, and with the fast quit (+5280) it stops the walk.
+    ///
+    /// The port keeps no high-level d node on the stacks of [`ModelSatisfiedData`]: `ret` (0x6f9090) and the result
+    /// read only the stacks of the failures, thus the statuses 3 and 5 have no reader.
+    ///
+    /// # Panics
+    ///
+    /// For a failure status (1, 2, or 4) with the answer `true`: `ret` sends it through slot 49 of the node,
+    /// `DCM2_d_node::output_satisfied_status` (0x6f9cc0), whose high-level branch (slot 82 of the high frustum
+    /// wrapper at manager globals +208) has no port.
+    fn check_high_level(&self, mut ok: bool, next: impl Fn(&mut bool, i32) -> bool) -> bool {
+        let Some(manager) = self.pgm.shared_manager() else {
+            return ok;
+        };
+        let r = self.globals.resolutions;
+        for h in self.pgm.order.clone() {
+            let (answered, status) = manager.high_level_satisfied(h, r.linear, r.linear / r.angular);
+            if answered
+                && matches!(
+                    status,
+                    SS_NOT_SATISFIED | SS_UNSUPPORTED_TYPE | SS_HELP_POINTS_NOT_SATISFIED
+                )
+            {
+                crate::pgm::not_ported(
+                    "a failure status of slot 51 for a high-level PGM d node in DCM2_model_satisfied::check_dl: the \
+                     output of DCM2_d_node::output_satisfied_status through slot 82 of the high frustum wrapper \
+                     (0x6f9cc0)",
+                    0x6f_9400,
+                );
+            }
+            if !next(&mut ok, status) {
+                return false;
+            }
+        }
+        ok
     }
 
     /// `DCM2_model_satisfied::flag_patterns()` (0x6fd650) on the dimension list `dimensions` of a check: the PATTERNED

@@ -377,6 +377,13 @@ impl<F: Application> System<F> {
         // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an
         // application node with its own geometry.
         let geometry = self.geometries.remove(node.geometry).expect("the geometry of a g node");
+        // `DCM2_g_node::erased_node` (0x5e5400): first the PGM frustum (+32 bit 1) through slot 25 of the profile
+        // manager, because the manager globals byte +25 is 0 here (`erase_all`, 0x630fb0, reads it for the walk of
+        // slot 3 of the profile manager, and no path of the port sets it). Measured in the pgm seed 4437: the two
+        // points of `add_g` (slot 27) send slot 25 at their position in the unknown list.
+        if geometry.pgm.frustum && node.public_variable.is_none() {
+            self.pgm_erased_g_node(g, geometry.pgm.pointer);
+        }
         if node.public_variable.is_some() {
             // Slot 43 of a variable (`DCM2_variable_g_node::erased_node`) sends the node type 4.
             self.app.erased_node(NodeType::VNode, v_handle(g), geometry.app);

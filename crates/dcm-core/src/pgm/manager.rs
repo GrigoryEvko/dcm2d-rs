@@ -7,6 +7,7 @@
 
 use dcm_types::AppPtr;
 
+use super::loops::HighLevelD;
 use super::{Interface, PgmFrustum};
 use crate::model::arena::Id;
 use crate::system::nodes::GNode;
@@ -41,6 +42,17 @@ pub trait ProfileManager: PgmFrustum {
     /// option 10275 (`FMS_FAST_QUIT`), and the two resolutions. The answer is the result byte and the output status
     /// (the library gives 3 at the start). With the byte 0, the library does the test itself.
     fn model_satisfied(&self, unblocked: bool, fast_quit: bool, linear: f64, size: f64) -> (bool, i32);
+
+    /// Slot 51: the satisfied test of the high-level PGM d node `node` by the profile manager, with the linear
+    /// resolution and the size (`linear / angular` of the manager globals +88 and +96). The answer is the result byte
+    /// and the output status, a `DCM_satisfied_status` value.
+    ///
+    /// The contract of the callback: the profile manager always writes the status. `DCM2_model_satisfied::check_dl`
+    /// (0x6f9200) reads the status after each answer, also after `false` (0x6f93e3). With `true`, a status other than
+    /// 0 goes onto the stack of its value. `DCM2_idim_sys_manager::satisfied(d, linear, size)` (0x6faff0) gives the
+    /// status for `true` and 5 (`DCM_SS_NOT_CHECKED`) for `false`. The statuses 3 (`DCM_SS_SATISFIED`) and 5 count as
+    /// satisfied.
+    fn high_level_satisfied(&self, node: Id<HighLevelD>, linear: f64, size: f64) -> (bool, i32);
 
     /// Slot 98: the frustum pointer of a high-level PGM d node from its application pointer. The constructor of
     /// `DCM2_high_level_pgm_d_node` (0x80e080) keeps the answer at +320, and the frustum calls of the node use it.

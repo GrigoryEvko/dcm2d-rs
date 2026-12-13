@@ -31,6 +31,11 @@ const EVALUATE: i64 = crate::pgm::mock::evaluate_type::EVALUATE;
 /// The `DCM2_evaluate_type` of the re-evaluate script (refer to [`crate::pgm::mock::evaluate_type`]).
 const RE_EVALUATE: i64 = crate::pgm::mock::evaluate_type::RE_EVALUATE;
 
+/// The address of the stand-in object of the journaller (`D3U_journaller`) for slot 5 (`enquire_journaller`). The
+/// log gives the pointer of the original a number at its first output (`ptr#N`), and each later output of the same
+/// object gives the same number. The address is odd, thus no object of the port has it.
+const JOURNALLER: usize = 0x7A11_0001;
+
 /// The profile manager of the port: the answers of the mock of the original, with the same entries.
 #[derive(Debug)]
 pub(super) struct PortManager {
@@ -320,6 +325,16 @@ impl ProfileManager for PortManager {
         ];
         self.record(52, args, Some(Value::Int(0)));
         (false, 3)
+    }
+
+    /// Slot 51: the answer of the mock (`slot51` of [`crate::pgm::mock`]), `true` with the status
+    /// [`crate::pgm::mock::HIGH_LEVEL_SATISFIED`].
+    fn high_level_satisfied(&self, node: Id<HighLevelD>, linear: f64, size: f64) -> (bool, i32) {
+        let status = crate::pgm::mock::HIGH_LEVEL_SATISFIED;
+        let node = self.state.borrow_mut().number(PortPointer::L(node));
+        let args = vec![node, Value::F64(linear.into()), Value::F64(size.into())];
+        self.record(51, args, Some(Value::Int(1)));
+        (true, status)
     }
 
     fn frustum_pointer(&self, app: AppPtr) -> AppPtr {
@@ -1426,6 +1441,49 @@ impl PortPlay {
                 Ok(())
             }
             156 => self.pgm_list_g_nodes(slot, args),
+            3 => {
+                // `DCM2_profile_itf_impl::enquire_context_pointer(&p)` (0x80e570): the pointer of the manager globals
+                // +80, the application pointer of the dimension system (`app#0`), and the result 0.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let out = self.system.app.app_value(self.system.ds_app);
+                self.pgm_return(slot, vec![out], byte(0));
+                Ok(())
+            }
+            5 => {
+                // `DCM2_profile_itf_impl::enquire_journaller(&j)` (0x80e620): the journaller of the manager globals
+                // (+0) and the result 0, or the result 1 with no write for a null journaller. The constructor of the
+                // manager always makes the journaller (each recorded pgm case gives a pointer), thus the port gives
+                // its stand-in object [`JOURNALLER`].
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let out = self.system.app.number(PortPointer::Other(JOURNALLER));
+                self.pgm_return(slot, vec![out], byte(0));
+                Ok(())
+            }
+            197 => {
+                // `DCM2_profile_itf_impl::recompute_equal_size_values()` (0x813490): the byte of the manager function.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_recompute_equal_size_values())?;
+                self.pgm_return(slot, Vec::new(), byte(ok.into()));
+                Ok(())
+            }
+            151 | 152 => {
+                // `DCM2_profile_itf_impl::create_t_nodes()` (0x80eb80): the manager globals byte +16.
+                // `DCM2_profile_itf_impl::use_t_nodes()` (0x811fc0) and `DCM2_idim_sys_manager::use_t_nodes()`
+                // (0x698ba0): 1 if the two t node counts of the global data of the main partition (+148 and +152)
+                // have a sum of more than 0, else the byte +16.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let answer = if index == 151 {
+                    self.system.create_t_nodes()
+                } else {
+                    self.system.use_t_nodes(self.system.main)
+                };
+                self.pgm_return(slot, Vec::new(), byte(answer.into()));
+                Ok(())
+            }
             4 => {
                 // `DCM2_profile_itf_impl::enquire_resolutions(&L, &A)` (0x80e5c0): the bytes +88 and +96 of the
                 // manager globals, and the result 0 (`xor eax, eax`).
