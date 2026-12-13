@@ -766,7 +766,7 @@ impl<F: Application> System<F> {
     /// `identical_to_pgm_geometry(g)` (0x8154b0): `true` if `g` or one of its identicals (`stack_all_identicals`,
     /// 0x5fc4c0) has a geometry with no type bit of 0xA703800 and a PGM frustum pointer. O(k·b) in the identicals and
     /// their bonds.
-    fn identical_to_pgm_geometry(&self, g: Id<GNode>) -> bool {
+    pub(super) fn identical_to_pgm_geometry(&self, g: Id<GNode>) -> bool {
         self.prg_stack_all_identicals(g).into_iter().any(|h| {
             let geometry = self.geometry(h);
             !geometry.is_not_geometry() && !geometry.pgm.pointer.is_null()

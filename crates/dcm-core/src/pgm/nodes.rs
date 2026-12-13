@@ -257,8 +257,8 @@ impl<F: Application> System<F> {
     ///
     /// The result is `false` for a null node and for a geometry that is not a point. With `a3`, the position cache
     /// entry of the geometry (+384) must exist, else the result is `false`, and slot 5 of the entry keeps the current
-    /// position (`store_current_point_position` in the module `pgm::positions`). Without `a3`, a fixed node (+140 is 0) gives `true` with
-    /// no change. Then the transform slot of the apply state gets the translation `v − p`
+    /// position (`store_current_entry` in the module `pgm::positions`). Without `a3`, a fixed node (+140 is 0) gives
+    /// `true` with no change. Then the transform slot of the apply state gets the translation `v − p`
     /// (`DCM2_geometry::then_translate(d, false)`, 0x5ba830), with p the position of the point (slot 50,
     /// `point_value(true)`), and the result is `true`.
     ///
@@ -280,7 +280,7 @@ impl<F: Application> System<F> {
             let Some(n) = self.geometry(g).position_cache else {
                 return false;
             };
-            if !self.store_current_point_position(g, n) {
+            if !self.store_current_entry(g, n) {
                 return false;
             }
         } else if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -414,11 +414,11 @@ impl<F: Application> System<F> {
     /// Slot 38 `reset_position(g)` (0x80f920): `DCM2_idim_sys_manager::reset_position` (0x816370). The result is
     /// `false` for a null node, and `true` for a node that is not a geometry or that has no position cache entry
     /// (+384). With an entry, slot 8 of the entry puts the geometry into the current position of the entry
-    /// (`place_point_in_current_position` in the module `pgm::positions`). O(1).
+    /// (`place_current_entry` in the module `pgm::positions`). O(1), and O(n) in the control points of a spline.
     ///
     /// # Panics
     ///
-    /// For an entry that is not a point entry.
+    /// For an entry other than a point entry with no store of the current position, as `place_current_entry`.
     pub fn pgm_reset_position(&mut self, g: Option<Id<GNode>>) -> bool {
         let Some(g) = g else {
             return false;
@@ -429,7 +429,7 @@ impl<F: Application> System<F> {
         }
         match geometry.position_cache {
             None => true,
-            Some(n) => self.place_point_in_current_position(g, n),
+            Some(n) => self.place_current_entry(g, n),
         }
     }
 }

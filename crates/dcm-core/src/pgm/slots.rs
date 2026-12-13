@@ -269,7 +269,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::special_case_pp_on_l_row_d_node`].
-    fn set_d_root_number_step(&mut self, p: Id<Partition>, d: Id<crate::system::nodes::DNode>) {
+    pub(super) fn set_d_root_number_step(&mut self, p: Id<Partition>, d: Id<crate::system::nodes::DNode>) {
         match self.special_case_pp_on_l_row_d_node(p, d) {
             Some(line) => self.set_root_number_for_pp_on_l_row_d_node(d, line),
             None => self.set_root_number_ref(d, 1),

@@ -91,6 +91,21 @@ pub trait ProfileManager: PgmFrustum {
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
     fn iteration_query(&self) -> i32;
 
+    /// The slots 15, 16, 18, and 19: queries with no argument (their names are not known). The library reads the low
+    /// byte of the answer of slot 15, 16, and 18 as a C++ `bool`, and the answer of slot 19 as an integer:
+    /// `set_bond_chiralities` (0x822620) asks the slots 19 and 18, and `set_bond_chiralities_to_current_positions`
+    /// (0x81e5d0) the slots 15 and 16, each one after slot 5 ([`Self::is_active`]).
+    fn query(&self, slot: usize) -> i32;
+
+    /// Slot 23 with the C++ `bool` `previous`: the geometries of a partition are in their initial positions
+    /// (`place_geometries_in_initial_positions`, 0x821b80, with `false`) or in their previous positions
+    /// (`place_geometries_in_previous_positions`, 0x821f50, with `true`), before the regenerate of the parametrics.
+    fn positions_placed(&self, previous: bool);
+
+    /// Slot 24: the geometries of a partition are back in their current positions
+    /// (`place_geometries_in_current_positions`, 0x822320), before the regenerate of the parametrics.
+    fn current_positions_placed(&self);
+
     /// Slot 109: `DCM2_idim_sys_manager::set_jou_opts(options, n)` (0x6949e0) tells the profile manager that the
     /// journal options changed, after it keeps them (manager +2208, +2212).
     fn journal_options_changed(&self);

@@ -108,21 +108,26 @@ pub struct GeometryEntry {
     pub value: Position,
     /// The bit 2 of the circle word +264: the circle was inverted at the time of the store
     pub inverted: bool,
-    /// The current position of a point entry that `store_current_geometry_position` (slot 5, 0x574da0) keeps: the
-    /// value with no transform (+216), the transform slot 1 (+56), and the slot of the state with its transform
-    /// (+112). `None` for the values of the constructor (0x583b20): (0, 0) and two identities.
-    pub current: Option<PointCurrent>,
+    /// The current position that `store_current_geometry_position` (slot 5) keeps (refer to [`StoredCurrent`]).
+    /// `None` for the values of the constructors (for example 0x583b20 of a point: (0, 0) and two identities).
+    pub current: Option<StoredCurrent>,
 }
 
-/// The current position of a point entry (refer to [`GeometryEntry::current`]).
+/// The current position that slot 5 of an entry (`store_current_geometry_position(mg, g2)`) keeps, and that slot 8
+/// (`place_geometry_in_current_position(g2)`) puts back: point 0x574da0, line 0x576f00, circle 0x577660, ellipse
+/// 0x577c60, spline 0x5754f0, and set 0x570b10.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct PointCurrent {
-    /// The value of the point with no transform (+216)
-    pub value: Vec2,
-    /// The transform slot 1 (+56)
+pub struct StoredCurrent {
+    /// The value of the geometry with no transform: a point (+216), a line (+264 and +280, the direction of slot 416
+    /// as a `D3U_dir2`), a circle (+240 and +256), or an ellipse (+312 thru +359). `None` for a spline, whose control
+    /// points go into [`SplineEntry::current`], and for a set
+    pub value: Option<Position>,
+    /// The transform slot 1 (+56 of the entries, +1392 of a set entry)
     pub slot_1: Transform2d,
-    /// The transform of the slot of the state at the time of the store (+112)
+    /// The transform of the slot of the state at the time of the store (+112 of the entries, +1448 of a set entry)
     pub state: Transform2d,
+    /// The bit 4 of the circle word +264: the circle was inverted at the time of the store (`DCM2_geometry::inverted`)
+    pub inverted: bool,
 }
 
 /// The position of a help object in an entry of the help point positions cache.
@@ -149,6 +154,9 @@ pub enum HelpPosition {
         initial: Vec2,
         /// The base vector at the time of the store (+72)
         previous: Vec2,
+        /// The current position (+88): the constructor writes (0, 0), and `store_current_help_point_position`
+        /// (0x6186b0) writes the vector of the help object
+        current: Vec2,
         /// The normal position (+104): the constructor writes (0, 0), and `store_normal_help_point_position`
         /// (0x618bf0) writes the vector of the help object
         normal: Vec2,
@@ -915,101 +923,334 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_point_position_cache::store_current_geometry_position(mg, g2)` (slot 5, 0x574da0) of the entry `n` of
-    /// the point `g`: the value of the point with no transform (geometry slot 50 with `false`), the transform slot 1,
-    /// and the slot of the state ([`current_slot`] of an entry that is not a set). The result is `true`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For an entry that is not a point entry (the other classes keep other values) and for a point with no cache.
-    ///
-    /// The entry of a copy geometry (`DCM2_copy_geometry_position_cache`, 0x570ad0) keeps copies of the transform
-    /// slots 0 and 1 of the geometry, and the result is `true`.
-    pub(crate) fn store_current_point_position(&mut self, g: Id<GNode>, n: u32) -> bool {
-        let slots = self.geometry(g).slots.slots;
-        if let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(n as usize))
-            && let Position::Copy { slot_0, slot_1 } = &mut entry.position
-        {
-            slot_0.copy_from(&slots[0]);
-            slot_1.copy_from(&slots[1]);
-            return true;
+    /// The value of the geometry of `g` that an entry keeps: [`Self::untransformed_position`], with the direction of
+    /// a line (slot 416) and of an ellipse (slot 448) as a `D3U_dir2`, which normalises the normalised direction
+    /// again. O(1).
+    fn stored_value(&self, g: Id<GNode>) -> Position {
+        match self.untransformed_position(g) {
+            Position::Line(p, d) => Position::Line(p, d.normalised()),
+            Position::Ellipse(centre, d, major, minor) => Position::Ellipse(centre, d.normalised(), major, minor),
+            other => other,
         }
-        let Some(GeometryValue::Point { position }) = self.cached_value(g) else {
-            not_ported(
-                "store_current_geometry_position of an entry that is not a point entry",
-                0x57_4da0,
-            );
-        };
-        let k = current_slot(self.globals.apply_state, false);
-        let slots = self.geometry(g).slots;
-        let current = PointCurrent {
-            value: position,
-            slot_1: slots.slots[1],
-            state: slots.slots[k],
-        };
-        let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(n as usize)) else {
-            not_ported("store_current_geometry_position with no entry", 0x57_4da0);
-        };
-        if !matches!(entry.position, Position::Point(_)) {
-            not_ported(
-                "store_current_geometry_position of an entry that is not a point entry",
-                0x57_4da0,
-            );
-        }
-        entry.current = Some(current);
-        true
     }
 
-    /// `DCM2_point_position_cache::place_geometry_in_current_position(g2)` (slot 8, 0x5765e0) of the entry `n` of the
-    /// point `g`: `delete_rigid` (geometry slot 25) and `initialise_for_resolve` (slot 24, 0x5b1bb0: the five transform
-    /// slots become the identity), then the cached position gets the current value (slot 205), the slot 1 gets the
-    /// transform +56, and the slot of the present state ([`current_slot`]) gets the transform +112. The result is
-    /// `true`. O(1).
+    /// `store_current_geometry_position(mg, g2)` (slot 5) of the entry `n` of the geometry of `g`. The result is
+    /// `true`. O(1), and O(n) in the control points of a spline.
+    ///
+    /// - A point (0x574da0), a line (0x576f00), a circle (0x577660), or an ellipse (0x577c60) entry keeps the value
+    ///   of the geometry with no transform ([`Self::stored_value`]), the transform slot 1, and the slot of the state
+    ///   ([`current_slot`] of an entry that is not a set). A circle entry also keeps its inversion (bit 4 of +264
+    ///   from `DCM2_geometry::inverted`).
+    /// - A spline entry (0x5754f0) keeps the control points in the apply state 0
+    ///   (`get_current_control_point_positions`) in [`SplineEntry::current`], and the two transforms.
+    /// - A set entry (0x570b10) keeps the transform slot 1 (+1392) and the slot of the state for a set (+1448), then
+    ///   the set gets slot 25 (`delete_rigid`).
+    /// - The entry of a copy geometry (0x570ad0) keeps copies of the transform slots 0 and 1 of the geometry.
     ///
     /// # Panics
     ///
-    /// For an entry that is not a point entry.
-    ///
-    /// The entry of a copy geometry (0x570ba0) writes its two transforms into the slots 0 and 1 of the geometry
-    /// (`set_transform`), and the result is `true`.
-    pub(crate) fn place_point_in_current_position(&mut self, g: Id<GNode>, n: u32) -> bool {
-        let entry = self
+    /// With no entry `n`.
+    pub(crate) fn store_current_entry(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let Some(entry) = self
             .pgm
             .positions
             .as_ref()
             .and_then(|c| c.geometry.get(n as usize))
-            .copied();
-        if let Some(GeometryEntry {
-            position: Position::Copy { slot_0, slot_1 },
-            ..
-        }) = entry
-        {
+            .copied()
+        else {
+            not_ported("store_current_geometry_position with no entry", 0x57_4da0);
+        };
+        let state = self.globals.apply_state;
+        let set = matches!(entry.position, Position::Set(_));
+        let slots = self.geometry(g).slots.slots;
+        if let Position::Copy { .. } = entry.position {
+            let mut slot_0 = Transform2d::IDENTITY;
+            let mut slot_1 = Transform2d::IDENTITY;
+            slot_0.copy_from(&slots[0]);
+            slot_1.copy_from(&slots[1]);
+            if let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(n as usize)) {
+                entry.position = Position::Copy { slot_0, slot_1 };
+            }
+            return true;
+        }
+        let value = match entry.position {
+            Position::Spline(k) => {
+                let points = control_point_positions(&self.spline(g).curve);
+                if let Some(caches) = self.pgm.positions.as_mut() {
+                    caches.splines[k].current = points;
+                }
+                None
+            }
+            Position::Set(_) => None,
+            _ => Some(self.stored_value(g)),
+        };
+        let mut slot_1 = Transform2d::IDENTITY;
+        slot_1.copy_from(&slots[1]);
+        let mut kept = Transform2d::IDENTITY;
+        kept.copy_from(&slots[current_slot(state, set)]);
+        let current = StoredCurrent {
+            value,
+            slot_1,
+            state: kept,
+            inverted: matches!(entry.position, Position::Circle(..)) && self.geometry(g).inverted(),
+        };
+        if set {
+            let geometry = self.geometry_mut(g);
+            geometry.slots.rigid = None;
+            geometry.slots.rigid_copy = None;
+        }
+        if let Some(entry) = self.pgm.positions.as_mut().and_then(|c| c.geometry.get_mut(n as usize)) {
+            entry.current = Some(current);
+        }
+        true
+    }
+
+    /// Slot 25 (`delete_rigid`, 0x5b0ae0) and slot 24 (`initialise_for_resolve`, 0x5b1bb0) of the geometry of `g`:
+    /// the rigid transforms go, and each of the five transform slots gets `set_identity`, which keeps the kind of its
+    /// scale. The port takes the manager globals byte +23 as 0, thus slot 4 does not keep its value. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a uni- or a bi-scalable set (the types 8 and 9), whose slots get `set_directed_identity`.
+    fn clear_geometry_for_resolve(&mut self, g: Id<GNode>) {
+        let geometry = self.geometry_mut(g);
+        if matches!(geometry.kind.0, 8 | 9) {
+            not_ported(
+                "initialise_for_resolve of a uni- or a bi-scalable set (set_directed_identity) in the positions caches",
+                0x5b_1bb0,
+            );
+        }
+        geometry.slots.rigid = None;
+        geometry.slots.rigid_copy = None;
+        for t in &mut geometry.slots.slots {
+            t.set_identity();
+        }
+    }
+
+    /// `DCM2_geometry::set_current_inverted(inverted)` (0x663880): for a circle (the type bits 0x404), bit 2 of
+    /// [`crate::model::geometry::Geometry::inversion_376`] (the mask 4) gets `inverted`. O(1).
+    fn set_current_inverted(&mut self, g: Id<GNode>, inverted: bool) {
+        let geometry = self.geometry_mut(g);
+        if geometry.type_bit & 0x404 != 0 {
+            geometry.inversion_376 = (geometry.inversion_376 & !4) | if inverted { 4 } else { 0 };
+        }
+    }
+
+    /// `place_geometry_in_current_position(g2)` (slot 8) of the entry `n` of the geometry of `g`: the geometry gets
+    /// the current position of [`Self::store_current_entry`]. The result is `true`. O(1), and O(n) in the control
+    /// points of a spline.
+    ///
+    /// - A point (0x5765e0), a line (0x576ab0), a circle (0x577920), or an ellipse (0x577480) entry: a circle first
+    ///   gets the kept inversion ([`Self::set_current_inverted`]). Then slot 25 and slot 24 of the geometry
+    ///   ([`Self::clear_geometry_for_resolve`]), the kept value (`initialise_*`), the transform slot 1, and the slot of
+    ///   the present state ([`current_slot`]).
+    /// - A spline entry (0x574900): the two transforms, then the kept control points
+    ///   (`DCM2_spline::set_current_control_point_positions`, 0x8266a0).
+    /// - A set entry (0x570be0): the slot 1 and the slot of the present state for a set, then slot 25 (`delete_rigid`).
+    /// - The entry of a copy geometry (0x570ba0): its two transforms go into the slots 0 and 1 of the geometry.
+    ///
+    /// A point entry with no store reads the values of its constructor (0x583b20): (0, 0) and two identities.
+    ///
+    /// # Panics
+    ///
+    /// With no entry `n`, and for an entry of the other classes with no store (the values of the constructors have no
+    /// port).
+    pub(crate) fn place_current_entry(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let Some(entry) = self
+            .pgm
+            .positions
+            .as_ref()
+            .and_then(|c| c.geometry.get(n as usize))
+            .copied()
+        else {
+            not_ported("place_geometry_in_current_position with no entry", 0x57_65e0);
+        };
+        if let Position::Copy { slot_0, slot_1 } = entry.position {
             let slots = &mut self.geometry_mut(g).slots.slots;
             slots[0].copy_from(&slot_0);
             slots[1].copy_from(&slot_1);
             return true;
         }
-        let Some(entry) = entry.filter(|e| matches!(e.position, Position::Point(_))) else {
-            not_ported(
-                "place_geometry_in_current_position of an entry that is not a point entry",
+        let current = match (entry.current, entry.position) {
+            (Some(current), _) => current,
+            (None, Position::Point(_)) => StoredCurrent {
+                value: Some(Position::Point(Vec2::ZERO)),
+                slot_1: Transform2d::IDENTITY,
+                state: Transform2d::IDENTITY,
+                inverted: false,
+            },
+            (None, _) => not_ported(
+                "place_geometry_in_current_position of an entry with no store of the current position (the values \
+                 of the constructor)",
                 0x57_65e0,
-            );
+            ),
         };
-        let current = entry.current.unwrap_or(PointCurrent {
-            value: Vec2::ZERO,
-            slot_1: Transform2d::IDENTITY,
-            state: Transform2d::IDENTITY,
-        });
-        let k = current_slot(self.globals.apply_state, false);
-        let geometry = self.geometry_mut(g);
-        geometry.slots.rigid = None;
-        geometry.slots.rigid_copy = None;
-        geometry.slots.slots = [Transform2d::IDENTITY; 5];
-        geometry.cached = Some(GeometryValue::Point {
-            position: current.value,
-        });
-        geometry.slots.slots[1] = current.slot_1;
-        geometry.slots.slots[k] = current.state;
+        let state = self.globals.apply_state;
+        match entry.position {
+            Position::Set(_) => {
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&current.slot_1);
+                geometry.slots.slots[current_slot(state, true)].copy_from(&current.state);
+                geometry.slots.rigid = None;
+                geometry.slots.rigid_copy = None;
+            }
+            Position::Spline(k) => {
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&current.slot_1);
+                geometry.slots.slots[current_slot(state, false)].copy_from(&current.state);
+                let points = self
+                    .pgm
+                    .positions
+                    .as_ref()
+                    .map(|c| c.splines[k].current.clone())
+                    .unwrap_or_default();
+                self.set_current_control_point_positions(g, &points);
+            }
+            _ => {
+                if matches!(entry.position, Position::Circle(..)) {
+                    self.set_current_inverted(g, current.inverted);
+                }
+                self.clear_geometry_for_resolve(g);
+                if let Some(value) = current.value {
+                    self.initialise_geometry(g, value);
+                }
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&current.slot_1);
+                geometry.slots.slots[current_slot(state, false)].copy_from(&current.state);
+            }
+        }
+        true
+    }
+
+    /// `place_geometry_in_initial_position(null, false)` (slot 6) of the entry `n` of the geometry of `g`. The
+    /// result is `true`. O(1), and O(n) in the control points of a spline.
+    ///
+    /// - A point (0x570680) or a line (0x570520) entry: slot 25 and slot 24 of the geometry
+    ///   ([`Self::clear_geometry_for_resolve`]), then the initial position (point +184, line +200 and +216) goes into
+    ///   the original of the geometry (slot 177, the geometry itself for an entry that is not a copy entry).
+    /// - A circle (0x573ee0) or an ellipse (0x573ce0) entry: with the argument `false` the entry reads its position
+    ///   (circle +168 and +184, ellipse +168 thru +215), not the initial position. A circle first gets bit 1 of its
+    ///   word +264 as its inversion, which `store_from_fvalue` always clears.
+    /// - A spline entry (0x573580): only with as many control points as the entry and no start shape (+512, which the
+    ///   port does not make), the initial control points (+344).
+    /// - A set entry (0x574770): slot 1 gets the identity, the slot of the state for a set gets the position (+1224),
+    ///   then slot 25 (`delete_rigid`).
+    ///
+    /// # Panics
+    ///
+    /// With no entry `n`, and for the entry of a copy geometry (0x57bc70: the transform of the entry of the
+    /// original, slot 72, and `DCM2_transform_2d::pow`).
+    pub(crate) fn place_initial_entry(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let Some(entry) = self
+            .pgm
+            .positions
+            .as_ref()
+            .and_then(|c| c.geometry.get(n as usize))
+            .copied()
+        else {
+            not_ported("place_geometry_in_initial_position with no entry", 0x57_0680);
+        };
+        match entry.position {
+            Position::Copy { .. } => not_ported(
+                "place_geometry_in_initial_position of the entry of a copy geometry (the transform of the entry of \
+                 the original and DCM2_transform_2d::pow)",
+                0x57_bc70,
+            ),
+            Position::Set(k) => {
+                let position = self.pgm.positions.as_ref().map(|c| c.sets[k].position);
+                let state = self.globals.apply_state;
+                let mut identity = Transform2d::IDENTITY;
+                identity.set_identity();
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&identity);
+                if let Some(position) = position {
+                    geometry.slots.slots[current_slot(state, true)].copy_from(&position);
+                }
+                geometry.slots.rigid = None;
+                geometry.slots.rigid_copy = None;
+            }
+            Position::Spline(k) => {
+                let Some(s) = self.pgm.positions.as_ref().map(|c| c.splines[k].clone()) else {
+                    return true;
+                };
+                if self.spline(g).curve.points.len() == s.value.len() {
+                    self.set_current_control_point_positions(g, &s.initial);
+                }
+            }
+            Position::Circle(..) | Position::Ellipse(..) => {
+                if matches!(entry.position, Position::Circle(..)) {
+                    self.set_current_inverted(g, false);
+                }
+                self.clear_geometry_for_resolve(g);
+                self.initialise_geometry(g, entry.position);
+            }
+            Position::Point(_) | Position::Line(..) => {
+                self.clear_geometry_for_resolve(g);
+                self.initialise_geometry(g, entry.initial_position);
+            }
+        }
+        true
+    }
+
+    /// `place_geometry_in_previous_position()` (slot 7) of the entry `n` of the geometry of `g`: the geometry gets
+    /// the value of the store (`store_from_fvalue`). The result is `true`. O(1), and O(n) in the control points of a
+    /// spline.
+    ///
+    /// - A point (0x570730), a line (0x570610), a circle (0x573ff0), or an ellipse (0x573e30) entry: a circle first
+    ///   gets the inversion of the store (bit 2 of +264). Then slot 25 and slot 24 of the geometry
+    ///   ([`Self::clear_geometry_for_resolve`]) and the value (point +200, line +232, circle +216, ellipse +264).
+    /// - A spline entry (0x573560): the value of the entry (+520) goes into the control points, with no test of the
+    ///   count.
+    /// - A set entry (0x574600): slot 1 and the slot of the state for a set get the identity, then slot 25
+    ///   (`delete_rigid`).
+    ///
+    /// # Panics
+    ///
+    /// With no entry `n`, and for the entry of a copy geometry (0x57f060: the transforms of the entry of the
+    /// original, slot 72, and `DCM2_transform_2d::pow`).
+    pub(crate) fn place_previous_entry(&mut self, g: Id<GNode>, n: u32) -> bool {
+        let Some(entry) = self
+            .pgm
+            .positions
+            .as_ref()
+            .and_then(|c| c.geometry.get(n as usize))
+            .copied()
+        else {
+            not_ported("place_geometry_in_previous_position with no entry", 0x57_0730);
+        };
+        match entry.position {
+            Position::Copy { .. } => not_ported(
+                "place_geometry_in_previous_position of the entry of a copy geometry (the transforms of the entry of \
+                 the original and DCM2_transform_2d::pow)",
+                0x57_f060,
+            ),
+            Position::Set(_) => {
+                let state = self.globals.apply_state;
+                let mut identity = Transform2d::IDENTITY;
+                identity.set_identity();
+                let geometry = self.geometry_mut(g);
+                geometry.slots.slots[1].copy_from(&identity);
+                geometry.slots.slots[current_slot(state, true)].copy_from(&identity);
+                geometry.slots.rigid = None;
+                geometry.slots.rigid_copy = None;
+            }
+            Position::Spline(k) => {
+                let points = self
+                    .pgm
+                    .positions
+                    .as_ref()
+                    .map(|c| c.splines[k].value.clone())
+                    .unwrap_or_default();
+                self.set_current_control_point_positions(g, &points);
+            }
+            _ => {
+                if matches!(entry.position, Position::Circle(..)) {
+                    self.set_current_inverted(g, entry.inverted);
+                }
+                self.clear_geometry_for_resolve(g);
+                self.initialise_geometry(g, entry.value);
+            }
+        }
         true
     }
 
@@ -1115,6 +1356,7 @@ impl<F: Application> System<F> {
                 position,
                 initial: position,
                 previous: base,
+                current: Vec2::ZERO,
                 normal: Vec2::ZERO,
             }
         } else {

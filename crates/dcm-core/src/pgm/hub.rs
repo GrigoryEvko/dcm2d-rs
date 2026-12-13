@@ -507,6 +507,11 @@ pub(crate) mod tests {
         fn iteration_query(&self) -> i32 {
             0
         }
+        fn query(&self, _: usize) -> i32 {
+            0
+        }
+        fn positions_placed(&self, _: bool) {}
+        fn current_positions_placed(&self) {}
         fn xmit_pgm_list(&self, _: u32, _: [i32; 4]) -> (bool, [i32; 4]) {
             (true, [-1; 4])
         }

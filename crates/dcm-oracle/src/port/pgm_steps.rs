@@ -224,6 +224,22 @@ impl ProfileManager for PortManager {
         0
     }
 
+    /// The slots 15, 16, 18, and 19: the mock answers 0 (`query::<N>`).
+    fn query(&self, slot: usize) -> i32 {
+        self.record(slot, Vec::new(), Some(Value::Int(0)));
+        0
+    }
+
+    /// Slot 23: the mock (`slot23`) records the flag.
+    fn positions_placed(&self, previous: bool) {
+        self.record(23, vec![Value::Int(previous.into())], None);
+    }
+
+    /// Slot 24: a notification of the mock (`notify::<24>`).
+    fn current_positions_placed(&self) {
+        self.record(24, Vec::new(), None);
+    }
+
     /// Slot 109: a notification of the mock (`notify::<109>`).
     fn journal_options_changed(&self) {
         self.record(109, Vec::new(), None);
@@ -1401,12 +1417,19 @@ impl PortPlay {
             }
             57 => {
                 // `DCM2_idim_sys_manager::add_drag_links` (0x818220) gives 0 with no drag positions cache (manager
-                // +2456). Only the slots 53 thru 56 and the drag script make the cache, and they have no port.
+                // +2456), thus the status 2.
+                let nodes = self.pgm_g_nodes(args.first())?;
+                let links = self.pgm_g_nodes(args.get(1))?;
+                let Some(nodes) = nodes.into_iter().collect::<Option<Vec<_>>>() else {
+                    return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the first list");
+                };
                 let inputs = self.pgm_inputs(slot, args)?;
                 self.pgm_call(slot, inputs);
-                self.pgm_return(slot, Vec::new(), byte(2));
+                let ok = self.guarded(|s| s.pgm_add_drag_links(&nodes, &links))?;
+                self.pgm_return(slot, Vec::new(), byte(if ok { 0 } else { 2 }));
                 Ok(())
             }
+            53..=56 => self.pgm_cache_drag_positions_step(slot, index, args),
             94 => {
                 let inputs = self.pgm_inputs(slot, args)?;
                 let mode = match inputs.first() {
@@ -2375,6 +2398,69 @@ impl PortPlay {
         self.pgm_call(slot, inputs);
         let (status, evaluation) = self.guarded(|s| Interface::internal_evaluate(s, &nodes, int(1), evaluate))?;
         self.pgm_return(slot, vec![Value::Int(evaluation.into())], byte(status));
+        Ok(())
+    }
+
+    /// A step of the slots 53 thru 56 (`cache_drag_positions`): the g nodes, the matrices (slot 53: one matrix for all
+    /// nodes), the values (an empty list is a null array), the second values of slot 55 or the
+    /// `DCM_dragging_transformation` of slot 56, the `DCM_dragging_option`, and the `DCM2_evaluate_type`.
+    fn pgm_cache_drag_positions_step(&mut self, slot: &Slot, index: usize, args: &[Arg]) -> StepOutcome {
+        use dcm_core::pgm::drag_cache::{DragForm, DragInput};
+        let Some(nodes) = self.pgm_g_nodes(args.first())?.into_iter().collect::<Option<Vec<_>>>() else {
+            return Err(dcm_core::pgm::slot_stop_text(index) + " for a null node in the list");
+        };
+        let form = match index {
+            53 => DragForm::One,
+            54 => DragForm::Each,
+            55 => DragForm::Radii,
+            _ => DragForm::Transformations,
+        };
+        let matrices: Vec<[[f64; 3]; 3]> = match args.get(1) {
+            Some(Arg::Matrix(m)) => vec![*m; nodes.len()],
+            Some(Arg::Matrices(list)) => list.clone(),
+            _ => Vec::new(),
+        };
+        let doubles = |i: usize| match args.get(i) {
+            Some(Arg::Doubles(list)) if !list.is_empty() => Some(list.clone()),
+            _ => None,
+        };
+        let values = doubles(2);
+        let values_2 = if index == 55 { doubles(3) } else { None };
+        let transformations: Vec<i32> = match (index, args.get(3)) {
+            (56, Some(Arg::Enums(items))) => items
+                .iter()
+                .map(|item| item.resolve_int("DCM_dragging_transformation"))
+                .collect::<Result<_, _>>()
+                .map_err(|error| error.to_string())?,
+            _ => Vec::new(),
+        };
+        let rest = if matches!(index, 55 | 56) { 4 } else { 3 };
+        let option = match args.get(rest) {
+            Some(Arg::Enum(item)) => item
+                .resolve_int("DCM_dragging_option")
+                .map_err(|error| error.to_string())?,
+            Some(Arg::Int(value)) => *value,
+            other => return Err(format!("the slot {index} has no dragging option: {other:?}")),
+        };
+        let kind = match args.get(rest + 1) {
+            Some(Arg::Int(value)) => *value,
+            other => return Err(format!("the slot {index} has no evaluate type: {other:?}")),
+        };
+        let drags: Vec<DragInput> = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, &g)| DragInput {
+                g,
+                matrix: matrices.get(i).copied(),
+                value: values.as_ref().and_then(|v| v.get(i).copied()),
+                value_2: values_2.as_ref().and_then(|v| v.get(i).copied()),
+                transformation: transformations.get(i).copied().unwrap_or(0),
+            })
+            .collect();
+        let inputs = self.pgm_inputs(slot, args)?;
+        self.pgm_call(slot, inputs);
+        let ok = self.guarded(|s| s.pgm_cache_drag_positions(form, &drags, option, kind))?;
+        self.pgm_return(slot, Vec::new(), byte(if ok { 0 } else { 2 }));
         Ok(())
     }
 
