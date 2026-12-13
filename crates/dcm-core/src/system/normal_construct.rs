@@ -757,16 +757,18 @@ impl<F: Application> System<F> {
     /// EQUAL_PARAMETER d node of the two p nodes.
     ///
     /// 1. With no t nodes, `DCM2_g_node::parameter_node(this)` of `a1` gives the p node Q (null for a new NORMAL).
-    /// 2. Slot 61 of the curve at `parameter(true)` of h, with the side of Q (2 with no Q), gives P and P′. The
-    ///    direction t of T is `D3U_normalise(P′)`. The discontinuity flag `a5` of the `nr_info` is 0 for the curves of
-    ///    the port, thus t stays.
+    /// 2. The t node of the bond of the normal on `a1` (`find_t_node`, 0xafd0a0, [`Self::find_t_node`]) gives P and
+    ///    the direction t of T with `DCM2_t_node::ray` ([`Self::t_ray`]). Else slot 61 of the curve at
+    ///    `parameter(true)` of h, with the side of Q (2 with no Q), gives P and P′, and t is `D3U_normalise(P′)`. The
+    ///    discontinuity flag `a5` of the `nr_info` is 0 for the curves of the port, thus t stays.
     /// 3. `find_existing_point`, `find_existing_fixed_point`, and `refine_construction_data` give 0 (refer to the
     ///    panics).
     /// 4. The new point P, its COINCIDENT support with a new help parameter (`new_parameter` of `parameter(true)` of
     ///    h in the limits of the curve), the new line T through P along t, and its TANGENT support with a second such
     ///    help parameter: the steps of [`Self::construct_circle_half`], with no resolving biases (they are only for
     ///    a circle).
-    /// 5. `help_point_available` of the COINCIDENT support is `true`. `DCM2_g_node::make_parameter_node` of `a1`
+    /// 5. `help_point_available` of the COINCIDENT support is `true`. With t nodes, the t values of the two supports
+    ///    ([`Self::construct_curve_half_t_values`]) end the function. Else `DCM2_g_node::make_parameter_node` of `a1`
     ///    for the COINCIDENT support gives the p node P1, and for the TANGENT support the p node P2, then
     ///    `DCM2_p_node::initialise_before_preprocess` of P2. The function makes no COINCIDENT support of P and T.
     /// 6. A p node that is not fixed (+248 is not 0) gives the EQUAL_PARAMETER d node of P2 and P1
@@ -775,8 +777,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For t nodes (`find_t_node` and `make_equal_t_value`) and for a p node Q (`DCM2_p_node_util::clone`),
-    ///   task B.3.
+    /// - For a p node Q (`DCM2_p_node_util::clone`), task B.3.
     /// - For an existing point of `find_existing_point` (task B.4), and for the paths of `find_existing_fixed_point`
     ///   and `refine_construction_data` that walk the bonds (task B.3).
     /// - For two fixed p nodes (slot 85 of the curve), task B.3.
@@ -794,22 +795,25 @@ impl<F: Application> System<F> {
     ) -> Half {
         let (unknown, list) = lists;
         let p = self.partition_of(a1);
-        assert!(
-            !self.use_t_nodes(p),
-            "find_t_node and make_equal_t_value of a curve end in DCM2_normal_d_node::construct_half (0x7426a0) come \
-             with task B.3"
-        );
-        let existing = self.existing_p_node(a1, d);
+        let t_node = self.find_t_node(a1, d);
+        let use_t_nodes = self.use_t_nodes(p);
+        let existing = if use_t_nodes { None } else { self.existing_p_node(a1, d) };
         let side = existing.map_or(PN_DEFAULT, |q| self.p_node_discon_side(q));
         let globals = self.bond_globals();
         let ctx = globals.view;
         let (position, direction, help) = {
             let curve = self.bond_geometry(a1);
             let t = h.parameter(ctx.state, true);
-            let (position, derivative) = parametric_point(&curve, &ctx, t, side);
+            let (position, direction) = match t_node {
+                Some(x) => self.t_ray(x),
+                None => {
+                    let (position, derivative) = parametric_point(&curve, &ctx, t, side);
+                    (position, derivative.normalised())
+                }
+            };
             let mut help = HelpParameter::new(false);
             help.new_parameter(t, curve_limits(&curve), globals.epsilon);
-            (position, derivative.normalised(), help)
+            (position, direction, help)
         };
         self.assert_no_existing_normal_point(a1, a2);
         self.assert_no_existing_fixed_point(d, a2);
@@ -826,6 +830,13 @@ impl<F: Application> System<F> {
             help_point_available(&self.d_nodes[on_curve].data, self.geometry(a1).kind),
             "the COINCIDENT support of a curve end has a help point"
         );
+        if use_t_nodes {
+            self.construct_curve_half_t_values(a1, on_curve, tangency, t_node, stack);
+            return Half {
+                point: Some(point),
+                line,
+            };
+        }
         let (p1, _) = self
             .make_parameter_node(a1, on_curve)
             .expect("DCM2_g_node::make_parameter_node of the COINCIDENT support of a curve end gives a p node");
@@ -850,6 +861,37 @@ impl<F: Application> System<F> {
         Half {
             point: Some(point),
             line,
+        }
+    }
+
+    /// The t node step of `construct_half` (0x7426a0, decompiled lines 464 thru 475) for the curve end `a1` with the
+    /// COINCIDENT support `on_curve`, the TANGENT support `tangency`, and the t node `t_node` of the bond of the normal
+    /// on `a1` (`find_t_node`). O(m·b) for the merges of the t values.
+    ///
+    /// 1. A is the first bond (+120) of `on_curve`, or its pair (+64) if the g node of the pair is `a1`. T1 is the t
+    ///    node of A (+80), or a new one (`DCM2_h_node::make_t_node`, [`Self::h_make_t_node`]).
+    /// 2. T2 is a new t node of the first bond of `tangency`.
+    /// 3. `make_equal_t_value(T2, T1, stack)` (0xb04690, [`Self::make_equal_t_value`]), then with a `t_node`
+    ///    `make_equal_t_value(T2, t_node, stack)`.
+    fn construct_curve_half_t_values(
+        &mut self,
+        a1: Id<GNode>,
+        on_curve: Id<DNode>,
+        tangency: Id<DNode>,
+        t_node: Option<Id<GNode>>,
+        stack: &mut Vec<Id<DNode>>,
+    ) {
+        let first = self.d_nodes[on_curve].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        let a = if self.bonds[pair].g_node == a1 { pair } else { first };
+        let t1 = match self.bonds[a].t_node {
+            Some(t) => t,
+            None => self.h_make_t_node(a),
+        };
+        let t2 = self.h_make_t_node(self.d_nodes[tangency].bonds[0]);
+        let _ = self.make_equal_t_value(t2, t1, Some(stack));
+        if let Some(t) = t_node {
+            let _ = self.make_equal_t_value(t2, t, Some(stack));
         }
     }
 

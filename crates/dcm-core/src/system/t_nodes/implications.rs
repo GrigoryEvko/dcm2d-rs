@@ -236,12 +236,15 @@ impl<F: Application> System<F> {
     /// - Two TANGENT d nodes: two lines go to step L. Else the pass 1 calls `imply_tangent_from_two_tangents` and the
     ///   pass 2 `imply_equal_t_from_two_tangents`.
     /// - L: the pass 0 with slot 36 (`can_be_merged`) of the classes of P1 and P2 makes the constraint of the type 8
-    ///   between them (`make_constraint`, 0x5f0ff0).
+    ///   (`IDENTICAL`) of P1 and P2 at the head of the system dimension list (+144, the list +16 of the
+    ///   `DCM2_equal_t_occ`): `make_constraint(IDENTICAL, P2, list, null, null, NOT_SPECIFIED, false, true)`
+    ///   (0x5f12d0, [`Self::make_identical`]). Then `collect_constraint_loops(2)` (0x316130) with `false` gives `true`.
     /// - Each other pair of types gives `false`.
     ///
     /// # Panics
     ///
-    /// At each call that can change the graph: the functions above have no port.
+    /// At each other call that can change the graph: the functions above have no port. For a `true` of
+    /// `collect_constraint_loops(2)`: the `DCM2_constraint_loop` "equal_t_occ::imply_from" has no port.
     fn equal_t_imply_from(&mut self, a1: Id<Bond>, a2: Id<Bond>, index: i32) -> bool {
         let (p1, p2) = (self.other_node(a1), self.other_node(a2));
         let identity = self.g_nodes[p1].identity_class;
@@ -284,10 +287,16 @@ impl<F: Application> System<F> {
                 let mergeable = self
                     .can_be_merged(c1, c2)
                     .unwrap_or_else(|e| panic!("DCM2_equal_t_occ::imply_from (0xb0dcb0): {e}"));
-                if mergeable {
-                    stop("DCM2_g_node::make_constraint (the type 8)");
+                if !mergeable {
+                    return false;
                 }
-                false
+                let p = self.partition_of(p1);
+                let list = self.partitions[p].system_dimensions;
+                let _ = self.make_identical(p, p1, p2, list);
+                if self.collect_constraint_loops(p, 2) {
+                    stop("the DCM2_constraint_loop \"equal_t_occ::imply_from\"");
+                }
+                true
             }
             _ => false,
         }

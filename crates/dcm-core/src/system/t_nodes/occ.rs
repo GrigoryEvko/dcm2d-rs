@@ -392,6 +392,47 @@ impl<F: Application> System<F> {
         ray_2d(point, derivative.normalised())
     }
 
+    /// `DCM2_t_node::ray()` (0xaff420) of the t node `t`: the point P and the unit vector of the derivative of slot 61
+    /// (`(&P, &P′, null, null, true, s, false)`) of the curve of `t` (slot 377) at slot 382 (`value`) with the side
+    /// s of slot 381 (`discon_side`), and `D3U_vec2::normalised` (0xb5f7f0) of P′. O(p²) in the degree of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For a t node with no curve, and for the panics of the evaluators.
+    pub(crate) fn t_ray(&self, t: Id<GNode>) -> (Vec2, Vec2) {
+        let curve = self.t_parametric(t).expect("a t node has its curve");
+        let view = self.bond_globals().view;
+        let side = self.t_discon_side_slot(t);
+        let (point, derivative) =
+            crate::construct::spline_root::parametric_point(&self.bond_geometry(curve), &view, self.t_value(t), side);
+        (point, derivative.normalised())
+    }
+
+    /// `DCM2_g_node::find_t_node(d)` (0xafd0a0) of the g node `g`: the t node (+80) of the bond of the d node `d` on
+    /// `g`. O(1).
+    ///
+    /// The bond is the first bond (+120) if its g node is `g`, else the pair bond (+64) if its g node is `g`. Else the
+    /// identity class (+144) of `g` selects: the first bond if its g node has that class (more than 0), else the pair
+    /// bond if its g node has it, else the first bond.
+    #[must_use]
+    pub(crate) fn find_t_node(&self, g: Id<GNode>, d: Id<crate::system::nodes::DNode>) -> Option<Id<GNode>> {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        let (a, b) = (self.bonds[first].g_node, self.bonds[pair].g_node);
+        let same_class = |x: Id<GNode>| {
+            let c = self.g_nodes[x].identity_class;
+            c > 0 && c == self.g_nodes[g].identity_class
+        };
+        let h = if g == a {
+            first
+        } else if g == b || (!same_class(a) && same_class(b)) {
+            pair
+        } else {
+            first
+        };
+        self.bonds[h].t_node
+    }
+
     /// `DCM2_h_node::on_discontinuity()` (0x85ab90) of the bond `h` with t nodes. O(k) in the knots of a spline.
     ///
     /// A bond with a t node (+80) whose discontinuity side (slot 381, [`Self::t_discon_side_slot`]) is not 2 gives
