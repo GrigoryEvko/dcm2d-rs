@@ -382,26 +382,17 @@ impl<F: Application> System<F> {
     /// `DCM2_internal_evaluate_manager` changes nothing else. Only the slots 53 thru 56 and the drag of the profile
     /// manager (slot 13) make the cache, and they stop in the port, thus the port always takes this path.
     ///
-    /// # Panics
+    /// The nodes with the move transform of slot 92 (`apply_move_transforms`, the bit 26 of +488) keep it: the tail of
+    /// 0x819890 with no drag positions cache changes no node. The undo statuses after the move (the pgm seeds 567,
+    /// 2743, and 2968) come from `inform_dcm_of_pgm_compute_start(4)` before this slot: refer to
+    /// `set_status_slots_from_current` of the module `interface`.
     ///
-    /// For a node with the move transform of slot 92 (`apply_move_transforms`, the bit 26 of +488). After such a move,
-    /// the statuses of the next undo (the pgm seeds 567 and 2743) and of slot 83 (the seed 2968) differ from the
-    /// original: the port gives a `g_status` of a node that the move did not touch. The cause is not measured. Task
-    /// C.1ou measured the group with no stop: 8 differences of 346 sessions and no agreement. In the seed 567 the
-    /// `DCM_undo_evaluation(DCM_UNDO_TO_INITIAL)` after slot 72 sends `g_status(11, 0)` for each geometry, where the
-    /// original sends only the statuses of the loop d nodes: the initial status slot of the port is 0, that of the
-    /// original 11. The tail of 0x819890 with no drag positions cache changes no status.
+    /// Two open differences after the move (task C.1pz): in the pgm seed 1187, the internal evaluate (slot 70) of the
+    /// `DCM_re_evaluate` after the move of `ptr#31` calls slot 20 of the profile manager 10 times in the port and 9
+    /// times in the original (one more iteration of the solve). In the seed 561, the journal file that opens after
+    /// the move has the first line number 31042 in the port and 30997 in the original (45 more journal lines before
+    /// it), with the same callbacks.
     pub fn pgm_internal_move_and_evaluate(&mut self, iteration: i32) -> i32 {
-        if self
-            .g_nodes
-            .iter()
-            .any(|(_, g)| g.flags & crate::system::move_evaluate::G_MOVE_TRANSFORM != 0)
-        {
-            not_ported(
-                "internal_move_and_evaluate after the move transforms of slot 92 (bit 26 of +488)",
-                0x81_9890,
-            );
-        }
         self.solve_iteration = iteration;
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
