@@ -24,15 +24,17 @@
 //!   acts (task C.1pp).
 //! - `stack_one_aways_from_number` (0x4a4530), and `propagate_equations` (0x4a9f20) with `required_value`
 //!   (0x49c110) and the excitation of a scalar class by three values (task C.1pt).
+//! - `scalar_from_defined_dnode` (0x4abc10), the walk of `linear_pattern_value_defined` (0x4ab420), and the tail of
+//!   `class_defined` for a defined class (`mark_bond_used` of the subset and `class_now_defined`, task C.1qi).
 //!
 //! Each callee that the port does not have is a named stop at its entry: `constant_curvature` of a fixed spline in `stack_from_sets`, the parts of `propagate_fully_defining` (0x4b4510)
 //! that its doc names, the mating transforms of `set_class_defined`, `scalable_set_class_defined` (0x4b0f30), the
 //! scalar classes of `class_defined`, the solve leaves after a `prepare_for_compute` of 1 in `compute` (0x4a2d80),
 //! the rigid constraints of `stack_rigidities_to_defined`, `line_class_defined_from_circle` (0x4b2690),
 //! `propagate_from_internal_freedom` (0x4b8e70), `propagate_all_fully_defining` (0x4b9190), the two
-//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), `scalar_from_defined_dnode` (0x4abc10) of
-//! `equal_dist_class_defined_by_distances`, the copies of a size class of `propagate_from_point_classes`,
-//! `linear_pattern_value_defined` (0x4ab420), `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack
+//! `propagate_partially_excited` functions (0x49c330 and 0x4a3b30), the three values of a rigid value in
+//! `scalar_from_defined_dnode`, the copies of a size class of `propagate_from_point_classes`, the merge and the
+//! line pattern of `linear_pattern_value_defined`, `make_usable_bond` (0x4a9630, the modes 4 and 5) of the two stack
 //! functions, `process_redundant_constraints`
 //! (0x4b6870), the circle test of `set_partially_excited_by_line_intersections`, and `has_fixed_member` (0xb33d90,
 //! the timing 3 only).
@@ -98,7 +100,7 @@ const D_OFFSET_TREE: u32 = 0x4;
 /// `DCM2_g_node::internal_freedom_type(i)` (0x591af0, the switch on the geometry type `kind`): the dimension type of the
 /// internal freedom `i`. A circle (2) gives 3, an ellipse (3) 10 and 11, a pattern (16 and 17) 27, a 2D pattern (25)
 /// 28 and 29, and each other case 0. O(1).
-const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
+pub(super) const fn internal_freedom_type(kind: i32, i: i32) -> i32 {
     match (kind, i) {
         (2, _) => 3,
         (3, 0) => 10,
@@ -312,7 +314,7 @@ impl<F: Application> System<F> {
                     }
                     match self.type_classes.classes[c].kind() {
                         GComp::SCALAR => self.excited_equal_dist_class_defined_by_distances(x, c),
-                        GComp::LINEAR_PATTERN => core_stop("linear_pattern_value_defined", 0x4a_b420),
+                        GComp::LINEAR_PATTERN => self.excited_linear_pattern_value_defined(x, c),
                         _ => {}
                     }
                     let class = &self.type_classes.classes[c];
@@ -1968,7 +1970,7 @@ impl<F: Application> System<F> {
     /// 2. Each bond item of C1 from the head whose partner item has the class C2, with its bond K and the d node X of
     ///    K: K must be usable (`usable_bond(K, true)`), the two bonds of X active (+52 is 0), X of the type 0, not an
     ///    internal equal distance, and with no variable (+128). H1 and H2 need the half spaces of X in the same way.
-    ///    Then `scalar_from_defined_dnode(c, E, X, D)` (0x4abc10): a named stop.
+    ///    Then `scalar_from_defined_dnode(c, E, X, D)` ([`Self::excited_scalar_from_defined_dnode`]).
     ///
     /// Measured with `gdb` on the original in the `feat` models of the seeds 1049, 1142, and 2645 (size 12): 194,
     /// 35, and 72 calls. In 2645, 24 hes nodes give two `can_have_half_space` of 0 each and one item with a usable
@@ -1976,9 +1978,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size with identicals (the stack of `DCM2_equal_size_util`), for a first bond with no class, at
-    /// `scalar_from_defined_dnode` (task K.5), and for the panics of [`Self::excited_usable_bond`].
-    fn excited_equal_dist_class_defined_by_distances(&self, x: &Excited, c: Id<TypeClass>) {
+    /// For an equal size with identicals (the stack of `DCM2_equal_size_util`), for a first bond with no class, and
+    /// for the panics of [`Self::excited_usable_bond`] and [`Self::excited_scalar_from_defined_dnode`].
+    fn excited_equal_dist_class_defined_by_distances(&mut self, x: &mut Excited, c: Id<TypeClass>) {
         let Some(&size) = self.type_classes.classes[c].members.first() else {
             return;
         };
@@ -1987,7 +1989,7 @@ impl<F: Application> System<F> {
         }
         let _ = self.equal_size_util_counts(size);
         let tt = x.tt;
-        for &d in &self.equal_size(size).hes {
+        for d in self.equal_size(size).hes.clone() {
             let [a, b] = self.d_nodes[d].bonds;
             if !self.excited_usable_bond(x, a, true) {
                 continue;
@@ -1999,14 +2001,14 @@ impl<F: Application> System<F> {
             let c2 = self.bond_type_class(b, tt);
             let h1 = self.excited_can_have_half_space(g1, g2, d);
             let h2 = self.excited_can_have_half_space(g2, g1, d);
-            let half = |d: Id<DNode>| {
-                let spaces = self.d_nodes[d].data.half_spaces;
+            let half = |s: &Self, d: Id<DNode>| {
+                let spaces = s.d_nodes[d].data.half_spaces;
                 (!h1 || spaces[0] != 0) && (!h2 || spaces[1] != 0)
             };
-            if !half(d) {
+            if !half(self, d) {
                 continue;
             }
-            for &item in &self.type_classes.classes[c1].items {
+            for item in self.type_classes.classes[c1].items.clone() {
                 if self.other_end_class(item) != c2 {
                     continue;
                 }
@@ -2021,16 +2023,133 @@ impl<F: Application> System<F> {
                     || self.d_nodes[e].kind.0 != 0
                     || self.an_internal_equal_distance(e)
                     || self.dimension_has_variable(e)
-                    || !half(e)
+                    || !half(self, e)
                 {
                     continue;
                 }
-                core_stop(
-                    "scalar_from_defined_dnode of equal_dist_class_defined_by_distances",
-                    0x4a_bc10,
-                );
+                self.excited_scalar_from_defined_dnode(x, c, size, e, d);
             }
         }
+    }
+
+    /// `DCM2_constrained_to_excited::linear_pattern_value_defined(c)` (0x4ab420) of the linear pattern class `c` (the
+    /// kind 9). O(m·b) in the members and their active bonds.
+    ///
+    /// 1. I is the internal freedom of `c` for the pattern value (27, `DCM2_type_class::internal_freedom`). No I, or
+    ///    an I in the flagged nodes +3296 or +4392, gives nothing.
+    /// 2. `internal_fc_state(c, 27, &v, ..)` ([`Self::excited_internal_fc_state`]): the states 2 and 3 merge the
+    ///    constrained value of v into I (`DCM2_internal_freedom::merge`) and give `class_now_defined(I)`, a named
+    ///    stop. Then a flagged I gives nothing.
+    /// 3. With D the direction class of `c`: each active bond of each member of `c`, from the head, whose d node is a
+    ///    PATTERNED d node (the type 42). With A and O the gact and the goth nodes of its star (slot 279), and m the
+    ///    multiplier of the d node (slot 293, the cached value, [`Self::signed_pattern_multiplier`]): a line A (the
+    ///    type 1) goes to the tests of D (`DCM2_type_class::perpendicular`, `common_set`, and `constrained`), a named
+    ///    stop. Each other A has no effect.
+    ///
+    /// Measured with `gdb` on the original in the `feat` sessions of the seeds 1056 and 2219 (size 12): 11 and 6
+    /// calls, each with I, the state 0, and one PATTERNED d node whose A is not a line.
+    ///
+    /// # Panics
+    ///
+    /// For the merge of step 2 and the line A of step 3 (task K.5), and for the panics of
+    /// [`Self::excited_internal_fc_state`].
+    fn excited_linear_pattern_value_defined(&self, x: &Excited, c: Id<TypeClass>) {
+        let Some(&first) = self.type_classes.classes[c].members.first() else {
+            return;
+        };
+        let Some(i) = self.internal_freedom_of(first, PATTERN_VALUE, x.tt) else {
+            return;
+        };
+        if x.intf_defined.contains(i) || x.intf_fixed.contains(i) {
+            return;
+        }
+        if matches!(self.excited_internal_fc_state(x, c, PATTERN_VALUE), 2 | 3) {
+            core_stop(
+                "the merge of the pattern value of linear_pattern_value_defined",
+                0x4a_b4aa,
+            );
+        }
+        for &m in &self.type_classes.classes[c].members {
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind != ConstraintKind::PATTERNED {
+                    continue;
+                }
+                let star = self
+                    .star_of_d(d)
+                    .expect("linear_pattern_value_defined (0x4ab420) reads the star of a PATTERNED d node");
+                if self.geometry(self.gact_node(star)).kind == GeometryKind::LINE {
+                    core_stop(
+                        "the line of a linear pattern in linear_pattern_value_defined",
+                        0x4a_b6f0,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::scalar_from_defined_dnode(c, E, X, D)` (0x4abc10) of the scalar class `c`, the
+    /// equal size `size` (E), the DISTANCE X, and the hes d node D of E. O(1).
+    ///
+    /// A class `c` in the flagged nodes +1104 or +2200 gives nothing. With v the value of X (slot 95,
+    /// [`Self::solved_value`]):
+    ///
+    /// 1. A rigid X (+232 bit 0): v becomes |v| for a d node of an offset tree (+296 bit 2), and `c` gets the
+    ///    excitation of `DCM2_constrained_value(v, E, scalar_type(E), −1)` (0x303b50, the state 3).
+    /// 2. Else, for i = 0, 1, 2: `DCM2_cte_prepare_root(X, null, mode)` ([`Self::cte_prepare_root`]), then
+    ///    `DCM2_cte_prepare_value::set_value(X, i)`. A failure ends the function. Else the value `i` is the value of X,
+    ///    negated if it is more than 0 and slot 377 of the g node of slot 268 of E is less than 0. Then `c` gets the
+    ///    excitation of the three values (0x3038d0).
+    /// 3. A contradiction of `c` sets the byte +13976. With e the component of the first bond of X
+    ///    (`DCM2_h_node::applies_to`): `mark_bond_used(X, e)`, `mark_bond_used(D, e)`, and `class_now_defined(c)`.
+    ///
+    /// The object +32 of the analysis is null, thus `set_value` of a d node with a non-rigid value gives 0
+    /// ([`Self::non_rigid_value`]). The caller gives only an X with no variable and not an internal equal distance.
+    ///
+    /// # Panics
+    ///
+    /// For the value of a rigid X in step 2 (slot 377 of the size, task K.5), and for the panics of the callees.
+    fn excited_scalar_from_defined_dnode(
+        &mut self,
+        x: &mut Excited,
+        c: Id<TypeClass>,
+        size: Id<GNode>,
+        e: Id<DNode>,
+        d: Id<DNode>,
+    ) {
+        if x.flagged(Some(c)) {
+            return;
+        }
+        let r = self.globals.resolutions;
+        let scalar = self.variable_scalar_type(size);
+        let value = if self.d_nodes[e].rigid {
+            let mut v = self.solved_value(e);
+            if self.d_nodes[e].flags & D_OFFSET_TREE != 0 {
+                v = v.abs();
+            }
+            ConstrainedValue::fixed(v, scalar, -1, r.linear, r.angular)
+        } else {
+            let kept = self.cte_prepare_root(x, e);
+            if self.non_rigid_value(e) {
+                if let Some(roots) = kept {
+                    self.restore_roots(&roots);
+                }
+                return;
+            }
+            core_stop(
+                "the three values of a rigid value of scalar_from_defined_dnode",
+                0x4a_bc10,
+            );
+        };
+        self.excited_set_scalar_excitation(c, &value, size);
+        if self.type_classes.classes[c].includes_contradiction() {
+            x.stops[0] = true;
+        }
+        let state = self.type_classes.classes[c].state;
+        let comp = self.applies_to(self.d_nodes[e].bonds[0]);
+        self.excited_mark_bond_used(x, e, comp);
+        self.excited_mark_bond_used(x, d, comp);
+        x.class_now_defined(c, state);
     }
 
     /// `DCM2_d_node_util::can_have_half_space(a, b, d)` (0x417620). O(1).
@@ -2557,19 +2676,196 @@ impl<F: Application> System<F> {
             s1.extend(self.excited_stack_constraints_to_excited(x, c, true, false));
             s2 = self.excited_stack_constraints_to_fixed(x, c, true, false);
         }
-        if self.excited_solve_from(x, c, &s1, &s2) {
-            core_stop(
-                &format!(
-                    "mark_bond_used and class_now_defined of a defined class of the kind {}",
-                    kind.0
-                ),
-                0x4b_7e30,
-            );
+        if let Some(s3) = self.excited_solve_from(x, c, &s1, &s2) {
+            self.excited_class_now_defined_from(x, c, &s3);
+            return true;
         }
         if kind == GComp::LINE && !first && x.flagged(self.sub_class_of(c, GComp::DIRECTION)) {
-            core_stop("line_class_defined_from_circle of class_defined", 0x4b_2690);
+            return self.excited_line_class_defined_from_circle(x, c);
         }
         false
+    }
+
+    /// `DCM2_constrained_to_excited::line_class_defined_from_circle(c, b)` (0x4b2690, the part after the tests of the
+    /// wrapper 0x4b2970) of the line class `c`. The result is `true` if the class is defined. O(i·m·j) in the bond
+    /// items of `c`, the members of the partner classes, and their items.
+    ///
+    /// Each bond item t of `c` from the head, with h its bond and d the d node of h: the tests of the clone of
+    /// `usable_bond(h, false)` (0x49aa60, [`Self::excited_usable_bond`]) must pass, and the integer +48 of d must
+    /// have no bit of `applies_to(h)`. Then a COINCIDENT gives `distanced_to_line_via_coi_po_tan_cir(c, P)` with P the
+    /// class of the partner item, if P is null or not flagged (+2168 or +3264)
+    /// ([`Self::excited_distanced_via_coincident`]). A TANGENT whose partner class has the kind 514 and is not flagged
+    /// gives `distanced_to_line_via_tangent_circle(t)` ([`Self::excited_distanced_via_tangent`]). A distance found
+    /// gives `line_distance_to_line(type node of t, H, distance, h)` (0x4b22a0, a named stop). Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// At `line_distance_to_line` (the rigid constraint of the type 0, task K.5), and for the panics of the callees.
+    fn excited_line_class_defined_from_circle(&mut self, x: &mut Excited, c: Id<TypeClass>) -> bool {
+        for t in self.type_classes.classes[c].items.clone() {
+            let h = self.type_classes.items[t].bond;
+            let d = self.bonds[h].d_node;
+            if !self.excited_usable_bond(x, h, false) {
+                continue;
+            }
+            if self.d_nodes[d].number & i32::from_ne_bytes(self.applies_to(h).0.to_ne_bytes()) != 0 {
+                continue;
+            }
+            let partner = self.excited_partner_class(t);
+            let found = match self.d_nodes[d].kind {
+                ConstraintKind::COINCIDENT if !x.flagged(Some(partner)) => {
+                    self.excited_distanced_via_coincident(x, c, partner)
+                }
+                ConstraintKind::TANGENT
+                    if self.type_classes.classes[partner].kind() == GComp::CIRCLE && !x.flagged(Some(partner)) =>
+                {
+                    self.excited_distanced_via_tangent(x, t)
+                }
+                _ => None,
+            };
+            if found.is_some() {
+                core_stop("line_distance_to_line of line_class_defined_from_circle", 0x4b_22a0);
+            }
+        }
+        false
+    }
+
+    /// `distanced_to_line_via_coi_po_tan_cir(c, P, &v, &H)` (0x49d720) of the line class `c` and the point class `P`:
+    /// the radius v and the TANGENT bond H of a circle of P that touches a line parallel to `c`, or `None`. O(m·i) in
+    /// the members of P and the items of their circle classes.
+    ///
+    /// With D the direction class of `c`: each member of P from the head that is a circle (the types 2 and 12) with a
+    /// circle class C (`DCM2_g_node::circle_class`) that is not flagged and whose `internal_fc_state(C, 3, &v)`
+    /// (the constprop 0x49d5c0, [`Self::excited_internal_fc_values`]) is 3: v is the radius, and each bond item of C
+    /// from the head whose d node is a TANGENT with a usable bond (`usable_bond(h, false)`) and a partner class L of
+    /// the kind 1025 that is not `c` and has the direction class D gives H, the bond of the item.
+    fn excited_distanced_via_coincident(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        p: Id<TypeClass>,
+    ) -> Option<(f64, Id<Bond>)> {
+        let direction = self.sub_class_of(c, GComp::DIRECTION);
+        for &m in &self.type_classes.classes[p].members {
+            if !matches!(self.geometry(m).kind.0, 2 | 12) {
+                continue;
+            }
+            let Some(circle) = self.type_classes.type_class(m, GComp::CIRCLE, x.tt) else {
+                continue;
+            };
+            if x.flagged(Some(circle)) {
+                continue;
+            }
+            let (state, values) = self.excited_internal_fc_values(x, circle, RADIUS);
+            if state != 3 {
+                continue;
+            }
+            if let Some(h) = self.excited_tangent_to_parallel_line(x, circle, c, direction, false) {
+                return Some((values[0], h));
+            }
+        }
+        None
+    }
+
+    /// The walk of the bond items of the circle class `circle` in the two `distanced_to_line_via_*` functions: the
+    /// bond of the first item from the head whose d node is a TANGENT with a usable bond (`usable_bond(h, false)`),
+    /// whose partner class L has the kind 1025, is not `c`, and has the direction class `direction`. With `unused`,
+    /// the integer +48 of the d node must also have no bit of `applies_to(h)`. O(i) in the items.
+    fn excited_tangent_to_parallel_line(
+        &self,
+        x: &Excited,
+        circle: Id<TypeClass>,
+        c: Id<TypeClass>,
+        direction: Option<Id<TypeClass>>,
+        unused: bool,
+    ) -> Option<Id<Bond>> {
+        self.type_classes.classes[circle].items.iter().find_map(|&item| {
+            let h = self.type_classes.items[item].bond;
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind != ConstraintKind::TANGENT || !self.excited_usable_bond(x, h, false) {
+                return None;
+            }
+            if unused && self.d_nodes[d].number & i32::from_ne_bytes(self.applies_to(h).0.to_ne_bytes()) != 0 {
+                return None;
+            }
+            let l = self.excited_partner_class(item);
+            (self.type_classes.classes[l].kind() == GComp::LINE
+                && l != c
+                && self.sub_class_of(l, GComp::DIRECTION) == direction)
+                .then_some(h)
+        })
+    }
+
+    /// `distanced_to_line_via_tangent_circle(t, &v, &H)` (0x49d8b0) of the bond item `t` of a line class to a circle
+    /// class C: the distance v and the TANGENT bond H of a line parallel to the line of `t`, or `None`. O(i) in the
+    /// items of C, plus the walk of the concentric circles.
+    ///
+    /// `internal_fc_state(C, 3, &r)` must be 3. Then a TANGENT item of C ([`Self::excited_tangent_to_parallel_line`]
+    /// with the test of the integer +48) gives v = r + r and its bond. Else the walk of the circles of the centre class
+    /// of C (`DCM2_h_node::normal_direction` of the two bonds, a named stop).
+    ///
+    /// # Panics
+    ///
+    /// At the walk of the concentric circles (task K.5).
+    fn excited_distanced_via_tangent(&self, x: &Excited, t: Id<TcItem>) -> Option<(f64, Id<Bond>)> {
+        let line = self.type_classes.items[t].class;
+        let circle = self.excited_partner_class(t);
+        let (state, values) = self.excited_internal_fc_values(x, circle, RADIUS);
+        if state != 3 {
+            return None;
+        }
+        let r = values[0];
+        let direction = self.sub_class_of(line, GComp::DIRECTION);
+        if let Some(h) = self.excited_tangent_to_parallel_line(x, circle, line, direction, true) {
+            return Some((r + r, h));
+        }
+        core_stop(
+            "the concentric circles of distanced_to_line_via_tangent_circle (DCM2_h_node::normal_direction)",
+            0x49_d8b0,
+        )
+    }
+
+    /// The tail of `class_defined` (0x4b7e30, decompiled lines 186 thru 243) for the class `c` that `solve_from`
+    /// defines with the subset `s3`. O(n) in the constraints.
+    ///
+    /// X is `true` if `c` is not a direction class, its direction class D exists and is not flagged (+2168 or
+    /// +3264), and the byte +14009 is clear. Each constraint of S3 from its data (the newest first): with one
+    /// constraint and X, a d node (slot 30) of a rigid star (slot 280) whose third node is not of the type 16 gets
+    /// `DCM2_rigid_star_node::active_angle` (a named stop). Then a d node with the byte +14009 clear gets
+    /// `mark_bond_used(d, e)` ([`Self::excited_mark_bond_used`]) with e the kind of the compute class (slot 34). A d
+    /// node of a rigid star marks the star d node +528 with `g_comp` of the star (a named stop). Then
+    /// `class_now_defined(c)`.
+    ///
+    /// # Panics
+    ///
+    /// For the rigid stars (task K.5), and for the panics of [`Self::excited_rigid_star_of_d`].
+    fn excited_class_now_defined_from(&mut self, x: &mut Excited, c: Id<TypeClass>, s3: &[CteConstraint]) {
+        let direction = self.sub_class_of(c, GComp::DIRECTION);
+        let star_test = self.type_classes.classes[c].kind() != GComp::DIRECTION
+            && direction.is_some_and(|d| !x.flagged(Some(d)))
+            && !x.solving_stack;
+        for &k in s3.iter().rev() {
+            let Some(d) = self.cte_dnode(k) else {
+                continue;
+            };
+            let active_angle = s3.len() == 1 && star_test;
+            if (active_angle || !x.solving_stack) && self.excited_rigid_star_of_d(d).is_some() {
+                core_stop(
+                    if active_angle {
+                        "DCM2_rigid_star_node::active_angle of class_defined"
+                    } else {
+                        "the rigid star d node of mark_bond_used in class_defined"
+                    },
+                    0x4b_7e30,
+                );
+            }
+            if !x.solving_stack {
+                let comp = self.type_classes.classes[self.cte_compute_class(k)].kind();
+                self.excited_mark_bond_used(x, d, comp);
+            }
+        }
+        let state = self.type_classes.classes[c].state;
+        x.class_now_defined(c, state);
     }
 
     /// `DCM2_constrained_to_excited::stack_rigidities_to_defined(c, S, defined)` (0x4b5b50): the constraints of the

@@ -273,6 +273,18 @@ impl<'a> BondData<'a> {
         }
     }
 
+    /// Make an empty bond: `DCM2_bond_data()` (0x2bc810). O(1).
+    ///
+    /// The bond has no geometry, no partner, and no dimension data. The bytes +40 (the order), +88 (the result of
+    /// `effective_value`), +120 thru +122, and +129 (to the centre) are 1, the count +124 is 1, and the dword +132 is
+    /// 3. Each other field is 0.
+    #[must_use]
+    pub fn empty(globals: BondGlobals) -> Self {
+        let mut bond = Self::base(None, None, 0.0, globals);
+        bond.order = true;
+        bond
+    }
+
     /// Make a bond: `DCM2_bond_data(g, f, d, bool b, double v, DCM2_geometry *third)` (0x2bbcb0).
     ///
     /// `order` goes to +40, and `third` to +48. The other fields get the values of notes section 102.1.
@@ -960,6 +972,25 @@ pub(crate) mod tests {
             circle_help_points: true,
             prepare_undone: false,
         }
+    }
+
+    /// `DCM2_bond_data()` (0x2bc810): the bytes +40, +88, +120 thru +122, and +129 are 1, the count +124 is 1, bit 0
+    /// of +132 is 1, and the other fields are 0.
+    #[test]
+    fn the_empty_bond_has_the_fields_of_the_default_constructor() {
+        let b = BondData::empty(globals());
+        assert!(b.moving.is_none() && b.fixed.is_none() && b.dimension.is_none());
+        assert!(b.order && b.value_valid && b.positive && b.distance_part && b.angle_part && b.to_centre);
+        assert!(!b.minimum && !b.use_local_root && !b.alignment && !b.offset_offset);
+        assert_eq!(
+            (b.n_constraints, b.root_argument, b.local_root, b.circle_root),
+            (1, 0, 0, 0)
+        );
+        assert!(b.open_pattern);
+        assert_eq!(
+            (b.kind, b.value.to_bits(), b.effective_value.to_bits()),
+            (ConstraintKind(0), 0, 0)
+        );
     }
 
     /// A point with identity transforms.

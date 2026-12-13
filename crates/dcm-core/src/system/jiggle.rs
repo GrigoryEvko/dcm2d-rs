@@ -331,6 +331,23 @@ impl PerturbationGenerator {
     }
 }
 
+/// `DCM2_transform_2d::then_offset_1(&delta, &E)` (0xb18ac0) on the transform `slot` with the relative tolerance E:
+/// the offset 1 becomes `offset_1 + delta` for the identity scale or a scale that is not invertible to E (slot 19). A
+/// scale of kind 2 that is not isotropic (slot 16) changes nothing. Else the offset becomes `delta / λ + offset_1`
+/// with λ the slot 26. O(1).
+pub(crate) fn then_offset_1_of(slot: &mut Transform2d, delta: f64, epsilon: f64) {
+    let scale = slot.scale;
+    if scale.kind() == 0 || !scale.is_invertible(epsilon) {
+        slot.offset_1 += delta;
+        return;
+    }
+    if scale.kind() > 1 && !scale.is_isotropic() {
+        return;
+    }
+    // The original adds the offset to the quotient: the addition commutes, thus the bits are the same.
+    slot.offset_1 += delta / scale.iso_scale();
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_geometry::apply_transform(T, false)` (slot 38, 0x5b1990) in the apply-transforms state. The byte
     /// `renorm` (g2 globals +9) is 0: the constructor of the g2 globals writes it, and the slice has no other
@@ -350,17 +367,7 @@ impl<F: Application> System<F> {
     pub(crate) fn then_offset_1(&mut self, g: Id<GNode>, delta: f64) {
         let k = self.globals.apply_state.slot();
         let epsilon = self.globals.resolutions.relative;
-        let slot = &mut self.geometry_mut(g).slots.slots[k];
-        let scale = slot.scale;
-        if scale.kind() == 0 || !scale.is_invertible(epsilon) {
-            slot.offset_1 += delta;
-            return;
-        }
-        if scale.kind() > 1 && !scale.is_isotropic() {
-            return;
-        }
-        // The original adds the offset to the quotient: the addition commutes, thus the bits are the same.
-        slot.offset_1 += delta / scale.iso_scale();
+        then_offset_1_of(&mut self.geometry_mut(g).slots.slots[k], delta, epsilon);
     }
 
     /// `DCM2_transform_2d::then_offset_2(&delta, &E)` (0xb18b70) on the slot of the apply-transforms state: the
@@ -1301,6 +1308,16 @@ mod tests {
 
     /// The internal status 10 (`NOT_CHANGED`): `g_hit` of `DCM2_transform_unresolved_data` (0x26b630) accepts it.
     const NOT_CHANGED_STATUS: i32 = 10;
+
+    /// `then_offset_1` (0xb18ac0) of the identity scale adds the offset to the offset 1, two times in sequence.
+    #[test]
+    fn then_offset_1_of_the_identity_adds_the_offset() {
+        let mut t = Transform2d::IDENTITY;
+        then_offset_1_of(&mut t, 0.25, 1e-15);
+        then_offset_1_of(&mut t, 0.5, 1e-15);
+        assert_eq!(t.offset_1.to_bits(), 0.75_f64.to_bits());
+        assert_eq!(t.offset_2.to_bits(), 0.0_f64.to_bits());
+    }
 
     fn system(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
