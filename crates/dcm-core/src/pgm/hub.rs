@@ -491,6 +491,15 @@ pub(crate) mod tests {
         fn undo_evaluation(&self, _: &mut dyn Interface, _: i32) {
             unreachable!("the PGM of the test is not active")
         }
+        fn dynamic_evaluate(
+            &self,
+            _: &mut dyn Interface,
+            _: &[crate::system::drag::Drag],
+            _: i32,
+            _: i32,
+        ) -> (i32, i32) {
+            unreachable!("the PGM of the test is not active")
+        }
         fn is_active(&self) -> bool {
             false
         }
@@ -507,6 +516,11 @@ pub(crate) mod tests {
         fn iteration_query(&self) -> i32 {
             0
         }
+        fn query(&self, _: usize) -> i32 {
+            0
+        }
+        fn positions_placed(&self, _: bool) {}
+        fn current_positions_placed(&self) {}
         fn xmit_pgm_list(&self, _: u32, _: [i32; 4]) -> (bool, [i32; 4]) {
             (true, [-1; 4])
         }
