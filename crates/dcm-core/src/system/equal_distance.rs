@@ -1521,7 +1521,15 @@ impl<F: Application> System<F> {
     ///   and a circle. `DCM2_equal_dist::compute_size` (0x4803e0) measures it with `measure_undirected_distance`
     ///   (0x40a310): `DCM2_dm_distance` reads the line in `circle_near_point`, `ln_projected_point`,
     ///   `measured_circle_root`, `dm_help_point`, and `circle_turning_point` (the reads 302 thru 311 of the session).
-    ///   The port measures with no read of the part child, thus its next read (`box_node`) comes first.
+    ///   The port measures with no read of the part child, thus its next read (`box_node`) comes first. Measured with
+    ///   `gdb` backtraces of each frustum read of the recorded session (task C.1qg): the reads 302 thru 311 come from
+    ///   `compute_size`, 312 thru 317 from `DCM2_equal_dist::dynamic_root_update` (`DCM2_r_p_l` and `DCM2_r_l_p` of
+    ///   `DCM2_dimension_root_changed`), 318 from `DCM2_gm_box` of `set_solved_statuses`, and 319 thru 338 through
+    ///   the copy of the part child (`DCM2_copy_geometry::line_base_point` and `line_direction`): in
+    ///   `DCM2_underdef_g_status_calc::calculate`, in `DCM2_correct_dimension_points`, and in slot 107 of a distance
+    ///   (`measure_undirected_distance`, `verify_min_dist_satisfied`). The port makes none of these 38 reads, and its
+    ///   reads 339 and later agree. The port records no read through a copy: `bond_geometry` of a copy takes
+    ///   the flag of the copy, not the flag of its original.
     /// - 3898: `set_depth` (0x431690) of a drag measures the part child line 14 with `DCM2_dm_measured_value` (the
     ///   read 568, the direction). The port reads a base point there, and 66 reads of the original are missing in the
     ///   port. The port function of the read 568 is not measured yet.
