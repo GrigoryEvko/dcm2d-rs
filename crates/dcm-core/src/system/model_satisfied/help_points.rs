@@ -12,8 +12,8 @@ use super::super::nodes::{DNode, GNode};
 use super::{SS_HELP_POINTS_NOT_SATISFIED, SS_NOT_SATISFIED, SS_SATISFIED};
 use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::{
-    dim_end_help_point, ellipse_circle_turning_point, ellipse_line_normal_tp, ellipse_point_turning_point,
-    help_parameter_point, help_point_available_at, parameter_end_help_point,
+    dim_end_help_point, ellipse_circle_turning_point, ellipse_line_normal_tp, ellipse_line_turning_point,
+    ellipse_point_turning_point, help_parameter_point, help_point_available_at, parameter_end_help_point,
 };
 use crate::construct::ellipse_near::{ellipse_circle_normal_tp, ellipse_ellipse_ntp};
 use crate::construct::geometry::{BondGeometry, ViewContext};
@@ -203,7 +203,8 @@ fn is_ellipse_like(kind: GeometryKind) -> bool {
 ///    help parameter of the ellipse ([`help_parameter_point`]).
 /// 3. `DCM2_gm_turning_point` goes to `DCM2_ellipse_turning_point(e, he, g, hg, he′, hg′, null)` (0x446fb0) with the
 ///    ellipse first: `point_turning_point`, the case 1 of a line, and `circle_turning_point` call it again in this
-///    order. A point gives [`ellipse_point_turning_point`] and a circle [`ellipse_circle_turning_point`]. The result
+///    order. A point gives [`ellipse_point_turning_point`], a line [`ellipse_line_turning_point`], and a circle
+///    [`ellipse_circle_turning_point`]. The result
 ///    is 1. For an offset of an ellipse, `DCM2_gm_turning_point` goes to `DCM2_offset_ellipse_turning_point`
 ///    (0x5dab60), which calls `DCM2_ellipse_turning_point` of the base ellipse (slot 114) with the same help points
 ///    when the offset and its base have no extension.
@@ -211,8 +212,8 @@ fn is_ellipse_like(kind: GeometryKind) -> bool {
 /// # Panics
 ///
 /// For two ellipses (or offsets of ellipses), for an ellipse end with no help parameter (the help parameter of `DCM2_help_point::new_vector`),
-/// for a NORMAL (`DCM2_ellipse_normal_tp`, 0x4485a0), and for an other end that is not a point or a circle (task
-/// B.3). Also for the panics of the projections.
+/// for a NORMAL (`DCM2_ellipse_normal_tp`, 0x4485a0), and for an other end that is not a point, a line, or a circle
+/// (task B.3). Also for the panics of the projections.
 fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometry, globals: &BondGlobals) -> [Help; 4] {
     let view = &globals.view;
     let first = is_ellipse_like(g1.kind);
@@ -243,6 +244,7 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
         match g.kind {
             // An offset of an ellipse: the turning point of its base ellipse with the help points of the offset.
             GeometryKind::POINT => ellipse_point_turning_point(e, &he, g, &mut he_out, &mut hg_out, globals),
+            GeometryKind::LINE => ellipse_line_turning_point(e, &he, g, &mut he_out, &mut hg_out, globals),
             GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
                 ellipse_circle_turning_point(e, &he, g, &hg, &mut he_out, &mut hg_out, globals)
             }

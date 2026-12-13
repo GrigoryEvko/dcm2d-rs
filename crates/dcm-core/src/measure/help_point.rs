@@ -6,8 +6,14 @@
 //! help point calls the same slot of the help object. [`HelpPoint`] is that help object. The slots read the
 //! geometry of the help point (+64 of a help parameter), thus the methods of a help parameter take the geometry.
 
+mod correct;
+
 use d3u::geom::Vec2;
 
+pub use self::correct::{
+    check_ends, correct_dimension_points, dm_distance, failed_dimension_points, find_help_points,
+    get_improved_dimension_points,
+};
 use crate::construct::bond::BondGlobals;
 use crate::construct::curve_pair::help_limits;
 use crate::construct::ellipse::help_parameter_of_vector;

@@ -347,7 +347,7 @@ impl<F: Application> System<F> {
     /// Slot 93 (`measure_dimension`, 0x415ac0) of a TANGENT calls `DCM2_dm_distance` (0x395570) with the target 0.0, the
     /// circle root of the d node, and the correction
     /// ([`crate::measure::correct_points::dm_distance_with_globals`]): a correction other than 0
-    /// (`curve_circle_correct_dimension_points`) gives m = 0.0, else m comes from the dimension points of the curve and
+    /// (`DCM2_correct_dimension_points`, 0x38f3c0) gives m = 0.0, else m comes from the dimension points of the curve and
     /// the circle. A failed measure gives `false`. Then `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) gives `true`
     /// with no alignment flag (+120 bit 0x40), and the result is L > ||m| − |t||.
     ///
