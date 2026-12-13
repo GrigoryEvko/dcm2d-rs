@@ -23,6 +23,18 @@ pub trait ProfileManager: PgmFrustum {
     /// [`Self::evaluate`], with the integer `flag` of the call.
     fn re_evaluate(&self, itf: &mut dyn Interface, nodes: &[Id<GNode>], flag: i32, mode: i32) -> i32;
 
+    /// Slot 13: `dynamic_evaluate(n, gs, mats, values, transformations, &result, option, mode)` of an active PGM
+    /// (`dimension_system::dynamic_evaluate`, 0x3a7540, in place of `DCM2_idim_sys_manager::dynamic_evaluate`). The
+    /// profile manager drags with the slots of the interface `itf`. The result is the `DCM_evaluation_type` and the
+    /// `DCM_dragging_result` that the profile manager writes into the output of the call.
+    fn dynamic_evaluate(
+        &self,
+        itf: &mut dyn Interface,
+        drags: &[crate::system::drag::Drag],
+        option: i32,
+        mode: i32,
+    ) -> (i32, i32);
+
     /// Slot 22: `undo_evaluation(mode)` of an active PGM (`dimension_system::undo_evaluation`, 0x3aabc0, in place of
     /// `DCM2_idim_sys_manager::undo_evaluation(mode, true)`). The profile manager undoes with the slots of the
     /// interface `itf`. `mode` is the `DCM_undo_mode` value of the call.
@@ -90,6 +102,21 @@ pub trait ProfileManager: PgmFrustum {
     /// Slot 20, a query with no argument (its name is not known): `process_flips` (0x81dbc0) tests the answer for
     /// more than 1, and `DCM2_g_node_list::set_starting_positions_for_non_regenerated_parametrics` (0x820170) for 1.
     fn iteration_query(&self) -> i32;
+
+    /// The slots 15, 16, 18, and 19: queries with no argument (their names are not known). The library reads the low
+    /// byte of the answer of slot 15, 16, and 18 as a C++ `bool`, and the answer of slot 19 as an integer:
+    /// `set_bond_chiralities` (0x822620) asks the slots 19 and 18, and `set_bond_chiralities_to_current_positions`
+    /// (0x81e5d0) the slots 15 and 16, each one after slot 5 ([`Self::is_active`]).
+    fn query(&self, slot: usize) -> i32;
+
+    /// Slot 23 with the C++ `bool` `previous`: the geometries of a partition are in their initial positions
+    /// (`place_geometries_in_initial_positions`, 0x821b80, with `false`) or in their previous positions
+    /// (`place_geometries_in_previous_positions`, 0x821f50, with `true`), before the regenerate of the parametrics.
+    fn positions_placed(&self, previous: bool);
+
+    /// Slot 24: the geometries of a partition are back in their current positions
+    /// (`place_geometries_in_current_positions`, 0x822320), before the regenerate of the parametrics.
+    fn current_positions_placed(&self);
 
     /// Slot 109: `DCM2_idim_sys_manager::set_jou_opts(options, n)` (0x6949e0) tells the profile manager that the
     /// journal options changed, after it keeps them (manager +2208, +2212).

@@ -161,7 +161,6 @@ impl<F: Application> System<F> {
     ///
     /// For the other pairs of a geometry type and a partner type, and for a node with no drag data (task K.5).
     pub fn make_drag_partner(&mut self, g: Id<GNode>, kind: GeometryKind, a2: bool) -> Id<GNode> {
-        self.assert_no_positions_cache("store_in_cache of make_drag_partner");
         let own = self.geometry(g).kind;
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
@@ -212,6 +211,9 @@ impl<F: Application> System<F> {
         self.set_fixed_state(partner, FixedState::FIXED, 0);
         self.g_nodes[partner].depth = self.g_nodes[g].depth;
         self.g_nodes[partner].drag.get_or_insert(DragData::NEW).kind = drag_kind;
+        // `DCM2_geometry::store_in_cache` (0x8251c0, decompiled line 298) of the partner: with the positions caches of
+        // the PGM, the new geometry gets its entry.
+        self.store_in_cache(partner);
         if !a2 {
             return partner;
         }

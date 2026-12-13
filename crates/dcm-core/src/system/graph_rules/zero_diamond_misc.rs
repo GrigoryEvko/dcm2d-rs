@@ -1105,7 +1105,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::distance_to(a1)` (0x5eaa60) of `g`: the d node of the first DISTANCE of `g` from the top to a
     /// node of the identity class of `a1`, or `None` for a class that is not more than 0. O(b).
-    fn distance_to(&self, g: Id<GNode>, a1: Id<GNode>) -> Option<Id<DNode>> {
+    pub(super) fn distance_to(&self, g: Id<GNode>, a1: Id<GNode>) -> Option<Id<DNode>> {
         let class = self.g_nodes[a1].identity_class;
         if class <= 0 {
             return None;
