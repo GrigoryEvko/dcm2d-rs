@@ -21,6 +21,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::System;
+use super::move_evaluate::G_MOVED;
 use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::set_node::{SetKind, SetNodeData};
 use crate::model::arena::Id;
@@ -280,10 +281,11 @@ impl<F: Application> System<F> {
     /// - A PARAMETER_VALUE (46) has a p node (`DCM2_g_node::parameter_node` of its first end): the d node of the bond
     ///   of the p node (+112) is C, the COINCIDENT of the fixed parameter.
     /// - With no t nodes: the manager globals byte +19 is 0, thus [`Self::prune_in_set`] of D, and then of C.
+    /// - With t nodes: [`Self::fix_set_bond_t_parameter`] of the bond. No d node is pruned.
     ///
     /// # Panics
     ///
-    /// With t nodes (`make_fixed_parameter` of a COINCIDENT): task C.1gm.
+    /// For the panics of the prune and of the fixed t parameter.
     fn prune_set_bonds(&mut self, g: Id<GNode>) {
         let bonds: Vec<Id<Bond>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
             .into_iter()
@@ -324,16 +326,52 @@ impl<F: Application> System<F> {
                 .then(|| self.parameter_node_of_value(d))
                 .flatten()
                 .map(|pn| self.bonds[self.p_nodes.nodes[pn].bond].d_node);
-            assert!(
-                !self.use_t_nodes(p),
-                "the t nodes of process_spline_and_set_stack (0x9a1ad0) come with task C.1gm"
-            );
+            if self.use_t_nodes(p) {
+                self.fix_set_bond_t_parameter(g, h);
+                continue;
+            }
             self.prune_in_set(d);
             if let Some(c) = coincident {
                 self.prune_in_set(c);
             }
         }
         self.globals.apply_state = saved;
+    }
+
+    /// The t node branch of the bond walk of `process_spline_and_set_stack` (0x9a1ad0, decompiled lines 655 thru 667)
+    /// for the bond `h` of the spline `g`. O(n) in the nodes of the model changes, plus the t node.
+    ///
+    /// Only a COINCIDENT (the type 6) acts. If the spline has the bit 5 of +488 ([`G_MOVED`]), an index in the model
+    /// changes of the partition (+2664, `DCM2_model_changes::index`, 0x6f5e60), and the flags 286 at that index, the
+    /// d node does not change. Else the d node gets the bit 1 of +296, and a bond with no t node (+80) gets
+    /// `DCM2_h_node::make_fixed_parameter(0, false, false)` (0x85a5a0, [`Self::make_fixed_bond_parameter`]): the fixed
+    /// t node of the bond.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::make_fixed_bond_parameter`].
+    fn fix_set_bond_t_parameter(&mut self, g: Id<GNode>, h: Id<Bond>) {
+        const MOVED_SHAPE: u32 = 286;
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+            return;
+        }
+        let p = self.partition_of(g);
+        let moved = self.g_nodes[g].flags & G_MOVED != 0
+            && self.partitions[p].model_changes.as_ref().is_some_and(|changes| {
+                changes
+                    .nodes
+                    .iter()
+                    .position(|&x| x == g)
+                    .is_some_and(|i| changes.flags.get(i) == Some(&MOVED_SHAPE))
+            });
+        if moved {
+            return;
+        }
+        self.d_nodes[d].flags |= D_PRUNED;
+        if self.bonds[h].t_node.is_none() {
+            self.make_fixed_bond_parameter(h, 0);
+        }
     }
 
     /// `DCM2_ic_node::move_to_set(set)` (0x6251f0) of the condition `i` of the interpolation dependent spline `g`.

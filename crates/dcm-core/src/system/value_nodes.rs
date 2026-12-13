@@ -517,13 +517,23 @@ impl<F: Application> System<F> {
     /// 2. The d node constructor (0x405390) with `t` first and `v` second, at the head of the system dimension list
     ///    (+144) of the partition of `t`, and a `DCM2_dimension(EQUAL_T, 0.0, NON_RIGID)` with its
     ///    `DCM2_dimension_data(globals, null, dimension, EQUAL_T, null, null, 0)` (set_dimension_data).
-    /// 3. Slot 39 (`just_constructed`) and slot 51 (`initialise(0, 1, 0)`) of the d node.
+    /// 3. Slot 39 (`just_constructed`) and slot 51 (`initialise(0, 1, 0)`) of the d node. With a2 = 1, the base
+    ///    initialise (0x414740) calls slot 210 (`update_type_classes(true, true)`, 0x2802a0,
+    ///    [`Self::update_type_classes_of_new_d`]): the EQUAL_T (the component 0x40000) puts `t` and `v` into one scalar
+    ///    class.
     /// 4. With a stack, the d node goes onto it (the push of 0x600e80: the top is the last item of the port).
     /// 5. Slot 367 of `v` (`initialise_value(false)`, [`Self::scalar_value_initialise_value`]).
     ///
+    /// Finding of task C.1pr: with no slot 210, the classes of two llt nodes stay apart after
+    /// `make_equal_t_value`, thus `imply_from_fixed_t` (0xb09210) finds the same pair again in each pass, and
+    /// `DCM2_make_t_node_implications` (0xb0fb60) does not end. `gdb` measured the feat session of the seed 31: the
+    /// original calls `make_equal_t_value` 30 times in the session, and the port without slot 210 calls it more than
+    /// 38000 times in one call of the implications.
+    ///
     /// # Panics
     ///
-    /// For the panics of [`Self::process_frozen_t`] and of [`Self::scalar_value_initialise_value`].
+    /// For the panics of [`Self::process_frozen_t`], of the class update, and of
+    /// [`Self::scalar_value_initialise_value`].
     pub(crate) fn make_equal_to(
         &mut self,
         t: Id<GNode>,
@@ -542,6 +552,7 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data = DimensionData::new(ConstraintKind::EQUAL_T, false, 0.0, 0, Some(0.0), None);
         self.just_constructed(d);
         self.initialise_new_d_node(d);
+        self.update_type_classes_of_new_d(p, d);
         if let Some(stack) = stack {
             stack.push(d);
         }
@@ -609,7 +620,8 @@ impl<F: Application> System<F> {
     ///    of `t` (+56). For two curves, step 4.
     /// 4. The d node constructor (0x405980) with a `DCM2_dimension(EQUAL_T, 0.0, NON_RIGID)` between V and W, at the
     ///    head of the system dimension list (+144) of the partition of `t`, then slot 39 (`just_constructed`) and slot
-    ///    51 (`initialise(0, 1, 0)`). With a stack, the d node goes onto it.
+    ///    51 (`initialise(0, 1, 0)`, with slot 210 for a2 = 1, refer to [`Self::make_equal_to`]). With a stack, the d
+    ///    node goes onto it.
     ///
     /// # Panics
     ///
@@ -648,6 +660,7 @@ impl<F: Application> System<F> {
         let d = self.construct_internal_d_node(v6, v9, ConstraintKind::EQUAL_T, list, Some(0.0));
         self.just_constructed(d);
         self.initialise_new_d_node(d);
+        self.update_type_classes_of_new_d(p, d);
         if let Some(stack) = stack {
             stack.push(d);
         }

@@ -185,7 +185,7 @@ impl<F: Application> System<F> {
     /// G for the type 3, the result is `None`. Else each member of the internal freedom (the list +200, from the head)
     /// whose g node has a radius bond list (+176) with an active count (+16) that is not 0: the first (active count)
     /// radius bonds of the list, from the head.
-    fn pos_rigid_r_node(&self, class: Id<TypeClass>, tt: u8) -> Option<Id<RNode>> {
+    pub(crate) fn pos_rigid_r_node(&self, class: Id<TypeClass>, tt: u8) -> Option<Id<RNode>> {
         let &g = self.type_classes.classes[class].members.first()?;
         let f = self.internal_freedom_of(g, 3, tt)?;
         self.type_classes.freedoms[f].members.iter().find_map(|member| {

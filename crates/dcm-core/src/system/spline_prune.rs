@@ -50,13 +50,13 @@ impl<F: Application> System<F> {
     ///   of their star is a regenerated parametric: the symmetry of two splines or two conics, and
     ///   `prune_parametric_pin` (0x62d8b0).
     /// - Then each d node of the type 15 or 24 (a DEPENDENCE) goes to
-    ///   [`Self::p_node_prune_in_parallel_with_dependence`].
+    ///   [`Self::p_node_prune_in_parallel_with_dependence`], or with `use_t_nodes` (0xaf7ca0) to
+    ///   [`Self::t_node_prune_in_parallel_with_dependence`].
     ///
     /// # Panics
     ///
-    /// For an identity, a symmetry, or a pin where the rule can act, for t nodes
-    /// (`t_node_prune_in_parallel_with_dependence`, 0x632ca0): task B.3. Also for the panics of
-    /// [`Self::p_node_prune_in_parallel_with_dependence`].
+    /// For an identity, a symmetry, or a pin where the rule can act: task B.3. Also for the panics of the two prunes
+    /// in parallel with a DEPENDENCE.
     pub(crate) fn prune_between_parametric_bonds(&mut self, list: Id<NodeList<DNode>>) -> bool {
         let mut result = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
@@ -89,11 +89,11 @@ impl<F: Application> System<F> {
                 );
             }
             if matches!(kind, ConstraintKind::DEPENDENCE | ConstraintKind::SIMPLE_DEPENDENCE) {
-                assert!(
-                    !self.use_t_nodes(self.partition_of(g1)),
-                    "t_node_prune_in_parallel_with_dependence (0x632ca0) comes with task B.3"
-                );
-                result |= self.p_node_prune_in_parallel_with_dependence(d);
+                result |= if self.use_t_nodes(self.partition_of(g1)) {
+                    self.t_node_prune_in_parallel_with_dependence(d)
+                } else {
+                    self.p_node_prune_in_parallel_with_dependence(d)
+                };
             }
         }
         result
@@ -189,7 +189,7 @@ impl<F: Application> System<F> {
     /// object has no flagged nodes (+16), else `true` if `e` has the flag of the flagged nodes. Only `collect_from`
     /// (0x8bdd10) makes them, and `collect` (0x8bdf80) calls it only with the parametric count (+20) of the global
     /// data (refer to `System::collect_satisfied_in_parallel`). O(k) in the flagged nodes.
-    fn satisfied_in_parallel_found(&self, e: Id<DNode>) -> bool {
+    pub(crate) fn satisfied_in_parallel_found(&self, e: Id<DNode>) -> bool {
         let g = self.bonds[self.d_nodes[e].bonds[0]].g_node;
         self.partitions[self.partition_of(g)]
             .satisfied_in_parallel

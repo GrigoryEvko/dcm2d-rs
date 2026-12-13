@@ -197,8 +197,10 @@ pub enum EqualLink {
     Handler {
         /// The equal size g node of the hes node (handler +16)
         size: Id<GNode>,
-        /// The EQUAL_DISTANCE d node
-        origin: Id<DNode>,
+        /// The EQUAL_DISTANCE d node, or `None` for an internal distance of `DCM2_g_node::make_equal_distance`
+        /// (0x464870) with a null d node, for example from `imply_ed_case_14` (0x8bf430). With a null +40,
+        /// `DCM2_equal_distance_handler::originating` (0x46f200) gives the internal d node itself.
+        origin: Option<Id<DNode>>,
         /// The byte +32 of the handler: `DCM2_equal_dimension_handler::prune` (0x46e940) writes 1, and only the
         /// constructor (0x46f000) writes 0. `double_passive_allowed` (0x6752c0) reads it.
         pruned: bool,
@@ -571,7 +573,7 @@ impl<F: Application> System<F> {
             "the help points of make_eqd_and_merge (0x465f10) come with task G.7"
         );
         let [g1, g2] = g;
-        let d = self.new_internal_distance(p, g1, g2, size, origin);
+        let d = self.new_internal_distance(p, g1, g2, size, Some(origin));
         self.just_constructed(d);
         self.initialise_d_node(d);
         self.d_nodes[d].data.half_spaces = half;
@@ -801,13 +803,16 @@ impl<F: Application> System<F> {
     /// node counter (manager globals +40). Then `DCM2_d_node::make_equal(size, origin)` (0x405250): the type 0 gets
     /// a `DCM2_equal_distance_handler` (0x46f120), whose hes node goes to the head of the list +528 of the equal
     /// size, and `DCM2_dimension_data::make_internal` (0x3846e0) gives the data an internal source of the value 0.
+    ///
+    /// `DCM2_g_node::make_equal_distance` (0x464870) calls the constructor with a null dimension and a null `origin`.
+    /// The dimension data of the port has no help points in the two cases.
     pub fn new_internal_distance(
         &mut self,
         p: Id<Partition>,
         g1: Id<GNode>,
         g2: Id<GNode>,
         size: Id<GNode>,
-        origin: Id<DNode>,
+        origin: Option<Id<DNode>>,
     ) -> Id<DNode> {
         let kind = ConstraintKind::DISTANCE;
         let kinds = (self.geometry(g1).kind, self.geometry(g2).kind);
@@ -2061,7 +2066,7 @@ pub(crate) mod tests {
                 node.equal,
                 Some(EqualLink::Handler {
                     size,
-                    origin: d,
+                    origin: Some(d),
                     pruned: false
                 })
             );

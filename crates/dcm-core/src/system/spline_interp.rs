@@ -79,6 +79,9 @@ pub struct InterpCondition {
     /// The first bond (on the spline) of the COINCIDENT of a `G_COI` condition (+176): `process_interp_dependent`
     /// writes it, and `clean_up` writes null
     pub coincidence: Option<Id<super::nodes::Bond>>,
+    /// The t node of the condition (+184, a `DCM2_ic_t_node`): `process_t_interp_g_coi` (0x620fa0) writes it, and
+    /// `clean_up` writes null
+    pub t_node: Option<Id<GNode>>,
     /// The two dwords +204 and +208: [`Self::initialise`] copies +212 into them in the PGM solve iteration 1. The
     /// constructor writes 0
     pub previous_statuses: [i32; 2],
@@ -108,6 +111,7 @@ impl InterpCondition {
             status: 0,
             dependence: None,
             coincidence: None,
+            t_node: None,
             previous_statuses: [0, 0],
             solve_status: 0,
             last_command_9: false,
@@ -959,12 +963,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_ic_node::set_parameter(t)` (0x6227b0) of the condition with the index i of the spline `g`: +72 becomes
-    /// t. The original then calls slot 378 of the node at +184 if it is not null. The port does not have that node:
-    /// `gdb` measured it null in each call of `DCM2_regeneration_cache::restore` (0x8fbf50) of the generated CAD model
-    /// of seed 13592. O(m) in the m conditions.
+    /// t. Then slot 378 of the ic t node at +184, if any (`DCM2_ic_t_node::update_frozen_value(t)`, 0xb01530,
+    /// [`Self::ic_t_update_frozen_value`]). `gdb` measured +184 null in each call of `DCM2_regeneration_cache::restore`
+    /// (0x8fbf50) of the generated CAD model of seed 13592. O(m) in the m conditions.
     pub(crate) fn set_ic_parameter(&mut self, g: Id<GNode>, i: usize, t: f64) {
         let k = self.ic_index(g, i);
         self.spline_mut(g).conditions[k].parameter = t;
+        if let Some(node) = self.spline(g).conditions[k].t_node {
+            self.ic_t_update_frozen_value(node, t);
+        }
     }
 
     /// The position in the list of the condition with the index i of the spline `g`. O(m) in the m conditions.

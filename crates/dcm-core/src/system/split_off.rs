@@ -498,7 +498,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. With the count of the splines (global data +28) of 0, the result is `Pass`.
     /// 2. Without `translation`: a spline that `a_regenerated_parametric(false)` accepts and that has
-    ///    [`Self::split_directional_conditions`] gives `Reject`. `use_t_nodes` is false in the port.
+    ///    [`Self::split_directional_conditions`] gives `Reject`. The first such spline with `use_t_nodes` (0xaf7ca0) of
+    ///    its system ends this loop.
     /// 3. Then, with or without `translation`: for a node whose node data gives slot 53
     ///    (`a_locally_solved_spline`: a spline with the solving mode +44 of 1) and that `a_regenerated_parametric(false)`
     ///    accepts, a direct drag (`being_dragged_directly(false)`) with the bit 8 of +488 clear gives
@@ -530,10 +531,10 @@ impl<F: Application> System<F> {
                 if self.geometry(g).kind.0 != 5 || !self.a_regenerated_parametric(g, false) {
                     continue;
                 }
-                assert!(
-                    !self.use_t_nodes(p),
-                    "DCM2_split_component::splittable (0x9beb50) with t nodes comes with task B.5"
-                );
+                // With `use_t_nodes` of the system of the spline, the loop ends at once (the jump to `LABEL_6`).
+                if self.use_t_nodes(self.partition_of(g)) {
+                    break;
+                }
                 if self.split_directional_conditions(g) {
                     return ParametricTest::Reject;
                 }
@@ -2839,15 +2840,15 @@ impl<F: Application> System<F> {
 
     /// `DCM2_renormalise_d_node::free_subgraph()` (slot 61, 0x3fe470) of the renormalised d node `d`: the byte +320
     /// becomes 0. If exactly one other member of the ring has the byte +320, that member gets slot 58
-    /// (`DCM2_d_node::prune(11)`, 0x4145f0): with no helper object (+288) and no t nodes, the status 11 and two
-    /// passive bonds. O(r) in the ring.
+    /// (`DCM2_d_node::prune(11)`, 0x4145f0, `prune_d_node`): with no helper object (+288), the status 11, two passive
+    /// bonds, and the t stars of the bonds. O(r) in the ring.
     ///
     /// Measured with `gdb` in the step 538 of `x2_comsol_polygon` (the abort counts 2694, 2699, 2703, 2707, and 2712):
     /// each ring has two members, and the partner gets the prune.
     ///
     /// # Panics
     ///
-    /// For the t nodes of the prune (task K.6c), and for a helper object (+288, task B.4).
+    /// For a helper object (+288, task B.4), and for the panics of `prune_d_node`.
     pub fn renormalised_free_subgraph(&mut self, d: Id<DNode>) {
         let partner = {
             let data = self
@@ -2864,17 +2865,11 @@ impl<F: Application> System<F> {
         let [x] = self.active_ring_members(d, partner)[..] else {
             return;
         };
-        let p = self.partition_of_d(x);
-        assert!(
-            !self.use_t_nodes(p),
-            "the t nodes of DCM2_d_node::prune (0x4145f0) from DCM2_renormalise_d_node::free_subgraph (0x3fe470) come \
-             with task K.6c"
-        );
         assert!(
             self.d_nodes[x].equal.is_none(),
             "DCM2_d_node::prune (0x4145f0) of a renormalised d node with a helper object (+288) comes with task B.4"
         );
-        self.prune_without_t_nodes(x, crate::model::status::NodeStatus::Resolved);
+        self.prune_d_node(x, crate::model::status::NodeStatus::Resolved);
     }
 
     /// `DCM2_renormalise_d_node::move_dependent(U)` (slot 63, 0x3fe920) of the renormalised d node `d`: if exactly one

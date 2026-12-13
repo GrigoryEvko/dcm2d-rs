@@ -570,6 +570,29 @@ impl<F: Application> System<F> {
         self.rigid_set_move_supports(p, set, unknown);
     }
 
+    /// `DCM2_g_node_data::move_radial_supports(U)` (0x9035a0) of the node `g`: slot 63 (`move_dependent(U)`,
+    /// [`Self::r_move_dependent`]) of the r node of each of the first n radius bonds (+176) from the head, with n the
+    /// active count (+16) at the start. A node with no radius bond list does nothing. O(r) in the radius bonds, plus
+    /// the moves.
+    pub(crate) fn move_radial_supports(
+        &mut self,
+        p: Id<super::Partition>,
+        g: Id<GNode>,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let n = self.g_nodes[g].radius_bond_counts.0[0];
+        let mut next = self.radius_bond_lists[list].head();
+        for _ in 0..n {
+            let Some(h) = next else { break };
+            next = self.radius_bonds[h].links.next();
+            let r = self.radius_bonds[h].r_node;
+            self.r_move_dependent(p, r, unknown);
+        }
+    }
+
     /// `DCM2_set_g_node::move_supports(U)` (slot 176, 0x95ce40) of the rigid set `set`. O(m + b) in the members and
     /// the bonds.
     ///
@@ -587,18 +610,7 @@ impl<F: Application> System<F> {
     ) {
         for m in self.set_members(set) {
             if self.no_really_active(m) {
-                if let Some(list) = self.g_nodes[m].radius_bonds
-                    && self.g_nodes[m].radius_bond_counts.0[0] > 0
-                {
-                    let n = self.g_nodes[m].radius_bond_counts.0[0];
-                    let mut next = self.radius_bond_lists[list].head();
-                    for _ in 0..n {
-                        let Some(h) = next else { break };
-                        next = self.radius_bonds[h].links.next();
-                        let r = self.radius_bonds[h].r_node;
-                        self.r_move_dependent(p, r, unknown);
-                    }
-                }
+                self.move_radial_supports(p, m, unknown);
                 continue;
             }
             let list = self.g_nodes[m].bonds;

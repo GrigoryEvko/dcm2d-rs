@@ -202,6 +202,8 @@ impl<F: Application> System<F> {
                 sum += self.ed_between_parallel_lines(g);
             }
         }
+        // `DCM2_prune_equal_distances_defined_by_rigid_radius` (decompiled line 1938) always gives 0.
+        self.prune_equal_distances_defined_by_rigid_radius(p);
         sum > 0
     }
 

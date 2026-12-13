@@ -441,6 +441,8 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.self_symmetric_circle_loops.clear();
         self.partitions[p].plan.rigid_radii_loops.clear();
         self.partitions[p].plan.zero_radius_circle_loops.clear();
+        self.partitions[p].plan.rigid_radius_loops.clear();
+        self.partitions[p].plan.ed_case_14_loops.clear();
         self.partitions[p].plan.circle_symmetry_loops.clear();
         self.partitions[p].plan.closed_circular_angle_loops.clear();
         self.partitions[p].plan.collapse_loops.clear();
