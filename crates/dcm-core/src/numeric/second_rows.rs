@@ -808,8 +808,20 @@ impl<F: Application> System<F> {
         };
         // The derivative scale `*(*this + 8)` of the line branch.
         let scale = s.scales.scales[0];
+        // The two derivative functions read slot 52 (`line_direction`) of a line end through its geometry, which a line
+        // with no cache logs: `dm_parametric_2nd_derivatives` (0x3c5a70) once for a line at one of the two ends, and
+        // `dm_parameter_2nd_derivatives(a1, a2)` (0x3cadc0) once for a line a2 (the decompiled line 742). Measured
+        // with `gdb` in the feat session of the seed 4665: the reads 160 and 161 of the line app#2 in
+        // `calc_2nd_deriv_matrix_wrt_null_space_variables` (0x97d290).
+        let line_read = |i: usize| {
+            let g = p.parameters[i].g;
+            if self.geometry(g).kind == crate::model::kinds::GeometryKind::LINE {
+                self.record_line_reads(g, &[crate::system::no_cache::LineRead::Direction]);
+            }
+        };
         // The branches of a point and of a line do not read a10 (`true` for k = 2).
         let swapped = || {
+            line_read(0);
             let [b, a, c] = dm_parameter_2nd_derivatives(second_end(1), second_end(0), zero, scale, third(1));
             [a, b, c.transpose()]
         };
@@ -817,9 +829,14 @@ impl<F: Application> System<F> {
             0 => {
                 let root = self.d_nodes[p.d].data.root(1);
                 let third = |i: usize| self.help_parameter_third_derivative(records[i].node, curves[i].t);
+                line_read(0);
+                line_read(1);
                 dm_parametric_2nd_derivatives(second_end(0), second_end(1), root, zero, third)
             }
-            1 if free(0) => dm_parameter_2nd_derivatives(second_end(0), second_end(1), zero, scale, third(0)),
+            1 if free(0) => {
+                line_read(1);
+                dm_parameter_2nd_derivatives(second_end(0), second_end(1), zero, scale, third(0))
+            }
             1 if free(1) => swapped(),
             2 if row.numbers[p.count - 1] >= 0 => swapped(),
             _ => return,

@@ -7,13 +7,14 @@
 
 use dcm_types::enums::HalfSpace;
 
-use super::bond::BondData;
+use super::bond::{BondData, BondGlobals};
 use super::geometry::BondGeometry;
 use crate::branch::jbe;
 use crate::measure::correct_points::PointTolerances;
 use crate::measure::dimension_points::{
     HelpVector, dm_circle_radius, dm_measures_ok_with_points, get_dimension_points_with_tolerances,
 };
+use crate::model::dimension::DimensionData;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -118,50 +119,75 @@ pub fn measures_ok(b: &BondData, magnitude: bool) -> bool {
         return true;
     };
     let help = b.half_spaces != [HalfSpace::NotSpecified; 2];
-    let help_path = help
-        || crate::measure::dimension_points::help_point_available(&data, g.kind)
-        || crate::measure::dimension_points::help_point_available(&data, f.kind);
-    if help_path {
-        // An end with a help parameter needs the globals of the bond (the projections and the solves of the curve).
-        let (a, c) = if b.order { (&g, &f) } else { (&f, &g) };
-        let tol = point_tolerances(b);
-        let globals = b.globals;
+    let ends = (&g, &f, &data);
+    dm_measures_ok_with_globals(
+        ends,
+        b.root_argument,
+        b.order,
+        magnitude,
+        help,
+        &b.globals,
+        point_tolerances(b),
+    )
+}
+
+/// `DCM2_dm_measures_ok(g1, g2, data, root, order, magnitude, help)` (0x390710) with the globals of a bond. `ends` is
+/// (g1, g2, data). O(1), plus the corrections of a curve.
+///
+/// On the path of `DCM2_correct_dimension_points` (`help`, or a help point at an end), an end with a help parameter
+/// (an ellipse or a curve) needs the globals of the bond for the projections and the solves of the curve: the ends are
+/// (g1, g2) with `order`, else (g2, g1), and `parameter_correct_dimension_points` of
+/// [`crate::measure::correct_points`] gives the result `true` for −1 and 1. Each other case is
+/// [`dm_measures_ok_with_points`] with the view, L, and A of the globals.
+///
+/// # Panics
+///
+/// For the panics of [`dm_measures_ok_with_points`] and of the corrections.
+#[must_use]
+pub fn dm_measures_ok_with_globals(
+    ends: (&BondGeometry, &BondGeometry, &DimensionData),
+    root: i32,
+    order: bool,
+    magnitude: bool,
+    help: bool,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> bool {
+    use crate::measure::dimension_points::help_point_available;
+    let (g, f, data) = ends;
+    if help || help_point_available(data, g.kind) || help_point_available(data, f.kind) {
+        let (a, c) = if order { (g, f) } else { (f, g) };
         if let Some(r) = crate::measure::correct_points::parameter_correct_dimension_points(
             a,
             c,
-            &data,
-            b.root_argument,
+            data,
+            root,
             data.value(),
-            &globals,
+            globals,
             tol,
         ) {
             return r.wrapping_add(1) & !2 == 0;
         }
     }
-    let resolutions = (b.globals.linear, b.globals.angular);
+    let resolutions = (globals.linear, globals.angular);
     dm_measures_ok_with_points(
-        &g,
-        &f,
-        &data,
-        b.root_argument,
-        b.order,
+        g,
+        f,
+        data,
+        root,
+        order,
         magnitude,
         help,
-        b.view(),
+        &globals.view,
         resolutions,
-        Some(point_tolerances(b)),
+        Some(tol),
     )
 }
 
 /// The tolerances of the help points of a bond: the linear resolution, the linear accuracy, the byte +136 of the g2
 /// globals, and option 17401, from the globals of the bond. O(1).
 fn point_tolerances(b: &BondData) -> PointTolerances {
-    PointTolerances {
-        linear: b.globals.linear,
-        accuracy: b.globals.accuracy,
-        prepare_undone: b.globals.prepare_undone,
-        circle_help_points: b.globals.circle_help_points,
-    }
+    PointTolerances::of(&b.globals)
 }
 
 /// Move a circle to a centre and to the radius of one bond: `DCM2_t_c_cp_1d(centre, b, T)` (0x2e3de0). The function
