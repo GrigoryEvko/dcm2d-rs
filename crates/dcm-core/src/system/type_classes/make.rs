@@ -771,6 +771,11 @@ impl<F: Application> System<F> {
             self.update_type_classes_of_star_d(p, d, star);
             return;
         }
+        if kind == Some(StarKind::Ted) {
+            // Slot 210 of `DCM2_ted_star_d_node` (0xaf3ce0).
+            self.update_type_classes_of_ted_star_d(p, d, star);
+            return;
+        }
         self.update_type_classes_of_rigid_star_d(p, d, star);
     }
 

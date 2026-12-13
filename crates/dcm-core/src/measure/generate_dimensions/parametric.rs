@@ -511,14 +511,14 @@ pub(super) fn curve_turning_point(
     let ctx = &globals.view;
     let state = ctx.state;
     if c.g.kind == GeometryKind::OFFSET_ELLIPSE {
-        let base = c.g.offset_base();
+        // The three functions solve on the base ellipse and evaluate the help parameter on the offset.
         let he = *hp;
         return match other.kind.0 {
-            0 => ellipse_point_turning_point(&base, &he, other, hp, hv, globals),
-            1 => ellipse_line_turning_point(&base, &he, other, hp, hv, globals),
+            0 => ellipse_point_turning_point(c.g, &he, other, hp, hv, globals),
+            1 => ellipse_line_turning_point(c.g, &he, other, hp, hv, globals),
             2 | 12 => {
                 let hc = *hv;
-                ellipse_circle_turning_point(&base, &he, other, &hc, hp, hv, globals)
+                ellipse_circle_turning_point(c.g, &he, other, &hc, hp, hv, globals)
             }
             t => not_ported(&format!(
                 "DCM2_ellipse_turning_point of an offset ellipse and the geometry type {t}"
@@ -873,8 +873,10 @@ pub(super) fn generate_pa_pa(
 /// t₂). The result is the success of the solve.
 ///
 /// The other pairs of `DCM2_gm_turning_point` go to [`crate::construct::curve_pair::turning_point_of_curves`] from
-/// the parameters of h1 and h2: an ellipse with a spline, a conic, a parametric curve, or an offset ellipse, and two
-/// curves of the types 4 to 6. The two help parameters get the parameters of the result, also after a failed solve.
+/// the parameters of h1 and h2: an ellipse with a spline, a conic, a parametric curve, or an offset ellipse, two
+/// curves of the types 4 to 6, and such a curve with an offset ellipse (the 2-D solve 0x781600 of the case 0x13 of
+/// `DCM2_parametric_turning_point`). The two help parameters get the parameters of the result, also after a failed
+/// solve.
 ///
 /// # Panics
 ///
@@ -897,18 +899,6 @@ fn curves_turning_point(
         c1.new_parameter(h1, o1);
         c2.new_parameter(h2, o2);
         return ok;
-    }
-    let offset_with_curve =
-        |a: GeometryKind, b: GeometryKind| a == GeometryKind::OFFSET_ELLIPSE && matches!(b.0, 4..=6);
-    if offset_with_curve(c1.g.kind, c2.g.kind) || offset_with_curve(c2.g.kind, c1.g.kind) {
-        // The case 0x13 of `DCM2_parametric_turning_point` (0x781de0) goes to the 2-D solve of two curves (0x781600)
-        // with the offset ellipse as a curve: its bounds handler (+448) and its limits are not in the port. The
-        // turning point of the base ellipse of `crate::construct::curve_pair` moved 9 api sessions of the types 4 and
-        // 19 to a difference.
-        not_ported(&format!(
-            "DCM2_parametric_turning_point (0x781600) of the curve types {} and {} with an offset ellipse",
-            c1.g.kind.0, c2.g.kind.0
-        ));
     }
     if !alternative {
         let (t1, t2) = (c1.parameter(h1), c2.parameter(h2));

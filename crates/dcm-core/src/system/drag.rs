@@ -152,7 +152,8 @@ impl<F: Application> System<F> {
     /// 4. The checker: [`DynamicEvaluateChecker`] with the same configuration counts the call again. A different
     ///    configuration makes a new checker. If the counter object at manager +2200 is not null, its count
     ///    increases, and the count goes to `reset_changed_status` at the end.
-    /// 5. `DCM2_partition_dragged` divides the drags by partition. The stack is all partitions (the walk is the
+    /// 5. `DCM2_partition_dragged` divides the drags by partition ([`Self::partition_drags`]: a part child of a
+    ///    dragged node gets a copy of the drag in its own partition). The stack is all partitions (the walk is the
     ///    opposite of the list order) for the first two calls with one configuration. From the third call, the stack
     ///    is [`Self::dragged_partitions`] (decompiled lines 142 thru 195), then, with the manager qword +2240, the
     ///    changed partitions of `partition_changed` (0x6a9730).
@@ -167,7 +168,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where [`Self::dragged_partitions`] panics.
+    /// Where [`Self::dynamic_evaluate_partition`] panics.
     pub fn dynamic_evaluate_internal(
         &mut self,
         drags: &[Drag],
@@ -242,16 +243,7 @@ impl<F: Application> System<F> {
                 stack
             }
         };
-        let split: Vec<Vec<Drag>> = stack
-            .iter()
-            .map(|&p| {
-                drags
-                    .iter()
-                    .filter(|drag| self.partition_of(drag.node) == p)
-                    .copied()
-                    .collect()
-            })
-            .collect();
+        let split: Vec<Vec<Drag>> = stack.iter().map(|&p| self.partition_drags(p, drags)).collect();
         self.unlock_partition_statuses(&stack);
         let result = self.dynamic_evaluate_stack(&stack, &split, option, mode, changes);
         self.lock_partition_statuses(&stack);
@@ -382,24 +374,46 @@ impl<F: Application> System<F> {
     /// each partition, and a partition with no dragged node (for example the empty main partition) is not in the
     /// stack. With the manager qword +2240, the changed partitions of `partition_changed` come after these.
     ///
-    /// # Panics
-    ///
-    /// For a dragged node with part children: the drags of the part children (the per-partition arrays of
-    /// `DCM2_partition::partition`) come with task K.5.
+    /// The part children of each dragged node (`DCM2_g_node::part_child(k)` from the index 0) flag their partitions
+    /// after the partition of the node.
     #[must_use]
     pub fn dragged_partitions(&self, drags: &[Drag]) -> Vec<Id<Partition>> {
         let mut stack = Vec::new();
         for drag in drags {
-            assert!(
-                self.g_nodes[drag.node].part_children.is_empty(),
-                "the part children of a dragged node in DCM2_partition_dragged (0x6ab000) come with task K.5"
-            );
-            let p = self.partition_of(drag.node);
-            if !stack.contains(&p) {
-                stack.push(p);
+            let children = self.g_nodes[drag.node].part_children.iter().copied();
+            for g in std::iter::once(drag.node).chain(children) {
+                let p = self.partition_of(g);
+                if !stack.contains(&p) {
+                    stack.push(p);
+                }
             }
         }
         stack
+    }
+
+    /// The per-partition array of the drags of the partition `p` that `DCM2_partition::partition` (0x6a9920) makes
+    /// with slot 0 (`DCM2_partition_dragged::copy`, 0x6a2c60). O(n·k) in the drags and their part children.
+    ///
+    /// The walk takes the dragged nodes in their order. A node in `p` gets its drag, and then each part child of the
+    /// node (`part_child(k)` from the index 0) in `p` gets a copy of the drag of its parent: the same transform, value,
+    /// and dragging transformation. Measured with `gdb` in the `matrix` seed 3898 (the drag of
+    /// `DCM_dynamic_evaluateg` at the step 1309, task C.1px): the dragged line is in one partition and its part child,
+    /// a plain `DCM2_geometry`, in another. Each of the two partitions calls `set_depths` with its one node, and the
+    /// `set_depth` walk from the part child reads the application.
+    #[must_use]
+    pub fn partition_drags(&self, p: Id<Partition>, drags: &[Drag]) -> Vec<Drag> {
+        let mut out = Vec::new();
+        for drag in drags {
+            if self.partition_of(drag.node) == p {
+                out.push(*drag);
+            }
+            for &child in &self.g_nodes[drag.node].part_children {
+                if self.partition_of(child) == p {
+                    out.push(Drag { node: child, ..*drag });
+                }
+            }
+        }
+        out
     }
 
     /// The configuration of a drag as a new [`DynamicEvaluateChecker`] with the count 0 (0x6a2480). O(n) in the drags.
@@ -820,6 +834,15 @@ mod tests {
         // The order of the first dragged node of each partition, with no main partition and no repeat.
         let drags = [translation(g2), translation(g1), translation(g2)];
         assert_eq!(s.dragged_partitions(&drags), vec![p2, p1]);
+        // `DCM2_partition::partition` (0x6a9920): a part child flags its partition after the partition of its parent,
+        // and gets a copy of the drag of its parent in its own partition.
+        s.g_nodes[g1].part_children.push(g2);
+        let mut drag = translation(g1);
+        drag.transformation = 1;
+        assert_eq!(s.dragged_partitions(&[drag]), vec![p1, p2]);
+        assert_eq!(s.partition_drags(p1, &[drag]), vec![drag]);
+        assert_eq!(s.partition_drags(p2, &[drag]), vec![Drag { node: g2, ..drag }]);
+        s.g_nodes[g1].part_children.clear();
         let mut checker = s.drag_configuration(&[translation(g1)], 0, 1);
         checker.count = 2;
         s.dynamic_checker = Some(checker);

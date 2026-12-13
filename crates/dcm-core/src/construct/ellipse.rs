@@ -431,53 +431,70 @@ fn new_parameter(help: &mut HelpParameter, t: f64, globals: &BondGlobals) {
     help.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
 }
 
+/// The ellipse of the solve of `DCM2_ellipse_turning_point` (0x446fb0) for the curve of the help parameters: the curve
+/// itself for an ellipse, and its base ellipse (slot 114) for an offset of an ellipse with no extension
+/// (`DCM2_offset_ellipse_turning_point`, 0x5dab60). The help parameters stay those of the curve: their geometry (+64)
+/// is the offset, thus `vector(true)` gives the points of the offset. O(1).
+fn turning_ellipse<'g>(curve: &BondGeometry<'g>) -> BondGeometry<'g> {
+    if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+        curve.offset_base()
+    } else {
+        *curve
+    }
+}
+
 /// The case of a point of `DCM2_ellipse_turning_point(e, he, p, hp, he′, hp′, null)` (0x446fb0) with an ellipse with no
-/// extension. O(k) in the iterations of the projection.
+/// extension, or of an offset of an ellipse with its base ellipse (refer to [`turning_ellipse`]). O(k) in the
+/// iterations of the projection.
 ///
 /// The start parameter is `he.parameter(true)`. The point (slot 50 with `true`) goes into `hp′`, and
 /// [`ellipse_projected_point`] of `hp′.vector(true)` writes `he′` with `new_parameter`. The result is 1.
 pub(crate) fn ellipse_point_turning_point(
-    ellipse: &BondGeometry,
+    curve: &BondGeometry,
     he: &HelpParameter,
     point: &BondGeometry,
     he_out: &mut HelpParameter,
     hp_out: &mut HelpVector,
     globals: &BondGlobals,
 ) -> bool {
+    let ellipse = turning_ellipse(curve);
     let state = globals.view.state;
     let t0 = he.parameter(state, true);
     hp_out.new_vector(point.value(&globals.view));
     let p = hp_out.vector(state, true);
-    let (t, _) = ellipse_projected_point(p, t0, ellipse, he.unmapped, globals);
+    let (t, _) = ellipse_projected_point(p, t0, &ellipse, he.unmapped, globals);
     new_parameter(he_out, t, globals);
     true
 }
 
 /// The case of a line of `DCM2_ellipse_turning_point(e, he, l, hl, he′, hl′, null)` (0x446fb0) with an ellipse with no
-/// extension. The result is the result of [`ellipse_projected_line`] (always 1). O(1).
+/// extension, or of an offset of an ellipse with its base ellipse (refer to [`turning_ellipse`]). The result is the
+/// result of [`ellipse_projected_line`] (always 1). O(1).
 ///
 /// With t₀ = `he.parameter(true)`, d the direction of the line (slot 52 with `(true, true)`), and b its base point
-/// (slot 51 with `true`), in this sequence: `he′` gets `new_parameter` of the parameter of [`ellipse_projected_line`],
-/// and `hl′` gets `new_vector` of the projection of `he′.vector(true)` onto the line (`DCM2_gm_projected_point`).
+/// (slot 51 with `true`), in this sequence: `he′` gets `new_parameter` of the parameter of [`ellipse_projected_line`]
+/// on the ellipse, and `hl′` gets `new_vector` of the projection of `he′.vector(true)` (the point of `curve`) onto the
+/// line (`DCM2_gm_projected_point`).
 ///
 /// # Panics
 ///
 /// For the states 6 and 9 of [`help_parameter_point`].
 pub(crate) fn ellipse_line_turning_point(
-    ellipse: &BondGeometry,
+    curve: &BondGeometry,
     he: &HelpParameter,
     line: &BondGeometry,
     he_out: &mut HelpParameter,
     hl_out: &mut HelpVector,
     globals: &BondGlobals,
 ) -> bool {
+    let ellipse = turning_ellipse(curve);
     let ctx = &globals.view;
     let t0 = he.parameter(ctx.state, true);
     let d = line.line_direction(ctx, true, true);
     let b = line.line_base_point(ctx);
-    let t = ellipse_projected_line(b, d, t0, ellipse, globals);
+    let t = ellipse_projected_line(b, d, t0, &ellipse, globals);
     new_parameter(he_out, t, globals);
-    let p = help_parameter_point(ellipse, he_out, ctx);
+    let p = help_parameter_point(curve, he_out, ctx);
     hl_out.new_vector(crate::measure::dimension_points::gm_projected_point(p, line, globals).0);
     true
 }
@@ -628,13 +645,14 @@ pub(crate) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Ve
 }
 
 /// The case of a circle (the types 2 and 12) of `DCM2_ellipse_turning_point(e, he, c, hc, he′, hc′, null)` (0x446fb0)
-/// with an ellipse with no extension. The result is 1. O(k) in the iterations of the projection.
+/// with an ellipse with no extension, or of an offset of an ellipse with its base ellipse (refer to
+/// [`turning_ellipse`]). The result is 1. O(k) in the iterations of the projection.
 ///
-/// 1. [`ellipse_projected_point`] of the centre q of the circle (slot 53 with `true`), from the start parameter
-///    `he.parameter(true)` and with the byte `unmapped` of `he`, writes `he′` with `new_parameter`.
-/// 2. P = `he′.vector(true)` ([`help_parameter_point`]) and n = q − P. If L is more than |n| (the centre is on the
-///    ellipse), n = (T.y, −T.x) with T = [`ellipse_tangent`] at the parameter of P − (centre of the ellipse)
-///    ([`ellipse_parameter`]).
+/// 1. [`ellipse_projected_point`] of the centre q of the circle (slot 53 with `true`) on the ellipse, from the start
+///    parameter `he.parameter(true)` and with the byte `unmapped` of `he`, writes `he′` with `new_parameter`.
+/// 2. P = `he′.vector(true)` ([`help_parameter_point`] on `curve`: the point of the offset for an offset) and
+///    n = q − P. If L is more than |n| (the centre is on the curve), n = (T.y, −T.x) with T = [`ellipse_tangent`] of
+///    the ellipse at the parameter of P − (centre of the ellipse) ([`ellipse_parameter`]).
 /// 3. With u = `normalise(n)` and r the radius (slot 54): the near point q + r·u and the far point 2·q − (q + r·u).
 ///    `hc′` gets the far point if `normalise(hc.vector(true) − q)·u` ≤ Lg (`comisd` with `jbe`, thus also for a NaN),
 ///    else the near point.
@@ -643,7 +661,7 @@ pub(crate) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Ve
 ///
 /// For the states 6 and 9 of [`help_parameter_point`], and for the panics of the projection.
 pub(crate) fn ellipse_circle_turning_point(
-    ellipse: &BondGeometry,
+    curve: &BondGeometry,
     he: &HelpParameter,
     circle: &BondGeometry,
     hc: &HelpVector,
@@ -651,15 +669,16 @@ pub(crate) fn ellipse_circle_turning_point(
     hc_out: &mut HelpVector,
     globals: &BondGlobals,
 ) -> bool {
+    let ellipse = &turning_ellipse(curve);
     let ctx = &globals.view;
     let state = ctx.state;
     let t0 = he.parameter(state, true);
     let q = circle.value(ctx);
     let (t, _) = ellipse_projected_point(q, t0, ellipse, he.unmapped, globals);
     new_parameter(he_out, t, globals);
-    let mut n = q - help_parameter_point(ellipse, he_out, ctx);
+    let mut n = q - help_parameter_point(curve, he_out, ctx);
     if globals.linear > n.length() {
-        let v = help_parameter_point(ellipse, he_out, ctx) - ellipse.ellipse_centre(ctx, true);
+        let v = help_parameter_point(curve, he_out, ctx) - ellipse.ellipse_centre(ctx, true);
         let tangent = ellipse_tangent(ellipse, ellipse_parameter(ellipse, v, globals), ctx);
         n = Vec2::new(tangent.y, -tangent.x);
     }
@@ -864,13 +883,12 @@ pub fn dm_relax_parameter(
     let mut he_out = HelpParameter::new(he.unmapped);
     let mut hp_out = HelpVector::default();
     // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
-    // extension on the offset or on its base, the turning point of the base ellipse (slot 114).
-    let base = (curve.kind == GeometryKind::OFFSET_ELLIPSE).then(|| curve.offset_base());
-    let ellipse = base.as_ref().unwrap_or(curve);
+    // extension on the offset or on its base, the turning point of the base ellipse (slot 114) with the help points of
+    // the offset (refer to `turning_ellipse`).
     let ok = match other.kind {
-        GeometryKind::LINE => ellipse_line_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals),
-        GeometryKind::POINT => ellipse_point_turning_point(ellipse, &he, other, &mut he_out, &mut hp_out, globals),
-        _ => ellipse_circle_turning_point(ellipse, &he, other, &other_help, &mut he_out, &mut hp_out, globals),
+        GeometryKind::LINE => ellipse_line_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals),
+        GeometryKind::POINT => ellipse_point_turning_point(curve, &he, other, &mut he_out, &mut hp_out, globals),
+        _ => ellipse_circle_turning_point(curve, &he, other, &other_help, &mut he_out, &mut hp_out, globals),
     };
     let t = if ok {
         he_out.parameter(state, true)
@@ -1669,16 +1687,11 @@ fn ellipse_label_42(
     let mut he_out = HelpParameter::new(false);
     let mut ho_out = HelpVector::default();
     // `DCM2_gm_turning_point` (0x5cf0e0) of the type 19 is `DCM2_offset_ellipse_turning_point` (0x5dab60): with no
-    // extension, the turning point of the base ellipse (slot 114).
-    let curve = if ellipse.kind == GeometryKind::OFFSET_ELLIPSE {
-        ellipse.offset_base()
-    } else {
-        *ellipse
-    };
+    // extension, the turning point of the base ellipse (slot 114) with the help points of the offset.
     if other.kind == GeometryKind::POINT {
-        ellipse_point_turning_point(&curve, &he, other, &mut he_out, &mut ho_out, globals);
+        ellipse_point_turning_point(ellipse, &he, other, &mut he_out, &mut ho_out, globals);
     } else {
-        ellipse_line_turning_point(&curve, &he, other, &mut he_out, &mut ho_out, globals);
+        ellipse_line_turning_point(ellipse, &he, other, &mut he_out, &mut ho_out, globals);
     }
     (he_out, ho_out.vector(ctx.state, true))
 }
@@ -1721,11 +1734,6 @@ fn circle_ellipse_dimension_points(
     circle_help: Option<(i32, PointTolerances)>,
 ) -> (i32, Vec2, HelpParameter) {
     let ctx = &globals.view;
-    let curve = if ellipse.kind == GeometryKind::OFFSET_ELLIPSE {
-        ellipse.offset_base()
-    } else {
-        *ellipse
-    };
     let solved = data.parameters[end].is_some_and(|e| e.mask & 1 != 0);
     if help_point_available_at(data, end == 1, circle.kind) {
         let Some((root, tol)) = circle_help else {
@@ -1753,7 +1761,7 @@ fn circle_ellipse_dimension_points(
         );
         let mut he_out = HelpParameter::new(false);
         let mut hc_out = HelpVector::default();
-        ellipse_circle_turning_point(&curve, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
+        ellipse_circle_turning_point(ellipse, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
         let mut hv = HelpVector::default();
         hv.new_vector(help_parameter_point(ellipse, &he_out, ctx));
         let result = if end == 0 {
@@ -1782,7 +1790,7 @@ fn circle_ellipse_dimension_points(
     hc.new_vector(project(&he).0);
     let mut he_out = HelpParameter::new(false);
     let mut hc_out = HelpVector::default();
-    let found = ellipse_circle_turning_point(&curve, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
+    let found = ellipse_circle_turning_point(ellipse, &he, circle, &hc, &mut he_out, &mut hc_out, globals);
     (if found { 3 } else { 0 }, hc_out.vector(ctx.state, true), he_out)
 }
 

@@ -408,6 +408,7 @@ impl<F: Application> System<F> {
             kind: StarKind::EqualRelativeTransform,
             d_nodes: [None; 3],
             origin: d,
+            aligned: true,
         }));
         g.rigid_star = Some(RigidStarData {
             component: BOTH_COMPONENTS,

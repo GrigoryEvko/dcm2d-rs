@@ -614,8 +614,8 @@ fn curve_help_point(curve: &BondGeometry, help: &HelpParameter, view: &ViewConte
 ///
 /// - An ellipse: [`ellipse_circle_turning_point`]. It reads the input help parameter before it writes it.
 /// - An offset of an ellipse with no extension: `DCM2_offset_ellipse_turning_point` (0x5dab60) gives
-///   `DCM2_ellipse_turning_point` of its base ellipse (slot 114) with the same help points, thus the same function on
-///   the base.
+///   `DCM2_ellipse_turning_point` of its base ellipse (slot 114) with the same help points, thus the same function
+///   with the offset as the geometry of the help points.
 /// - A spline or a parametric curve: `DCM2_parametric_turning_point` (0x781de0) with
 ///   [`crate::construct::spline_root::parametric_circle_turning_point`] from `parameter(true)` of the help parameter.
 ///   A success writes `new_parameter(t)` and the point of the circle. The `nr_info` of the projection goes into the
@@ -628,16 +628,11 @@ fn curve_circle_turning_point(
     hk_out: &mut HelpVector,
     globals: &BondGlobals,
 ) -> Option<crate::numeric::fixed_hp::NrInfo> {
-    if curve.kind == GeometryKind::ELLIPSE {
-        let input = *help;
-        ellipse_circle_turning_point(curve, &input, circle, hk, help, hk_out, globals);
-        return None;
-    }
-    if curve.kind == GeometryKind::OFFSET_ELLIPSE {
+    if matches!(curve.kind, GeometryKind::ELLIPSE | GeometryKind::OFFSET_ELLIPSE) {
         // `DCM2_offset_ellipse_turning_point` (0x5dab60): with no extension of the offset and of its base, the turning
         // point of the base ellipse (slot 114) with the help points of the offset.
         let input = *help;
-        ellipse_circle_turning_point(&curve.offset_base(), &input, circle, hk, help, hk_out, globals);
+        ellipse_circle_turning_point(curve, &input, circle, hk, help, hk_out, globals);
         return None;
     }
     let t0 = help.parameter(globals.view.state, true);

@@ -490,6 +490,7 @@ impl<F: Application> System<F> {
             kind: StarKind::Pattern,
             d_nodes: [None; 3],
             origin: d,
+            aligned: true,
         }));
         node.rigid_star = Some(RigidStarData {
             component: BOTH_COMPONENTS,
