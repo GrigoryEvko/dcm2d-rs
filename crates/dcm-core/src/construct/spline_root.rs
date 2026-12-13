@@ -139,7 +139,8 @@ impl<'a> BondGeometry<'a> {
     ///
     /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80). A parametric curve
     /// of the application gives the limits of `DCM2_parametric::parametric_limits` (0x770920). An ellipse gives 2π,
-    /// 0.0, and `false` ([`ParametricLimits::ELLIPSE`]).
+    /// 0.0, and `false` ([`ParametricLimits::ELLIPSE`]). An offset curve, also an offset of an ellipse, gives the
+    /// limits of its base.
     ///
     /// # Panics
     ///
@@ -147,7 +148,7 @@ impl<'a> BondGeometry<'a> {
     /// curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
-        if is_offset_curve(self.kind) {
+        if is_offset_curve(self.kind) || self.kind == GeometryKind::OFFSET_ELLIPSE {
             // `DCM2_offset_curve::parametric_limits` (0x5d7e90): slot 66 of the base with its extensions off. The port
             // has no extension of an offset curve or of its base.
             return self.offset_base().spline_limits();

@@ -403,14 +403,14 @@ fn ellipse_turning_point(a: Side<'_, '_>, b: Side<'_, '_>, globals: &BondGlobals
 /// - A circle: [`crate::construct::spline_root::parametric_circle_turning_point`]. A failure gives 0 and writes no help
 ///   point.
 /// - An ellipse, or a curve of the types 4 to 6 and 18 to 21: the 2-D solves of
-///   [`crate::construct::curve_pair::turning_point_of_curves`] from t₀ and `hg.parameter(true)`. hc′ and hg′ get
-///   `new_parameter` of the two results, also for a failure.
+///   [`crate::construct::curve_pair::turning_point_of_curves`] from t₀ and `hg.parameter(true)`. An offset of an
+///   ellipse (0x13) takes the 2-D solve of two curves (0x781600). hc′ and hg′ get `new_parameter` of the two results,
+///   also for a failure.
 /// - Other types: `DCM2_gm_turning_point` with the two sides exchanged and a null `nr_info`.
 ///
 /// # Panics
 ///
-/// For an offset of an ellipse at g (the original takes the 2-D solve of two curves, 0x781600, which the port has only
-/// for the other order), and for the panics of the solves and of the evaluators.
+/// For the panics of the solves and of the evaluators.
 ///
 /// [`parametric_projected_point`]: crate::construct::spline_root::parametric_projected_point
 fn parametric_turning_point(a: Side<'_, '_>, b: Side<'_, '_>, globals: &BondGlobals) -> bool {
@@ -450,12 +450,7 @@ fn parametric_turning_point(a: Side<'_, '_>, b: Side<'_, '_>, globals: &BondGlob
             b.out.new_vector(b.owner, q, globals);
             true
         }
-        19 => panic!(
-            "DCM2_parametric_turning_point (0x781de0) of a curve of the type {} and an offset of an ellipse (the 2-D \
-             solve 0x781600) comes with task B.3",
-            c.kind.0
-        ),
-        3..=6 | 18 | 20 | 21 => {
+        3..=6 | 18..=21 => {
             let t1 = b.h.parameter(view.state);
             let (ok, out) = crate::construct::curve_pair::turning_point_of_curves(c, b.g, t0, t1, globals);
             a.out.new_parameter(a.owner, out[0], globals);
@@ -606,7 +601,7 @@ fn tangent_reads(g1: &BondGeometry, g2: &BondGeometry, globals: &BondGlobals) {
 /// 4. With S1 and S2: unless `use_best_code` with two locked ends, the turning point of v1 and v2 gives 3, else 0.
 /// 5. With S2 and not S1: with A1, `DCM2_dm_help_point` of end 0 into v1, then the turning point and
 ///    `find_help_points`. Without A1, with `use_best_code` clear or the type bits 0x405 at g1, h2 gets `new_value(v2)`,
-///    and the projection of `h2.vector(true)` onto g1 goes into h1 (0 for a failure, else 3).
+///    and the projection of `v2.vector(true)` (not of h2, as for end 0) onto g1 goes into h1 (0 for a failure, else 3).
 /// 6. With no solved end: A1 alone with a circle g2, or A2 alone with a circle g1: `DCM2_dm_help_point` of the end with
 ///    the help point, and the projection of its vector onto the other geometry into the other new help point. The
 ///    turning point gives 3, else 0.
@@ -722,8 +717,9 @@ pub fn get_dimension_points(
         if globals.best_code && bits.0 & POINT_OR_RADIUS_BITS == 0 {
             best_code_stop();
         }
+        // The original projects the vector of v2 here, but the vector of h1 in the case of end 0.
         h2.new_value(&v2, g2, globals);
-        let (q, failed) = gm_projected_point(h2.vector(g2, globals), g1, globals);
+        let (q, failed) = gm_projected_point(v2.vector(g2, globals), g1, globals);
         if failed {
             return 0;
         }

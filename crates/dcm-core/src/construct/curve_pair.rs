@@ -9,8 +9,8 @@
 //!   (`DCM2_offset_ellipse_turning_point`, 0x5dab60), with the same help parameter.
 //! - A spline, a conic, or a parametric curve and an ellipse: the case 3 of `DCM2_parametric_turning_point` (0x781de0),
 //!   the 2-D solve of [`PaEllTpData`].
-//! - Two curves of the types 4 to 6: `DCM2_parametric_turning_point(c1, c2, t1, t2, …)` (0x781600), the 2-D solve of
-//!   [`PaPaTpData`].
+//! - Two curves of the types 4 to 6, or such a curve and an offset of an ellipse:
+//!   `DCM2_parametric_turning_point(c1, c2, t1, t2, …)` (0x781600), the 2-D solve of [`PaPaTpData`].
 //!
 //! The curves of the port have no discontinuity, thus the `nr_info` of the caller gets no discontinuity. The paths of an
 //! end with no help object stop by name.
@@ -416,8 +416,9 @@ fn ellipse_turning_point(e: &BondGeometry, g: &BondGeometry, t0: f64, t1: f64, g
 ///
 /// - An ellipse g (the case 3, with no extension): the 2-D solve of [`PaEllTpData`] from (t0, t1)
 ///   (`DCM2_newtraph_2D::run_solver` with the manager and g2 globals of c). A failure gives (t0, t1).
-/// - The types 4 to 6 and 18 to 21: [`parametric_turning_point_of_curves`].
-/// - An offset of an ellipse (the default case): `DCM2_gm_turning_point` with g first and a null `nr_info`.
+/// - The types 4 to 6 and 18 to 21, also an offset of an ellipse (the case 0x13): [`parametric_turning_point_of_curves`]
+///   with the offset as the second curve. The 2-D solve reads the offset with its own evaluator and its limits of
+///   slot 66 (the period of the base ellipse, with no limit flag).
 ///
 /// The `nr_info` of the caller gets the `nr_info` of the solve.
 fn parametric_turning_point(c: &BondGeometry, g: &BondGeometry, t0: f64, t1: f64, globals: &BondGlobals) -> Turning {
@@ -439,8 +440,9 @@ fn parametric_turning_point(c: &BondGeometry, g: &BondGeometry, t0: f64, t1: f64
                 vars: [Some(0), None],
             }
         }
-        GeometryKind::OFFSET_ELLIPSE => curve_turning_point(g, c, t1, t0, globals).swapped(),
-        kind if is_limited_curve(kind) => parametric_turning_point_of_curves(c, g, t0, t1, globals),
+        kind if kind == GeometryKind::OFFSET_ELLIPSE || is_limited_curve(kind) => {
+            parametric_turning_point_of_curves(c, g, t0, t1, globals)
+        }
         kind => not_ported(
             &format!("DCM2_parametric_turning_point of a curve and the type {}", kind.0),
             0x78_1de0,

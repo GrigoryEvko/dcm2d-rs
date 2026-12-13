@@ -235,20 +235,16 @@ fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometr
     }
     let mut he_out = HelpParameter::new(false);
     let mut hg_out = new_help_point(g);
-    let curve = if e.kind == GeometryKind::OFFSET_ELLIPSE {
-        e.offset_base()
-    } else {
-        *e
-    };
     // `DCM2_gm_normal_tp` (0x5d0780) of a point first is `point_turning_point`, which goes to the turning point of the
     // ellipse as `DCM2_gm_turning_point` does.
     if normal && (first || g.kind != GeometryKind::POINT) {
         ellipse_normal_tp(e, &he, g, &hg, &mut he_out, &mut hg_out, globals);
     } else {
         match g.kind {
-            GeometryKind::POINT => ellipse_point_turning_point(&curve, &he, g, &mut he_out, &mut hg_out, globals),
+            // An offset of an ellipse: the turning point of its base ellipse with the help points of the offset.
+            GeometryKind::POINT => ellipse_point_turning_point(e, &he, g, &mut he_out, &mut hg_out, globals),
             GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-                ellipse_circle_turning_point(&curve, &he, g, &hg, &mut he_out, &mut hg_out, globals)
+                ellipse_circle_turning_point(e, &he, g, &hg, &mut he_out, &mut hg_out, globals)
             }
             kind => panic!(
                 "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
