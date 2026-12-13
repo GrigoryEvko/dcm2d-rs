@@ -199,20 +199,23 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// Slot 381 of a t node (`DCM2_t_node::discon_side`, 0xb01310): for a node whose value comes from its own bond
-    /// (slot 375), `DCM2_dim_end::pn_discon_side` (0x389400) of the dim end of that bond (2 with the bit 0x10 of the
-    /// flag word +36 clear, else 1 with the bit 0x20 clear and 0 with it set). A node with no dim end gives 2. O(1).
+    /// Slot 381 of a t node (`DCM2_t_node::discon_side`, 0xb01310). O(1).
+    ///
+    /// - A node whose value comes from its own bond (slot 375): `DCM2_dim_end::pn_discon_side` (0x389400) of the dim
+    ///   end of that bond (2 with the bit 0x10 of the flag word +36 clear, else 1 with the bit 0x20 clear and 0 with it
+    ///   set). A node with no dim end gives 2.
+    /// - A node with the bond B of a t d node (+600): `DCM2_t_d_node::discon_side(first)` (0xaf3270) of the d node of
+    ///   B (slot 237, `t_d_node`), with `first` true if B is its first bond (+120). That is slot 11 of its dimension
+    ///   data (`DCM2_dimension_data::pn_discon_side(first)`, 0x37fff0): `pn_discon_side` of the dim end +32 for
+    ///   `first`, else +40, which is the same function of the dim end of B. An end with no dim end gives 2.
+    /// - Each other node gives 2.
     ///
     /// # Panics
     ///
-    /// For a node with the bond of a t d node (+600): `DCM2_t_d_node::discon_side` has no port. For a dim end with a
-    /// help vector: the port does not keep its flag word +36.
+    /// For a dim end with a help vector: the port does not keep its flag word +36.
     pub(super) fn t_discon_side(&self, t: Id<GNode>) -> i32 {
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
-        if !data.value_from_h() {
-            if data.t_d_bond.is_some() {
-                super::t_node_stop("DCM2_t_d_node::discon_side of DCM2_t_node::discon_side", 0xb0_1310);
-            }
+        if !data.value_from_h() && data.t_d_bond.is_none() {
             return 2;
         }
         let Some((d, end)) = self.t_dim_end(t) else {
@@ -241,10 +244,32 @@ impl<F: Application> System<F> {
     /// `pn_discon_side` of the dim end ([`Self::t_discon_side`]). Each other node takes slot 381 (`discon_side`), the
     /// same function. The bytes +12 and +13 of the parameter (the discontinuity is known) only change the side at a
     /// discontinuity, which `ensure_side` reads again from the geometry ([`Self::ensured_side`]).
+    ///
+    /// An ic t node reads the dim end of its bond for the side, and its slot 382 (`DCM2_ic_t_node::value`, 0xafe130)
+    /// gives the parameter of its condition ([`Self::t_value`]).
     pub(super) fn t_parameter(&self, t: Id<GNode>) -> (f64, i32) {
+        (self.t_value(t), self.t_discon_side(t))
+    }
+
+    /// Slot 382 of the t node `t` (`value`): `DCM2_t_node::value` (0xafde80), the value of the scalar freedom in the
+    /// present apply state, or for an ic t node `DCM2_ic_t_node::value` (0xafe130), the parameter of its condition.
+    /// O(1), or O(m) in the conditions of a spline.
+    pub(crate) fn t_value(&self, t: Id<GNode>) -> f64 {
+        if let Some(value) = self.ic_t_value(t) {
+            return value;
+        }
         let data = self.g_nodes[t].t_node.as_deref().expect("a t node has its data");
-        let value = crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state);
-        (value, self.t_discon_side(t))
+        crate::model::scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state)
+    }
+
+    /// Slot 381 of the t node `t` (`discon_side`): [`Self::t_discon_side`], or 2 for an ic t node
+    /// (`DCM2_ic_t_node::discon_side`, 0xafdcf0). O(1).
+    pub(super) fn t_discon_side_slot(&self, t: Id<GNode>) -> i32 {
+        let interp = self.g_nodes[t]
+            .t_node
+            .as_deref()
+            .is_some_and(|data| data.kind == super::TNodeKind::Interp);
+        if interp { 2 } else { self.t_discon_side(t) }
     }
 
     /// `DCM2_parameter::ensure_side(g)` (0x7950a0) of the parameter `t` with the side `side` on the curve `g`: at a
@@ -369,16 +394,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_h_node::on_discontinuity()` (0x85ab90) of the bond `h` with t nodes. O(k) in the knots of a spline.
     ///
-    /// A bond with a t node (+80) whose discontinuity side ([`Self::t_discon_side`]) is not 2 gives `false`. Each
-    /// other bond gives `DCM2_geometry::is_discon` (0x774ae0, [`Self::is_discon`]) of the curve of the bond at the
-    /// parameter of the bond.
+    /// A bond with a t node (+80) whose discontinuity side (slot 381, [`Self::t_discon_side_slot`]) is not 2 gives
+    /// `false`. Each other bond gives `DCM2_geometry::is_discon` (0x774ae0, [`Self::is_discon`]) of the curve of the
+    /// bond at the parameter of the bond.
     ///
     /// # Panics
     ///
     /// For the panics of [`Self::t_discon_side`] and of [`Self::is_discon`].
     pub(super) fn on_discontinuity(&self, h: Id<Bond>) -> bool {
         if let Some(t) = self.bonds[h].t_node
-            && self.t_discon_side(t) != 2
+            && self.t_discon_side_slot(t) != 2
         {
             return false;
         }

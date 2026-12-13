@@ -140,6 +140,55 @@ impl<F: Application> System<F> {
         self.erase_star_g_node(star);
     }
 
+    /// The t node part of `DCM2_d_node::prune(status)` (slot 58, 0x4145f0) after a prune of the d node `d` by
+    /// `prune_without_t_nodes`. O(b) in the bonds of an end and of the t stars.
+    ///
+    /// `in_parallel_with_dependence(false)` (0x408ab0) of `d` comes first. Then the t node (+80) of the first bond
+    /// (+120) and the t node of its pair bond (+64), each with a bond (+528) and a t star (+536):
+    ///
+    /// - In parallel with a DEPENDENCE: a scalar class with a state other than 0 (`fc_state`, 0xb327a0) gives
+    ///   `DCM2_t_node::original_bond_pruned` (0xaff100, [`Self::prune_t_star`]), and the state 0 gives
+    ///   `DCM2_t_node::try_to_effectively_fix` (0xb01b20).
+    /// - Else `DCM2_internal_warning("Pruning d-node with active-t-star")`, which only writes a text to the error
+    ///   stream of the process, and the t star stays.
+    ///
+    /// # Panics
+    ///
+    /// For `try_to_effectively_fix`: `compute_from_defining_bond` (0xb00240) and `effectively_fix` (0xb019d0) have no
+    /// port. For a t node with no type class (the original reads a null pointer).
+    pub(crate) fn prune_active_t_stars(&mut self, d: Id<DNode>) {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+        let active = |s: &Self, h: Id<crate::system::nodes::Bond>| {
+            s.bonds[h].t_node.filter(|&t| {
+                s.g_nodes[t]
+                    .t_node
+                    .as_deref()
+                    .is_some_and(|data| data.bond.is_some() && data.star.is_some())
+            })
+        };
+        if active(self, first).is_none() && active(self, pair).is_none() {
+            return;
+        }
+        let parallel = self.in_parallel_with_dependence(d);
+        for h in [first, pair] {
+            let Some(t) = active(self, h) else {
+                continue;
+            };
+            if !parallel {
+                continue;
+            }
+            if self.type_classes.class(self.t_class(t)).state == crate::system::type_classes::FcState::Free {
+                super::t_node_stop(
+                    "DCM2_t_node::try_to_effectively_fix (compute_from_defining_bond and effectively_fix) of \
+                     DCM2_d_node::prune",
+                    0xb0_1b20,
+                );
+            }
+            self.prune_t_star(t);
+        }
+    }
+
     /// `DCM2_t_star_d_node::satisfied(option, a2, a3)` (slot 107, 0xb2d620) of a star d node `d` of a t star:
     /// `DCM2_t_star::satisfied(0x40000)` (0xb2d7f0) of its star. The result is the same for the three star d nodes of
     /// one star. O(p²) in the degree of a spline, plus the relax of the parameter.
@@ -495,5 +544,79 @@ impl<F: Application> System<F> {
              task C.1ml"
         );
         let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+    }
+
+    /// `DCM2_t_node::clean_up()` (slot 37, 0xb026b0) of the t node `t` with a bond, in step 5 of `clean_up_nodes`.
+    /// O(1), plus the erase.
+    ///
+    /// 1. +536 (the t star), the byte +584, and +592 become null and 0. The star is a node of the unknown list, and
+    ///    its own clean up erases it.
+    /// 2. The byte +564 (`effectively_fix`, 0xb019d0, sets it) is 0 in the port: `effectively_fix` has no port. Thus
+    ///    no `set_fixed_state(2, 5)` and no unlock here.
+    /// 3. The base `DCM2_g_node::clean_up` (0x5fb440): the geometry type bit of a t node is in the mask 0xA703800, thus
+    ///    no slot 25 of the geometry. Slot 55 (`system(true)`, the base 0x5e4610) of a t node is `true` for its
+    ///    internal geometry, thus slot 21: [`Self::erase_t_node`].
+    ///
+    /// # Panics
+    ///
+    /// For a t node that is not a system node (the rest of the base clean up has no port here), and for the panics of
+    /// [`Self::erase_t_node`].
+    pub(crate) fn clean_up_t_node(&mut self, t: Id<GNode>) {
+        let data = self.g_nodes[t].t_node.as_deref_mut().expect("a t node has its data");
+        data.star = None;
+        data.interp_parameter = false;
+        data.interp_condition = None;
+        assert!(
+            self.t_system(t),
+            "DCM2_g_node::clean_up (0x5fb440) of a t node that is not a system node comes with task {}",
+            super::TASK
+        );
+        self.erase_t_node(t);
+    }
+
+    /// `DCM2_t_node::erase()` (slot 21, 0xb02470) of the t node `t` with a bond. O(1).
+    ///
+    /// 1. The global data count of the node goes down: +148 for a node that is not fixed (+140 is not 0), else +152.
+    ///    The port keeps the sum of the two counts.
+    /// 2. The bond (+528) gets null at +80.
+    /// 3. A node whose value comes from its bond (slot 375) unlocks the help object of its dim end (+28 = 0).
+    /// 4. The t star (+536) gets slot 21, if any, and +536 becomes null ([`Self::prune_t_star`]).
+    /// 5. The base `DCM2_g_node::erase` (0x5fb5b0) of a system node: no `erasing` notice, the d nodes of the bonds go
+    ///    (the clean up of the system dimension list erased the star d nodes before), `delete_type_nodes` (0x27e0f0),
+    ///    and the node and its geometry go.
+    ///
+    /// The bond of a t node of a system d node (for example the COINCIDENT of an interpolation condition) can be
+    /// erased before the t node: the original then writes into freed memory at steps 2 and 3. The port skips the two
+    /// writes for an erased bond, because they cannot change a live object.
+    ///
+    /// # Panics
+    ///
+    /// For a t node with a bond in its bond list: the erase of its d nodes has no port here.
+    pub(crate) fn erase_t_node(&mut self, t: Id<GNode>) {
+        let p = self.partition_of(t);
+        self.partitions[p].global_data.t_nodes -= 1;
+        let bond = self.g_nodes[t].t_node.as_deref().and_then(|data| data.bond);
+        if let Some(h) = bond.filter(|&h| self.bonds.get(h).is_some()) {
+            self.bonds[h].t_node = None;
+            let from_h = self.g_nodes[t]
+                .t_node
+                .as_deref()
+                .is_some_and(super::TNodeData::value_from_h);
+            if from_h && self.d_nodes.get(self.bonds[h].d_node).is_some() {
+                self.t_lock_help(t, false);
+            }
+        }
+        self.prune_t_star(t);
+        let list = self.g_nodes[t].bonds;
+        assert!(
+            self.bond_lists[list].is_empty(),
+            "DCM2_g_node::erase (0x5fb5b0) of a t node with a bond comes with task {}",
+            super::TASK
+        );
+        self.delete_type_nodes(t);
+        crate::model::list::move_to_list(&mut self.g_nodes, &mut self.g_lists, t, None, None);
+        let node = self.g_nodes.remove(t).expect("the t node is in the arena");
+        self.bond_lists.remove(list);
+        self.geometries.remove(node.geometry);
     }
 }

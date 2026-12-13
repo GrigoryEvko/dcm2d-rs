@@ -258,14 +258,15 @@ impl<F: Application> System<F> {
         self.equal_size_mut(size).prune.resolved = false;
     }
 
-    /// Slot 58 of a d node (`DCM2_d_node::prune(status)`, 0x4145f0) with no t node. The result is the result of the
-    /// slot. O(h) in the hes nodes of an equal size, else O(1) plus the moves of the bonds.
+    /// Slot 58 of a d node (`DCM2_d_node::prune(status)`, 0x4145f0). The result is the result of the slot. O(h) in
+    /// the hes nodes of an equal size, else O(b) in the moves of the bonds and the bonds of the t stars.
     ///
     /// - An internal distance or an internal equal parameter value (the helper object +288) calls slot 13 of its
     ///   handler: `DCM2_equal_dimension_handler::prune` (0x46e940, [`Self::equal_handler_prune`]), with the result 1.
     ///   `DCM2_equal_parameter_handler::prune` (0x46ed40) then calls `update_equal_pnode` (0x40d1c0) of the d node of
     ///   the bond of its p node ([`Self::update_equal_pnode`]).
-    /// - Else `prune_without_t_nodes` (0x4144f0). `in_parallel_with_dependence` acts only with a t node.
+    /// - Else `prune_without_t_nodes` (0x4144f0), and after a prune the t stars of the two bonds
+    ///   ([`Self::prune_active_t_stars`]).
     ///
     /// # Panics
     ///
@@ -289,7 +290,13 @@ impl<F: Application> System<F> {
             Some(EqualLink::Derivative { .. }) => {
                 panic!("DCM2_equal_derivative_handler::prune of slot 58 (0x4145f0) comes with task B.4")
             }
-            Some(EqualLink::Owner { .. }) | None => self.prune_without_t_nodes(d, status),
+            Some(EqualLink::Owner { .. }) | None => {
+                let pruned = self.prune_without_t_nodes(d, status);
+                if pruned {
+                    self.prune_active_t_stars(d);
+                }
+                pruned
+            }
         }
     }
 
