@@ -77,6 +77,10 @@ pub enum ValueKind {
     Scalar,
     /// `DCM2_t_value_g_node` (0x240 bytes, vtable 0xe2d180)
     T,
+    /// `DCM2_curvature_value_g_node` (0x2d0 bytes, vtable 0xda9858, constructor 0x31eeb0): a scalar value of the type
+    /// 75 (`T_CURVATURE`) with a second `DCM2_scalar_freedom` (+576) for the reciprocal of the value. The equal
+    /// curvatures with t nodes make it (`make_value_g_node`, 0xaf53a0).
+    Curvature,
 }
 
 /// The data of a value g node: the fields +528 thru +575 of the classes, and the value of its geometry, a
@@ -103,6 +107,13 @@ pub struct ValueNodeData {
     pub transforms: [f64; 5],
     /// The byte +128 of the scalar freedom (`undo_for_dynamic`): the constructor writes the dword 1
     pub undo_for_dynamic: bool,
+    /// The dword +568 of a curvature value: 1 if the first freedom holds the radius and the second freedom the
+    /// curvature. The constructor writes 0, and only `set_is_curvature` (0x31ef80) of the numeric rows writes it.
+    pub radius_first: bool,
+    /// The start value of the second scalar freedom (+576 +56) of a curvature value
+    pub second_start: f64,
+    /// The five transforms of the second scalar freedom (+576 +64 thru +96) of a curvature value
+    pub second_transforms: [f64; 5],
 }
 
 impl ValueNodeData {
@@ -119,6 +130,9 @@ impl ValueNodeData {
             start: 0.0,
             transforms: [0.0; 5],
             undo_for_dynamic: true,
+            radius_first: false,
+            second_start: 0.0,
+            second_transforms: [0.0; 5],
         }
     }
 }
@@ -164,25 +178,73 @@ impl<F: Application> System<F> {
     /// in the port, thus the value of the scalar freedom in the present apply state (`DCM2_scalar_freedom::value(1)`,
     /// 0x59a650). O(1).
     ///
+    /// `DCM2_curvature_value_g_node::value` (0x31e9b0) reads the second freedom (+576, `value(1)`) with +568 set, else
+    /// the base function.
+    ///
     /// # Panics
     ///
     /// If `v` is not a value g node.
     #[must_use]
     pub fn scalar_value_of(&self, v: Id<GNode>) -> f64 {
         let data = self.value_node(v).expect("a value g node has its data");
-        scalar_freedom::value(data.start, &data.transforms, self.globals.apply_state)
+        let state = self.globals.apply_state;
+        if data.kind == ValueKind::Curvature && data.radius_first {
+            return scalar_freedom::value(data.second_start, &data.second_transforms, state);
+        }
+        scalar_freedom::value(data.start, &data.transforms, state)
+    }
+
+    /// The two values of the freedoms of the curvature value `v` for the value `x` (the code of
+    /// `DCM2_curvature_value_g_node::set_start_value`, 0x31ea50, `set_value`, 0x31eb20, and `values`, 0x31f030):
+    /// x and its reciprocal r, swapped with +568 set. O(1).
+    ///
+    /// With Lg the linear accuracy of the freedom (+584 → +88, the g2 globals): `comisd Lg, |x|` with `ja` gives
+    /// r = ±1/Lg with the sign of x (`cmpltsd` against 0 and `blendvpd`), else r = 1/x. Thus a NaN gives 1/x.
+    fn curvature_pair(&self, v: Id<GNode>, x: f64) -> (f64, f64) {
+        let lg = self.globals.linear_accuracy;
+        let r = if lg > x.abs() {
+            let r = 1.0 / lg;
+            if x < 0.0 { -r } else { r }
+        } else {
+            1.0 / x
+        };
+        if self.value_node(v).is_some_and(|data| data.radius_first) {
+            (r, x)
+        } else {
+            (x, r)
+        }
     }
 
     /// Slot 376 (`set_start_value`) of the scalar value `v`: `DCM2_scalar_value_g_node::set_start_value` (0x952d30).
     /// The byte +544 is 0, thus `DCM2_scalar_freedom::set_start_value` (0x59a400) writes the start value. O(1).
+    ///
+    /// A curvature value (`DCM2_curvature_value_g_node::set_start_value`, 0x31ea50) writes the two values of
+    /// [`Self::curvature_pair`]: the first into the base freedom, the second into the second freedom (+576).
     pub(crate) fn scalar_value_set_start_value(&mut self, v: Id<GNode>, x: f64) {
+        if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
+            let (a, b) = self.curvature_pair(v, x);
+            let data = self.value_data_mut(v);
+            data.start = a;
+            data.second_start = b;
+            return;
+        }
         self.value_data_mut(v).start = x;
     }
 
     /// Slot 377 (`set_value`) of the scalar value `v`: `DCM2_scalar_value_g_node::set_value` (0x952cf0). The byte +544
     /// is 0, thus `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the present apply state. O(1).
+    ///
+    /// A curvature value (`DCM2_curvature_value_g_node::set_value`, 0x31eb20) writes the two values of
+    /// [`Self::curvature_pair`] into the two freedoms with `set_value(x, false)`.
     pub(crate) fn scalar_value_set_value(&mut self, v: Id<GNode>, x: f64) {
         let state = self.globals.apply_state;
+        if self.value_node(v).is_some_and(|data| data.kind == ValueKind::Curvature) {
+            let (a, b) = self.curvature_pair(v, x);
+            let data = self.value_data_mut(v);
+            scalar_freedom::set_value(data.start, &mut data.transforms, state, a);
+            scalar_freedom::set_value(data.second_start, &mut data.second_transforms, state, b);
+            return;
+        }
         let data = self.value_data_mut(v);
         scalar_freedom::set_value(data.start, &mut data.transforms, state, x);
     }
@@ -195,14 +257,16 @@ impl<F: Application> System<F> {
     /// a t node is `DCM2_t_node::scalar_value` (0x769250), thus slot 382 (`value`, 0xafde80), the value of its scalar
     /// freedom in the present apply state. Slot 336 of a scalar value is `scalar_value` (0x31f1f0), thus slot 380.
     ///
+    /// A scalar value that is not a t value takes `DCM2_scalar_value_g_node::value_from` (0x952ad0,
+    /// [`Self::ted_value_from`]) with the status 2.
+    ///
     /// # Panics
     ///
-    /// For a scalar value that is not a t value: `DCM2_scalar_value_g_node::value_from` (0x952ad0) reads the ted
-    /// stars. For another node at the other end.
+    /// For another node at the other end of a bond of a t value, and for the panics of [`Self::ted_value_from`].
     pub(crate) fn value_from(&self, v: Id<GNode>, h: Id<Bond>) -> (f64, TStatus) {
         let data = self.value_node(v).expect("a value g node has its data");
         if data.kind != ValueKind::T {
-            value_node_stop("DCM2_scalar_value_g_node::value_from (the ted stars)", 0x95_2ad0);
+            return (self.ted_value_from(h), TStatus::Exact);
         }
         let other = self.other_node(h);
         let value = if let Some(t) = self.g_nodes[other].t_node.as_deref() {
@@ -302,32 +366,29 @@ impl<F: Application> System<F> {
     ///
     /// For a free node (+140 more than 1): the mean of slot 375 (`value_from`, [`Self::value_from`]) of each bond, from
     /// the head of the bond list (all the bonds, `DCM2_node_list::node_count` of the list). The sum starts at 0.0 and
-    /// adds each value in the sequence of the list. The dimension type 73 maps each value after the first into the
-    /// range of the first ± π (`DCM2_map_into_range`), and the mean into −π thru π. A node with no bond gets 0.0.
-    /// Then with `a1` slot 377 (`set_value`), else slot 376 (`set_start_value`). Then `update_caches` (0xb7b2b0).
+    /// adds each value in the sequence of the list. The dimension type 73 (`TANGENT_DIRECTION`) maps each value x
+    /// after the first value x₀ to `DCM2_map_into_range(x − x₀, −π, π) + x₀` (0x5c9470) before the sum, and the mean
+    /// to `DCM2_map_into_range(mean, −π, π)`. A node with no bond gets 0.0. Then with `a1` slot 377 (`set_value`), else
+    /// slot 376 (`set_start_value`). Then `update_caches` (0xb7b2b0).
     ///
     /// # Panics
     ///
-    /// For the dimension type 73 (`DCM2_map_into_range` of the angles has no port here), and for the panics of
-    /// [`Self::value_from`] and [`Self::value_update_caches`].
+    /// For the panics of [`Self::value_from`] and [`Self::value_update_caches`].
     pub(crate) fn scalar_value_initialise_value(&mut self, v: Id<GNode>, a1: bool) {
+        use std::f64::consts::PI;
         if self.g_nodes[v].fixed.0 > 1 {
             let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[v].bonds);
-            let angle = self
-                .value_node(v)
-                .expect("a value g node has its data")
-                .dimension_type
-                .0
-                == 73;
-            if angle && !bonds.is_empty() {
-                value_node_stop(
-                    "DCM2_map_into_range of the dimension type 73 in DCM2_scalar_value_g_node::initialise_value",
-                    0x95_2e10,
-                );
-            }
+            let angle = self.value_node(v).expect("a value g node has its data").dimension_type
+                == ConstraintKind::TANGENT_DIRECTION;
             let mut sum = 0.0;
+            let mut first = None;
             for &h in &bonds {
-                sum += self.value_from(v, h).0;
+                let mut x = self.value_from(v, h).0;
+                if angle && let Some(x0) = first {
+                    x = super::patterns::map_into_range(x - x0, -PI, PI) + x0;
+                }
+                sum += x;
+                first.get_or_insert(x);
             }
             let mut mean = 0.0;
             if !bonds.is_empty() {
@@ -335,6 +396,9 @@ impl<F: Application> System<F> {
                 #[allow(clippy::cast_precision_loss)]
                 let n = bonds.len() as f64;
                 mean = sum / n;
+                if angle {
+                    mean = super::patterns::map_into_range(mean, -PI, PI);
+                }
             }
             if a1 {
                 self.scalar_value_set_value(v, mean);
@@ -373,7 +437,7 @@ impl<F: Application> System<F> {
     /// The `DCM2_scalar_freedom(null, g2, globals, 1, 13)` (0x59a3b0) writes +32 = 0: the geometry is internal. The node
     /// has 1 freedom and the fixed state 2 (free), as each node of the g node constructor with these arguments. The
     /// identity class (+144) and the concentric class (+152) are 0 from the constructor of the base.
-    fn new_value_g_node(&mut self, p: Id<Partition>, data: ValueNodeData) -> Id<GNode> {
+    pub(super) fn new_value_g_node(&mut self, p: Id<Partition>, data: ValueNodeData) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NUMBER, AppPtr::NULL, false);
         geometry.internal = true;
         let bonds = self.bond_lists.insert(NodeList::new());

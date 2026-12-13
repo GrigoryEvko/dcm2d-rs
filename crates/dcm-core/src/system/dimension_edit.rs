@@ -493,6 +493,7 @@ impl<F: Application> System<F> {
             equal_derivative: None,
             t_d: None,
             app_equal_t: None,
+            ted: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         self.take_handle(super::delete::d_handle(d));
@@ -1345,6 +1346,18 @@ impl<F: Application> System<F> {
         }
         if self.star_of_d(d).is_some() {
             return self.star_solvability_state(d, graph);
+        }
+        if self.d_nodes[d]
+            .t_d
+            .is_some_and(|c| c.kind == super::t_nodes::TDKind::EqualDerivative)
+        {
+            // The computer of slot 276 of `DCM2_t_equal_derivative_d_node` (0xaf4510) also holds the curves of the
+            // two t nodes (slot 377 of `tact` and `toth`).
+            super::t_nodes::t_node_stop(
+                "DCM2_t_equal_derivative_d_node::constraint_solvability_state (the curves of the t nodes in the \
+                 computer)",
+                0xaf_4510,
+            );
         }
         if let Some(equal) = self.p_nodes.equal_parameters.get(&d) {
             return self.equal_parameter_solvability_state(d, equal.p_nodes, equal.geometries[1], graph);
