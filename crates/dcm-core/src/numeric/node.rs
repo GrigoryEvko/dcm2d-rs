@@ -139,8 +139,9 @@ impl<F: Application> System<F> {
         let mut s = *s;
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
         let records = s.v_array();
+        let fixed: Vec<Id<GNode>> = s.fixed.iter().map(|r| r.node).collect();
         for &g in &members {
-            self.resolve_numerically(g, unknown);
+            self.resolve_numerically(g, unknown, &fixed);
         }
         for &record in &records {
             let v = match record {
@@ -239,10 +240,17 @@ impl<F: Application> System<F> {
     /// original (slot 62) to `move_regenerated_parametric(unknown)` ([`Self::move_regenerated_parametric`]). A
     /// regenerated parametric (a spline with its control points, for example) does nothing more.
     ///
+    /// A set node of the application (the types 7 thru 10) has its own slot 260 (`DCM2_set_g_node::resolve_numerically`,
+    /// 0x964d10), refer to `set_resolve_numerically`. `fixed` holds the nodes of the fixed neighbour records of
+    /// the subdiagram (the array +88).
+    ///
     /// # Panics
     ///
     /// For the panics of [`Self::a_regenerated_parametric`] and [`Self::move_regenerated_parametric`].
-    pub fn resolve_numerically(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+    pub fn resolve_numerically(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>, fixed: &[Id<GNode>]) {
+        if self.g_nodes[g].app_set.is_some() {
+            self.set_resolve_numerically(g, fixed);
+        }
         // `DCM2_pgm_loop_hub_g_node::resolve_numerically` (slot 260, 0x83cd80) writes the case 4 (+640) first.
         if let Some(data) = self.g_nodes[g].pgm_hub.as_deref_mut() {
             data.case = 4;
@@ -253,6 +261,52 @@ impl<F: Application> System<F> {
         if (4..=6).contains(&kind) && !self.a_regenerated_parametric(g, false) {
             let original = self.split_original(g);
             self.move_regenerated_parametric(original, unknown);
+        }
+    }
+
+    /// The steps of `DCM2_set_g_node::resolve_numerically(subdiagram, unknown)` (slot 260, 0x964d10) of the set `set`
+    /// before the base function. `fixed` holds the nodes of the fixed neighbour records of the subdiagram. O(m · b) in
+    /// the members and their bonds.
+    ///
+    /// 1. An auto-reset flag goes onto the node of each fixed neighbour record (`set_flag_on_gnodes(flag, true, false,
+    ///    false)`, 0xaaf760: slot 18 `set_flag` of each node, which no set class overrides).
+    /// 2. Each member with no flag, from the head of the member list (slot 26), gets slot 29 (`set_status(11,
+    ///    false)`) and `remove_depth` (no member has a depth +448 in the port). For a set of the type 10, the r node of
+    ///    each radius bond of the member (+176, the count +16) also gets slot 29 with 11.
+    /// 3. `DCM2_g_node::resolve_between_fixed_bonds` (0x904ac0) of each member: each bond of its list (also the passive
+    ///    bonds) whose d node has the bit 1 of +296 gives the d node the status 11.
+    ///
+    /// Measured with `gdb` in the `pgm` seed 500: the rigid spline of a loop is a member of a set of the type 10, and
+    /// the numeric resolve of the set in the internal evaluate of slot 70 gives the spline the status 11 (the stack
+    /// `DCM2_subdiagram::resolve`, `seek_numerical`). Without this step the spline kept the status 1, thus its stored
+    /// statuses and the internal status after `internal_undo` differed (slot 142 gave 1 in place of 9).
+    fn set_resolve_numerically(&mut self, set: Id<GNode>, fixed: &[Id<GNode>]) {
+        /// Bit 1 of the flag word +296 of a d node: a bond between fixed geometries
+        const D_BETWEEN_FIXED: u32 = 2;
+        let members = self.set_members(set);
+        let radii = self.geometry(set).kind.0 == 10;
+        for &m in &members {
+            if fixed.contains(&m) {
+                continue;
+            }
+            self.set_node_status(m, RESOLVED);
+            if radii && let Some(list) = self.g_nodes[m].radius_bonds {
+                let count = usize::try_from(self.g_nodes[m].radius_bond_counts.0[0]).unwrap_or(0);
+                let bonds = crate::model::list::nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
+                for h in bonds.into_iter().take(count) {
+                    let r = self.radius_bonds[h].r_node;
+                    self.set_r_status(r, RESOLVED);
+                }
+            }
+        }
+        for &m in &members {
+            let list = self.g_nodes[m].bonds;
+            for h in crate::model::list::nodes_of(&self.bonds, &self.bond_lists, list) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
+                    self.set_d_status(d, RESOLVED);
+                }
+            }
         }
     }
 

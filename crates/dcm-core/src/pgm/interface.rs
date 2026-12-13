@@ -114,6 +114,43 @@ pub trait Interface {
         args: super::evaluate::InternalEvaluate,
     ) -> (u8, i32);
 
+    /// Slot 94 `needs_undo(mode, &needs)` (0x8110d0): the status (always 0) and the flag of the output. `mode` is a
+    /// `DCM_undo_mode` value.
+    ///
+    /// # Panics
+    ///
+    /// For a mode that is not a `DCM_undo_mode` value.
+    fn needs_undo(&mut self, mode: i32) -> (u8, bool);
+
+    /// Slot 95 `internal_undo(mode)` (0x811130): the status is always 0. `mode` is a `DCM_undo_mode` value.
+    ///
+    /// # Panics
+    ///
+    /// For a mode that is not a `DCM_undo_mode` value.
+    fn internal_undo(&mut self, mode: i32) -> u8;
+
+    /// Slot 205 `transmit_tag(node)` (0x813580): `DCM2_debug_xmit::get_tag_of_node(node, true)` (0x33bcf0) of the
+    /// transmit in progress (manager +2216). The result is the tag of the node in the tag list (+64 of the writer), or
+    /// 0 for a node with no tag.
+    ///
+    /// Only `xmit_gnodes` (0x348be0, `set_tag`) adds tags, after slot 110 of the profile manager, which is the only
+    /// caller in the sessions: thus the list is empty there, and the result is 0 for each node.
+    fn transmit_tag(&mut self) -> i32 {
+        0
+    }
+
+    /// Slot 206 `geometry_data_transmit_tag(node)` (0x8135e0): the tag of [`Self::transmit_tag`] minus 1, thus −1.
+    fn geometry_data_transmit_tag(&mut self) -> i32 {
+        self.transmit_tag() - 1
+    }
+
+    /// Slot 207 `replace_transmit_tag(node, tag)` (0x813640): `DCM2_debug_xmit::replace_tag_of_node` (0x33bd20) gives
+    /// `false` for a node that is not in the tag list, thus the status 2 (refer to [`Self::transmit_tag`] for the
+    /// empty list).
+    fn replace_transmit_tag(&mut self, _tag: i32) -> u8 {
+        2
+    }
+
     /// A slot that the solves of the profile manager call, and that has no port.
     ///
     /// # Panics
@@ -641,4 +678,23 @@ impl<F: Application> Interface for System<F> {
         self.send_frustum_reads();
         (0, evaluation)
     }
+
+    fn needs_undo(&mut self, mode: i32) -> (u8, bool) {
+        (0, self.pgm_needs_undo(undo_mode(mode, 0x81_10d0)))
+    }
+
+    fn internal_undo(&mut self, mode: i32) -> u8 {
+        self.pgm_internal_undo(undo_mode(mode, 0x81_1130));
+        0
+    }
+}
+
+/// Return the `DCM_undo_mode` of the integer `mode` of the slot at `address`.
+///
+/// # Panics
+///
+/// For a value that is not a `DCM_undo_mode` value: the generator gives only the two modes.
+fn undo_mode(mode: i32, address: u32) -> dcm_types::enums::UndoMode {
+    dcm_types::enums::UndoMode::try_from(ffi::DCM_undo_mode(mode))
+        .unwrap_or_else(|_| not_ported(&format!("the undo mode {mode}, which is not a DCM_undo_mode"), address))
 }
