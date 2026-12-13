@@ -301,6 +301,11 @@ impl<F: Application> System<F> {
         let kind = self.geometry(g).kind;
         for i in 0..n_sub_classes(kind) {
             match sub_class(kind, i) {
+                // `DCM2_vec_2d_value_g_node::verify_g_type_class_data` (0x615aa0) makes a `DCM2_vec_2d_type_class_data`
+                // (vtable 0xd96278), whose slot 4 is 0x614c20.
+                Some(comp) if comp == GComp::VECTOR && self.value_node(g).is_some() => {
+                    self.make_new_vector_type_class(p, g, comp, tt);
+                }
                 // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40. A size of the
                 // application gets the same type class data (`DCM2_equal_dist::verify_g_type_class_data`, 0x6158b0).
                 // `DCM2_t_node::verify_g_type_class_data` (0x615960) makes the same type class data (the vtable
@@ -366,6 +371,7 @@ impl<F: Application> System<F> {
             constrained_geometry: None,
             solved: None,
             scalar_value: None,
+            vector_value: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
@@ -414,6 +420,7 @@ impl<F: Application> System<F> {
             constrained_geometry: None,
             solved: None,
             scalar_value: None,
+            vector_value: None,
             perpendicular: None,
         });
         self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
@@ -1322,6 +1329,9 @@ pub(crate) const fn centre(comp: GComp) -> GComp {
 /// class data is also a `DCM2_geometry_type_class_data`. Its type nodes (`DCM2_circular_pattern_type_nodes`) keep the
 /// two classes as the point class node and the circular pattern class node.
 ///
+/// The switch gives 0x80000 for a vector value g node (the type 14), whose class is a `DCM2_vec_2d_type_class`
+/// (refer to the module `type_classes/vector.rs`).
+///
 /// The switch also gives 0x40000 for the types 11 and 27. A t node (the type 27) has the type class data of a variable
 /// g node with the scalar type 2 (`DCM2_t_node::verify_g_type_class_data`, 0x615960). The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
 /// `CSWTCH.1359` (0xbaa2e0, read with `gdb` on the file: 1, 512, 519), and a spline (the type 5) gives 1 and then
@@ -1351,6 +1361,8 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (5, 1) => Some(GComp::SPLINE),
         (6, 1) => Some(GComp::CONIC),
         (11 | 13 | 27, 0) => Some(GComp::SCALAR),
+        // A vector value g node (the type 14): the switch gives 0x80000.
+        (14, 0) => Some(GComp::VECTOR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         // The circular pattern: its centre (512, the point class node of `DCM2_circular_pattern_type_nodes`) and the
         // circular pattern class (520, `circular_pattern_class_node`).
@@ -1787,6 +1799,11 @@ pub(crate) mod tests {
         assert_eq!(sub_class(GeometryKind::NUMBER, 0), Some(GComp::SCALAR));
         // The switch of 0xb392e0 gives the mask 0x40000 to the types 11, 13, and 27.
         assert_eq!(sub_class(GeometryKind::DISTANCE_SIZE, 0), Some(GComp::SCALAR));
+        // The type 14 (a vector value g node) has one sub class, 0x80000, in the table of the index 18.
+        assert_eq!(sub_class(GeometryKind(14), 0), Some(GComp::VECTOR));
+        assert_eq!(sub_class(GeometryKind(14), 1), None);
+        assert_eq!(super::n_sub_classes(GeometryKind(14)), 1);
+        assert_eq!(GComp::VECTOR.index(), Some(18));
         // Measured with `gdb` in `x2_comsol_pattern` (the prune of the abort 3866): each linear pattern gets the
         // classes of the masks 1 and 9 from `DCM2_geometry_type_class_data::make_new_type_class` (0x614a70).
         let pattern = GeometryKind(16);

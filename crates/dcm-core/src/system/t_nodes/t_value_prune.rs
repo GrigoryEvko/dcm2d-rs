@@ -10,9 +10,10 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use super::occ::{COINCIDENT, TANGENT};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::{FcState, GComp, TypeClass};
 use crate::system::{Partition, System};
 
@@ -125,7 +126,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_prune_t_values(system)` (0xb0d120, decompiled line 1794 of `prune_overconstrained`) of the partition `p`:
     /// `DCM2_equal_t_occ::prune()` (0xb0cf70) on the unknown list (+56). The result is the byte +28 of the rule: `true`
-    /// if a prune of the equal derivatives acted. O(n·b) in the n nodes of the unknown list and their bonds.
+    /// if a prune of the equal derivatives or of `prune_triangles` acted. O(n·b) in the n nodes of the unknown list and their bonds.
     ///
     /// An empty list gives `false`. Else two walks of the live list from the head:
     ///
@@ -170,7 +171,9 @@ impl<F: Application> System<F> {
             if self.value_state(g) == CONTRADICTED {
                 continue;
             }
-            self.prune_triangles(g);
+            if self.prune_triangles(g) {
+                result = true;
+            }
             for h in self.active_bonds(g) {
                 if self.t_value_g_node(self.other_node(h)).is_some() {
                     super::t_node_stop(
@@ -423,12 +426,30 @@ impl<F: Application> System<F> {
     ///    (`fixed_value`, [`Self::d_fixed_value`]) and that is active or within a set (slot 263), or has the bit 1 of
     ///    +296, or is in parallel with a dependence, starts the inner walk of the later items of the stack with the
     ///    same tests. Two d nodes that are not both in parallel with a dependence go to `prune_d_or_ep(B, B2, &h,
-    ///    stack)` (0xb0a3d0).
+    ///    stack)` (0xb0bf10, [`Self::prune_d_or_ep`]) with an empty stack.
+    /// 3. The result of `prune_d_or_ep` with an active bond h (+52 is 0) acts on the d node X of h:
+    ///    - 1: slot 58 (`DCM2_d_node::prune(14)`, [`Self::prune_d_node`]), then
+    ///      `DCM2_prune_repeated_constraint(X, stack, true)` (0x8e72d0,
+    ///      [`Self::prune_repeated_constraint_of_stack`]).
+    ///    - 2: `prune_with_t_nodes(1, 14)` (0x407d90, [`Self::prune_with_t_nodes`]), then the same
+    ///      `DCM2_prune_repeated_constraint`.
+    ///    - 3: `prune_without_t_nodes(14)` (0x4144f0). The test of `in_parallel_with_dependence` after it has no
+    ///      effect.
+    ///
+    ///    Each of these prunes sets the byte +28 of the `DCM2_equal_t_occ`. The walks read the graph after each
+    ///    prune: the tests of the inner items are live.
+    ///
+    /// The result is `true` if a prune occurred (the byte +28).
+    ///
+    /// Measured with `gdb` in the `feat` sessions of the seeds 830, 2755, 4078, and 4979 (42 calls of
+    /// `prune_d_or_ep`): each call has a TANGENT bond and a COINCIDENT bond with a line and a point at the other
+    /// ends, `conic_tangent_with` gives 0, and the result is 1. The prune of slot 58 and
+    /// `DCM2_prune_repeated_constraint` follow.
     ///
     /// # Panics
     ///
-    /// At the call of `prune_d_or_ep`: it and the prunes of its results have no port.
-    fn prune_triangles(&self, v: Id<GNode>) {
+    /// For the panics of [`Self::prune_d_or_ep`] and of the prunes.
+    fn prune_triangles(&mut self, v: Id<GNode>) -> bool {
         let mut stack: Vec<Id<Bond>> = Vec::new();
         let mut aside: Option<Id<Bond>> = None;
         for h in self.active_bonds(v) {
@@ -448,36 +469,206 @@ impl<F: Application> System<F> {
         }
         // The walk from the top: the item 0 is the newest push.
         let items: Vec<Id<Bond>> = stack.into_iter().rev().collect();
-        let usable = |h: Id<Bond>| {
-            let t = self.other_node(h);
-            let b = self.g_nodes[t].t_node.as_deref()?.bond?;
-            let d = self.bonds[b].d_node;
-            if !self.d_fixed_value(d) {
+        let usable = |s: &Self, h: Id<Bond>| {
+            let t = s.other_node(h);
+            let b = s.g_nodes[t].t_node.as_deref()?.bond?;
+            let d = s.bonds[b].d_node;
+            if !s.d_fixed_value(d) || !s.triangle_joined(d) {
                 return None;
             }
-            let [h1, h2] = self.d_nodes[d].bonds;
-            let active = !self.bonds[h1].passive && !self.bonds[h2].passive;
-            let joined =
-                active || self.within_set(d) || self.d_nodes[d].flags & 2 != 0 || self.in_parallel_with_dependence(d);
-            joined.then_some(d)
+            Some((b, d))
         };
+        let mut acted = false;
         for (i, &hi) in items.iter().enumerate() {
-            let Some(d) = usable(hi) else {
+            let Some((b1, d)) = usable(self, hi) else {
                 continue;
             };
             for &hj in &items[i + 1..] {
-                let Some(e) = usable(hj) else {
+                let Some((b2, e)) = usable(self, hj) else {
                     continue;
                 };
                 if self.in_parallel_with_dependence(d) && self.in_parallel_with_dependence(e) {
                     continue;
                 }
+                let (code, h, used) = self.prune_d_or_ep(b1, b2);
+                let Some(h) = h.filter(|&h| !self.bonds[h].passive) else {
+                    continue;
+                };
+                let x = self.bonds[h].d_node;
+                let status = crate::model::status::NodeStatus::Pruned;
+                match code {
+                    1 => {
+                        let _ = self.prune_d_node(x, status);
+                        self.prune_repeated_constraint_of_stack(x, &used, true);
+                        acted = true;
+                    }
+                    2 => {
+                        let _ = self.prune_with_t_nodes(x, status);
+                        self.prune_repeated_constraint_of_stack(x, &used, true);
+                        acted = true;
+                    }
+                    3 => {
+                        let _ = self.prune_without_t_nodes(x, status);
+                        acted = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        acted
+    }
+
+    /// The test of the d node `d` at the start of `prune_d_or_ep` (0xb0bf10) and in `prune_triangles` (0xb0c8c0):
+    /// `false` if one of its two bonds is passive (+52 of the first bond +120 or of its pair), it is not within a set
+    /// (slot 263), it has not the bit 1 of +296, and it is not in parallel with a dependence. O(b) for the last test.
+    fn triangle_joined(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let active = !self.bonds[h1].passive && !self.bonds[h2].passive;
+        active || self.within_set(d) || self.d_nodes[d].flags & 2 != 0 || self.in_parallel_with_dependence(d)
+    }
+
+    /// `DCM2_equal_t_occ::prune_d_or_ep(a1, a2, &h, stack)` (0xb0bf10) of the bonds `a1` and `a2` of two t nodes on
+    /// their curves: the result, the bond h, and the pushes onto the stack in their sequence. O(b) in the items of
+    /// the classes.
+    ///
+    /// With D1 and D2 the d nodes of `a1` and `a2`, P1 and P2 the nodes at the other ends of `a1` and `a2`:
+    ///
+    /// 1. D1 or D2 that is not joined ([`Self::triangle_joined`]) gives 0.
+    /// 2. Two types that are a COINCIDENT and a TANGENT go to step 4 with the type COINCIDENT and the flag F set.
+    /// 3. Two COINCIDENT d nodes set F. With the same geometry type of P1 and P2: if D2 has the bit 1 of +296 or is in
+    ///    parallel with a dependence, D1 with the same gives 0, else h = `a1` and D2 goes onto the stack. Else h =
+    ///    `a2` and D1 goes onto the stack. Then P1 and P2 of one identity class (+144, more than 0) give 2 if the class
+    ///    of P1 has no contradiction, else 0. Each other identity gives 0. Two COINCIDENT d nodes with different
+    ///    geometry types go to step 4. Two TANGENT d nodes clear F: with two lines, h = `a2`, D1 goes onto the stack,
+    ///    and the identity test of the COINCIDENT case gives the result. Else step 4 with the type TANGENT. Each
+    ///    other pair of types gives 0.
+    /// 4. A class of P1 or of P2 (`DCM2_g_node::type_class`) with a contradiction gives 0. Then
+    ///    `DCM2_type_class::constrained(C1, C2, type, false, false, true)` (0xb34370, [`Self::constrained_by`]) gives
+    ///    the bond K, else 0. X is the d node of K, and Ji is `true` if Di has not the bit 1 and is not in parallel
+    ///    with a dependence.
+    /// 5. X with the bit 1 or in parallel with a dependence goes to the branch of `LABEL_34`. With J1 or J2 and a
+    ///    COINCIDENT X: a line at the first end of X with `conic_tangent_with(line, other end)`
+    ///    ([`Self::conic_tangent_with`]) `true`, then the same for a line at the second end, also go to `LABEL_34`.
+    /// 6. Else h = K, D1 and then D2 go onto the stack, and the result is 2 if K or its pair (+64) has a t node
+    ///    (+80), else 1.
+    ///
+    /// # Panics
+    ///
+    /// For the branch of `LABEL_34` (`can_prune_tangent`, 0xb068a0, with `circle_tangent_direction` and
+    /// `my_equal_derivative_value`), for the errors of `constrained`, and for the panics of
+    /// [`Self::conic_tangent_with`].
+    fn prune_d_or_ep(&self, a1: Id<Bond>, a2: Id<Bond>) -> (i32, Option<Id<Bond>>, Vec<Id<DNode>>) {
+        let (d1, d2) = (self.bonds[a1].d_node, self.bonds[a2].d_node);
+        let (p1, p2) = (self.other_node(a1), self.other_node(a2));
+        if !self.triangle_joined(d1) || !self.triangle_joined(d2) {
+            return (0, None, Vec::new());
+        }
+        let (k1, k2) = (self.d_nodes[d1].kind.0, self.d_nodes[d2].kind.0);
+        let gk = |g: Id<GNode>| self.geometry(g).kind.0;
+        let rigid = |d: Id<DNode>| self.d_nodes[d].flags & 2 != 0 || self.in_parallel_with_dependence(d);
+        let class = |g: Id<GNode>| {
+            self.own_type_class(g)
+                .expect("DCM2_equal_t_occ::prune_d_or_ep (0xb0bf10) reads the class of each end")
+        };
+        let identity = |s: &Self| {
+            let id = s.g_nodes[p1].identity_class;
+            if id <= 0 || s.g_nodes[p2].identity_class != id {
+                return 0;
+            }
+            if s.type_classes.class(class(p1)).includes_contradiction() {
+                0
+            } else {
+                2
+            }
+        };
+        // The flag F of the original (v15) is only read in the branch of `LABEL_34`.
+        let kind = match (k1, k2) {
+            (COINCIDENT, TANGENT) | (TANGENT, COINCIDENT) => COINCIDENT,
+            (COINCIDENT, COINCIDENT) if gk(p1) == gk(p2) => {
+                let (h, pushed) = if rigid(d2) {
+                    if rigid(d1) {
+                        return (0, None, Vec::new());
+                    }
+                    (a1, d2)
+                } else {
+                    (a2, d1)
+                };
+                return (identity(self), Some(h), vec![pushed]);
+            }
+            (COINCIDENT, COINCIDENT) => COINCIDENT,
+            (TANGENT, TANGENT) if gk(p1) == 1 && gk(p2) == 1 => {
+                return (identity(self), Some(a2), vec![d1]);
+            }
+            (TANGENT, TANGENT) => TANGENT,
+            _ => return (0, None, Vec::new()),
+        };
+        let (c1, c2) = (class(p1), class(p2));
+        let classes = &self.type_classes;
+        if classes.class(c1).includes_contradiction() || classes.class(c2).includes_contradiction() {
+            return (0, None, Vec::new());
+        }
+        let k = self
+            .constrained_by(c1, c2, kind)
+            .unwrap_or_else(|e| panic!("DCM2_type_class::constrained of DCM2_equal_t_occ::prune_d_or_ep stops at {e}"));
+        let Some(k) = k else {
+            return (0, None, Vec::new());
+        };
+        let x = self.bonds[k].d_node;
+        let (j1, j2) = (!rigid(d1), !rigid(d2));
+        let mut label_34 = rigid(x);
+        if !label_34 && (j1 || j2) && self.d_nodes[x].kind.0 == COINCIDENT {
+            let first = self.d_nodes[x].bonds[0];
+            let (e1, e2) = (self.bonds[first].g_node, self.other_node(first));
+            label_34 =
+                (gk(e1) == 1 && self.conic_tangent_with(e1, e2)) || (gk(e2) == 1 && self.conic_tangent_with(e2, e1));
+        }
+        if label_34 {
+            super::t_node_stop(
+                "the branch of LABEL_34 (can_prune_tangent) of DCM2_equal_t_occ::prune_d_or_ep",
+                0xb0_bf10,
+            );
+        }
+        let pair = self.bonds[k].pair.expect("a bond of a d node has the other bond (+64)");
+        let code = if self.bonds[k].t_node.is_some() || self.bonds[pair].t_node.is_some() {
+            2
+        } else {
+            1
+        };
+        (code, Some(k), vec![d1, d2])
+    }
+
+    /// `DCM2_equal_t_occ::conic_tangent_with(line, g)` (0xb06a30): the walk of the bond items of the class of the line
+    /// `line` from the head for a TANGENT to a conic whose control points include `g`. O(b) in the items.
+    ///
+    /// An item whose d node is a TANGENT and is not passive (slot 106, [`Self::d_passive`]) goes to the test of
+    /// `DCM2_d_node::tangent_alignment` (0x407e40, 3) and of the class of the other end with the mask 4353 (a
+    /// conic). With no such item, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an active TANGENT item to a conic class: the test of the control points of the conic
+    /// (`DCM2_conic_g_node_data::control_point`, `same_point_class`, and slot 32 of their classes) has no port.
+    fn conic_tangent_with(&self, line: Id<GNode>, g: Id<GNode>) -> bool {
+        let _ = g;
+        let class = self
+            .own_type_class(line)
+            .expect("DCM2_equal_t_occ::conic_tangent_with (0xb06a30) reads the class of the line");
+        for &t in &self.type_classes.class(class).items {
+            let d = self.bonds[self.type_classes.items[t].bond].d_node;
+            if self.d_nodes[d].kind.0 != TANGENT || self.d_passive(d) {
+                continue;
+            }
+            let conic = self
+                .other_end_class(t)
+                .is_some_and(|c| self.type_classes.class(c).kind().0 == 4353);
+            if conic {
                 super::t_node_stop(
-                    "DCM2_equal_t_occ::prune_d_or_ep of DCM2_equal_t_occ::prune_triangles",
-                    0xb0_a3d0,
+                    "the control points of a conic of DCM2_equal_t_occ::conic_tangent_with",
+                    0xb0_6a30,
                 );
             }
         }
+        false
     }
 }
 

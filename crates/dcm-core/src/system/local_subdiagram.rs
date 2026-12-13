@@ -418,7 +418,8 @@ impl<F: Application> System<F> {
     ///   the generated CAD model of seed 12854: the ellipse with a CONCENTRIC, a COINCIDENT, and a MAJOR_RADIUS gives 23.
     ///   With the byte +3677 the code is 0 (the CAD seeds 13115 and 2382). A spline (5) with the solving mode 0 gives
     ///   the code of [`Self::local_subdiagram_resolvable`] (the CAD seeds 2932 and 13271: 0). The other parametrics
-    ///   are [`Self::parametric_numerical_resolvable`].
+    ///   are [`Self::parametric_numerical_resolvable`]. The default of the switch (the type 22, a t node of the type
+    ///   27, and each other type) gives the code of [`Self::local_subdiagram_resolvable`], as V ≠ 0 does.
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130): the circle 12 (V = 1) gives 0, because its walk fails at
     /// its fourth bond, and the point 9 (V = 1) gives 23. In `x2_comsol_fillet` (step 1135) each call gives 0: the
@@ -426,8 +427,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For V = 0 and the types 22 and more than 26 (task N.3). Also for the panics of
-    /// [`Self::local_subdiagram_resolvable`] and [`Self::parametric_numerical_resolvable`].
+    /// For the panics of [`Self::local_subdiagram_resolvable`] and [`Self::parametric_numerical_resolvable`].
     #[must_use]
     pub fn locally_numerical_resolvable(&self, g: Id<GNode>, v: i32) -> i32 {
         if v != 0 {
@@ -439,7 +439,9 @@ impl<F: Application> System<F> {
             3 => self.local_subdiagram_resolvable_with(g, self.n_constraints(g, true) > 5),
             5 if self.spline(g).solving_mode == 0 => self.local_subdiagram_resolvable(g),
             4..=6 => self.parametric_numerical_resolvable(g),
-            t => panic!("locally_numerical_resolvable (0x909090) of the type {t} with V = 0 comes with task N.3"),
+            // The default of the switch (the types 22, 27, and each other type) goes to `LABEL_4`: the local
+            // subdiagram with the bytes +3676 and +3677 clear, as for V ≠ 0.
+            _ => self.local_subdiagram_resolvable(g),
         }
     }
 

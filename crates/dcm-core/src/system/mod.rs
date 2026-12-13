@@ -422,6 +422,10 @@ pub struct Partition {
     pub changed_in_drag: bool,
     /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
     pub global_data: prepare::GlobalData,
+    /// The count of the rigid d nodes of the global data (+128 of `DCM2_global_data`), which the count loops of
+    /// `pre_process_constraints` (0x644050) write after `DCM2_global_data::zero`: the argument a3 of
+    /// `DCM2_prune_rigid_dimensions` (0x4fad80), which returns at once with 0
+    pub rigid_dimensions: i32,
     /// The pairs of parallel classes of the bad data of the global data (+224, `DCM2_baddata`, the two int vectors
     /// +48 and +104): `set_conflicting_par_nos` (0x2b3830) of a conflict in `partition_parallels` adds a pair that is
     /// not in the list, to a maximum of 0x7FFF pairs. `DCM2_baddata::zero` (0x2b3820) empties it in
@@ -674,6 +678,7 @@ impl Partition {
             changed_status_copy: 0,
             changed_in_drag: false,
             global_data: prepare::GlobalData::default(),
+            rigid_dimensions: 0,
             conflicting_par_nos: Vec::new(),
             mode: 1,
             compute_statuses: false,

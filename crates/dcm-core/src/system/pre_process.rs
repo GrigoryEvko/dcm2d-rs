@@ -100,7 +100,10 @@ impl<F: Application> System<F> {
     ///    `conic_process`.
     /// 2. The count loops over `dimension_list`, the list +2392, and (with manager globals byte +19) the lists +160
     ///    and +184. They add 1 to global data +128 for a rigid d node with no actual d node (slot 69 gives null), and
-    ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port does not keep the two counts.
+    ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port keeps +128 for `dimension_list`
+    ///    ([`super::Partition::rigid_dimensions`]): slot 69 reads the v node +128 (`DCM2_ap_node`), which is
+    ///    null in the slice, the list +2392 (the PGM loop d nodes) is empty, and only `DCM2_prune_rigid_dimensions`
+    ///    reads the count, without the byte +19. The port does not keep +132.
     /// 3. `pre_process_bf_bonds` (0x6327b0): ported, refer to [`Self::pre_process_bf_bonds`].
     /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
     ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). Refer to the module `directed`
@@ -151,6 +154,11 @@ impl<F: Application> System<F> {
     /// `mark_unresolvable_identities`.
     pub fn pre_process_constraints(&mut self, p: Id<Partition>) {
         self.process_conic_constraints(p);
+        let rigid = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions)
+            .into_iter()
+            .filter(|&d| self.d_nodes[d].rigid)
+            .count();
+        self.partitions[p].rigid_dimensions = i32::try_from(rigid).expect("a count of d nodes is an int");
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_parameter_constraints(p);

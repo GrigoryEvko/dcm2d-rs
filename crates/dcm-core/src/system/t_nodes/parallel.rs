@@ -220,16 +220,16 @@ impl<F: Application> System<F> {
     ///
     /// - A class with a state that is not 0 (`DCM2_type_class::fc_state`, 0xb327a0): with no I, or a fixed I (+140
     ///   is 0), `DCM2_t_node::original_bond_pruned` (0xaff100).
-    /// - The state 0: with an I, `DCM2_ic_t_node::is_defined_elsewhere` (0xb023d0) of I, and then
-    ///   `original_bond_pruned`.
+    /// - The state 0: with an I, `DCM2_ic_t_node::is_defined_elsewhere` (0xb023d0, [`Self::is_defined_elsewhere`]) of
+    ///   I, and then `original_bond_pruned`.
     ///
     /// `original_bond_pruned` erases the t star (slot 21 of +536), writes null into +536 and 1 into +580: this is
     /// [`Self::prune_t_star`], and the port does not keep +580.
     ///
     /// # Panics
     ///
-    /// For a t node with no type class (the original reads a null pointer), and for an ic t node in the state 0:
-    /// `is_defined_elsewhere` makes a `RESOLVING_DEPENDENCE` and has no port.
+    /// For a t node with no type class (the original reads a null pointer), and for the panics of
+    /// [`Self::is_defined_elsewhere`].
     fn process_t_node_in_parallel_with_dependence(&mut self, t: Option<Id<GNode>>) {
         let Some(t) = t else {
             return;
@@ -243,19 +243,41 @@ impl<F: Application> System<F> {
         }
         let ic = self.ic_t_node(t);
         if class.state == FcState::Free {
-            if ic.is_none() {
+            let Some(i) = ic else {
                 return;
-            }
-            super::t_node_stop(
-                "DCM2_ic_t_node::is_defined_elsewhere (the RESOLVING_DEPENDENCE) of \
-                 t_node_prune_in_parallel_with_dependence",
-                0xb0_23d0,
-            );
+            };
+            self.is_defined_elsewhere(i);
+            self.prune_t_star(t);
+            return;
         }
         if ic.is_some_and(|i| self.g_nodes[i].fixed != FixedState::FIXED) {
             return;
         }
         self.prune_t_star(t);
+    }
+
+    /// `DCM2_ic_t_node::is_defined_elsewhere()` (0xb023d0) of the ic t node `i`: the `RESOLVING_DEPENDENCE` of `i` on
+    /// its curve. O(b·(m + b)) for the type classes of the new d node.
+    ///
+    /// 1. Slot 91 of `i` (`DCM2_t_node::freeze(false)`, 0xb033c0, [`Self::freeze_t_node`]).
+    /// 2. Slot 377 of `i` is `DCM2_t_node::parametric` (0xafdb80), thus the function reads it inline: the g node of
+    ///    the bond (+528), else +552, else +608 with bit 0 of +492 ([`Self::t_parametric`]).
+    /// 3. `make_constraint(RESOLVING_DEPENDENCE, curve, null, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0): the
+    ///    null list is the system dimension list (+144). The type 66 has no class step
+    ///    ([`Self::make_constraint_without_class_step`]).
+    ///
+    /// # Panics
+    ///
+    /// For an ic t node with no curve (the original makes a d node to a null node), and for the panics of the called
+    /// functions.
+    fn is_defined_elsewhere(&mut self, i: Id<GNode>) {
+        self.freeze_t_node(i);
+        let curve = self
+            .t_parametric(i)
+            .expect("DCM2_ic_t_node::is_defined_elsewhere (0xb023d0) of an ic t node with a curve");
+        let p = self.partition_of(i);
+        let list = self.partitions[p].system_dimensions;
+        let _ = self.make_constraint_without_class_step(p, i, curve, ConstraintKind::RESOLVING_DEPENDENCE, list);
     }
 
     /// Slot 384 of the t node `t` (`ic_t_node`): the node itself for a `DCM2_ic_t_node` (0xb04a70), and null for a

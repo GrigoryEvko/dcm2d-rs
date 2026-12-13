@@ -452,17 +452,54 @@ impl<F: Application> System<F> {
             .is_some()
     }
 
-    /// `DCM2_t_node_occ_base::equal_t_chirality_ok(a1, a2)` (0xb07ce0) of the bonds `a1` and `a2`.
+    /// `DCM2_t_node_occ_base::equal_t_chirality_ok(a1, a2)` (0xb07ce0) of the bonds `a1` and `a2` on curves. O(1).
+    ///
+    /// The function sets the g2 globals status 11 (`DCM2_apply_transforms(11, .., 1)`) for its run. The object at the
+    /// system +3280 is null in the port, thus the branch of `parameters_within_resolution` does not occur. With T1
+    /// and T2 the types of the d nodes of `a1` and `a2` (+236):
+    ///
+    /// - Two COINCIDENT d nodes: `DCM2_st_same_coincident` (0xa8bb90) of the bond data (slot 326,
+    ///   `load_into_bond(b, h, null, false)`) of the other bonds (+64) of `a1` and `a2`. Their partners (+8 of the
+    ///   bond data) are the curves of `a1` and `a2`. The port has the case of an ellipse partner and of two locked
+    ///   partner ends ([`Self::st_same_coincident_of_ellipse_in`] in the status 11).
+    /// - A COINCIDENT and a TANGENT: `DCM2_st_same_point_tangent(coincident, tangent, true)` (0xa8c130) of the bond
+    ///   data of `a1` and `a2`.
+    /// - Two TANGENT d nodes: `DCM2_st_same_tangent_on_one` (0xa86910) for two different classes of the other bonds,
+    ///   else `DCM2_st_same_tangent` (0xa8af00) with `line_coi_to_po_dependee` (0xb08190) of the two bonds.
+    /// - Each other pair of types gives `false`.
+    ///
+    /// Measured with `gdb` in the `feat` seeds 1668, 4844, and 4940 (153 calls): each call has two COINCIDENT d nodes
+    /// with points at the other ends of one ellipse, and the result 1.
     ///
     /// # Panics
     ///
-    /// Always: the bond data of the two bonds (slot 326 of the d nodes) and the tests `DCM2_st_same_point_tangent`,
-    /// `DCM2_st_same_coincident`, and `DCM2_st_same_tangent` have no port.
-    pub(super) fn equal_t_chirality_ok(&self, _a1: Id<Bond>, _a2: Id<Bond>) -> bool {
-        super::t_node_stop(
-            "DCM2_t_node_occ_base::equal_t_chirality_ok (the bond data and the DCM2_st_same tests)",
-            0xb0_7ce0,
-        )
+    /// For the cases of `DCM2_st_same_coincident` with no ellipse partner and no two locked partner ends, and for the
+    /// cases of a TANGENT (`DCM2_st_same_point_tangent` with `a3` set, `DCM2_st_same_tangent_on_one`, and
+    /// `DCM2_st_same_tangent`), which have no port here.
+    pub(super) fn equal_t_chirality_ok(&self, a1: Id<Bond>, a2: Id<Bond>) -> bool {
+        let kind = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind.0;
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        match (kind(a1), kind(a2)) {
+            (COINCIDENT, COINCIDENT) => self
+                .st_same_coincident_of_ellipse_in(pair(a1), pair(a2), crate::model::view::ApplyState(11))
+                .unwrap_or_else(|| {
+                    super::t_node_stop(
+                        "DCM2_st_same_coincident with no ellipse partner of \
+                         DCM2_t_node_occ_base::equal_t_chirality_ok (0xb07ce0)",
+                        0xa8_bb90,
+                    )
+                }),
+            (COINCIDENT, TANGENT) | (TANGENT, COINCIDENT) => super::t_node_stop(
+                "DCM2_st_same_point_tangent with a3 set of DCM2_t_node_occ_base::equal_t_chirality_ok (0xb07ce0)",
+                0xa8_c130,
+            ),
+            (TANGENT, TANGENT) => super::t_node_stop(
+                "DCM2_st_same_tangent_on_one and DCM2_st_same_tangent of \
+                 DCM2_t_node_occ_base::equal_t_chirality_ok (0xb07ce0)",
+                0xa8_af00,
+            ),
+            _ => false,
+        }
     }
 
     /// `DCM2_t_node_occ_base::excluded_case(a1, a2)` (0xb053c0) of the bonds `a1` and `a2`.
@@ -645,6 +682,16 @@ mod tests {
         );
         let off = Vec2::new(-d.y, d.x) * 1.0e-6;
         assert_eq!(ray.identical(&ray_2d(p + off, d), linear, angular), Ok(false));
+    }
+
+    /// The case that `gdb` measured in the `feat` seeds 1668, 4844, and 4940 (153 calls, each with the result 1): two
+    /// COINCIDENT d nodes from points to one ellipse, with free help points. `DCM2_st_same_coincident` of the bond
+    /// data of the points gives 1 for the ellipse partner.
+    #[test]
+    fn two_points_on_one_ellipse_have_the_same_chirality() {
+        let (s, on_curve, _, _) = two_t_nodes();
+        assert!(s.equal_t_chirality_ok(on_curve[0], on_curve[1]));
+        assert!(s.equal_t_chirality_ok(on_curve[1], on_curve[0]));
     }
 
     #[test]

@@ -67,8 +67,8 @@ impl<F: Application> System<F> {
     /// O(n · A) for n nodes and the cost A of one analysis.
     ///
     /// The rule returns at once if the manager globals byte +235 (`preprocess_rigid_dimensions`) is clear, or if a3
-    /// (the global data +128, the count of the rigid d nodes of `pre_process`) is 0. The port does not keep that
-    /// count: a node needs a rigid bond or a rigid radius to go on, thus the count 0 gives no work. The loop walks the
+    /// (the global data +128, the count of the rigid d nodes of `pre_process_constraints`,
+    /// [`Partition::rigid_dimensions`]) is 0. A rigid RADIUS does not count. The loop walks the
     /// unknown list from the head. A node with a rigid d node (+232 bit 0) on one of its first (active count) bonds, or
     /// with a rigid r node on one of its first radius bonds ([`Self::rigid_bond_or_radius`]), goes on:
     ///
@@ -100,11 +100,17 @@ impl<F: Application> System<F> {
     /// loop, the port made none of these resets, and the base point of the line 22 differed by a few ULP after the
     /// next compute.
     ///
+    /// Open (task C.1qk): the `matrix` seed 2098 differs later now, at the index 3260. The original runs the line
+    /// branch 38 times (the lines 3 and 15, `gdb` at 0x4daa20), each with a reset of the help points of the d node 32.
+    /// Then the callbacks `transform` of the parallel lines 1 and 2 in one compute have s = 0x3fb2bfb9111b1c38 and
+    /// 0x3fb2bfb9111b1c34 in the original (4 ULP apart), and 0x3fb2bfb9111b1c38 for the two in the port. The
+    /// earlier transforms of the two lines have the same bits on the two sides.
+    ///
     /// # Panics
     ///
     /// For the panics of the analysis and of the prunes.
     pub(crate) fn prune_rigid_dimensions_third_loop(&mut self, p: Id<Partition>) {
-        if !self.globals.backdoor.preprocess_rigid_dimensions {
+        if !self.globals.backdoor.preprocess_rigid_dimensions || self.partitions[p].rigid_dimensions == 0 {
             return;
         }
         self.ctf_occ = Some(OccStacks::default());
@@ -183,10 +189,16 @@ impl<F: Application> System<F> {
     /// [`Self::occ_point_case`]. O(b).
     ///
     /// The point branch has a port, but it stays behind a named stop at its call site. Measured in the `matrix`
-    /// profile (task C.1qk): with the port, the seeds 2445 and 3228 differ (the callback `circle_allow_zero_radius`
-    /// of another circle, the indexes 326 and 335). In 2445 the original runs the branch 8 times (the point 12 with
-    /// the line 11, `gdb` at the constructor 0x4daa20), its analysis prunes nothing, and its destructor resets the
-    /// help points of the d nodes 32 and 54. The cause of the difference is not found.
+    /// profile (task C.1qk, with `DCM2_prune_rigid_radii`): with the port, the seeds 2445, 2635, 3228, 3289, and
+    /// 4455 go from the stop to a difference, and none agrees. 2445 and 3228 differ at the callback
+    /// `circle_allow_zero_radius` of another circle (the indexes 326 and 335), 2635 at the sequence of the
+    /// `g_status` callbacks (index 518). Measured with `gdb` at the constructor 0x4daa20: in 2445 the original runs the
+    /// branch 8 times (the point 12 with the line 11), its analysis prunes nothing (no `DCM2_constrained_to_fixed::
+    /// prune`, 0x4d8be0), and its destructor resets the help points of the d nodes 32 and 54. In 3228 (the point 23)
+    /// and 3289 (the point 21) the line of the branch is an internal line with no application pointer. In 2635 the
+    /// line branch of the port makes the same analyses and the same help point resets as the original in each of 13
+    /// passes, and the point branch (the point 22 with the line 27) runs 16 times in the original. The cause of the
+    /// differences is not found.
     fn occ_point_has_line(&self, g: Id<GNode>) -> bool {
         let mut stack = Vec::new();
         self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
