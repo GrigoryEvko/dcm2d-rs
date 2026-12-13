@@ -361,8 +361,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the moves of a free set (a CONCENTRIC, a PARALLEL, or a PERPENDICULAR that solves a component: the
-    /// transform of the set, `transforming_set`, and `fixed_set_centre`), `find_concentric_path`,
-    /// `analyse_set_symmetry`, and `analyse_set_t_value`: task K.3.
+    /// transform of the set, `transforming_set`, and `fixed_set_centre`), `find_concentric_path`, and
+    /// `analyse_set_symmetry`: task K.3.
     fn ctf_analyse_set_bond(&mut self, h: Id<Bond>, set: Id<GNode>) -> BondResult {
         let d = self.bonds[h].d_node;
         let m = self.bonds[h].g_node;
@@ -408,8 +408,31 @@ impl<F: Application> System<F> {
             }
             40 => not_ported("analyse_set_symmetry", 0x4e_56e0),
             41 => not_ported("the AXIS_SYMMETRY star d node in analyse_set_bond", 0x4e_5ffd),
-            71 => not_ported("analyse_set_t_value", 0x4d_8760),
+            71 => self.ctf_analyse_set_t_value(m, h),
             _ => BondResult::Nothing,
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_set_t_value(set, h)` (0x4d8760) of the bond `h` of the member `m` to a t
+    /// star d node (the type 71). O(p²) in the degree of a spline for the satisfied test.
+    ///
+    /// If the other two nodes of the star d node of `h` (`DCM2_star_d_node::other_two_nodes`) and the g node of `h`
+    /// have all their components fixed (`all_components_fixed`, 0x4d0a40), `DCM2_t_star::satisfied(0x40000)`
+    /// (0xb2d7f0, [`Self::t_star_satisfied`]) of the star gives 2, else 5. Each other case gives 0: the original
+    /// returns r8d, which it zeroes before the first call of `all_components_fixed` and which that function does not
+    /// write (0x4d87ad).
+    ///
+    /// Measured with `gdb` in the feat session of the seed 1: 28 calls.
+    fn ctf_analyse_set_t_value(&self, m: Id<GNode>, h: Id<Bond>) -> BondResult {
+        let d = self.bonds[h].d_node;
+        let (a, b) = self.star_other_two_nodes(d);
+        if !self.ctf_all_components_fixed(a) || !self.ctf_all_components_fixed(b) || !self.ctf_all_components_fixed(m) {
+            return BondResult::Nothing;
+        }
+        if self.t_star_satisfied(d) {
+            BondResult::Prune
+        } else {
+            BondResult::Inconsistent
         }
     }
 

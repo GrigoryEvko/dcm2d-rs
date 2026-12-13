@@ -268,9 +268,23 @@ impl<F: Application> System<F> {
         EvaluationType::FullEval
     }
 
-    /// `DCM2_idimension_system::set_status_slots_from_current()` (0x81d3e0): `DCM2_s_node::set_status_slots_from_current`
-    /// (0x9d6530) of each s node of the lists of the partition, the high-level list (+2392) last: the internal status
-    /// of the slot of the apply state goes into the three slots and into the two stored statuses. O(n) in the nodes.
+    /// `DCM2_idimension_system::set_status_slots_from_current()` (0x81d3e0): the virtual
+    /// `set_status_slots_from_current` (slot 32) of each s node of the lists of the partition, the high-level list
+    /// (+2392) last. O(n) in the nodes.
+    ///
+    /// Each class first copies its public status into its previous statuses, then calls
+    /// `DCM2_s_node::set_status_slots_from_current` (0x9d6530): the internal status of the slot of the apply state goes
+    /// into the three slots and into the two stored statuses.
+    ///
+    /// - A g node (`DCM2_g_node`, 0x5fadf0, also a variable, an equal size, a t node, and a hub): the status (+496)
+    ///   into +500 and +504, and the under-defined bits (+508) into +512 and +516.
+    /// - A v node (`DCM2_v_node`, 0xb865b0: a d node, an r node, an e node, and a high-level d node): the status (+216)
+    ///   into +220 and +224.
+    /// - A p node (0x857070): the status (+256) into +252 and +260.
+    ///
+    /// `gdb` in the pgm seed 567: `inform_dcm_of_pgm_compute_start(4)` after a `DCM_evaluate` (the last command 1)
+    /// writes the status 11 of a solved point into +500. Thus the next `DCM_undo_evaluation(DCM_UNDO_TO_INITIAL)` keeps
+    /// the status 11 and sends no `g_status` for the point.
     ///
     /// The function reads no node, thus the sequence of the lists does not change the result. The port changes each
     /// node of the partition `p`.
@@ -283,6 +297,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             let node = &mut self.g_nodes[g];
+            node.previous_status = [node.status; 2];
+            node.previous_underdefined = [node.underdefined; 2];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
@@ -292,6 +308,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             let node = &mut self.d_nodes[d];
+            node.previous_status = [node.status; 2];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
@@ -305,12 +322,14 @@ impl<F: Application> System<F> {
         let r_nodes: Vec<_> = self.r_nodes.iter().map(|(r, _)| r).collect();
         for r in r_nodes {
             let node = &mut self.r_nodes[r];
+            node.previous_status = [node.status; 2];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
         let e_nodes: Vec<_> = self.e_nodes.iter().map(|(e, _)| e).collect();
         for e in e_nodes {
             let node = &mut self.e_nodes[e];
+            node.previous_status = [node.status; 2];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
@@ -323,6 +342,7 @@ impl<F: Application> System<F> {
         }
         for n in p_nodes {
             let node = &mut self.p_nodes.nodes[n];
+            node.previous_status = [node.status; 2];
             node.s_status = [node.s_status[k]; 3];
             node.stored_status = [node.s_status[k]; 2];
         }
@@ -330,6 +350,7 @@ impl<F: Application> System<F> {
         if p == self.main {
             for h in self.pgm.order.clone() {
                 let node = &mut self.pgm.nodes[h];
+                node.previous_status = [node.status; 2];
                 node.s_status = [node.s_status[k]; 3];
                 node.stored_status = [node.s_status[k]; 2];
             }
@@ -697,4 +718,40 @@ impl<F: Application> Interface for System<F> {
 fn undo_mode(mode: i32, address: u32) -> dcm_types::enums::UndoMode {
     dcm_types::enums::UndoMode::try_from(ffi::DCM_undo_mode(mode))
         .unwrap_or_else(|_| not_ported(&format!("the undo mode {mode}, which is not a DCM_undo_mode"), address))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::pgm::hub::tests::loop_system;
+    use crate::system::test_app::Shape;
+
+    /// `gdb` in the pgm seed 567: `DCM2_g_node::set_status_slots_from_current` (0x5fadf0) of
+    /// `inform_dcm_of_pgm_compute_start(4)` writes the status 11 of a solved point into +500 (and +504), where the
+    /// first `DCM_evaluate` left 0. The v node override (0xb865b0) copies the status of a d node in the same way.
+    #[test]
+    fn the_status_slots_from_current_copy_the_public_statuses_into_the_previous_statuses() {
+        let shapes = [Shape::Circle([0.0, 0.0], 2.0), Shape::Point([2.0, 0.0])];
+        let (mut s, g, _) = loop_system(&shapes, &[(0, 1)], (None, 0, None));
+        let p = s.main;
+        let node = &mut s.g_nodes[g[1]];
+        (
+            node.status,
+            node.previous_status,
+            node.underdefined,
+            node.previous_underdefined,
+        ) = (11, [0, 0], 0, [-1, -1]);
+        node.s_status = [12, 16, 16];
+        let d = s
+            .d_nodes
+            .iter()
+            .map(|(d, _)| d)
+            .next()
+            .expect("the loop system has a d node");
+        (s.d_nodes[d].status, s.d_nodes[d].previous_status) = (11, [0, 0]);
+        s.set_status_slots_from_current(p);
+        let node = &s.g_nodes[g[1]];
+        assert_eq!((node.previous_status, node.previous_underdefined), ([11, 11], [0, 0]));
+        assert_eq!((node.s_status, node.stored_status), ([12; 3], [12; 2]));
+        assert_eq!(s.d_nodes[d].previous_status, [11, 11]);
+    }
 }

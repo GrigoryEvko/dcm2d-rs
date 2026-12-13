@@ -6,6 +6,7 @@ use dcm_frustum::app::Application;
 use super::interface::DArg;
 use super::not_ported;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::edit::status_slot;
 use crate::system::nodes::{DNode, FixedState, GNode};
@@ -526,12 +527,18 @@ impl<F: Application> System<F> {
     /// 0x816740: the substitute of `g` (`DCM2_idimension_system::find_substitute`, which reads the stack +2408, and
     /// the dependee solver +2864) gives the geometry, then slot 50, 51, 52 (`(true, true)`, normalised as a
     /// `D3U_dir2`), 53, or 54 with `true`. The two stacks of the substitutes exist only during the solve of a
-    /// partition, thus the geometry is that of `g`. The result is the pair of coordinates (the radius in the first).
+    /// partition, thus the geometry is that of `g`. The result is the pair of coordinates (a radius in the first).
     /// O(1).
+    ///
+    /// The slots 177 thru 180 of an ellipse take the same steps (`ellipse_centre` 0x812b00, `ellipse_direction`
+    /// 0x812b80, `ellipse_major_radius` 0x812bf0, and `ellipse_minor_radius` 0x812c50, with the manager functions
+    /// `ellipse_centre`, `ellipse_direction`, `ellipse_major_radius`, and `ellipse_minor_radius`): slot 55, 56
+    /// (`(true, true)`, normalised as a `D3U_dir2`), 57, or 58 of the geometry with `true`.
     ///
     /// # Panics
     ///
-    /// In a compute of the PGM (the manager globals byte +370), where the substitutes can exist.
+    /// In a compute of the PGM (the manager globals byte +370), where the substitutes can exist, and for the slots 177
+    /// thru 180 of a geometry that is not an ellipse of its own (an offset ellipse and a copy have other slots).
     #[must_use]
     pub fn pgm_geometry_read(&self, index: usize, g: Id<GNode>) -> [f64; 2] {
         if self.pgm.in_compute {
@@ -542,13 +549,204 @@ impl<F: Application> System<F> {
         }
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
+        if (177..=180).contains(&index)
+            && (geometry.kind != GeometryKind::ELLIPSE || self.geometry(g).original.is_some())
+        {
+            not_ported(
+                "an ellipse read of the interface (the slots 177 thru 180) of a geometry that is not an ellipse",
+                0x81_2b00,
+            );
+        }
         let v = match index {
             172 | 175 => geometry.value(&view),
             173 => geometry.line_base_point(&view),
             174 => geometry.line_direction(&view, true, true).normalised(),
+            177 => geometry.ellipse_centre(&view, true),
+            178 => geometry.ellipse_direction(&view, true, true).normalised(),
+            179 => return [geometry.ellipse_major_radius(&view, true), 0.0],
+            180 => return [geometry.ellipse_minor_radius(&view, true), 0.0],
             _ => return [geometry.radius(&view), 0.0],
         };
         [v.x, v.y]
+    }
+
+    /// Slot 181 `parametric_limits(&hi, &lo, g)` (0x812cb0): `DCM2_idim_sys_manager::external_parameter_limits`
+    /// (0x816b20) on the substitute of `g`, as [`Self::pgm_geometry_read`]: slot 66 of the geometry
+    /// (`parametric_limits`), and if its result is `false`, slot 68 (`external_parameter_limits`). The result is the
+    /// two limits (hi, lo) and the result byte of the slot. O(1).
+    ///
+    /// The interface disables the extensions of the geometry (`DCM2_disable_parametric_extensions`) if an extension
+    /// (slots 108 and 109) has the byte +41. A geometry of the port has no extension, thus slot 66 gives the limits
+    /// with no extension. An ellipse gives 2π and 0.0 with `false` (0x43c250), and slot 68 of an ellipse (0x43dd50)
+    /// gives the same with `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a null node and a node that is not a geometry (the result 0 with no output), in a compute of the PGM, and
+    /// for slot 68 of a curve that is not an ellipse (the knots of a spline and slot 70).
+    #[must_use]
+    pub fn pgm_parametric_limits(&self, g: Option<Id<GNode>>) -> (f64, f64, u8) {
+        let Some(g) = g.filter(|&g| !self.geometry(g).is_not_geometry()) else {
+            not_ported(
+                "parametric_limits of a null node or of a node that is not a geometry (no output)",
+                0x81_2cb0,
+            );
+        };
+        if self.pgm.in_compute {
+            not_ported(
+                "a geometry read of the interface in a compute of the PGM (find_substitute with the stack +2408)",
+                0x81_6b20,
+            );
+        }
+        let geometry = self.bond_geometry(g);
+        if !matches!(
+            geometry.kind,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+        ) {
+            not_ported(
+                "parametric_limits of a geometry that is not an ellipse, a spline, a conic, or a parametric curve",
+                0x81_6b20,
+            );
+        }
+        let limits = geometry.spline_limits();
+        if limits.limited {
+            return (limits.hi, limits.lo, 1);
+        }
+        if geometry.kind != GeometryKind::ELLIPSE {
+            not_ported(
+                "external_parameter_limits (slot 68) of a curve with no limits that is not an ellipse",
+                0x81_6b20,
+            );
+        }
+        (limits.hi, limits.lo, 0)
+    }
+
+    /// Slot 182 `parametric_accuracy(g, &accuracy)` (0x80e9e0): `None` (the result 0 with no output) for a null node,
+    /// a node that is not a geometry, and a geometry that is not a parametric curve of the application (the type 4).
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve of the application: slot 187 of the geometry (`parametric_accuracy`).
+    #[must_use]
+    pub fn pgm_parametric_accuracy(&self, g: Option<Id<GNode>>) -> Option<f64> {
+        let g = g?;
+        let geometry = self.geometry(g);
+        if geometry.is_not_geometry() || geometry.kind != GeometryKind::PARAMETRIC {
+            return None;
+        }
+        not_ported(
+            "parametric_accuracy of a parametric curve of the application (slot 187 of the geometry)",
+            0x80_e9e0,
+        );
+    }
+
+    /// Slot 183 `parametric_is_periodic(g)` (0x80ea80): the opposite of slot 70 of the geometry (`has_limits`). O(1).
+    ///
+    /// An ellipse (0x43d9d0) has limits only with an extension, which a geometry of the port does not have, thus the
+    /// result is 1. A spline, a conic, and a parametric curve (`DCM2_parametric::has_limits`, 0x7704f0) have limits
+    /// with the byte +424 (the result of slot 66) or with an extension.
+    ///
+    /// # Panics
+    ///
+    /// For a null node (the original reads through it), and for a geometry that is not an ellipse, a spline, a conic,
+    /// or a parametric curve.
+    #[must_use]
+    pub fn pgm_parametric_is_periodic(&self, g: Option<Id<GNode>>) -> u8 {
+        let Some(g) = g.filter(|&g| !self.geometry(g).is_not_geometry()) else {
+            not_ported(
+                "parametric_is_periodic of a null node or of a node that is not a geometry",
+                0x80_ea80,
+            );
+        };
+        let geometry = self.bond_geometry(g);
+        match geometry.kind {
+            GeometryKind::ELLIPSE => 1,
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC => {
+                u8::from(!geometry.spline_limits().limited)
+            }
+            _ => not_ported(
+                "parametric_is_periodic of a geometry that is not an ellipse, a spline, a conic, or a parametric curve",
+                0x80_ea80,
+            ),
+        }
+    }
+
+    /// Slot 184 `parametric_is_regenerated(g)` (0x812de0): `DCM2_g_node::a_regenerated_parametric(g, false)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a null node (the original reads through it).
+    #[must_use]
+    pub fn pgm_parametric_is_regenerated(&self, g: Option<Id<GNode>>) -> u8 {
+        let Some(g) = g else {
+            not_ported("parametric_is_regenerated of a null node", 0x81_2de0);
+        };
+        u8::from(self.a_regenerated_parametric(g, false))
+    }
+
+    /// Slot 185 `parametric_period(g)` (0x812e30): `DCM2_idim_sys_manager::parametric_period` (0x816c00), slot 71
+    /// of the geometry of the substitute of `g` (refer to [`Self::pgm_geometry_read`]), or 0.0 for a null node. A
+    /// conic gives 0.0 (`DCM2_conic::parametric_period`, 0x3056c0), and the other curves the period of
+    /// `BondGeometry::parametric_period`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// In a compute of the PGM, and for a geometry that is not an ellipse, a spline, a conic, or a parametric curve.
+    #[must_use]
+    pub fn pgm_parametric_period(&self, g: Option<Id<GNode>>) -> f64 {
+        let Some(g) = g else {
+            return 0.0;
+        };
+        if self.pgm.in_compute {
+            not_ported(
+                "a geometry read of the interface in a compute of the PGM (find_substitute with the stack +2408)",
+                0x81_6c00,
+            );
+        }
+        let geometry = self.bond_geometry(g);
+        match geometry.kind {
+            GeometryKind::CONIC => 0.0,
+            GeometryKind::ELLIPSE | GeometryKind::SPLINE | GeometryKind::PARAMETRIC => geometry.parametric_period(),
+            _ => not_ported(
+                "parametric_period of a geometry that is not an ellipse, a spline, a conic, or a parametric curve",
+                0x81_6c00,
+            ),
+        }
+    }
+
+    /// Slot 186 `parametric_direction(&d, g)` (0x812e90): `DCM2_idim_sys_manager::parametric_direction`, slot 65 of
+    /// the geometry of the substitute of `g` (refer to [`Self::pgm_geometry_read`]) with `(true, true)`, as a
+    /// `D3U_dir2` (0xb5b430). A null node gives the start value (1, 0). O(1), plus the evaluator of a spline.
+    ///
+    /// # Panics
+    ///
+    /// In a compute of the PGM, and for a geometry that is not a spline, a conic, or a parametric curve (slot 65 of
+    /// an ellipse is `DCM2_parametric::parametric_direction`, 0x771b40, which the port has for no ellipse).
+    #[must_use]
+    pub fn pgm_parametric_direction(&self, g: Option<Id<GNode>>) -> [f64; 2] {
+        let Some(g) = g else {
+            return [1.0, 0.0];
+        };
+        if self.pgm.in_compute {
+            not_ported(
+                "a geometry read of the interface in a compute of the PGM (find_substitute with the stack +2408)",
+                0x81_2e90,
+            );
+        }
+        let geometry = self.bond_geometry(g);
+        if !matches!(
+            geometry.kind,
+            GeometryKind::SPLINE | GeometryKind::CONIC | GeometryKind::PARAMETRIC
+        ) {
+            not_ported(
+                "parametric_direction of a geometry that is not a spline, a conic, or a parametric curve",
+                0x81_2e90,
+            );
+        }
+        let view = self.bond_globals().view;
+        let d = geometry.direction(&view).normalised();
+        [d.x, d.y]
     }
 
     /// Slot 98 `has_undo_for_dynamic_set(g, &set)` (0x811290): bit 0 of the flag word +372 of the geometry of `g`
@@ -774,6 +972,49 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slots 177 thru 180 of the pgm seed 2009 (the log entries 1031 thru 1038 of the original): the ellipse
+    /// `ptr#4` in the state 0 gives its cached centre, its direction as a unit vector, and its two radii.
+    #[test]
+    fn the_ellipse_reads_give_the_cached_values_of_the_state_0() {
+        use crate::system::test_app::Shape;
+        let d = [
+            f64::from_bits(0x3fb9_6331_6ea1_6aa8),
+            f64::from_bits(0x3fef_d79e_23a8_e60e),
+        ];
+        let (a, b) = (
+            f64::from_bits(0x3ffc_806f_a2e3_565a),
+            f64::from_bits(0x3ff3_89f0_968e_1efb),
+        );
+        let shapes = [Shape::Ellipse([129.0, 0.5], d, a, b), Shape::Point([2.0, 0.0])];
+        let (s, g, _) = crate::pgm::hub::tests::loop_system(&shapes, &[(0, 1)], (None, 0, None));
+        assert_eq!(s.pgm_geometry_read(177, g[0]), [129.0, 0.5]);
+        assert_eq!(s.pgm_geometry_read(178, g[0]), d);
+        assert_eq!(s.pgm_geometry_read(179, g[0]), [a, 0.0]);
+        assert_eq!(s.pgm_geometry_read(180, g[0]), [b, 0.0]);
+    }
+
+    /// The parametric slots of an ellipse with no extension: slot 181 gives 2π and 0.0 with the result 0
+    /// (`DCM2_ellipse::parametric_limits`, 0x43c250, then `external_parameter_limits`, 0x43dd50), slot 182 gives no
+    /// output, slot 183 gives 1 (no limits, 0x43d9d0), slot 184 gives 0, slot 185 gives 2π (0x43c310), and a null node
+    /// gives 0.0 for slot 185 and the start value (1, 0) for slot 186.
+    #[test]
+    fn the_parametric_slots_of_an_ellipse_give_its_period_and_no_limits() {
+        use crate::system::test_app::Shape;
+        let shapes = [
+            Shape::Ellipse([1.0, 2.0], [1.0, 0.0], 3.0, 2.0),
+            Shape::Point([4.0, 2.0]),
+        ];
+        let (s, g, _) = crate::pgm::hub::tests::loop_system(&shapes, &[(0, 1)], (None, 0, None));
+        let tau = core::f64::consts::TAU;
+        assert_eq!(s.pgm_parametric_limits(Some(g[0])), (tau, 0.0, 0));
+        assert_eq!(s.pgm_parametric_accuracy(Some(g[0])), None);
+        assert_eq!(s.pgm_parametric_is_periodic(Some(g[0])), 1);
+        assert_eq!(s.pgm_parametric_is_regenerated(Some(g[0])), 0);
+        assert_eq!(s.pgm_parametric_period(Some(g[0])), tau);
+        assert_eq!(s.pgm_parametric_period(None), 0.0);
+        assert_eq!(s.pgm_parametric_direction(None), [1.0, 0.0]);
+    }
 
     #[test]
     fn the_behaviour_version_is_greater_only_than_an_earlier_version() {
