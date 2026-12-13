@@ -518,17 +518,37 @@ pub(crate) fn plain_dimension_points(
     linear: f64,
     globals: Option<&BondGlobals>,
 ) -> i32 {
-    let (p, q, failed) = near_point(g2, g1, view, linear, globals);
-    if root == 0 {
+    let (result, points) = plain_dimension_points_of(g1, g2, root, view, linear, globals);
+    if let Some((p, q)) = points {
         h1.new_vector(p);
         h2.new_vector(q);
-        return if failed { 0 } else { 3 };
+    }
+    result
+}
+
+/// The body of [`plain_dimension_points`]: the result, and the near points p on g1 and q on g2 that go into h1 and h2
+/// (`new_vector`), or `None` if the original writes no help point (a failure with a root other than 0). The two
+/// points are the near points of g2 and g1, not the vectors of the help points. O(1), plus the near point of an
+/// ellipse.
+///
+/// # Panics
+///
+/// As [`plain_dimension_points`].
+pub(crate) fn plain_dimension_points_of(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: i32,
+    view: &ViewContext,
+    linear: f64,
+    globals: Option<&BondGlobals>,
+) -> (i32, Option<(Vec2, Vec2)>) {
+    let (p, q, failed) = near_point(g2, g1, view, linear, globals);
+    if root == 0 {
+        return (if failed { 0 } else { 3 }, Some((p, q)));
     }
     if failed {
-        return 0;
+        return (0, None);
     }
-    h1.new_vector(p);
-    h2.new_vector(q);
     let [s1, s2, _] = CircleRoot(root).signs();
     let (first, second) = (has_radius(g1), has_radius(g2));
     let (a, ra) = if first {
@@ -548,7 +568,7 @@ pub(crate) fn plain_dimension_points(
         (true, false) => s1 + m1 != 0,
         (true, true) => s1 + m1 != 0 || s2 + m2 != 0,
     };
-    if differ { 3 } else { 2 }
+    (if differ { 3 } else { 2 }, Some((p, q)))
 }
 
 /// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) with the two tolerances, for the help point of

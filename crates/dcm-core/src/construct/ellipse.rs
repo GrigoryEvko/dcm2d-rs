@@ -621,7 +621,7 @@ pub fn ellipse_line_normal_np(
 
 /// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
 /// `sincos(t)` and (A, B) of [`BondGeometry::ellipse_vectors`]. O(1).
-pub(super) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
+pub(crate) fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
     let (s, c) = d3u::maths::sincos(t);
     let (major, minor) = g.ellipse_vectors(ctx);
     (-major) * s + minor * c
@@ -3061,6 +3061,42 @@ mod tests {
         let target = (w1 - w2).length();
         let (result, corrected) = point_ellipse_correct_dimension_points(&ellipse(), &l, &data, target, &g);
         assert_eq!((result, corrected), (1, help));
+    }
+
+    /// `DCM2_get_dimension_points` (0x38dea0) with the help points of each type
+    /// ([`crate::measure::help_point::get_dimension_points`]) gives the bits of [`point_ellipse_dimension_points`]
+    /// for a point and the ellipse and for the ellipse and a line, with bit 0 of the end set and clear.
+    #[test]
+    fn the_general_dimension_points_agree_with_the_paths_of_a_point_or_a_line_and_the_ellipse() {
+        use crate::measure::correct_points::PointTolerances;
+        use crate::measure::help_point::{HelpPoint, get_dimension_points};
+        let g = globals();
+        let ctx = g.view;
+        let tol = PointTolerances {
+            linear: g.linear,
+            accuracy: g.accuracy,
+            prepare_undone: false,
+            circle_help_points: true,
+        };
+        let l = crate::construct::bond::tests::line((0.0, 5.0), (1.0, 0.0));
+        let p = point(0.0, 3.0);
+        for mask in [0, 1] {
+            for (g1, g2, end) in [(&p, &ellipse(), 1), (&ellipse(), &l, 0)] {
+                let mut data = data(ConstraintKind::TANGENT, 0.0);
+                let mut e = ParameterEnd::new(false);
+                e.help.base = 1.2;
+                e.mask = mask;
+                data.parameters[end] = Some(e);
+                data.help_points[end] = true;
+                let (points, w1, w2, _) = point_ellipse_dimension_points(g1, g2, &data, &ctx, Some(&g));
+                let (mut h1, mut h2) = (HelpPoint::stack(g1.kind, false), HelpPoint::stack(g2.kind, false));
+                let result = get_dimension_points(g1, g2, &data, 0, &mut h1, &mut h2, &g, tol);
+                assert_eq!(result, points, "the mask {mask} and the end {end}");
+                let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
+                assert_eq!(bits(h1.vector(g1, &g)), bits(w1), "the mask {mask} and the end {end}");
+                assert_eq!(bits(h2.vector(g2, &g)), bits(w2), "the mask {mask} and the end {end}");
+            }
+        }
     }
 
     /// The normal turning point of a line and the ellipse: the tangent at the new parameter is perpendicular to the

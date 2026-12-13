@@ -2997,6 +2997,53 @@ mod tests {
         data
     }
 
+    /// `DCM2_get_dimension_points` (0x38dea0) with the help points of each type
+    /// ([`crate::measure::help_point::get_dimension_points`]) gives the bits of the paths of a spline and a point
+    /// ([`spline_point_dimension_points`], measured in `b3_comsol_spline` and `x2_comsol_spline`) and of a spline and
+    /// a line ([`spline_line_dimension_points`], measured in 30 `wide` sessions), with bit 0 of the end set and clear.
+    #[test]
+    fn the_general_dimension_points_agree_with_the_paths_of_a_spline_and_a_point_or_a_line() {
+        use crate::measure::correct_points::PointTolerances;
+        use crate::measure::help_point::{HelpPoint, get_dimension_points};
+        let g = globals();
+        let state = g.view.state;
+        let tol = PointTolerances {
+            linear: g.linear,
+            accuracy: g.accuracy,
+            prepare_undone: false,
+            circle_help_points: true,
+        };
+        let bits = |v: Vec2| (v.x.to_bits(), v.y.to_bits());
+        let general = |other: &BondGeometry, data: &DimensionData| {
+            let (mut h1, mut h2) = (
+                HelpPoint::stack(GeometryKind::SPLINE, false),
+                HelpPoint::stack(other.kind, false),
+            );
+            let result = get_dimension_points(&cubic(), other, data, 0, &mut h1, &mut h2, &g, tol);
+            (result, h1.parameter(state).to_bits(), bits(h2.vector(other, &g)))
+        };
+        let q = point(2.0, 1.5);
+        for data in [coincident(0, 0.4), solved_coincident(0, 0.4)] {
+            let (points, h1, h2) = spline_point_dimension_points(&cubic(), &q, &data, &g);
+            let expected = (
+                points,
+                h1.parameter(state, true).to_bits(),
+                bits(h2.vector(state, true)),
+            );
+            assert_eq!(general(&q, &data), expected);
+        }
+        let line = crate::construct::bond::tests::line((0.0, 1.5), (1.0, 0.0));
+        for data in [tangent(0.4, false), tangent(0.5, true)] {
+            let (points, h1, h2) = spline_line_dimension_points(&cubic(), &line, &data, &g);
+            let expected = (
+                points,
+                h1.parameter(state, true).to_bits(),
+                bits(h2.vector(state, true)),
+            );
+            assert_eq!(general(&line, &data), expected);
+        }
+    }
+
     #[test]
     fn a_tangent_line_that_no_solve_wrote_gets_the_turning_point_of_the_line() {
         // The cubic has the horizontal tangent at P(0.5) = (2, 1.5).
