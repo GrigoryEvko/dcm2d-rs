@@ -349,21 +349,20 @@ impl<F: Application> System<F> {
     /// ([`crate::measure::correct_points::dm_distance_with_globals`]): a correction other than 0
     /// (`DCM2_correct_dimension_points`, 0x38f3c0) gives m = 0.0, else m comes from the dimension points of the curve and
     /// the circle. A failed measure gives `false`. Then `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) gives `true`
-    /// with no alignment flag (+120 bit 0x40), and the result is L > ||m| − |t||.
+    /// with no alignment flag (+120 bit 0x40). With the flag, the test reads the help points of the measure
+    /// ([`super::satisfied::tangent_alignment_satisfied`]). The result is L > ||m| − |t||, and the result of the
+    /// alignment test.
     ///
     /// # Panics
     ///
-    /// For the alignment flag of the TANGENT (task S.3), and for the panics of the measure.
+    /// For the alignment flag with the help points of `DCM2_m_1d` (task S.3), and for the panics of the measure and of
+    /// the alignment test.
     fn curve_circle_tangent_satisfied(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
-        assert!(
-            node.data.flags & ALIGNMENT_SPECIFIED == 0,
-            "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
-        );
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         let globals = self.bond_globals();
         let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
-        let (measured, m) = crate::measure::correct_points::dm_distance_with_globals(
+        let (measured, m, help) = crate::measure::correct_points::dm_distance_with_help(
             &first,
             &second,
             &node.data,
@@ -373,7 +372,31 @@ impl<F: Application> System<F> {
             &globals,
             self.point_tolerances(),
         );
-        measured && globals.linear > (m.abs() - t.abs()).abs()
+        if !measured {
+            return false;
+        }
+        let satisfied = globals.linear > (m.abs() - t.abs()).abs();
+        if node.data.flags & ALIGNMENT_SPECIFIED == 0 {
+            return satisfied;
+        }
+        let help = help.unwrap_or_else(|| {
+            panic!(
+                "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) with the help points of \
+                 DCM2_m_1d comes with task S.3"
+            )
+        });
+        let (vectors, curve) = self.alignment_help(d, [&first, &second], &help, &globals);
+        let inverted = self.geometry(g2).inversion_376 & super::satisfied::INVERTED != 0;
+        let aligned = super::satisfied::tangent_alignment_satisfied(
+            &node.data,
+            [&first, &second],
+            vectors,
+            curve,
+            inverted,
+            globals.linear,
+            &globals.view,
+        );
+        satisfied && aligned
     }
 
     /// The measure of `DCM2_dm_distance` (0x395570) after a correction with the result 0, for a spline and a point in
