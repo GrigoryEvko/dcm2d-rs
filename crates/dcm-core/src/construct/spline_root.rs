@@ -139,7 +139,8 @@ impl<'a> BondGeometry<'a> {
     ///
     /// A conic with no extension has the limits 1 and 0 (`DCM2_conic::parametric_limits`, 0x305a80). A parametric curve
     /// of the application gives the limits of `DCM2_parametric::parametric_limits` (0x770920). An ellipse gives 2π,
-    /// 0.0, and `false` ([`ParametricLimits::ELLIPSE`]).
+    /// 0.0, and `false` ([`ParametricLimits::ELLIPSE`]). An offset curve, also an offset of an ellipse, gives the
+    /// limits of its base.
     ///
     /// # Panics
     ///
@@ -147,7 +148,7 @@ impl<'a> BondGeometry<'a> {
     /// curve.
     #[must_use]
     pub fn spline_limits(&self) -> ParametricLimits {
-        if is_offset_curve(self.kind) {
+        if is_offset_curve(self.kind) || self.kind == GeometryKind::OFFSET_ELLIPSE {
             // `DCM2_offset_curve::parametric_limits` (0x5d7e90): slot 66 of the base with its extensions off. The port
             // has no extension of an offset curve or of its base.
             return self.offset_base().spline_limits();
@@ -2346,126 +2347,6 @@ pub fn spline_line_correct_dimension_points(
         (-1, h1)
     } else {
         (0, fresh)
-    }
-}
-
-/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a spline or a parametric curve of the
-/// application with a help parameter at the end `end`, and a circle (the types 2 and 12) at the other end. The result
-/// is the result of the original, the help parameter of the curve end, and the help vector of the circle. O(k) in the
-/// iterations of the solve.
-///
-/// The circle has no help point (its type is not in the mask 0x3C107C), thus the steps of the label 17 run:
-///
-/// - Bit 0 of the end set (a solve wrote the parameter): the type bits 0x404 of a circle are in the mask 0x405, thus
-///   the byte `best_code` has no effect. The curve end gets `new_parameter` of `parameter(true)` of the help object of
-///   the end, and the circle gets `DCM2_gm_projected_point` (0x5c4bb0) of P(t) onto the circle, which does not fail.
-///   The type bits of a circle skip the tangent directions. The result is 3.
-/// - Bit 0 clear: the type bits 0x404 of the circle skip the label 42. `DCM2_dm_help_point` (0x38c5c0) gives the help
-///   parameter w of the curve end (`spline_end_help_point`), and the help vector of the circle gets the projection of
-///   P(w) onto the circle. Then `DCM2_gm_turning_point(g1, h1, g2, h2, h1′, h2′, null)` (0x5cf0e0): with the circle
-///   first, `circle_turning_point` (0x5ce3b0) gives the curve to `DCM2_gm_turning_point` with the ends exchanged. The
-///   case of a circle of `DCM2_parametric_turning_point` (0x781de0, `parametric_circle_turning_point` with the mode
-///   0) gives the result 3, with `new_parameter(t)` for the curve end and the point of the circle. A failure gives the
-///   result 0, and the original writes no help point. The original does not call `find_help_points` on this path.
-///
-/// A circle with a help point (its type bit 0x4 is in the mask 0x3C107C) takes the label 42, or the label 56 for a
-/// curve end with bit 0: the help parameter of the curve (of the solve, or of `DCM2_dm_help_point`), and the help
-/// vector of the circle of `DCM2_dm_help_point` ([`crate::measure::dimension_points::dm_help_point_with_byte`]). Each
-/// end has a help object, thus no projection occurs. Then the turning point, and `find_help_points` (0x38a0b0) with
-/// the case 0 of the two points (`circle_help`, the circle root and the tolerances of the caller), which gives the
-/// result. A failed turning point gives 0.
-///
-/// # Panics
-///
-/// For other types (task B.3), for an end with no help parameter (task G.7), for the results 1 and 2 of
-/// `find_help_points` (the cases 1 thru 7 of `DCM2_get_improved_dimension_points` and the label 37 of
-/// `DCM2_dm_distance`, task B.3), and for the panics of [`help_parameter_point`] and of the turning point.
-#[must_use]
-pub fn curve_circle_dimension_points(
-    curve: &BondGeometry,
-    circle: &BondGeometry,
-    data: &DimensionData,
-    end: usize,
-    globals: &BondGlobals,
-    circle_help: (i32, crate::measure::correct_points::PointTolerances),
-) -> (i32, HelpParameter, HelpVector) {
-    let first = end == 0;
-    assert!(
-        matches!(curve.kind, GeometryKind::SPLINE | GeometryKind::PARAMETRIC)
-            && matches!(circle.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
-            && help_point_available_at(data, first, curve.kind),
-        "DCM2_get_dimension_points (0x38dea0) of the types {} and {} with these help points comes with task B.3",
-        curve.kind.0,
-        circle.kind.0
-    );
-    let Some(help) = data.parameters[end] else {
-        panic!("DCM2_get_dimension_points (0x38dea0) of a curve end with no help parameter comes with task G.7")
-    };
-    let ctx = &globals.view;
-    let limits = curve.spline_limits();
-    if help_point_available_at(data, !first, circle.kind) {
-        let mut hs = HelpParameter::new(help.help.unmapped);
-        if help.mask & 1 != 0 {
-            hs.new_parameter(help.help.parameter(ctx.state, true), limits, globals.epsilon);
-        } else {
-            let _ = spline_end_help_point(data, first, &mut hs, limits, globals);
-        }
-        let mut hc = HelpVector::default();
-        let _ = crate::measure::dimension_points::dm_help_point_with_byte(
-            circle,
-            data,
-            !first,
-            &mut hc,
-            ctx,
-            globals.accuracy,
-            globals.prepare_undone,
-        );
-        let t0 = hs.parameter(ctx.state, true);
-        let Some((t, q)) = parametric_circle_turning_point(curve, t0, circle, &hc, globals, 0).0 else {
-            return (0, hs, hc);
-        };
-        let mut hs_out = HelpParameter::new(help.help.unmapped);
-        hs_out.new_parameter(t, limits, globals.epsilon);
-        let mut hc_out = HelpVector::default();
-        hc_out.new_vector(q);
-        let mut hv = HelpVector::default();
-        hv.new_vector(help_parameter_point(curve, &hs_out, ctx));
-        let (root, tol) = circle_help;
-        let result = if first {
-            crate::measure::correct_points::find_help_points(curve, circle, root, &mut hv, &mut hc_out, 0, ctx, tol)
-        } else {
-            crate::measure::correct_points::find_help_points(circle, curve, root, &mut hc_out, &mut hv, 0, ctx, tol)
-        };
-        assert!(
-            result != 1,
-            "the result 1 of find_help_points (0x38a0b0) of a curve and a circle with a help point (the cases 1 thru 7 \
-             of DCM2_get_improved_dimension_points, and the label 37 of DCM2_dm_distance) comes with task B.3"
-        );
-        return (result, hs_out, hc_out);
-    }
-    let project = |h: &HelpParameter| {
-        crate::measure::dimension_points::gm_projected_point(help_parameter_point(curve, h, ctx), circle, globals).0
-    };
-    let mut hc = HelpVector::default();
-    if help.mask & 1 != 0 {
-        let mut hs = HelpParameter::new(help.help.unmapped);
-        hs.new_parameter(help.help.parameter(ctx.state, true), limits, globals.epsilon);
-        hc.new_vector(project(&hs));
-        return (3, hs, hc);
-    }
-    let mut w = HelpParameter::new(help.help.unmapped);
-    let _ = spline_end_help_point(data, first, &mut w, limits, globals);
-    hc.new_vector(project(&w));
-    let t0 = w.parameter(ctx.state, true);
-    let mut hs_out = HelpParameter::new(help.help.unmapped);
-    let mut hc_out = HelpVector::default();
-    match parametric_circle_turning_point(curve, t0, circle, &hc, globals, 0).0 {
-        Some((t, q)) => {
-            hs_out.new_parameter(t, limits, globals.epsilon);
-            hc_out.new_vector(q);
-            (3, hs_out, hc_out)
-        }
-        None => (0, hs_out, hc_out),
     }
 }
 

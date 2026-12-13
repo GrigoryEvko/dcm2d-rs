@@ -443,6 +443,19 @@ const fn ellipse_angle_type(t: i32) -> bool {
     (t.wrapping_sub(4) as u32) <= 1 || t == 1
 }
 
+/// `direction(true, true)` (slot 172) of a line or an ellipse: the transformed, normalised direction of the value.
+/// O(1).
+///
+/// # Panics
+///
+/// For a geometry that is not a line or an ellipse: the callers give only these two.
+fn direction(g: &GeometryValue) -> Vec2 {
+    match *g {
+        GeometryValue::Line { direction, .. } | GeometryValue::Ellipse { direction, .. } => direction,
+        _ => unreachable!("dm_residual (0x3d3320) reads slot 172 only of a line or an ellipse"),
+    }
+}
+
 /// The measure of `dm_residual` (0x3d3320) for a pair with an ellipse end (the type 3). O(1) plus `curve`.
 ///
 /// `curve` gives the point of the ellipse end at its help parameter (refer to [`dm_residual_with_curve`]). The cases of
@@ -457,15 +470,21 @@ const fn ellipse_angle_type(t: i32) -> bool {
 /// | ellipse | line | not an angle type | (σ′·(P1 − q2)) × d2 (LABEL_42), σ′ = −1 for the root 1 |
 /// | line | ellipse | not an angle type | (σ′·(P2 − q1)) × d1 (LABEL_42) |
 /// | ellipse | ellipse | CONCENTRIC (2) | as above (LABEL_75) |
+/// | line or ellipse | line or ellipse | ANGLE, PARALLEL, PERPENDICULAR | the angle of the directions (LABEL_12) |
 ///
 /// The value of slot 169 of an ellipse is its centre (`DCM2_ellipse::value`, 0x43eb00). n is the unit normal (T.y,
 /// −T.x) of the tangent T = P′/|P′|: the division occurs only if |P′| is more than `zero` (10ε of the globals of g1).
 ///
+/// The angle of a line and an ellipse, of an ellipse and a line, or of two ellipses reads `direction(true, true)` (slot
+/// 172) of g1, then of g2: the direction of a line, and the direction of an ellipse (`DCM2_ellipse::direction`,
+/// 0x43ed80, which is `ellipse_direction(true, true)`, slot 56). Then the angle is the angle of two lines
+/// ([`angle_measure`], with the zero test of `zero`).
+///
 /// # Panics
 ///
-/// For the cases that this port does not have: the type 78 (`DCM2_cc_gm_value`), the angle types with an ellipse
-/// (the directions of slot 172), the other types of two ellipses (44, 45, COINCIDENT, and the distance of
-/// `DCM2_dm_get_parameters`), and a spline with an ellipse. Also for the panics of `curve`.
+/// For the cases that this port does not have: the type 78 (`DCM2_cc_gm_value`), the other types of two ellipses
+/// (44, 45, COINCIDENT, and the distance of `DCM2_dm_get_parameters`), and a spline with an ellipse. Also for the
+/// panics of `curve`.
 fn ellipse_residual(
     g1: &GeometryValue,
     g2: &GeometryValue,
@@ -490,7 +509,7 @@ fn ellipse_residual(
         (0 | 2, 3) | (3, 0 | 2) if t == 78 => stop("DCM2_cc_gm_value"),
         (0 | 2, 3) => point_curve_residual(position(g1), curve(false), root, zero),
         (3, 0 | 2) => point_curve_residual(position(g2), curve(true), root, zero),
-        (3, 1) | (1, 3) if ellipse_angle_type(t) => stop("the angle of the directions of slot 172"),
+        (3, 1) | (1, 3) | (3, 3) if ellipse_angle_type(t) => angle_measure(direction(g1), direction(g2), zero),
         (3, 1) => line_curve_residual(*g2, curve(true), root),
         (1, 3) => line_curve_residual(*g1, curve(false), root),
         _ => stop("two curves"),
@@ -1053,18 +1072,21 @@ mod tests {
         assert_eq!(dm_residual_with_curve(&x, &e, C::DISTANCE, 1, 0, E, second), 1.0);
     }
 
+    /// The angle of a line and an ellipse is the angle of their directions (slot 172), as for two lines: the line
+    /// (0, 1) and the ellipse (1, 0) give atan2(−1, 0) + 2π = 3π/2, and the other order π/2. Two parallel directions
+    /// give 0.0, and two ellipses take the same path. No end reads its help parameter.
     #[test]
-    #[should_panic(expected = "dm_residual (0x3d3320) of the types 1 and 3 with the dimension type 1")]
-    fn the_angle_of_a_line_and_an_ellipse_stops() {
-        let _ = dm_residual_with_curve(
-            &line(0.0, 0.0, 1.0, 0.0),
-            &ellipse(0.0, 0.0),
-            ConstraintKind::ANGLE,
-            0,
-            0,
-            E,
-            no_curve,
-        );
+    fn the_angle_of_a_line_and_an_ellipse_reads_the_directions() {
+        use ConstraintKind as C;
+        let (l, e) = (line(0.0, 0.0, 0.0, 1.0), ellipse(2.0, 1.0));
+        let angle =
+            |g1: &GeometryValue, g2: &GeometryValue, kind| dm_residual_with_curve(g1, g2, kind, 0, 0, E, no_curve);
+        assert_eq!(angle(&l, &e, C::ANGLE).to_bits(), (-FRAC_PI_2 + TAU).to_bits());
+        assert_eq!(angle(&e, &l, C::ANGLE).to_bits(), FRAC_PI_2.to_bits());
+        assert_eq!(angle(&l, &e, C::PERPENDICULAR).to_bits(), (-FRAC_PI_2 + TAU).to_bits());
+        let x = line(0.0, 0.0, 1.0, 0.0);
+        assert_eq!(angle(&x, &e, C::PARALLEL).to_bits(), 0.0_f64.to_bits());
+        assert_eq!(angle(&e, &ellipse(0.0, 0.0), C::ANGLE).to_bits(), 0.0_f64.to_bits());
     }
 
     #[test]
