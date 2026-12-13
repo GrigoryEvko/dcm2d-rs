@@ -93,6 +93,14 @@ const SYMMETRY_DISTANCE_SOLVING: i32 = 17501;
 /// The key of option 17402 (`FPOINT_ON_PERP_LINES_55074`, 1 by default): the case 4 of a point between two
 /// perpendicular lines in `calculate_s_index` (0x90fa80).
 const POINT_ON_PERPENDICULAR_LINES: i32 = 17402;
+/// The d node type 72 (`EQUAL_T`) of the walk of `collect_bonds_on_equal_t` (0xb10010)
+const EQUAL_T: i32 = 72;
+
+/// `DCM2_g_node::free()` (0x5e5510) of the fixed state +140 `state`: more than 1 as an unsigned compare, thus a
+/// negative state is free. O(1).
+const fn g_free(state: i32) -> bool {
+    state < 0 || state > 1
+}
 
 /// Return `true` for a circle: the types 2 (`CIRCLE`) and 12 (`FIXED_RADIUS_CIRCLE`).
 const fn is_circle(kind: GeometryKind) -> bool {
@@ -1024,6 +1032,135 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Slot 165 (`resolvable(alt, stack, want, stack)`) of the value g node `v`: the code. O(b) in the bonds of `v`.
+    ///
+    /// With n = `n_constraints(true)` (slot 199, the base 0x5e73f0) and f the freedoms (+136):
+    ///
+    /// - `DCM2_value_g_node::resolvable` (0xb7ae60, the scalar, the vector, and the curvature values): f counts if
+    ///   the node is free (`DCM2_g_node::free`, 0x5e5510: +140 more than 1, unsigned), else 0. Less than n gives 0.
+    ///   Slot 200 (`n_internal_constraints`, 0x5e74d0) counts the radius nodes, and a value g node has none, thus
+    ///   the test of slot 164 does not occur. Else the code is 4.
+    /// - `DCM2_t_value_g_node::resolvable` (0xb2f890): f counts if +140 is not 0. Not less than n gives 4. Else no
+    ///   active cf node (`n_active_cf`), more than one active bond, and `DCM2_g_node::equal_t_resolvable(alt)`
+    ///   (0xb102d0, [`Self::equal_t_resolvable`]) give 4 and the dword +292 = 1 (`set_bond_type`). Each other case
+    ///   gives 0.
+    ///
+    /// The second result is the alt: the node itself, or the node of `equal_t_resolvable` with `alt`.
+    fn value_g_node_resolvable(&mut self, v: Id<GNode>, alt: bool) -> (i32, Id<GNode>) {
+        let t = self
+            .value_node(v)
+            .is_some_and(|data| data.kind == crate::system::value_nodes::ValueKind::T);
+        let node = &self.g_nodes[v];
+        let counts = if t { node.fixed.0 != 0 } else { g_free(node.fixed.0) };
+        let freedoms = if counts {
+            i32::try_from(node.freedoms).unwrap_or(i32::MAX)
+        } else {
+            0
+        };
+        if freedoms >= self.n_constraints(v, true) {
+            return (4, v);
+        }
+        if t && self.n_active_cf(v) == 0 && self.g_nodes[v].bond_counts.0[0] > 1 {
+            if let Some(w) = self.equal_t_resolvable(v, alt) {
+                self.g_nodes[v].set_bond_type = 1;
+                return (4, w);
+            }
+        }
+        (0, v)
+    }
+
+    /// `DCM2_t_node::resolvable(alt, stack, want, stack)` (0xb02750), slot 165 of the three t node classes: the code
+    /// and the alt. O(b) in the bonds of the t nodes of one equal t value.
+    ///
+    /// With F = `DCM2_g_node::free` (0x5e5510, 1 for +140 more than 1 unsigned, else 0) and n = slot 199
+    /// (`DCM2_t_node::n_constraints`, 0xb02720: `n_active_cf` plus the base `n_constraints(true)`): n not more than
+    /// F gives 4 and the node itself in the alt. Else no active cf node, more than one active bond, and
+    /// `equal_t_resolvable` (0xb102d0) give 6 and the dword +292 = 1. Each other case gives 0.
+    ///
+    /// Measured with `gdb` in the `feat` sessions of the seeds 4078 and 4129: 801 and 531 calls, with the codes 0, 4,
+    /// and 6 (24 calls with the code 6 in the seed 4129, each with no alt).
+    ///
+    /// `resolvable_from` does not call this function yet: a t node there takes the path of a plain geometry node, as
+    /// before this port. Measured with the call in `resolvable_from` (task N02): the `feat` sessions of the seeds
+    /// 356 and 4363 (which stop at the cached value of the compute, `compute.rs`) give a difference in the reads of
+    /// the fixed line of a part child with no cache (seed 356, the entry 1094: the original reads
+    /// `line_point(app#9)`, the port `line_direction(app#9)`). A named stop at the call moves 568 `feat` sessions to
+    /// an earlier stop (119097 agreed entries fewer). The callers of slot 165 have no t node path for the codes (for
+    /// example `DCM2_t_node::mark_resolved`, 0xaffbb0, with `stack_resolving_supports`). The next agent ports those
+    /// callers, then calls this function from `resolvable_from`.
+    pub fn t_node_resolvable(&mut self, t: Id<GNode>, alt: bool) -> (i32, Id<GNode>) {
+        let free = i32::from(g_free(self.g_nodes[t].fixed.0));
+        let cf = i32::try_from(self.n_active_cf(t)).unwrap_or(i32::MAX);
+        let n = cf + self.n_constraints(t, true);
+        if n <= free {
+            return (4, t);
+        }
+        if cf == 0 && self.g_nodes[t].bond_counts.0[0] > 1 {
+            if let Some(w) = self.equal_t_resolvable(t, alt) {
+                self.g_nodes[t].set_bond_type = 1;
+                return (6, w);
+            }
+        }
+        (0, t)
+    }
+
+    /// `DCM2_g_node::equal_t_resolvable(alt)` (0xb102d0) of the node `g`: `Some` of the alt for the result `true`.
+    /// O(b) in the bonds of the nodes of the `EQUAL_T` walk.
+    ///
+    /// More than one active bond and no active cf node are needed. `collect_bonds_on_equal_t(flag, stack, null)`
+    /// ([`Self::collect_bonds_on_equal_t`]) must give `true` with one bond on the stack. With `alt`, the result is
+    /// `true` and the alt is the node of that bond (`*(h +8) +24`). Without `alt`, the result is `true` only if that
+    /// node is `g`, and the alt stays `g`.
+    fn equal_t_resolvable(&self, g: Id<GNode>, alt: bool) -> Option<Id<GNode>> {
+        if self.g_nodes[g].bond_counts.0[0] <= 1 || self.n_active_cf(g) != 0 {
+            return None;
+        }
+        let mut flagged = std::collections::HashSet::new();
+        let mut stack = Vec::new();
+        if !self.collect_bonds_on_equal_t(g, &mut flagged, &mut stack, None) || stack.len() != 1 {
+            return None;
+        }
+        let w = self.bonds[stack[0]].g_node;
+        if alt { Some(w) } else { (w == g).then_some(g) }
+    }
+
+    /// `DCM2_g_node::collect_bonds_on_equal_t(flag, stack, skip)` (0xb10450 with its part 0xb10010) of the node `g`.
+    /// O(b) in the bonds of the nodes of the walk.
+    ///
+    /// A node that is in the flag already, that is not free (`DCM2_g_node::free`), or that has an active cf node gives
+    /// `false`. Else the walk of the active bonds of `g` from the head (the count +16 is read again after each bond):
+    /// a bond of `skip` does not count, an `EQUAL_T` bond (the type 72) recurses into the node at its other end with
+    /// its d node as `skip` (a `false` ends the walk with `false`), and each other bond goes onto the stack. A second
+    /// bond on the stack gives `false`. The end of the walk gives `true`.
+    fn collect_bonds_on_equal_t(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut std::collections::HashSet<Id<GNode>>,
+        stack: &mut Vec<Id<Bond>>,
+        skip: Option<Id<DNode>>,
+    ) -> bool {
+        if !flagged.insert(g) || !g_free(self.g_nodes[g].fixed.0) || self.n_active_cf(g) != 0 {
+            return false;
+        }
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == skip {
+                continue;
+            }
+            if self.d_nodes[d].kind.0 == EQUAL_T {
+                if !self.collect_bonds_on_equal_t(self.other_node(h), flagged, stack, Some(d)) {
+                    return false;
+                }
+            } else {
+                stack.push(h);
+                if stack.len() > 1 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9). The tests before
     /// `locally_numerical_resolvable` give 0 for the slice. Then [`Self::locally_numerical_resolvable`] (0x909090),
     /// `arc_height_resolvable` (0 with no arc height, measured with `gdb` in `x2_comsol_params`), and the tail call of
@@ -1093,10 +1230,9 @@ impl<F: Application> System<F> {
         loaded: Option<Vec<Id<Bond>>>,
     ) -> (i32, Vec<Id<Bond>>, Id<GNode>) {
         if self.g_nodes[g].value_node.is_some() {
-            crate::system::value_nodes::value_node_stop(
-                "slot 165 (resolvable) of DCM2_t_value_g_node and DCM2_value_g_node",
-                0xb2_f890,
-            );
+            // Slot 165 of a value g node fills no stack.
+            let (code, out) = self.value_g_node_resolvable(g, alt);
+            return (code, Vec::new(), out);
         }
         if self.g_nodes[g].pgm_hub.is_some() {
             // Slot 165 of a hub (0x83fe10, 0x840080) fills no stack and writes no alt.
@@ -1508,6 +1644,18 @@ impl<F: Application> System<F> {
             // `DCM2_relative_transform_node::mark_resolved` (0x94ba00) writes the node itself into the alt.
             return (self.relative_transform_mark_resolved(g), g);
         }
+        if self.g_nodes[g].value_node.is_some() {
+            // `DCM2_value_g_node::mark_resolved` (0xb7b0f0): slot 165 (inline for the base function) gives the code
+            // +288, and the result is 4 for a code that is not 0, else 0.
+            let (code, out) = self.value_g_node_resolvable(g, true);
+            self.g_nodes[g].resolvable_type = code;
+            return (if code == 0 { 0 } else { 4 }, out);
+        }
+        assert!(
+            self.g_nodes[g].t_node.is_none(),
+            "DCM2_t_node::mark_resolved (0xaffbb0, slot 178 with stack_resolving_supports) has no port (task {})",
+            super::t_nodes::TASK
+        );
         let node = &self.g_nodes[g];
         assert!(
             node.star.is_none()
