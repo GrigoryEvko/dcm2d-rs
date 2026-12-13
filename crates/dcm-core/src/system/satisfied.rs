@@ -23,12 +23,14 @@ use super::compute::steps::{AngleStepHandler, AngleStepper};
 use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, RNode};
 use crate::branch::{jb, jbe};
+use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::BondGeometry;
 #[cfg(doc)]
 use crate::measure::correct_points::dm_distance;
-use crate::measure::correct_points::{PointTolerances, dm_distance_with_globals, dm_distance_with_vectors};
+use crate::measure::correct_points::{MeasureHelp, PointTolerances, dm_distance_with_globals, dm_distance_with_help};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::geometries::geometries_midpoint;
+use crate::measure::help_point::HelpPoint;
 use crate::measure::residual::dm_measured_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -46,28 +48,55 @@ const PP_ALIGNMENT: u32 = 0x40;
 const MEASURED_SIDE: u32 = 0x10;
 
 /// The bit of the inversion word +376 of a geometry that `DCM2_geometry::inverted` (0x6637f0) reads.
-const INVERTED: u32 = 4;
+pub(super) const INVERTED: u32 = 4;
 
-/// `DCM2_dm_tangent_alignment_satisfied(data, g1, g2, h1, h2, L)` (0x3946a0) of a TANGENT with the alignment flag
-/// (+120 bit 0x40), for the ends g1 and g2 with no help parameter. `vectors` are `h1.vector(true)` and
-/// `h2.vector(true)` of the help points of the measure, `inverted` is `DCM2_geometry::inverted` of g2, and L is the
-/// linear resolution. O(1).
-///
-/// 1. u1 is the direction of a line g1 (slot 172 with `(true, true)`), or `!(c1 − v1)` (`D3U_vec2::operator!`, (y,
-///    −x)) for a circle g1 (the types 2 and 12) with its centre c1 (slot 53). For a circle, L > |u1| gives `true`
-///    (`comisd` with `ja`). Each other type of g1 gives `true`.
-/// 2. u2 is the same for g2 with v2. For a circle g2, L > |u2| gives `true`, and for two circles L > |c1 − c2| also
-///    gives `true` (c1 is read again). Each other type of g2 gives `true`.
-/// 3. u1 and u2 get `D3U_vec2::normalise` (0xb5f710). An inverted g2 negates u2, and so does a clear measured side bit
-///    (+120 bit 0x10). The result is u1 % u2 > 0 (`seta`).
+/// The type bits of an end with a help parameter in `DCM2_dm_tangent_alignment_satisfied` (0x3946a0): the curves (3
+/// to 6) and their offsets (16 to 19).
+const CURVE_TYPE_BITS: u32 = 0xF_0078;
+
+/// P′ at the parameter `t` of the curve `g`: slot 61 with only the output P′, `transformed`, and the side `side`, as
+/// `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) calls it. A parametric curve of the application asks its evaluator
+/// only for P′. O(p²) in the degree of a spline.
 ///
 /// # Panics
 ///
-/// For an end with a help parameter (the type bits 0xF0078, the curves and the patterns): task S.3.
-fn tangent_alignment_satisfied(
+/// For the panics of the evaluators.
+fn curve_tangent_at(
+    g: &BondGeometry,
+    view: &crate::construct::geometry::ViewContext,
+    t: f64,
+    side: i32,
+) -> d3u::geom::Vec2 {
+    if g.kind == GeometryKind::PARAMETRIC {
+        return g
+            .parametric_app_evaluator(view, t, true, side, [false, true, false])
+            .first;
+    }
+    crate::construct::spline_root::parametric_point(g, view, t, side).1
+}
+
+/// `DCM2_dm_tangent_alignment_satisfied(data, g1, g2, h1, h2, L)` (0x3946a0) of a TANGENT with the alignment flag
+/// (+120 bit 0x40), for the ends g1 and g2. `vectors` are `h1.vector(true)` and `h2.vector(true)` of the help points
+/// of the measure, `inverted` is `DCM2_geometry::inverted` of g2, and L is the linear resolution. O(1), plus the
+/// evaluator of a curve end.
+///
+/// 1. u1 is the direction of a line g1 (slot 172 with `(true, true)`), or `!(c1 − v1)` (`D3U_vec2::operator!`, (y,
+///    −x)) for a circle g1 (the types 2 and 12) with its centre c1 (slot 53). For a circle, L > |u1| gives `true`
+///    (`comisd` with `ja`). A curve g1 (the type bits 0xF0078) gives P′ of slot 61 at its help parameter t1 with the
+///    side s1 (`pn_discon_side` of the data for g1). Each other type of g1 gives `true`.
+/// 2. u2 is the same for g2 with v2, t2, and s2. For a circle g2, L > |u2| gives `true`, and for two circles L > |c1 −
+///    c2| also gives `true` (c1 is read again). Each other type of g2 gives `true`.
+/// 3. u1 and u2 get `D3U_vec2::normalise` (0xb5f710). An inverted g2 negates u2, and so does a clear measured side bit
+///    (+120 bit 0x10). The result is u1 % u2 > 0 (`seta`).
+///
+/// `curve` holds t and s of each end: t is `parameter(true)` of a help point with a parameter (`am_i_a_parameter`, slot
+/// 10), else 0.0. The caller tests the discontinuity of a curve end with the side 2 (`DCM2_geometry::is_discon`), whose
+/// path is not ported.
+pub(super) fn tangent_alignment_satisfied(
     data: &crate::model::dimension::DimensionData,
     [g1, g2]: [&BondGeometry; 2],
     [v1, v2]: [d3u::geom::Vec2; 2],
+    [(t1, s1), (t2, s2)]: [(f64, i32); 2],
     inverted: bool,
     linear: f64,
     view: &crate::construct::geometry::ViewContext,
@@ -75,16 +104,10 @@ fn tangent_alignment_satisfied(
     use d3u::geom::Vec2;
     let perpendicular = |v: Vec2| Vec2::new(v.y, -v.x);
     let circle = |g: &BondGeometry| matches!(g.kind.0, 2 | 12);
-    let no_curve = |g: &BondGeometry| {
-        assert!(
-            g.type_bit() & 0xF_0078 == 0,
-            "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) of the geometry type {} comes with \
-             task S.3",
-            g.kind.0
-        );
-    };
-    no_curve(g1);
-    let u1 = if g1.kind == GeometryKind::LINE {
+    let curve = |g: &BondGeometry| g.type_bit() & CURVE_TYPE_BITS != 0;
+    let u1 = if curve(g1) {
+        curve_tangent_at(g1, view, t1, s1)
+    } else if g1.kind == GeometryKind::LINE {
         g1.direction(view)
     } else if circle(g1) {
         let u = perpendicular(g1.value(view) - v1);
@@ -95,8 +118,9 @@ fn tangent_alignment_satisfied(
     } else {
         return true;
     };
-    no_curve(g2);
-    let u2 = if g2.kind == GeometryKind::LINE {
+    let u2 = if curve(g2) {
+        curve_tangent_at(g2, view, t2, s2)
+    } else if g2.kind == GeometryKind::LINE {
         g2.direction(view)
     } else if circle(g2) {
         let c2 = g2.value(view);
@@ -134,6 +158,70 @@ fn is_circle(kind: GeometryKind) -> bool {
 }
 
 impl<F: Application> System<F> {
+    /// The inputs of `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) from the help points `help` of the measure of
+    /// the d node `d` with the ends `ends`: the vectors `vector(true)` (slot 3) of the two help points, and for each end
+    /// the help parameter t and the discontinuity side s. O(1), plus the evaluators of a help parameter.
+    ///
+    /// 1. A help point with a parameter (`am_i_a_parameter`, slot 10) gives t = `parameter(true)` (slot 4), h1 before
+    ///    h2. Else t is 0.0. Then the vectors of h1 and h2.
+    /// 2. A curve end (the type bits 0xF0078) gets s = `DCM2_dimension_data::pn_discon_side(g)` (0x382930) of its end
+    ///    of the data. The side 2 asks `DCM2_geometry::is_discon(t)` (0x774ae0), whose path is not ported. Each other
+    ///    end gets s = 2, which the function does not read.
+    ///
+    /// # Panics
+    ///
+    /// For an offset ellipse (19) with an ellipse or an offset ellipse when the data has no help point at either end
+    /// (`DCM2_dim_end::dm_get_parameters` of the decompiled line 73), for a discontinuity of a curve end (task S.3),
+    /// and for the panics of the evaluators.
+    pub(super) fn alignment_help(
+        &self,
+        d: Id<DNode>,
+        ends: [&BondGeometry; 2],
+        help: &MeasureHelp,
+        globals: &BondGlobals,
+    ) -> ([d3u::geom::Vec2; 2], [(f64, i32); 2]) {
+        let kinds = ends.map(|g| g.kind.0);
+        let offset_pair = matches!(kinds, [19, 3 | 19] | [3, 19]);
+        assert!(
+            !offset_pair || self.d_nodes[d].data.help_points != [false, false],
+            "DCM2_dim_end::dm_get_parameters of an offset ellipse in DCM2_dm_tangent_alignment_satisfied (0x3946a0) \
+             comes with task S.3"
+        );
+        let (vectors, parameters) = match help {
+            MeasureHelp::Vectors(vectors) => (*vectors, [0.0; 2]),
+            MeasureHelp::Points(points) => {
+                let parameter = |h: &HelpPoint| match h {
+                    HelpPoint::Parameter(_) => h.parameter(globals.view.state),
+                    HelpPoint::Vector(_) | HelpPoint::Null => 0.0,
+                };
+                let parameters = [parameter(&points[0]), parameter(&points[1])];
+                let vectors = [points[0].vector(ends[0], globals), points[1].vector(ends[1], globals)];
+                (vectors, parameters)
+            }
+        };
+        let mut curve = [(parameters[0], 2), (parameters[1], 2)];
+        for (i, g) in ends.iter().enumerate() {
+            if g.type_bit() & CURVE_TYPE_BITS == 0 {
+                continue;
+            }
+            let side = self.pn_discon_side(d, i);
+            if side == 2 {
+                let node = self.d_nodes[d].bonds[i];
+                assert!(
+                    self.is_discon(
+                        self.bonds[node].g_node,
+                        "DCM2_dm_tangent_alignment_satisfied (0x3946a0)"
+                    )
+                    .is_none(),
+                    "the discontinuity of a curve end in DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with \
+                     task S.3"
+                );
+            }
+            curve[i].1 = side;
+        }
+        (vectors, curve)
+    }
+
     /// The two g nodes of the bonds of a d node (+120 and its pair +64).
     fn satisfied_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
@@ -702,9 +790,15 @@ impl<F: Application> System<F> {
     /// each `measure_dimension` (0x415ac0) reads the direction of its end that is a part child (or a copy of it) after
     /// the read of `solved_value`.
     ///
+    /// An ellipse end takes the same path in the original: `DCM2_dm_measured_value` reads the direction of slot 172 of
+    /// each end, and the direction of an ellipse is its major axis (`DCM2_ellipse::direction`, 0x43ed80). The port
+    /// measures it the same way ([`crate::measure::residual::measured_angle`]), but the `matrix` sessions of the seeds
+    /// 3150 and 4920 (size 40) then differ later in `DCM_constraint_balance` (32 against 34, and 86 against 87
+    /// unknowns: task C.1qb, cause not found). Thus an ellipse end stays a named stop.
+    ///
     /// # Panics
     ///
-    /// For an ANGLE with an end that is not a line: the measure of slot 93 for it is not ported (task S.2).
+    /// For an ANGLE with an end that is not a line (task S.2).
     pub(crate) fn angle_measure(&self, d: Id<DNode>) -> Option<f64> {
         let ends = self.satisfied_ends(d);
         assert!(
@@ -713,8 +807,9 @@ impl<F: Application> System<F> {
              task S.2"
         );
         self.measured_value_reads(ConstraintKind::ANGLE, ends[0], ends[1]);
-        let [v1, v2] = ends.map(|g| self.quiet_value(g));
-        dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, self.globals.resolutions.angular)
+        let view = self.bond_globals().view;
+        let [d1, d2] = ends.map(|g| self.quiet_geometry(g).direction(&view));
+        Some(crate::measure::residual::measured_angle(d1, d2))
     }
 
     /// The DISTANCE (0), COINCIDENT (6), and TANGENT (7) part of `DCM2_d_node::satisfied` (0x40f150). O(1).
@@ -736,7 +831,7 @@ impl<F: Application> System<F> {
     /// is not between two points also asks `specified_half_spaces_satisfied` (0x40efa0), which gives `true` with no
     /// specified half space. A TANGENT also asks `DCM2_dm_tangent_alignment_satisfied` (0x3946a0), which gives `true`
     /// with no alignment flag (+120 bit 0x40). With the flag, the measure keeps its help points
-    /// ([`dm_distance_with_vectors`]), and the result needs the alignment test (`tangent_alignment_satisfied`) too.
+    /// ([`dm_distance_with_help`]), and the result needs the alignment test (`tangent_alignment_satisfied`) too.
     ///
     /// # Panics
     ///
@@ -833,8 +928,19 @@ impl<F: Application> System<F> {
             });
             // `DCM2_dm_tangent_alignment_satisfied` (0x3946a0) reads the two help points of the measure.
             let aligned_tangent = tangent && node.data.flags & PP_ALIGNMENT != 0;
-            let (measured, m, vectors) = if aligned_tangent {
-                dm_distance_with_vectors(&g1, &g2, &node.data, root, correct, target, &globals, tol)
+            // The reads of a part child (or of a copy of one) in the measure with a help parameter and in the alignment
+            // test are not measured. Measured with `gdb` in the `matrix` session of the seed 4361 (size 40), which this
+            // stop does not catch (the line app#6 is not a part child, but the application answers each read): the
+            // original reads `line_point` and `line_direction` of the line in `DCM2_d_node::classify_help_point_type`
+            // (`DCM2_dm_like_minimum_distance` and `DCM2_ellipse_turning_point`, from `DCM2_d_node::initialise`) before
+            // the two `ellipse_dimension_parameter` callbacks of the step, the port after them (task C.1qb).
+            assert!(
+                !aligned_tangent || !ellipse || (g1.frustum.is_none() && g2.frustum.is_none()),
+                "the reads of a part child in DCM2_dm_distance (0x395570) with a help parameter and the alignment \
+                 test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) are not measured: task K.3"
+            );
+            let (measured, m, help) = if aligned_tangent {
+                dm_distance_with_help(&g1, &g2, &node.data, root, correct, target, &globals, tol)
             } else {
                 let (measured, m) =
                     dm_distance_with_globals(&g1, &g2, &node.data, root, correct, target, &globals, tol);
@@ -868,14 +974,15 @@ impl<F: Application> System<F> {
                 }
             }
             let aligned = aligned_tangent.then(|| {
-                let vectors = vectors.unwrap_or_else(|| {
+                let help = help.unwrap_or_else(|| {
                     panic!(
                         "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) with the help points of \
-                         DCM2_m_1d or of a curve end comes with task S.3"
+                         DCM2_m_1d comes with task S.3"
                     )
                 });
+                let (vectors, parameters) = self.alignment_help(d, [&g1, &g2], &help, &globals);
                 let inverted = self.geometry(ends[1]).inversion_376 & INVERTED != 0;
-                tangent_alignment_satisfied(&node.data, [&g1, &g2], vectors, inverted, linear, &view)
+                tangent_alignment_satisfied(&node.data, [&g1, &g2], vectors, parameters, inverted, linear, &view)
             });
             (m, aligned)
         } else {
