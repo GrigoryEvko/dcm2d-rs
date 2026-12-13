@@ -312,7 +312,7 @@ impl<F: Application> System<F> {
                     }
                     match self.type_classes.classes[c].kind() {
                         GComp::SCALAR => self.excited_equal_dist_class_defined_by_distances(x, c),
-                        GComp::LINEAR_PATTERN => core_stop("linear_pattern_value_defined", 0x4a_b420),
+                        GComp::LINEAR_PATTERN => self.excited_linear_pattern_value_defined(x, c),
                         _ => {}
                     }
                     let class = &self.type_classes.classes[c];
@@ -1968,7 +1968,7 @@ impl<F: Application> System<F> {
     /// 2. Each bond item of C1 from the head whose partner item has the class C2, with its bond K and the d node X of
     ///    K: K must be usable (`usable_bond(K, true)`), the two bonds of X active (+52 is 0), X of the type 0, not an
     ///    internal equal distance, and with no variable (+128). H1 and H2 need the half spaces of X in the same way.
-    ///    Then `scalar_from_defined_dnode(c, E, X, D)` (0x4abc10): a named stop.
+    ///    Then `scalar_from_defined_dnode(c, E, X, D)` ([`Self::excited_scalar_from_defined_dnode`]).
     ///
     /// Measured with `gdb` on the original in the `feat` models of the seeds 1049, 1142, and 2645 (size 12): 194,
     /// 35, and 72 calls. In 2645, 24 hes nodes give two `can_have_half_space` of 0 each and one item with a usable
@@ -1976,9 +1976,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size with identicals (the stack of `DCM2_equal_size_util`), for a first bond with no class, at
-    /// `scalar_from_defined_dnode` (task K.5), and for the panics of [`Self::excited_usable_bond`].
-    fn excited_equal_dist_class_defined_by_distances(&self, x: &Excited, c: Id<TypeClass>) {
+    /// For an equal size with identicals (the stack of `DCM2_equal_size_util`), for a first bond with no class, and
+    /// for the panics of [`Self::excited_usable_bond`] and [`Self::excited_scalar_from_defined_dnode`].
+    fn excited_equal_dist_class_defined_by_distances(&mut self, x: &mut Excited, c: Id<TypeClass>) {
         let Some(&size) = self.type_classes.classes[c].members.first() else {
             return;
         };
@@ -1987,7 +1987,7 @@ impl<F: Application> System<F> {
         }
         let _ = self.equal_size_util_counts(size);
         let tt = x.tt;
-        for &d in &self.equal_size(size).hes {
+        for d in self.equal_size(size).hes.clone() {
             let [a, b] = self.d_nodes[d].bonds;
             if !self.excited_usable_bond(x, a, true) {
                 continue;
@@ -1999,14 +1999,14 @@ impl<F: Application> System<F> {
             let c2 = self.bond_type_class(b, tt);
             let h1 = self.excited_can_have_half_space(g1, g2, d);
             let h2 = self.excited_can_have_half_space(g2, g1, d);
-            let half = |d: Id<DNode>| {
-                let spaces = self.d_nodes[d].data.half_spaces;
+            let half = |s: &Self, d: Id<DNode>| {
+                let spaces = s.d_nodes[d].data.half_spaces;
                 (!h1 || spaces[0] != 0) && (!h2 || spaces[1] != 0)
             };
-            if !half(d) {
+            if !half(self, d) {
                 continue;
             }
-            for &item in &self.type_classes.classes[c1].items {
+            for item in self.type_classes.classes[c1].items.clone() {
                 if self.other_end_class(item) != c2 {
                     continue;
                 }
@@ -2021,16 +2021,133 @@ impl<F: Application> System<F> {
                     || self.d_nodes[e].kind.0 != 0
                     || self.an_internal_equal_distance(e)
                     || self.dimension_has_variable(e)
-                    || !half(e)
+                    || !half(self, e)
                 {
                     continue;
                 }
-                core_stop(
-                    "scalar_from_defined_dnode of equal_dist_class_defined_by_distances",
-                    0x4a_bc10,
-                );
+                self.excited_scalar_from_defined_dnode(x, c, size, e, d);
             }
         }
+    }
+
+    /// `DCM2_constrained_to_excited::linear_pattern_value_defined(c)` (0x4ab420) of the linear pattern class `c` (the
+    /// kind 9). O(m·b) in the members and their active bonds.
+    ///
+    /// 1. I is the internal freedom of `c` for the pattern value (27, `DCM2_type_class::internal_freedom`). No I, or
+    ///    an I in the flagged nodes +3296 or +4392, gives nothing.
+    /// 2. `internal_fc_state(c, 27, &v, ..)` ([`Self::excited_internal_fc_state`]): the states 2 and 3 merge the
+    ///    constrained value of v into I (`DCM2_internal_freedom::merge`) and give `class_now_defined(I)`, a named
+    ///    stop. Then a flagged I gives nothing.
+    /// 3. With D the direction class of `c`: each active bond of each member of `c`, from the head, whose d node is a
+    ///    PATTERNED d node (the type 42). With A and O the gact and the goth nodes of its star (slot 279), and m the
+    ///    multiplier of the d node (slot 293, the cached value, [`Self::signed_pattern_multiplier`]): a line A (the
+    ///    type 1) goes to the tests of D (`DCM2_type_class::perpendicular`, `common_set`, and `constrained`), a named
+    ///    stop. Each other A has no effect.
+    ///
+    /// Measured with `gdb` on the original in the `feat` sessions of the seeds 1056 and 2219 (size 12): 11 and 6
+    /// calls, each with I, the state 0, and one PATTERNED d node whose A is not a line.
+    ///
+    /// # Panics
+    ///
+    /// For the merge of step 2 and the line A of step 3 (task K.5), and for the panics of
+    /// [`Self::excited_internal_fc_state`].
+    fn excited_linear_pattern_value_defined(&self, x: &Excited, c: Id<TypeClass>) {
+        let Some(&first) = self.type_classes.classes[c].members.first() else {
+            return;
+        };
+        let Some(i) = self.internal_freedom_of(first, PATTERN_VALUE, x.tt) else {
+            return;
+        };
+        if x.intf_defined.contains(i) || x.intf_fixed.contains(i) {
+            return;
+        }
+        if matches!(self.excited_internal_fc_state(x, c, PATTERN_VALUE), 2 | 3) {
+            core_stop(
+                "the merge of the pattern value of linear_pattern_value_defined",
+                0x4a_b4aa,
+            );
+        }
+        for &m in &self.type_classes.classes[c].members {
+            for h in self.active_bonds(m) {
+                let d = self.bonds[h].d_node;
+                if self.d_nodes[d].kind != ConstraintKind::PATTERNED {
+                    continue;
+                }
+                let star = self
+                    .star_of_d(d)
+                    .expect("linear_pattern_value_defined (0x4ab420) reads the star of a PATTERNED d node");
+                if self.geometry(self.gact_node(star)).kind == GeometryKind::LINE {
+                    core_stop(
+                        "the line of a linear pattern in linear_pattern_value_defined",
+                        0x4a_b6f0,
+                    );
+                }
+            }
+        }
+    }
+
+    /// `DCM2_constrained_to_excited::scalar_from_defined_dnode(c, E, X, D)` (0x4abc10) of the scalar class `c`, the
+    /// equal size `size` (E), the DISTANCE X, and the hes d node D of E. O(1).
+    ///
+    /// A class `c` in the flagged nodes +1104 or +2200 gives nothing. With v the value of X (slot 95,
+    /// [`Self::solved_value`]):
+    ///
+    /// 1. A rigid X (+232 bit 0): v becomes |v| for a d node of an offset tree (+296 bit 2), and `c` gets the
+    ///    excitation of `DCM2_constrained_value(v, E, scalar_type(E), −1)` (0x303b50, the state 3).
+    /// 2. Else, for i = 0, 1, 2: `DCM2_cte_prepare_root(X, null, mode)` ([`Self::cte_prepare_root`]), then
+    ///    `DCM2_cte_prepare_value::set_value(X, i)`. A failure ends the function. Else the value `i` is the value of X,
+    ///    negated if it is more than 0 and slot 377 of the g node of slot 268 of E is less than 0. Then `c` gets the
+    ///    excitation of the three values (0x3038d0).
+    /// 3. A contradiction of `c` sets the byte +13976. With e the component of the first bond of X
+    ///    (`DCM2_h_node::applies_to`): `mark_bond_used(X, e)`, `mark_bond_used(D, e)`, and `class_now_defined(c)`.
+    ///
+    /// The object +32 of the analysis is null, thus `set_value` of a d node with a non-rigid value gives 0
+    /// ([`Self::non_rigid_value`]). The caller gives only an X with no variable and not an internal equal distance.
+    ///
+    /// # Panics
+    ///
+    /// For the value of a rigid X in step 2 (slot 377 of the size, task K.5), and for the panics of the callees.
+    fn excited_scalar_from_defined_dnode(
+        &mut self,
+        x: &mut Excited,
+        c: Id<TypeClass>,
+        size: Id<GNode>,
+        e: Id<DNode>,
+        d: Id<DNode>,
+    ) {
+        if x.flagged(Some(c)) {
+            return;
+        }
+        let r = self.globals.resolutions;
+        let scalar = self.variable_scalar_type(size);
+        let value = if self.d_nodes[e].rigid {
+            let mut v = self.solved_value(e);
+            if self.d_nodes[e].flags & D_OFFSET_TREE != 0 {
+                v = v.abs();
+            }
+            ConstrainedValue::fixed(v, scalar, -1, r.linear, r.angular)
+        } else {
+            let kept = self.cte_prepare_root(x, e);
+            if self.non_rigid_value(e) {
+                if let Some(roots) = kept {
+                    self.restore_roots(&roots);
+                }
+                return;
+            }
+            core_stop(
+                "the three values of a rigid value of scalar_from_defined_dnode",
+                0x4a_bc10,
+            );
+        };
+        self.excited_set_scalar_excitation(c, &value, size);
+        if self.type_classes.classes[c].includes_contradiction() {
+            x.stops[0] = true;
+        }
+        let state = self.type_classes.classes[c].state;
+        let comp = self.applies_to(self.d_nodes[e].bonds[0]);
+        self.excited_mark_bond_used(x, e, comp);
+        self.excited_mark_bond_used(x, d, comp);
+        x.class_now_defined(c, state);
     }
 
     /// `DCM2_d_node_util::can_have_half_space(a, b, d)` (0x417620). O(1).

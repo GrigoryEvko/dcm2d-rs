@@ -24,7 +24,7 @@ use core::f64::consts::{PI, TAU};
 
 use dcm_frustum::app::Application;
 
-use super::constraints::CteConstraint;
+use super::constraints::{CteConstraint, EquivalenceConstraint};
 use super::defined::core_stop;
 use super::{Excited, INTERNAL_FREEDOM_BITS, MovingNode, SolveTarget, equiv_g_comp};
 use crate::branch::jbe;
@@ -33,6 +33,7 @@ use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::MEASURED_SIDE;
+use crate::model::kinds::ConstraintKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::{ViewModelMode, view_state};
@@ -58,8 +59,22 @@ const BEST_CODE_TYPES: u32 = 0xF_0000;
 const ANGLE: i32 = 1;
 /// The constraint type SYMMETRIC
 const SYMMETRIC: i32 = 40;
+/// The `relative_alignment` ALIGN
+const ALIGN: i32 = 2;
 /// The `relative_alignment` ANTI_ALIGN
 const ANTI_ALIGN: i32 = 3;
+
+/// `DCM2_cte_equivalence_constraint::n_constraints()` (slot 42, 0x499aa0) of the dimension type `kind`: 1 for the
+/// types 4 and 6 (PARALLEL and the type 6), 2 for the type 2 (CONCENTRIC), and 0 for each other type. O(1).
+const fn equivalence_n_constraints(kind: i32) -> i32 {
+    if kind & !2 == 4 {
+        1
+    } else if kind == 2 {
+        2
+    } else {
+        0
+    }
+}
 
 /// The fields of the object for one compute (refer to the module doc).
 #[derive(Debug)]
@@ -72,8 +87,8 @@ pub(super) struct ComputeState {
     pub(super) copies: [BondGeometry<'static>; 3],
     /// The bonds of the solver (+14016), in the sequence of the loads
     pub(super) bonds: Vec<BondData<'static>>,
-    /// The h node of each bond of [`Self::bonds`]
-    pub(super) hs: Vec<Id<Bond>>,
+    /// The h node of each bond of [`Self::bonds`], or `None` for the bond of an equivalence constraint
+    pub(super) hs: Vec<Option<Id<Bond>>>,
     /// The byte +1656 of the solver (`LABEL_9` of `make_geometry_solver`)
     apply: bool,
     /// The geometry of the solver (`set_geometry`) of a class with internal freedoms
@@ -192,7 +207,112 @@ impl<F: Application> System<F> {
         }
         b.load_geom(st.copies[0], true);
         st.bonds.push(b);
-        st.hs.push(h);
+        st.hs.push(Some(h));
+    }
+
+    /// `DCM2_constrained_to_excited::load_bond(k)` (0x49fc20) of the equivalence constraint `e`: the bond of
+    /// `load_bond_data` (0x4993c0) goes into the next bond of the solver. The result is `false` for the result 0. O(1)
+    /// plus the moves.
+    ///
+    /// 1. A compute g node (slot 35) that is not the node of the compute (+15712) gets `move_compute_gnode(N)`
+    ///    (slot 46, [`Self::excited_move_compute_gnode`]). The result 0 gives 0.
+    /// 2. `load_bond_data` ([`Self::cte_load_bond_data`]) gives the bond data of the constraint (+72). In the modes 4
+    ///    and 5, slot 28 of the copy 0 (a named stop). `load_geom(copy 0, true)` loads the copy, the constraint gets
+    ///    the index of the bond (+400), and the bond goes into the solver.
+    /// 3. A support g node (slot 37) that is not fixed (+140) or has a move transform (bit 26 of +488) gets
+    ///    `add_moving_gnode`.
+    ///
+    /// The bond keeps a pointer to the support geometry in the original. The port reads the geometry after
+    /// `add_moving_gnode`, and `load_compute_bond` reads it again after `transform_node`
+    /// ([`Self::excited_load_compute_bond_cte`]).
+    ///
+    /// # Panics
+    ///
+    /// For the modes 4 and 5 (task K.5), and for the errors of `relative_alignment`.
+    pub(super) fn excited_load_bond_equivalence(
+        &mut self,
+        x: &Excited,
+        st: &mut ComputeState,
+        e: &mut EquivalenceConstraint,
+    ) -> bool {
+        if e.compute_g != st.node && !self.excited_move_compute_gnode(x, e, st.node) {
+            return false;
+        }
+        if matches!(x.mode, 4 | 5) {
+            core_stop("slot 28 of the copy of load_bond in the modes 4 and 5", 0x49_fc20);
+        }
+        let f = e.support_g;
+        if self.g_nodes[f].fixed.0 != 0 || self.g_nodes[f].flags & G_MOVE_TRANSFORM != 0 {
+            self.add_moving_gnode(st.p, &mut st.moving, f);
+        }
+        let mut b = self.cte_load_bond_data(e);
+        b.load_geom(st.copies[0], true);
+        st.bonds.push(b);
+        st.hs.push(None);
+        true
+    }
+
+    /// `DCM2_cte_equivalence_constraint::move_compute_gnode(N)` (slot 46, 0x49a0c0) of `e` to the node `n`. The
+    /// result is `false` for the result 0. O(1).
+    ///
+    /// With k the kind of the compute class (slot 34): for k = 1, `relative_alignment(N, support g node)` gives the
+    /// value (+432): ALIGN (2) gives 0, ANTI_ALIGN (3) gives π, and each other alignment gives 0 with no change. Then
+    /// the compute type node (+408) becomes the type node of N for k (slot 333), thus the compute g node is N and the
+    /// compute class is the class of that node.
+    ///
+    /// # Panics
+    ///
+    /// For a node N with no class for k, and for the errors of `relative_alignment`.
+    fn excited_move_compute_gnode(&self, x: &Excited, e: &mut EquivalenceConstraint, n: Id<GNode>) -> bool {
+        let kind = self.type_classes.classes[e.compute_class].kind();
+        if kind == GComp::DIRECTION {
+            let p = self.partition_of(n);
+            let alignment = self
+                .relative_alignment(p, x.tt, n, e.support_g)
+                .unwrap_or_else(|reason| panic!("{reason} in move_compute_gnode (0x49a0c0)"));
+            e.value = match alignment {
+                ALIGN => 0.0,
+                ANTI_ALIGN => PI,
+                _ => return false,
+            };
+        }
+        e.compute_g = n;
+        e.compute_class = self
+            .type_classes
+            .type_class(n, kind, x.tt)
+            .expect("move_compute_gnode (0x49a0c0) reads the type node of N for the kind of the compute class");
+        true
+    }
+
+    /// `DCM2_cte_constraint::load_bond_data()` (slot 27, 0x4993c0) of the equivalence constraint `e`: its bond data
+    /// (+72, made by `DCM2_bond_data()` in the constructor 0x4a9140). O(1).
+    ///
+    /// `load_geom(compute geometry, false)` (slot 35) and `load_geom_f(support geometry)` (slot 37). The type (+92) is
+    /// slot 31, the value (+64) and the effective value (+72) are slot 32, the bytes +40 and +88 are 1, and the count
+    /// +124 is slot 42 (`n_constraints`, 0x499aa0). A compute class of the kind 512 sets the byte +129, which the
+    /// constructor already sets. The constructor writes each other field, and no function writes them later.
+    fn cte_load_bond_data(&self, e: &EquivalenceConstraint) -> BondData<'static> {
+        let mut b = BondData::empty(self.bond_globals());
+        b.load_geom(
+            self.bond_geometry(e.compute_g)
+                .detached("load_bond_data of DCM2_cte_constraint", 0x49_93c0, "K.5"),
+            false,
+        );
+        b.load_geom_f(self.bond_geometry(e.support_g).detached(
+            "load_bond_data of DCM2_cte_constraint",
+            0x49_93c0,
+            "K.5",
+        ));
+        b.kind = ConstraintKind(e.kind);
+        b.value = e.value;
+        b.order = true;
+        b.effective_value = e.value;
+        b.value_valid = true;
+        b.n_constraints = equivalence_n_constraints(e.kind);
+        if self.type_classes.classes[e.compute_class].kind() == GComp::POSITION {
+            b.to_centre = true;
+        }
+        b
     }
 
     /// The geometry solver (+14016) of `st`: its bonds, the geometry, the byte +1656, and the root. O(n) in the bonds.
@@ -217,7 +337,9 @@ impl<F: Application> System<F> {
         let root = solver.root();
         self.globals.apply_state = old;
         for (&h, b) in st.hs.iter().zip(&solver.bonds) {
-            self.store_bond_roots(h, b.dimension);
+            if let Some(h) = h {
+                self.store_bond_roots(h, b.dimension);
+            }
         }
         st.bonds = solver.bonds;
         st.root = root;
@@ -464,7 +586,7 @@ impl<F: Application> System<F> {
     /// for the copy `i`. The result is `false` for the result 0. O(1) plus the moves.
     ///
     /// 1. A tch constraint (slot 28): `transform_supports(item, i)` ([`Self::excited_transform_supports`]): `false`
-    ///    gives `false`.
+    ///    gives `false`. An equivalence constraint: [`Self::excited_load_compute_support`], then step 5.
     /// 2. The types 47 and 48 (a named stop). `DCM2_cte_prepare_root(d, b +8, mode)` ([`Self::cte_prepare_root`]).
     /// 3. `DCM2_cte_prepare_value`: a d node with a variable or an equal distance is a named stop. A d node with a
     ///    non-rigid value (slot 145) gives `set_value` 0: the prepared roots come back, and the result is `false`.
@@ -478,8 +600,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equivalence constraint and an h constraint (`load_bond_data`, the rigid supports), for the named stops
-    /// above, for an inverted copy (`DCM2_dynamic_root_update`), and for the panics of the callees.
+    /// For an h constraint (task K.5), for the named stops above, for an inverted copy (`DCM2_dynamic_root_update`),
+    /// and for the panics of the callees.
     pub(super) fn excited_load_compute_bond_cte(
         &mut self,
         x: &Excited,
@@ -489,12 +611,65 @@ impl<F: Application> System<F> {
         i: usize,
         last: bool,
     ) -> bool {
-        let CteConstraint::Tch(item) = k else {
+        let mut b = st.bonds[index];
+        let loaded = match k {
+            CteConstraint::Tch(item) => self.excited_load_compute_values_tch(x, st, item, i, &mut b),
+            CteConstraint::Equivalence(e) => self.excited_load_compute_support(&e, i, &mut b),
+            CteConstraint::H(_) => core_stop("load_compute_bond of an h constraint", 0x4a_1630),
+        };
+        if !loaded {
+            return false;
+        }
+        if x.jiggle_copies && last {
+            let g = self.cte_compute_gnode(k);
+            if self.excited_internal_dof(g) != 0 {
+                core_stop("the offsets of DCM2_gm_jiggle of a copy", 0x4a_1630);
+            }
+            let mut copy = self.excited_copy(st.node);
+            self.excited_jiggle_copy(&mut copy, st.node);
+            st.copies[i] = copy;
+        } else if x.solving_stack && matches!(x.mode, 4 | 5) {
             core_stop(
-                "load_compute_bond of an equivalence constraint or of an h constraint",
+                "slot 28 of the copy of load_compute_bond in the modes 4 and 5",
                 0x4a_1630,
             );
-        };
+        }
+        b.load_geom(st.copies[i], true);
+        st.bonds[index] = b;
+        true
+    }
+
+    /// The part of `load_compute_bond` (0x4a1630) for a constraint with no tch node (slot 28) and no d node (slot
+    /// 30): an equivalence constraint `e` for the copy `i`. The result is `false` for the result 0. O(1) plus the move.
+    ///
+    /// `transform_node` of the support g node (slot 37) and its class (slot 36): `false` gives `false`. The support2
+    /// class (slot 38) of an equivalence constraint is null. The bond has the partner of `load_bond_data`, thus the
+    /// loads of the rigid support (`load_gm_direction_f` of the kind 1, `load_gm_value_f` of the kind 512, else the
+    /// warning "Missing cte rigid support") do not occur. The bond keeps a pointer to the support geometry in the
+    /// original: the port reads the moved geometry again (`load_geom_f`).
+    fn excited_load_compute_support(&mut self, e: &EquivalenceConstraint, i: usize, b: &mut BondData<'static>) -> bool {
+        if !self.excited_transform_node(e.support_g, Some(e.support_class), i) {
+            return false;
+        }
+        b.load_geom_f(self.bond_geometry(e.support_g).detached(
+            "load_compute_bond of DCM2_cte_constraint",
+            0x4a_1630,
+            "K.5",
+        ));
+        true
+    }
+
+    /// The part of `load_compute_bond` (0x4a1630) for a tch constraint of the item `item` for the copy `i`, up to
+    /// `LABEL_6`: the steps 1 thru 4 of [`Self::excited_load_compute_bond_cte`] into the bond `b`. The result is
+    /// `false` for the result 0. O(1) plus the moves.
+    fn excited_load_compute_values_tch(
+        &mut self,
+        x: &Excited,
+        st: &ComputeState,
+        item: Id<TcItem>,
+        i: usize,
+        b: &mut BondData<'static>,
+    ) -> bool {
         if !self.excited_transform_supports(item, i) {
             return false;
         }
@@ -528,28 +703,11 @@ impl<F: Application> System<F> {
             }
             return false;
         }
-        let mut b = st.bonds[index];
-        self.excited_load_bond_values(x, h, &mut b);
+        self.excited_load_bond_values(x, h, b);
         b.root_argument = self.d_nodes[d].circle_roots[1];
         if let Some(roots) = kept {
             self.restore_roots(&roots);
         }
-        if x.jiggle_copies && last {
-            let g = self.cte_compute_gnode(k);
-            if self.excited_internal_dof(g) != 0 {
-                core_stop("the offsets of DCM2_gm_jiggle of a copy", 0x4a_1630);
-            }
-            let mut copy = self.excited_copy(st.node);
-            self.excited_jiggle_copy(&mut copy, st.node);
-            st.copies[i] = copy;
-        } else if x.solving_stack && matches!(x.mode, 4 | 5) {
-            core_stop(
-                "slot 28 of the copy of load_compute_bond in the modes 4 and 5",
-                0x4a_1630,
-            );
-        }
-        b.load_geom(st.copies[i], true);
-        st.bonds[index] = b;
         true
     }
 
@@ -619,9 +777,11 @@ impl<F: Application> System<F> {
         st.copies[i].apply_transform(&t, &view);
         if !x.solving_stack {
             for &k in s.iter().rev() {
-                let Some(h) = self.cte_hnode(k) else {
-                    core_stop("store_help_data of an equivalence constraint", 0x4a_2250);
+                // The equivalence and the h constraints have the empty base `store_help_data` (0x4bb5d0).
+                let CteConstraint::Tch(item) = k else {
+                    continue;
                 };
+                let h = self.type_classes.items[item].bond;
                 let d = self.bonds[h].d_node;
                 let ends = self.d_nodes[d].bonds.map(|e| self.bonds[e].g_node);
                 if self.star_of_d(d).is_none() && ends.iter().any(|&g| self.d_help_point_on(d, g)) {

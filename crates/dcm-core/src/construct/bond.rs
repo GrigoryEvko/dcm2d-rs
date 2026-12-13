@@ -273,6 +273,18 @@ impl<'a> BondData<'a> {
         }
     }
 
+    /// Make an empty bond: `DCM2_bond_data()` (0x2bc810). O(1).
+    ///
+    /// The bond has no geometry, no partner, and no dimension data. The bytes +40 (the order), +88 (the result of
+    /// `effective_value`), +120 thru +122, and +129 (to the centre) are 1, the count +124 is 1, and the dword +132 is
+    /// 3. Each other field is 0.
+    #[must_use]
+    pub fn empty(globals: BondGlobals) -> Self {
+        let mut bond = Self::base(None, None, 0.0, globals);
+        bond.order = true;
+        bond
+    }
+
     /// Make a bond: `DCM2_bond_data(g, f, d, bool b, double v, DCM2_geometry *third)` (0x2bbcb0).
     ///
     /// `order` goes to +40, and `third` to +48. The other fields get the values of notes section 102.1.

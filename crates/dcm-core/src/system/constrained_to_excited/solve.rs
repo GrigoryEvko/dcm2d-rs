@@ -36,7 +36,7 @@ use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::resolve::s_index::SIndexCase;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::GNode;
 use crate::system::patterns::circular::map_into_range;
 use crate::system::type_classes::make::centre;
 use crate::system::type_classes::{FcState, GComp, TypeClass};
@@ -519,24 +519,29 @@ impl<F: Application> System<F> {
         if !able {
             return false;
         }
-        let order: Vec<CteConstraint> = l.iter().rev().copied().collect();
+        let mut order: Vec<CteConstraint> = l.iter().rev().copied().collect();
         let mut subset: Vec<CteConstraint> = Vec::new();
-        self.excited_sub_sets(x, c, &order, 0, &mut subset).unwrap_or(false)
+        self.excited_sub_sets(x, c, &mut order, 0, &mut subset).unwrap_or(false)
     }
 
     /// The walk of the subsets of [`Self::excited_solve_from_sub_set`] from the index `start` of `order`, with the
     /// constraints of the subset `subset` (in the sequence of the pushes). `Some(flag)` ends the walk with the flag
     /// of `solve_class`. O(n⁴) subsets.
+    ///
+    /// The original keeps pointers to the constraint objects, thus a change of an equivalence constraint in a
+    /// `compute` (`move_compute_gnode`) stays for the next subsets: the port writes the changed constraints of the
+    /// subset back into `order` ([`sync_equivalences`]).
     fn excited_sub_sets(
         &mut self,
         x: &mut Excited,
         c: Id<TypeClass>,
-        order: &[CteConstraint],
+        order: &mut [CteConstraint],
         start: usize,
         subset: &mut Vec<CteConstraint>,
     ) -> Option<bool> {
         let depth = subset.iter().filter(|&&k| !self.excited_is_implied(k)).count();
-        for (i, &k) in order.iter().enumerate().skip(start) {
+        for i in start..order.len() {
+            let k = order[i];
             let first_parallel = subset.first().is_some_and(|&f| self.cte_type(f) == PARALLEL);
             let implied = if !first_parallel && self.cte_implies_parallel(k) {
                 self.excited_make_implied_angle(x, k)
@@ -550,8 +555,10 @@ impl<F: Application> System<F> {
             let deeper = match case {
                 2 => true,
                 1 | 3 => {
-                    if let Some(flag) = self.excited_solve_class(x, c, subset) {
-                        return Some(flag);
+                    let flag = self.excited_solve_class(x, c, subset);
+                    sync_equivalences(order, subset);
+                    if flag.is_some() {
+                        return flag;
                     }
                     case == 1
                 }
@@ -1232,7 +1239,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At `root_curve_class` (0xb33…), and for the panics of [`Self::excited_solve_class_compute`] (task K.5).
-    fn excited_solve_class(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &[CteConstraint]) -> Option<bool> {
+    fn excited_solve_class(&mut self, x: &mut Excited, c: Id<TypeClass>, s: &mut [CteConstraint]) -> Option<bool> {
         let mut excited = self.excited_intf_excited(x, c);
         let mut set: Option<Id<GNode>> = None;
         let mut support_g: Option<Id<GNode>> = None;
@@ -1286,7 +1293,7 @@ impl<F: Application> System<F> {
         &mut self,
         x: &mut Excited,
         c: Id<TypeClass>,
-        s: &[CteConstraint],
+        s: &mut [CteConstraint],
         set: Option<Id<GNode>>,
     ) -> Option<bool> {
         let (node, copies) = self.excited_compute_stack(x, s, c)?;
@@ -1356,9 +1363,7 @@ impl<F: Application> System<F> {
     /// 2. `init_compute(N)` and `make_geometry_solver(n, N, c)` ([`Self::excited_init_compute`]), with n the
     ///    constraints that are not of the types 12 and 71. The original writes the byte +15673 before
     ///    `init_compute`, and `make_geometry_solver` writes 0 into it.
-    /// 3. `load_bonds(S)` (0x4a0960): `load_bond` (0x49fc20 and 0x49f900, [`Self::excited_load_bond_h`]) of each
-    ///    constraint from the newest that is not of the type 71, which gets the index of its bond (+400). Then
-    ///    `load_t_value_bond` of each constraint of the type 71 (a named stop).
+    /// 3. `load_bonds(S)` (0x4a0960, [`Self::excited_load_bonds`]): the result 0 gives 0 (with `clean_up_compute`).
     /// 4. `add_support_relationships(S)` (0x4a1fe0), and the root ([`Self::excited_compute_root`]).
     /// 5. With a root of 0 or more: `prepare_for_compute(c, S, 0, N, k, false)`
     ///    ([`Self::excited_prepare_for_compute`]). 0 gives 0.
@@ -1390,13 +1395,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the parts that the port does not have (task K.5): the offsets of the copies (an internal freedom in the
-    /// state 2 or 3), an ellipse class, an equivalence constraint (`load_bond_data`), a t value bond, a bond on
-    /// another node than N (`add_moving_hnode`), a star d node, the modes 4 and 5, an `intf_excited` class, and the
-    /// named stops of the callees.
+    /// state 2 or 3), an ellipse class, a t value bond, a bond on another node than N (`add_moving_hnode`), a star d
+    /// node, the modes 4 and 5, an `intf_excited` class, and the named stops of the callees.
     fn excited_compute_stack(
         &mut self,
         x: &mut Excited,
-        s: &[CteConstraint],
+        s: &mut [CteConstraint],
         c: Id<TypeClass>,
     ) -> Option<(Id<GNode>, [BondGeometry<'static>; 3])> {
         let kind = self.type_classes.classes[c].kind();
@@ -1412,18 +1416,11 @@ impl<F: Application> System<F> {
             }
         }
         let mut st = self.excited_init_compute(x, c, node);
+        let Some(loaded) = self.excited_load_bonds(x, &mut st, s) else {
+            self.excited_clean_up_compute(&mut st);
+            return None;
+        };
         let order: Vec<CteConstraint> = s.iter().rev().copied().collect();
-        let mut loaded: Vec<(usize, Id<Bond>)> = Vec::new();
-        for (pos, &k) in order.iter().enumerate() {
-            if self.cte_type(k) == T_VALUE {
-                core_stop("load_t_value_bond of load_bonds", 0x4a_0880);
-            }
-            let Some(h) = self.cte_hnode(k) else {
-                core_stop("load_bond_data of an equivalence constraint in load_bond", 0x49_fc20);
-            };
-            self.excited_load_bond_h(x, &mut st, h);
-            loaded.push((pos, h));
-        }
         self.excited_add_support_relationships(&order, &loaded, &mut st.bonds);
         let root = self.excited_compute_root(&mut st);
         let indexed: Vec<(usize, CteConstraint)> = loaded
@@ -1434,6 +1431,52 @@ impl<F: Application> System<F> {
         let solved = root >= 0 && self.excited_compute_stack_loaded(x, &mut st, c, &indexed, s);
         self.excited_clean_up_compute(&mut st);
         solved.then_some((node, st.copies))
+    }
+
+    /// `load_bonds(S)` (0x4a0960) of the constraints `s` (from the newest). The result is the index in the sequence
+    /// from the newest and the partner g node of each loaded constraint, in the sequence of the bonds of the solver,
+    /// or `None` for the result 0. O(n) plus the moves.
+    ///
+    /// Each constraint that is not of the type 71 gets `load_bond` (0x49fc20): a tch or an h constraint loads its bond
+    /// (`load_bond(h)`, [`Self::excited_load_bond_h`]), and an equivalence constraint the bond of `load_bond_data`
+    /// ([`Self::excited_load_bond_equivalence`]), which can change the constraint in `s` (`move_compute_gnode`). The
+    /// first result 0 gives 0. Then each constraint of the type 71 gets `load_t_value_bond` (0x4a0880, a named stop).
+    ///
+    /// # Panics
+    ///
+    /// For a constraint of the type 71 (task K.5), and for the panics of the callees.
+    fn excited_load_bonds(
+        &mut self,
+        x: &Excited,
+        st: &mut ComputeState,
+        s: &mut [CteConstraint],
+    ) -> Option<Vec<(usize, Id<GNode>)>> {
+        let n = s.len();
+        let mut loaded: Vec<(usize, Id<GNode>)> = Vec::new();
+        let mut t_values = false;
+        for pos in 0..n {
+            let k = &mut s[n - 1 - pos];
+            if self.cte_type(*k) == T_VALUE {
+                t_values = true;
+                continue;
+            }
+            if let CteConstraint::Equivalence(e) = k {
+                if !self.excited_load_bond_equivalence(x, st, e) {
+                    return None;
+                }
+                loaded.push((pos, e.support_g));
+            } else {
+                let h = self
+                    .cte_hnode(*k)
+                    .expect("load_bond (0x49fc20) reads the h node of a tch or an h constraint");
+                self.excited_load_bond_h(x, st, h);
+                loaded.push((pos, self.partner(h)));
+            }
+        }
+        if t_values {
+            core_stop("load_t_value_bond of load_bonds", 0x4a_0880);
+        }
+        Some(loaded)
     }
 
     /// The steps 5 thru 7 of [`Self::excited_compute_stack`] with the loaded constraints `indexed` (each with its bond
@@ -1495,11 +1538,11 @@ impl<F: Application> System<F> {
     fn excited_add_support_relationships(
         &self,
         order: &[CteConstraint],
-        loaded: &[(usize, Id<Bond>)],
+        loaded: &[(usize, Id<GNode>)],
         bonds: &mut [BondData<'static>],
     ) {
         let distance = |k: CteConstraint| effective_type(ConstraintKind(self.cte_type(k))).0 == 0;
-        let key = |h: Id<Bond>| u32::try_from(self.partner(h).slot()).expect("a slot fits in 32 bits");
+        let key = |g: Id<GNode>| u32::try_from(g.slot()).expect("a slot fits in 32 bits");
         for (i, &(pi, hi)) in loaded.iter().enumerate() {
             let ki = order[pi];
             if !distance(ki) {
@@ -1528,6 +1571,26 @@ impl<F: Application> System<F> {
                 bonds[j].support_key = Some(kb);
                 bonds[i].add_support_relationship(kb, kind, 0.0);
                 bonds[j].add_support_relationship(ka, kind, 0.0);
+            }
+        }
+    }
+}
+
+/// Write each equivalence constraint of `subset` into the entries of `order` for the same constraint object. The
+/// list L of `solve_from` (0x4b7720) has at most one equivalence constraint of each type (one of
+/// `make_equivalence_concentric` and one of `make_equivalence_parallel`), and `move_compute_gnode` changes only the
+/// compute node and the value, thus the type and the support node identify the object. O(n·m).
+fn sync_equivalences(order: &mut [CteConstraint], subset: &[CteConstraint]) {
+    for k in subset {
+        let CteConstraint::Equivalence(moved) = k else {
+            continue;
+        };
+        for entry in order.iter_mut() {
+            if let CteConstraint::Equivalence(e) = entry
+                && e.kind == moved.kind
+                && e.support_g == moved.support_g
+            {
+                *e = *moved;
             }
         }
     }
@@ -1645,7 +1708,8 @@ mod tests {
         assert!(s.excited_could_partially_define(&x, c7, &k));
         assert_eq!(s.excited_allowed_case(&x, c7, &k), 1);
         let before = s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags;
-        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &k, None), None);
+        let mut l = k;
+        assert_eq!(s.excited_solve_class_compute(&mut x, c7, &mut l, None), None);
         assert_eq!(s.d_nodes[s.cte_dnode(k[0]).expect("a d node")].data.flags, before);
     }
 }
