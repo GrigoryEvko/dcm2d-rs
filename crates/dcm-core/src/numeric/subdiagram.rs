@@ -830,6 +830,13 @@ impl<F: Application> System<F> {
     /// EQUAL_DISTANCE, and two dimension variables among them, 22 v records, and no fixed neighbour. The port gives
     /// the same sequence of types and counts.
     ///
+    /// Open (the recorded `matrix` seed 3235, task C.1qg): the rows of the first compute subdiagram come in another
+    /// order in the port. `gdb` at the entry of `process_for_compute` (0xac8e20) of the original gives 51 v records
+    /// (the count +64, the array +72 of 88-byte records, the d node at +0, its type at +236): 6, 41, 41, 6, 4, 6, 4,
+    /// 4 (0xdc00580), 4 (0xdc003d0), 41, 0, 40, 0 (0xdc00830), 6 (0xdc00320), 40, 0 (0xdc00350), 40, 0, 0, 0
+    /// (0xdc003b0), 0, 6 (0xdc00760), and 29 more, many of them star d nodes with no application pointer. The walk
+    /// follows the bond lists, thus a different sequence of a bond list is the first suspect.
+    ///
     /// # Panics
     ///
     /// At a node or a bond that is not in the slice: a lock r node, or a bond of a node to itself.

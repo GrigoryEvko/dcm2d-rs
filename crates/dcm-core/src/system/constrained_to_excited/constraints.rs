@@ -38,8 +38,10 @@ use dcm_frustum::app::Application;
 
 use super::Excited;
 use super::defined::core_stop;
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
+use crate::model::transform::Transform2d;
 use crate::model::view::TransformSlots;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -612,6 +614,195 @@ impl<F: Application> System<F> {
         self.restore_transforms(&saved);
         self.restore_roots(&roots);
         result
+    }
+
+    /// `DCM2_cte_constraint::unsatisfied(N, copy, i)` (0x4a7150) of the constraint `k` with the solved copy `copy` of
+    /// the node N of a compute: 0 for a satisfied constraint, 1 for a violated one, and 2 if the analysis cannot tell.
+    /// O(1) plus the measure.
+    ///
+    /// The steps of [`Self::cte_unsatisfied_copy`], with these differences: the compute g node g1 (slot 35) moves
+    /// onto `copy` (not onto a copy of its class), with the root r1 of g1 to N (0 if one is not directed, else 1 for
+    /// ALIGN, 2 for ANTI_ALIGN, and −1 for the other alignments). Only g1 = g2 gives 2 at the start. The roots of g2
+    /// and g3 and the moves of g2 and g3 are as in [`Self::cte_unsatisfied_copy`]. The move of g1 is
+    /// `DCM2_g_node::transform_to_coincide(geometry, c, r1)` (0x591c10): `false` for a component with the bit 0 and the
+    /// root 0, else `DCM2_geometry::make_equivalent(geometry, c, r1)` (0x5c7fe0, [`Self::make_equivalent_to_copy`]).
+    /// At the end, slot 48 (`restore_help_data(0)`) has no effect with no help point.
+    ///
+    /// # Panics
+    ///
+    /// For a constraint with no d node (the measures of the equivalence constraints), for a support class in the state
+    /// 1 or 2, and for the panics of the callees (task K.5).
+    pub(super) fn cte_unsatisfied_compute(
+        &mut self,
+        x: &Excited,
+        k: CteConstraint,
+        node: Id<GNode>,
+        copy: &BondGeometry<'static>,
+        i: usize,
+    ) -> i32 {
+        let Some(d) = self.cte_dnode(k) else {
+            core_stop(
+                "the measures of unsatisfied (0x4a7150) of a constraint with no d node",
+                0x4a_7150,
+            );
+        };
+        if self.d_directed(d) || UNMEASURED_TYPES.contains(&self.d_nodes[d].kind.0) {
+            return 2;
+        }
+        let support = self.cte_support_class(k);
+        let support2 = self.cte_support2_class(x, k);
+        if let Some(c) = [Some(support), support2].into_iter().flatten().find(|&c| {
+            matches!(
+                self.type_classes.classes[c].state,
+                FcState::Defined | FcState::PartiallyDefined
+            )
+        }) {
+            core_stop(
+                &format!(
+                    "the copy {i} of a class in the state {:?} in unsatisfied (0x4a7150)",
+                    self.type_classes.classes[c].state
+                ),
+                0x4a_7150,
+            );
+        }
+        let view = |s: &Self, c: Id<TypeClass>| {
+            s.class_copy(c)
+                .unwrap_or_else(|reason| panic!("the copy {i} of unsatisfied (0x4a7150): {reason} (task K.5)"))
+        };
+        let v2 = view(self, support);
+        let v3 = support2.map(|c| view(self, c));
+        let (g1, g2, g3) = (
+            self.cte_compute_gnode(k),
+            self.cte_support_gnode(k),
+            self.cte_support2_gnode(k),
+        );
+        if g1 == g2 {
+            return 2;
+        }
+        let roots = self.keep_roots(d);
+        let saved = self
+            .save_transforms(g1, g2)
+            .unwrap_or_else(|reason| panic!("unsatisfied (0x4a7150): {reason} (task K.5)"));
+        let kept3 = g3
+            .filter(|&n| self.geometry(n).type_bit & SAVED_SUPPORT2_TYPES != 0)
+            .map(|n| {
+                let geometry = self.geometry(n);
+                KeptTransform {
+                    g: n,
+                    slots: geometry.slots,
+                    inversion: geometry.inversion_376,
+                }
+            });
+        let third = match (g3, support2, v3) {
+            (Some(n), Some(c), Some(v)) => Some((n, c, v)),
+            _ => None,
+        };
+        let result = self.cte_measure_compute(x, k, i, (node, copy), (g2, support, v2), third);
+        if let Some(kept) = kept3 {
+            let geometry = self.geometry_mut(kept.g);
+            geometry.slots = kept.slots;
+            geometry.inversion_376 = kept.inversion;
+        }
+        self.restore_transforms(&saved);
+        self.restore_roots(&roots);
+        result
+    }
+
+    /// The moves and the measure of [`Self::cte_unsatisfied_compute`] with the kept transforms. The caller restores
+    /// the transforms and the roots. O(1) plus the measure.
+    fn cte_measure_compute(
+        &mut self,
+        x: &Excited,
+        k: CteConstraint,
+        i: usize,
+        (node, copy): (Id<GNode>, &BondGeometry<'static>),
+        (g2, support, v2): MovedEnd,
+        third: Option<MovedEnd>,
+    ) -> i32 {
+        let d = self.cte_tch_dnode(k);
+        let g1 = self.cte_compute_gnode(k);
+        let compute = self.cte_compute_class(k);
+        let r1 = if self.directed(g1) && self.directed(node) {
+            let class = &self.type_classes.classes[compute];
+            let alignment = self
+                .relative_alignment(class.partition, class.tt, g1, node)
+                .unwrap_or_else(|reason| panic!("{reason} in unsatisfied (0x4a7150)"));
+            match alignment {
+                ALIGN => 1,
+                ANTI_ALIGN => 2,
+                _ => -1,
+            }
+        } else {
+            0
+        };
+        let Some(r2) = self.cte_root(g2, support) else {
+            return 2;
+        };
+        if r1 == -1 {
+            return 2;
+        }
+        let compute_kind = self.type_classes.classes[compute].kind();
+        let support_kind = self.type_classes.classes[support].kind();
+        let moved_to_copy =
+            !(compute_kind.0 & 1 != 0 && r1 == 0) && self.make_equivalent_to_copy(g1, copy, compute_kind);
+        if !moved_to_copy {
+            return 2;
+        }
+        let moved = |s: &mut Self, n: Id<GNode>, v: &GeoView, kind: GComp, root: i32| {
+            s.node_transform_to_coincide(n, v, kind, root)
+                .unwrap_or_else(|reason| panic!("transform_to_coincide in unsatisfied (0x4a7150): {reason} (task K.5)"))
+        };
+        if !moved(self, g2, &v2, support_kind, r2) {
+            return 2;
+        }
+        if v2.inverted() {
+            self.d_dynamic_root_update(d);
+        }
+        if let Some((g3, support2, v3)) = third {
+            let Some(r3) = self.cte_root(g3, support2) else {
+                return 2;
+            };
+            let kind = self.type_classes.classes[support2].kind();
+            if !moved(self, g3, &v3, kind, r3) {
+                return 2;
+            }
+        }
+        let option = i32::from(
+            !matches!(x.mode, 4 | 5) && (satisfied_option_kind(compute_kind) || satisfied_option_kind(support_kind)),
+        );
+        let prepared = self.cte_prepare_root(x, d);
+        let result = self.cte_satisfied_with_value(k, i, compute_kind, option);
+        if let Some(roots) = prepared {
+            self.restore_roots(&roots);
+        }
+        result
+    }
+
+    /// `DCM2_geometry::make_equivalent(copy, c, root)` (0x5c7fe0) of the geometry of `g` with a solved copy, for the
+    /// component 512: `DCM2_gm_make_concentric` (0x5c6d10), the translation `value(copy) − value(g)`
+    /// (`DCM2_t_make_concentric`, 0xb1f370, the position of `g` first) into the slot of the apply state of `g`, and
+    /// the result `true`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the other components (`DCM2_gm_make_parallel`, `DCM2_gm_make_identical`, and the radii makers): task K.5.
+    fn make_equivalent_to_copy(&mut self, g: Id<GNode>, copy: &BondGeometry<'static>, comp: GComp) -> bool {
+        if comp != GComp::POSITION {
+            core_stop(
+                &format!(
+                    "DCM2_geometry::make_equivalent of the component {} with a solved copy",
+                    comp.0
+                ),
+                0x5c_7fe0,
+            );
+        }
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(g).value(&view);
+        let q = copy.value(&view);
+        let mut t = Transform2d::IDENTITY;
+        t.then_translate(q - p);
+        self.gm_transform(g, &t);
+        true
     }
 
     /// The steps 3 thru 8 of [`Self::cte_unsatisfied_copy`] with the kept transforms: the moves of g1, g2, and g3
