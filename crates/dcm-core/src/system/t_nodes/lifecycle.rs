@@ -260,6 +260,51 @@ impl<F: Application> System<F> {
         self.parameters_within_resolution(g, self.t_parameter(t), (x, side))
     }
 
+    /// `DCM2_t_curve_length_d_node::satisfied(option, a2, a3)` (slot 107, 0xaf2220) of the t curve length d node `d`.
+    /// The three star d nodes of its tcl star (`DCM2_tcl_star_d_node::satisfied`, 0xaec210) call this function of
+    /// the d node of the star (slot 279, slot 291 `tcl_star`, then slot 369). O(2^k) in the depth of the halves of
+    /// the length.
+    ///
+    /// 1. v is the value of the variable (+128, `DCM2_variable_g_node::value`, 0xb7d720) or, with no variable,
+    ///    `DCM2_dimension_data::value` (0x384310) of the data of `d`.
+    /// 2. Slot 92 is `DCM2_t_curve_length_d_node::measured_value`: slot 83 of the geometry of the curve (+312),
+    ///    `total_curve_length(t1, t2, &l, true, true, true)` (0x32d5b0), with t1 and t2 slot 382 (`value`) of `tact`
+    ///    and `toth`. A failure gives `false`.
+    /// 3. The result is L > |v − l| (`comisd` with `seta`), with L the linear resolution (manager globals +88).
+    ///
+    /// The third flag of slot 83 lets a spline read its length cache (`DCM2_spline::total_curve_length`, 0x32d920).
+    /// The cache keeps lengths of the same function for the same two parameters, thus the port computes the length
+    /// again (refer to [`crate::numeric::curve_length_row::total_curve_length_with`]).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `total_curve_length`.
+    #[must_use]
+    pub(crate) fn t_curve_length_satisfied(&self, d: Id<DNode>) -> bool {
+        let v = self.v_variable_g(crate::system::nodes::VNode::D(d)).map_or_else(
+            || self.d_nodes[d].data.value(),
+            |g| self.variable_g_value_in(g, self.globals.apply_state),
+        );
+        let [tact, toth] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let curve = self.d_nodes[d].extra[0].expect("a t curve length d node has its curve at +312");
+        let b = self.bond_geometry(curve);
+        let globals = self.bond_globals();
+        let (t1, t2) = (self.t_value(tact), self.t_value(toth));
+        let Some(l) = crate::numeric::curve_length_row::total_curve_length(&b, &globals, t1, t2) else {
+            return false;
+        };
+        self.globals.resolutions.linear > (v - l).abs()
+    }
+
+    /// The t curve length d node of the tcl star of the star d node `d` (+552 of the star), or `None` for a star d
+    /// node of a different star. O(1).
+    #[must_use]
+    pub(crate) fn tcl_star_origin(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let star = self.star_of_d(d)?;
+        let data = self.g_nodes[star].star.as_deref()?;
+        (data.kind == StarKind::TCurveLength).then_some(data.origin)
+    }
+
     /// `DCM2_t_node::initialise_after_constraints()` (slot 197, 0xafe380) of the t node `t`. O(1).
     ///
     /// With no start value (+544 is 0, as `initialise` leaves it), slot 367 (`initialise_value`, 0xafddd0): a node whose
