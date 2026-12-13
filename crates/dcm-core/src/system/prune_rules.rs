@@ -410,9 +410,10 @@
 //!   and the second has the guard of the module `graph_rules::symmetry_cases`.
 //! - `DCM2_mark_miscellaneous_unresolvable` (line 1633): a breakpoint on each slot 29 call of the function and of its
 //!   cases, in the 198 CAD and the 41 `wide` models of the effect files, sees only the cases 2, 3, 6, and 12, which
-//!   have a port. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled lines 570 to 1135), the
-//!   point cases (lines 1136 to 1725), and `mark_misc_unresolvable_case_8` (the second loop) have no port and do not
-//!   act in the measure.
+//!   have a port. The point cases (lines 1136 to 1592) and `mark_misc_unresolvable_case_8` (the second loop) have no
+//!   port and do not act in the measure. The circle cases (`mark_misc_unresolvable_case_4`, `_9`, and the decompiled
+//!   lines 570 to 1065) have a port since task C.1qg (the module `graph_rules::mark_misc_circles`), because case 9
+//!   reads the geometries of part children (the `matrix` seed 3685).
 //! - The `wide` profile: the gdb effect script ran on 663 of the 9,776 models after the first 10,222 (the 163 models
 //!   that differ on main and 500 other models). No rule with the state "none" acts there. The other call sites with a
 //!   change are rules with a port or a guard.
@@ -947,8 +948,9 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the generated CAD models of the seeds 2646, 5185, 17677, 4617, 16082, 9165, 11127,
     /// 13055, 18365, and 7496 of the baseline ef4b909b: each status 2 of the function comes from this case (the
     /// return addresses 0x6b4d3a, 0x6b4d4e, and 0x6b4d63). Then `not_resolvable` (0xab9bb0) of a subdiagram with
-    /// these nodes is true. The other cases of the function (the lines 373 to 1748: `mark_misc_unresolvable_case_3`,
-    /// `find_unres_case_12`, `mark_misc_unresolvable_case_8`, and others) are not read.
+    /// these nodes is true. A circle (the types 2 and 12) gets the circle branch (the decompiled lines 566 to 1065,
+    /// `mark_misc_unresolvable_circle` of the module `graph_rules::mark_misc_circles`). The line cases and the point
+    /// case have the functions below.
     pub fn mark_miscellaneous_unresolvable(&mut self, p: Id<Partition>) {
         let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         let mut flag = HashSet::new();
@@ -959,6 +961,10 @@ impl<F: Application> System<F> {
             self.ctf_set_flag_on_identicals(g, None, false, &mut flag);
             if self.geometry(g).kind == GeometryKind::POINT {
                 self.mark_misc_unresolvable_point(p, g);
+                continue;
+            }
+            if matches!(self.geometry(g).kind.0, 2 | 12) {
+                self.mark_misc_unresolvable_circle(p, g);
                 continue;
             }
             if self.geometry(g).kind != GeometryKind::LINE {

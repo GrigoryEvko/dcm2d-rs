@@ -609,6 +609,19 @@ impl<F: Application> System<F> {
     /// port), with the same Newton steps before it. Thus the first place to examine is the result of the analysis on
     /// the graph (`prune_redundant_constraints`) and on the slots of the line, which the port does not run.
     ///
+    /// Measured with `gdb` in the recorded `matrix` seed 4137 (task C.1qg): at the entry of each constructor with the
+    /// stacks (0x4daa20) the slot 0 of the line 22 is the identity, thus the resets of the transforms give the slots
+    /// back. The analysis prunes nothing (no `DCM2_constrained_to_fixed::prune`, 0x4d8be0). Between the constructor
+    /// and `DCM2_occ_to_fixed_stacks::reset_geometries`, the destructor calls `DCM2_dimension_data::reset_help_points
+    /// (false, false)` (0x37fe20) 194 times: 46 times on the ANGLE 38, 52 times on the d node 45, and 96 times on the
+    /// d node 47 (the application pointers 0xdc00260, 0xdc002d0, and 0xdc002f0), with no `update_hp_cache`. Each call
+    /// clears +32 of the help objects and calls slot 23 (`reset_for_compute`) in the apply state. The port makes none
+    /// of these resets, thus the help objects of these d nodes keep their state into the next compute. The port of the
+    /// branch needs the stacks object: `set_int` (0x4e3180 and 0x4e35e0) pushes each g node and d node, flags each g
+    /// node with all its components fixed and its active COINCIDENT d nodes to fixed partners (the flag F of the third
+    /// loop, which skips the flagged nodes in the later calls), and about 30 analysis functions read the stacks
+    /// (`fixed` 0x4e3850, `fixed_both_ends_of` 0x4e3840).
+    ///
     /// # Panics
     ///
     /// For the point branch, before its prune: task K.3.

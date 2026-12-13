@@ -379,7 +379,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_st_circle_on_curve_case_2` ([`st_circle_on_curve_case_2`]) of the bond data of `h1` and of `h2`
     /// (`DCM2_collect_bond_data`, 0x61e030: slot 326 with no value), `h1` first. O(1).
-    fn circle_on_curve_case_2(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+    pub(super) fn circle_on_curve_case_2(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
         let b1 = self.load_into_bond(h1, false).0;
         let b2 = self.load_into_bond(h2, false).0;
         st_circle_on_curve_case_2(&b1, &b2)

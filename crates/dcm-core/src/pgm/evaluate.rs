@@ -160,7 +160,9 @@ impl<F: Application> System<F> {
     /// 2. [`Self::pgm_internal_prepare`]. An abort gives `false` after `clean_up_abort`.
     /// 3. A full prepare (the last command 1): `ask_pgm_to_set_pgm_redundant_nodes` (`true`), then
     ///    `resolve_geometries(n, list, 0, false, false)`. The result is then `false`.
-    /// 4. Without `help_points`: `set_bond_chiralities(chiralities)`.
+    /// 4. Without `help_points`: `set_bond_chiralities(chiralities)` (0x822620, `Self::set_bond_chiralities`). The
+    ///    result `false` gives `clean_up_abort` and the result of the prepare. The mock of the oracle answers 0 to
+    ///    slot 18 of the profile manager, thus the result is `false` unless the function returns before its walks.
     /// 5. After a resolve: `process_soft_references(n, list)`, and without the manager globals byte +24,
     ///    `initialise_for_resolve(false)` of the partition.
     /// 6. With an over-defined node (`any_overdefined(true)`), `set_all_compute_results(2)`: the port does not keep
@@ -176,8 +178,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Without `help_points` (`set_bond_chiralities` and `position_soft_references` of the internal evaluate), for
-    /// the manager globals byte +24, and for the stops of the steps.
+    /// Without `help_points`, when `set_bond_chiralities` gives `true` (the compute in the apply state 4 with no
+    /// jiggle, `position_soft_references`, and `internal_tidy_up` with `a5` false have no port), for the manager
+    /// globals byte +24, and for the stops of the steps.
     fn pgm_internal_evaluate_partition(
         &mut self,
         p: Id<Partition>,
@@ -185,13 +188,6 @@ impl<F: Application> System<F> {
         mode: i32,
         args: InternalEvaluate,
     ) -> bool {
-        if !args.help_points {
-            not_ported(
-                "set_bond_chiralities (0x822620) and position_soft_references of DCM2_idimension_system::\
-                 internal_evaluate without the help point argument",
-                0x65_d330,
-            );
-        }
         self.set_solving_mode(p, mode);
         self.partitions[p].compute_statuses = true;
         self.partitions[p].deduce.changed = true;
@@ -211,6 +207,18 @@ impl<F: Application> System<F> {
                 return false;
             }
             result = false;
+        }
+        if !args.help_points {
+            if !self.set_bond_chiralities(p, args.chiralities) {
+                self.clean_up_abort(p);
+                return result;
+            }
+            not_ported(
+                "DCM2_idimension_system::internal_evaluate without the help point argument after set_bond_chiralities \
+                 with the result true (the compute in the apply state 4 with no jiggle, position_soft_references, and \
+                 internal_tidy_up with a5 false)",
+                0x65_d330,
+            );
         }
         if resolved {
             if !self.process_soft_references(p, list) {
@@ -337,7 +345,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::initialise_for_resolve(false)` (0x6382d0): `initialise_for_resolve(false)` on the
     /// resolved, the unknown, and the unresolved list, then `initialise_help_point_transforms` on the dimension and
     /// the system dimension list. O(n).
-    fn initialise_for_resolve_partition(&mut self, p: Id<Partition>) {
+    pub(super) fn initialise_for_resolve_partition(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let lists = [q.resolved, q.unknown, q.unresolved];
         for list in lists {
@@ -349,7 +357,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::any_overdefined(true)` (0x535800): a d node of the dimension list, an r node of the
     /// radius list, or an e node of the equation list has the internal status 1, 2, or 3 (`DCM2_s_node::status` in
     /// the present apply state), or the unresolved list is not empty. O(n).
-    fn any_overdefined_internal(&self, p: Id<Partition>) -> bool {
+    pub(super) fn any_overdefined_internal(&self, p: Id<Partition>) -> bool {
         let k = status_slot(self.globals.apply_state.0);
         let over = |s: &[i32; 3]| matches!(s[k], 1..=3);
         let q = &self.partitions[p];
@@ -382,7 +390,11 @@ impl<F: Application> System<F> {
     ///
     /// For the stops of the list function ([`Self::starting_positions_of_list`]), and for a copy geometry (slot 360
     /// of `update_copy_geometry_transforms_from_originals`).
-    fn set_starting_positions_for_non_regenerated_parametrics(&mut self, p: Id<Partition>, _undo_mode: bool) -> bool {
+    pub(super) fn set_starting_positions_for_non_regenerated_parametrics(
+        &mut self,
+        p: Id<Partition>,
+        _undo_mode: bool,
+    ) -> bool {
         let q = &self.partitions[p];
         let lists = [
             Some(q.resolved),
