@@ -1461,6 +1461,14 @@ impl PortPlay {
                 self.pgm_return(slot, vec![out], byte(0));
                 Ok(())
             }
+            197 => {
+                // `DCM2_profile_itf_impl::recompute_equal_size_values()` (0x813490): the byte of the manager function.
+                let inputs = self.pgm_inputs(slot, args)?;
+                self.pgm_call(slot, inputs);
+                let ok = self.guarded(|s| s.pgm_recompute_equal_size_values())?;
+                self.pgm_return(slot, Vec::new(), byte(ok.into()));
+                Ok(())
+            }
             151 | 152 => {
                 // `DCM2_profile_itf_impl::create_t_nodes()` (0x80eb80): the manager globals byte +16.
                 // `DCM2_profile_itf_impl::use_t_nodes()` (0x811fc0) and `DCM2_idim_sys_manager::use_t_nodes()`
