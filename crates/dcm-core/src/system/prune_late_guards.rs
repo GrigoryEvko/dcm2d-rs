@@ -575,80 +575,11 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of the third loop of `DCM2_prune_rigid_dimensions(unknown_list, dimension_list, a3, globals, data)`
-    /// (0x4fad80, decompiled lines 470 thru 636, called at the line 2058 of `prune_overconstrained` without the byte
-    /// +19). O(n·b) in the nodes and the bonds of the unknown list.
-    ///
-    /// The rule returns at once if the manager globals byte +235 (`preprocess_rigid_dimensions`) is clear, or if a3
-    /// (the global data +128, the count of the rigid d nodes of `pre_process`) is 0. The port does not keep that
-    /// count, thus the guard reads the rigid bonds themselves. The third loop walks the unknown list. A node with the
-    /// byte +235, with a rigid d node (+232 bit 0) on one of its first (active count) bonds, or with a rigid r node on
-    /// one of its first radius bonds, goes on:
-    ///
-    /// - A line or a circle (the types 1, 2, and 12) gets `DCM2_constrained_to_fixed(stacks, g, null)` and
-    ///   `prune_redundant_constraints(null)`. The analysis can prune, or not. The port has no port of the constructor
-    ///   with the stacks (0x4ef9e0), thus this branch does nothing.
-    /// - A point (the type 0): for each active COINCIDENT (`store_all_active(6)`, from the bottom of the stack) to a
-    ///   line L, the rule moves L through the point, calls `prune(14)` of the COINCIDENT (slot 58), the analysis of
-    ///   the point and L, `unprune` (slot 203), and `reset_geometries`. The prune and the unprune move the two bonds
-    ///   of the COINCIDENT to the heads of their lists, thus this branch always changes the graph.
-    ///
-    /// The first loop (`recurse_angle_loops` of the rigid ANGLE d nodes of lines, and `prune(14)` of the d node of
-    /// `find_path_between`) and the second loop (a3 more than 2: `prune(14)` of a rigid DISTANCE of a line triangle)
-    /// have no guard. The measure of task C.1gk saw no change in the rule.
-    ///
-    /// Measured with `gdb` in the `matrix` seed 1763: the point 2 with a rigid ARC_LENGTH gives `prune_without_t_nodes`
-    /// and `unprune` to its COINCIDENT to the line 9. Then the COINCIDENT is the first bond of the line 9.
-    ///
-    /// Measured with `gdb` in the `matrix` seeds 4137 and 2098 (task C.1qc), which differ by a few ULP in a transform:
-    /// the line branch runs (98 and 38 times) with a line that has a rigid ANGLE (4137: the line 22, ANGLE 38; 2098:
-    /// the line 15, ANGLE 32). The analysis turns the line with `make_angled` (0x4d4d50, `DCM2_t_l_l_a`: s =
-    /// −5.0e-16 and a translation of −2.95e-15) and `DCM2_occ_to_fixed_stacks::reset_geometries` (0x4e36d0) puts it
-    /// back: the value of the line after the reset has the same bits as before. In 4137 the first difference is the
-    /// base point of the line 22 after the next `DCM2_g_g_g_compute` (2.4135025755943138 in the original, ...142 in the
-    /// port), with the same Newton steps before it. Thus the first place to examine is the result of the analysis on
-    /// the graph (`prune_redundant_constraints`) and on the slots of the line, which the port does not run.
-    ///
-    /// Measured with `gdb` in the recorded `matrix` seed 4137 (task C.1qg): at the entry of each constructor with the
-    /// stacks (0x4daa20) the slot 0 of the line 22 is the identity, thus the resets of the transforms give the slots
-    /// back. The analysis prunes nothing (no `DCM2_constrained_to_fixed::prune`, 0x4d8be0). Between the constructor
-    /// and `DCM2_occ_to_fixed_stacks::reset_geometries`, the destructor calls `DCM2_dimension_data::reset_help_points
-    /// (false, false)` (0x37fe20) 194 times: 46 times on the ANGLE 38, 52 times on the d node 45, and 96 times on the
-    /// d node 47 (the application pointers 0xdc00260, 0xdc002d0, and 0xdc002f0), with no `update_hp_cache`. Each call
-    /// clears +32 of the help objects and calls slot 23 (`reset_for_compute`) in the apply state. The port makes none
-    /// of these resets, thus the help objects of these d nodes keep their state into the next compute. The port of the
-    /// branch needs the stacks object: `set_int` (0x4e3180 and 0x4e35e0) pushes each g node and d node, flags each g
-    /// node with all its components fixed and its active COINCIDENT d nodes to fixed partners (the flag F of the third
-    /// loop, which skips the flagged nodes in the later calls), and about 30 analysis functions read the stacks
-    /// (`fixed` 0x4e3850, `fixed_both_ends_of` 0x4e3840).
-    ///
-    /// # Panics
-    ///
-    /// For the point branch, before its prune: task K.3.
-    pub(crate) fn guard_prune_rigid_dimensions(&self, p: Id<Partition>) {
-        if !self.globals.backdoor.preprocess_rigid_dimensions {
-            return;
-        }
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if self.geometry(g).kind != GeometryKind::POINT || !self.rigid_bond_or_radius(g) {
-                continue;
-            }
-            let mut stack = Vec::new();
-            self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
-            assert!(
-                stack
-                    .iter()
-                    .all(|&h| self.geometry(self.other_node(h)).kind != GeometryKind::LINE),
-                "the prune and the unprune of the COINCIDENT of a point with a rigid d node to a line in \
-                 DCM2_prune_rigid_dimensions (0x4fad80) come with task K.3"
-            );
-        }
-    }
-
-    /// The test of the third loop of `DCM2_prune_rigid_dimensions` (0x4fad80): `true` if the d node of one of the
-    /// first (active count) bonds of `g` is rigid (+232 bit 0), or if the r node of one of the first (active count)
-    /// radius bonds is rigid. O(b) in the bonds.
-    fn rigid_bond_or_radius(&self, g: Id<GNode>) -> bool {
+    /// The test of the third loop of `DCM2_prune_rigid_dimensions` (0x4fad80, the module
+    /// `constrained_to_fixed::occ_stacks`): `true` if the d node of one of the first (active count) bonds of `g` is
+    /// rigid (+232 bit 0), or if the r node of one of the first (active count) radius bonds is rigid. O(b) in the
+    /// bonds.
+    pub(crate) fn rigid_bond_or_radius(&self, g: Id<GNode>) -> bool {
         if self
             .active_bonds(g)
             .into_iter()

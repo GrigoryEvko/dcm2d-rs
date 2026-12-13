@@ -64,6 +64,7 @@ pub mod equal_derivative;
 pub mod equal_distance;
 mod equal_distance_case_12;
 mod equal_distance_case_5;
+mod equal_distance_case_p9;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
 mod equal_distance_equivalent;
@@ -150,6 +151,7 @@ pub mod prepare;
 pub mod priority_offset_cases;
 pub mod prune;
 mod prune_late_guards;
+mod prune_rigid_radii;
 pub mod prune_rules;
 pub mod queries;
 pub mod query;
@@ -958,6 +960,9 @@ pub struct System<F> {
     /// each node that `transforming` (0x4d4c20) gets with "use best code" or t nodes. Refer to the module
     /// [`constrained_to_fixed`].
     pub(crate) ctf_saved: Vec<Vec<constrained_to_fixed::CtfSaved>>,
+    /// The `DCM2_occ_to_fixed_stacks` of the third loop of `DCM2_prune_rigid_dimensions` (0x4fad80), `None` outside
+    /// the loop. Refer to the module `constrained_to_fixed::occ_stacks`.
+    pub(crate) ctf_occ: Option<constrained_to_fixed::OccStacks>,
 }
 
 impl<F: Application> System<F> {
@@ -1056,6 +1061,7 @@ impl<F: Application> System<F> {
             signature: solve_statuses::AchievedSignature::default(),
             node_handles: std::collections::HashMap::new(),
             ctf_saved: Vec::new(),
+            ctf_occ: None,
         }
     }
 }

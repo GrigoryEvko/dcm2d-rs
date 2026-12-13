@@ -60,7 +60,7 @@ pub(crate) enum Make {
 }
 
 /// The six calls of `solve_equivalences(list, a2)` (0x4ef4e0): the bond type, the make function, and the component.
-const EQUIVALENCES: [(u32, Make, i32); 6] = [
+pub(super) const EQUIVALENCES: [(u32, Make, i32); 6] = [
     (bond_type::IDENTICAL, Make::Identical, comp::ALL),
     (bond_type::CONCENTRIC, Make::Concentric, comp::CENTRE),
     (bond_type::ANGLED, Make::Angled, comp::DIRECTION),
@@ -101,7 +101,7 @@ impl<F: Application> System<F> {
     /// `solve_parameter_values(g, flagged, a4)` (0x4d4f90, the part of 0x4d5410) of the fixed t node or t value `g`, or
     /// of a node of the walk. O(b) in the bonds of the walk.
     ///
-    /// 1. The integer +48 of `g` gets the bits `a4` (the object has no occ stacks, thus no `set_int`).
+    /// 1. The integer +48 of `g` gets the bits `a4` ([`Self::ctf_set_int`]).
     /// 2. Each of the active bonds of `g` (the first +16 bonds of the list +168, from the head) with a d node of the
     ///    type 72 (EQUAL_T): if the node O at the other end is free (`DCM2_g_node::free`), `transforming(O)`
     ///    ([`Self::ctf_transforming`], which keeps the transforms of the scalar freedom of O), then slot 337 of O
@@ -118,7 +118,7 @@ impl<F: Application> System<F> {
     /// (`DCM2_t_node::set_scalar_value`, 0xafda70) is slot 371 (`DCM2_t_node::set_value`), which writes the scalar
     /// freedom and calls slot 373 (`set_other_value`, 0xafe940) on the help object of the dim end of the node.
     fn ctf_solve_parameter_values(&mut self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, a4: i32) {
-        self.g_nodes[g].number |= a4;
+        self.ctf_set_int(g, self.g_nodes[g].number | a4);
         for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::EQUAL_T {
                 continue;
@@ -260,11 +260,11 @@ impl<F: Application> System<F> {
             if result && let Some(stack) = stack.as_deref_mut() {
                 stack.push(g);
             }
-            self.g_nodes[g].number = number | component;
+            self.ctf_set_int(g, number | component);
             if let Some(s) = set
                 && !several
             {
-                self.g_nodes[s].number |= component;
+                self.ctf_set_int(s, self.g_nodes[s].number | component);
             }
         }
         for h in self.active_bonds(g) {
@@ -391,7 +391,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the equal ellipse radii and for a rigid ANGLE: task K.3. Also for the panics of [`Self::make_radii_equal`]
+    /// For the equal ellipse radii: task K.3. Also for the panics of [`Self::make_radii_equal`]
     /// and of [`Self::ctf_transforming`].
     fn ctf_make(&mut self, make: Make, h: Id<crate::system::nodes::Bond>, g: Id<GNode>, source: Id<GNode>) {
         self.ctf_transforming(g);
@@ -413,8 +413,10 @@ impl<F: Application> System<F> {
                 } else if node.kind == ConstraintKind::PERPENDICULAR {
                     let first = node.bonds[0];
                     self.ctf_t_make_perpendicular(g, source, root, h != first, &mut t);
+                } else if self.d_an_angle(d) {
+                    self.ctf_t_make_angle(h, g, source, &mut t);
                 } else {
-                    not_ported("make_angled of a rigid ANGLE (DCM2_t_l_l_a)", 0x4d_4da6);
+                    return;
                 }
                 self.gm_transform(g, &t);
             }
@@ -423,6 +425,38 @@ impl<F: Application> System<F> {
             Make::MajorRadiiEqual => not_ported("make_major_radii_equal", 0x4c_e9a0),
             Make::MinorRadiiEqual => not_ported("make_minor_radii_equal", 0x4c_ed30),
         }
+    }
+
+    /// The angle case of `make_angled(h, g, source)` (0x4d4d50, after the test of slot 105, `an_angle`): the d node D
+    /// of the bond `h` of `source` gives the transform T of `g`. O(1).
+    ///
+    /// The bond data `DCM2_bond_data(g, source, e, root, v)` (0x2bb550) has the dimension end e of the pair of `h`
+    /// (the bond of `g`), the root `circle_root(1)` of D, and the value v of the dimension data of D
+    /// (`DCM2_dimension_data::value`). Then `DCM2_t_l_l_a(bond, T, c)` (0xb23330) with the centre c = slot 169 of
+    /// the geometry of `g` (`value(true)`).
+    fn ctf_t_make_angle(
+        &self,
+        h: Id<crate::system::nodes::Bond>,
+        g: Id<GNode>,
+        source: Id<GNode>,
+        t: &mut Transform2d,
+    ) {
+        let d = self.bonds[h].d_node;
+        let node = &self.d_nodes[d];
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let globals = self.bond_globals();
+        let moving = self.bond_geometry(g);
+        let centre = moving.value(&globals.view);
+        let b = crate::construct::bond::BondData::with_root(
+            Some(moving),
+            Some(self.bond_geometry(source)),
+            Some(node.data),
+            pair == node.bonds[0],
+            node.circle_roots[1],
+            node.data.value(),
+            globals,
+        );
+        let _ = crate::construct::points_lines::t_l_l_a(&b, t, Some(centre));
     }
 
     /// `DCM2_t_make_perpendicular(a, b, root, a4, T)` (0xb1efc0): turn T after it so that the direction of `a`

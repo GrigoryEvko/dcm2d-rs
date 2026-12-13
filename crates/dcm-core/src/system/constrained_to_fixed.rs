@@ -273,6 +273,7 @@ mod fixed_occ_circles;
 mod fixed_occ_lines;
 mod fixed_pattern;
 mod node;
+mod occ_stacks;
 mod pattern;
 mod set;
 mod set_simultaneous;
@@ -289,6 +290,8 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, nodes_of};
 use dcm_frustum::app::Application;
+
+pub(crate) use occ_stacks::OccStacks;
 
 /// The fixed components of a g node in the analysis (`DCM2_fixed_component`): the bits of the integer +48.
 pub(crate) mod comp {
@@ -342,6 +345,10 @@ pub(crate) struct Ctf {
     /// The set of the analysis of one set (+56, the constructor 0x4ef750), or `None` for the analysis of the unknown
     /// list (the constructor 0x4ef610)
     pub set: Option<Id<GNode>>,
+    /// The node of the analysis of one node of `DCM2_prune_rigid_dimensions` (+64, the constructor 0x4daa20 with the
+    /// occ stacks, the module `occ_stacks`), or `None`. With a node, the destructor does not reset the integers of the
+    /// d lists: the occ stacks reset them.
+    pub node: Option<Id<GNode>>,
 }
 
 /// The kept transform of one node of the flagged nodes +1176 of an analysis: `DCM2_g_node_data::save_transform`
@@ -423,6 +430,7 @@ impl<F: Application> System<F> {
                 between[1],
             ],
             set,
+            node: None,
         }
     }
 
@@ -611,7 +619,8 @@ impl<F: Application> System<F> {
     /// position. In the analysis of one set ([`Ctf::set`]), each node goes back, also a fixed one, and so does each
     /// member of a set that is not the set of the analysis (the tests at 0x4d39c0 and 0x4d3a7c). Then the d nodes of
     /// the dimension list, from the head: each node with an integer +48 that is not 0 calls slot 17 of its dimension
-    /// data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its integer becomes 0.
+    /// data (`reset_help_points(false, false)`, 0x37fe20) on its two ends, and its integer becomes 0. At last, with no
+    /// node of the analysis (+64 is null), `reset_int(0)` of the d lists ([`Self::ctf_reset_d_lists`]).
     fn ctf_destruct(&mut self, ctf: &Ctf) {
         let keep = self.ctf_keeps_transforms(ctf.p);
         if keep {
@@ -666,7 +675,9 @@ impl<F: Application> System<F> {
                 self.d_nodes[d].number = 0;
             }
         }
-        self.ctf_reset_d_lists(ctf);
+        if ctf.node.is_none() {
+            self.ctf_reset_d_lists(ctf);
+        }
     }
 
     /// `DCM2_constrained_to_fixed::cache_transformed_nodes` (0x4d4c00): "use best code" (the manager globals byte
@@ -767,9 +778,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_constrained_to_fixed::mark_single_bond_used(v, null)` (0x4d4180) for a d node: bit 0 of its integer
-    /// +48. The object has no occ stacks (+48 is null). O(1).
+    /// +48, and the push onto the v stack of the occ stacks (if any, [`Self::ctf_push_v`]). O(1).
     pub(super) fn ctf_mark_used(&mut self, d: Id<DNode>) {
         self.d_nodes[d].number |= 1;
+        self.ctf_push_v(VNode::D(d));
     }
 }
 
@@ -816,6 +828,7 @@ mod tests {
                 partition.dimensions,
             ],
             set: None,
+            node: None,
         };
         (s, ctf, [a, b], d)
     }

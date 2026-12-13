@@ -97,7 +97,7 @@ impl<F: Application> System<F> {
         if nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown).is_empty() {
             return;
         }
-        if ctf.set.is_none() {
+        if ctf.set.is_none() && ctf.node.is_none() {
             self.ctf_concentric_set_pruner(ctf);
         }
         let analyse = self.ctf_stack_nodes_to_analyse(ctf);
@@ -113,7 +113,7 @@ impl<F: Application> System<F> {
             let geometry = self.geometry(g);
             let kind = geometry.kind;
             if geometry.type_bit & SET_TYPE_BITS != 0 {
-                self.ctf_analyse_set(g, ctf.set, &mut solved, &mut used);
+                self.ctf_analyse_set(g, ctf, &mut solved, &mut used);
             } else if geometry.type_bit & GEOMETRY_TYPE_BITS != 0
                 || Self::ctf_pattern_kind(kind)
                 || kind == GeometryKind::T_NODE
@@ -662,6 +662,7 @@ mod tests {
             unknown: partition.unknown,
             d_lists: [partition.dimensions; 4],
             set: None,
+            node: None,
         }
     }
 

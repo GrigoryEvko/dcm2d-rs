@@ -61,7 +61,8 @@ impl SetStacks {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_constrained_to_fixed::analyse_set(set, solved, used)` (0x4f8540). O(m · b²) for m members with b bonds.
+    /// `DCM2_constrained_to_fixed::analyse_set(set, solved, used)` (0x4f8540) in the analysis `ctf`. O(m · b²) for m
+    /// members with b bonds.
     ///
     /// 1. A set with all its components fixed, and a scalable set (the types 7 thru 9) with the manager globals byte
     ///    +19 ("use best code"), returns at once. With no set in the analysis (+56 and +64 are null, thus
@@ -98,16 +99,17 @@ impl<F: Application> System<F> {
     pub(super) fn ctf_analyse_set(
         &mut self,
         set: Id<GNode>,
-        analysis: Option<Id<GNode>>,
+        ctf: &super::Ctf,
         solved: &mut Vec<Id<GNode>>,
         used: &mut Vec<Id<DNode>>,
     ) {
+        let analysis = ctf.set;
         let in_set_analysis = analysis.is_some();
         let kind = self.app_set_data(set).kind;
         if (self.globals.use_best_code && kind != SetKind::Rigid) || self.ctf_all_components_fixed(set) {
             return;
         }
-        if !in_set_analysis && self.app_set_data(set).fixed_members > 0 {
+        if !in_set_analysis && ctf.node.is_none() && self.app_set_data(set).fixed_members > 0 {
             if kind == SetKind::Rigid {
                 self.ctf_analyse_fixed_in_set(set);
             } else {
@@ -200,7 +202,7 @@ impl<F: Application> System<F> {
         }
         let members = self.set_members(set);
         for &m in &members {
-            self.g_nodes[m].number = 1;
+            self.ctf_set_int(m, 1);
         }
         let list = self.set_members_list(set);
         self.ctf_solve_equivalences(list, true);
@@ -309,9 +311,11 @@ impl<F: Application> System<F> {
         let kind = if full { rigid_type::FULL } else { rf.kind };
         match kind {
             rigid_type::NONE => return,
-            rigid_type::DIRECTION | rigid_type::LINE => self.g_nodes[set].number |= set_comp::DIRECTION,
-            rigid_type::POSITION => self.g_nodes[set].number |= set_comp::POSITION,
-            rigid_type::FULL => self.g_nodes[set].number = 1,
+            rigid_type::DIRECTION | rigid_type::LINE => {
+                self.ctf_set_int(set, self.g_nodes[set].number | set_comp::DIRECTION);
+            }
+            rigid_type::POSITION => self.ctf_set_int(set, self.g_nodes[set].number | set_comp::POSITION),
+            rigid_type::FULL => self.ctf_set_int(set, 1),
             _ => {}
         }
         let view = self.bond_globals().view;
@@ -325,14 +329,14 @@ impl<F: Application> System<F> {
                     if matches!(self.geometry(m).kind.0, 0 | 2 | 3 | 12) {
                         let value = self.bond_geometry(m).value(&view);
                         if !crate::branch::jbe(linear, (rf.position - value).length()) {
-                            self.g_nodes[m].number |= 2;
+                            self.ctf_set_int(m, self.g_nodes[m].number | 2);
                         }
                     }
                 }
-                rigid_type::FULL => self.g_nodes[m].number = 1,
+                rigid_type::FULL => self.ctf_set_int(m, 1),
                 rigid_type::DIRECTION => {
                     if angular_freedoms(self.geometry(m).kind) > 0 {
-                        self.g_nodes[m].number |= 4;
+                        self.ctf_set_int(m, self.g_nodes[m].number | 4);
                     }
                 }
                 _ => {}
@@ -470,8 +474,8 @@ impl<F: Application> System<F> {
         let t = self.t_make_identical_to(m, &target);
         self.ctf_transforming_set(set);
         self.ctf_set_transform_geometry(set, &t);
-        self.g_nodes[set].number |= set_comp::POSITION;
-        self.g_nodes[m].number |= 1;
+        self.ctf_set_int(set, self.g_nodes[set].number | set_comp::POSITION);
+        self.ctf_set_int(m, self.g_nodes[m].number | 1);
         self.ctf_set_fixedness_from_point(m, set);
         self.ctf_mark_used(d);
         let mut path = Vec::new();
@@ -517,14 +521,14 @@ impl<F: Application> System<F> {
                     let distance = (point.value(&view) - base).cross(direction).abs();
                     if !crate::branch::jbe(linear, distance) {
                         let number = self.g_nodes[m].number;
-                        self.g_nodes[m].number |= if number & 5 != 0 { 1 } else { set_comp::POSITION };
+                        self.ctf_set_int(m, number | if number & 5 != 0 { 1 } else { set_comp::POSITION });
                     }
                 }
                 0 | 2 | 3 | 12 => {
                     let own = geometry.value(&view);
                     let distance = (point.value(&view) - own).length();
                     if !crate::branch::jbe(linear, distance) {
-                        self.g_nodes[m].number |= if kind == 0 { 1 } else { 2 };
+                        self.ctf_set_int(m, self.g_nodes[m].number | if kind == 0 { 1 } else { 2 });
                     }
                 }
                 _ => {}
