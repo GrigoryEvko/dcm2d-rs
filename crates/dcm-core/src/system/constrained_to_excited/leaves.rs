@@ -634,6 +634,15 @@ impl<F: Application> System<F> {
                 );
                 excited_set_internal_freedom(&mut geometry, j, own, &view, k, epsilon);
                 self.geometry_mut(g).slots.slots[k] = geometry.slots.slots[k];
+                // The solver of a class with internal freedoms keeps a pointer to the geometry of the node of the
+                // compute (`set_geometry` of `make_geometry_solver`), thus it reads the moved geometry.
+                if g == st.node && st.geometry.is_some() {
+                    st.geometry = Some(self.bond_geometry(g).detached(
+                        "make_geometry_solver of DCM2_constrained_to_excited",
+                        0x49_f290,
+                        "K.5",
+                    ));
+                }
                 if state == 2 {
                     excited_set_internal_freedom(&mut st.copies[i], j, values[i], &view, k, epsilon);
                 } else {

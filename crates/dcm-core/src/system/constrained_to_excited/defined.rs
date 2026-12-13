@@ -2681,9 +2681,148 @@ impl<F: Application> System<F> {
             return true;
         }
         if kind == GComp::LINE && !first && x.flagged(self.sub_class_of(c, GComp::DIRECTION)) {
-            core_stop("line_class_defined_from_circle of class_defined", 0x4b_2690);
+            return self.excited_line_class_defined_from_circle(x, c);
         }
         false
+    }
+
+    /// `DCM2_constrained_to_excited::line_class_defined_from_circle(c, b)` (0x4b2690, the part after the tests of the
+    /// wrapper 0x4b2970) of the line class `c`. The result is `true` if the class is defined. O(i·m·j) in the bond
+    /// items of `c`, the members of the partner classes, and their items.
+    ///
+    /// Each bond item t of `c` from the head, with h its bond and d the d node of h: the tests of the clone of
+    /// `usable_bond(h, false)` (0x49aa60, [`Self::excited_usable_bond`]) must pass, and the integer +48 of d must
+    /// have no bit of `applies_to(h)`. Then a COINCIDENT gives `distanced_to_line_via_coi_po_tan_cir(c, P)` with P the
+    /// class of the partner item, if P is null or not flagged (+2168 or +3264)
+    /// ([`Self::excited_distanced_via_coincident`]). A TANGENT whose partner class has the kind 514 and is not flagged
+    /// gives `distanced_to_line_via_tangent_circle(t)` ([`Self::excited_distanced_via_tangent`]). A distance found
+    /// gives `line_distance_to_line(type node of t, H, distance, h)` (0x4b22a0, a named stop). Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// At `line_distance_to_line` (the rigid constraint of the type 0, task K.5), and for the panics of the callees.
+    fn excited_line_class_defined_from_circle(&mut self, x: &mut Excited, c: Id<TypeClass>) -> bool {
+        for t in self.type_classes.classes[c].items.clone() {
+            let h = self.type_classes.items[t].bond;
+            let d = self.bonds[h].d_node;
+            if !self.excited_usable_bond(x, h, false) {
+                continue;
+            }
+            if self.d_nodes[d].number & i32::from_ne_bytes(self.applies_to(h).0.to_ne_bytes()) != 0 {
+                continue;
+            }
+            let partner = self.excited_partner_class(t);
+            let found = match self.d_nodes[d].kind {
+                ConstraintKind::COINCIDENT if !x.flagged(Some(partner)) => {
+                    self.excited_distanced_via_coincident(x, c, partner)
+                }
+                ConstraintKind::TANGENT
+                    if self.type_classes.classes[partner].kind() == GComp::CIRCLE && !x.flagged(Some(partner)) =>
+                {
+                    self.excited_distanced_via_tangent(x, t)
+                }
+                _ => None,
+            };
+            if found.is_some() {
+                core_stop("line_distance_to_line of line_class_defined_from_circle", 0x4b_22a0);
+            }
+        }
+        false
+    }
+
+    /// `distanced_to_line_via_coi_po_tan_cir(c, P, &v, &H)` (0x49d720) of the line class `c` and the point class `P`:
+    /// the radius v and the TANGENT bond H of a circle of P that touches a line parallel to `c`, or `None`. O(m·i) in
+    /// the members of P and the items of their circle classes.
+    ///
+    /// With D the direction class of `c`: each member of P from the head that is a circle (the types 2 and 12) with a
+    /// circle class C (`DCM2_g_node::circle_class`) that is not flagged and whose `internal_fc_state(C, 3, &v)`
+    /// (the constprop 0x49d5c0, [`Self::excited_internal_fc_values`]) is 3: v is the radius, and each bond item of C
+    /// from the head whose d node is a TANGENT with a usable bond (`usable_bond(h, false)`) and a partner class L of
+    /// the kind 1025 that is not `c` and has the direction class D gives H, the bond of the item.
+    fn excited_distanced_via_coincident(
+        &self,
+        x: &Excited,
+        c: Id<TypeClass>,
+        p: Id<TypeClass>,
+    ) -> Option<(f64, Id<Bond>)> {
+        let direction = self.sub_class_of(c, GComp::DIRECTION);
+        for &m in &self.type_classes.classes[p].members {
+            if !matches!(self.geometry(m).kind.0, 2 | 12) {
+                continue;
+            }
+            let Some(circle) = self.type_classes.type_class(m, GComp::CIRCLE, x.tt) else {
+                continue;
+            };
+            if x.flagged(Some(circle)) {
+                continue;
+            }
+            let (state, values) = self.excited_internal_fc_values(x, circle, RADIUS);
+            if state != 3 {
+                continue;
+            }
+            if let Some(h) = self.excited_tangent_to_parallel_line(x, circle, c, direction, false) {
+                return Some((values[0], h));
+            }
+        }
+        None
+    }
+
+    /// The walk of the bond items of the circle class `circle` in the two `distanced_to_line_via_*` functions: the
+    /// bond of the first item from the head whose d node is a TANGENT with a usable bond (`usable_bond(h, false)`),
+    /// whose partner class L has the kind 1025, is not `c`, and has the direction class `direction`. With `unused`,
+    /// the integer +48 of the d node must also have no bit of `applies_to(h)`. O(i) in the items.
+    fn excited_tangent_to_parallel_line(
+        &self,
+        x: &Excited,
+        circle: Id<TypeClass>,
+        c: Id<TypeClass>,
+        direction: Option<Id<TypeClass>>,
+        unused: bool,
+    ) -> Option<Id<Bond>> {
+        self.type_classes.classes[circle].items.iter().find_map(|&item| {
+            let h = self.type_classes.items[item].bond;
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind != ConstraintKind::TANGENT || !self.excited_usable_bond(x, h, false) {
+                return None;
+            }
+            if unused && self.d_nodes[d].number & i32::from_ne_bytes(self.applies_to(h).0.to_ne_bytes()) != 0 {
+                return None;
+            }
+            let l = self.excited_partner_class(item);
+            (self.type_classes.classes[l].kind() == GComp::LINE
+                && l != c
+                && self.sub_class_of(l, GComp::DIRECTION) == direction)
+                .then_some(h)
+        })
+    }
+
+    /// `distanced_to_line_via_tangent_circle(t, &v, &H)` (0x49d8b0) of the bond item `t` of a line class to a circle
+    /// class C: the distance v and the TANGENT bond H of a line parallel to the line of `t`, or `None`. O(i) in the
+    /// items of C, plus the walk of the concentric circles.
+    ///
+    /// `internal_fc_state(C, 3, &r)` must be 3. Then a TANGENT item of C ([`Self::excited_tangent_to_parallel_line`]
+    /// with the test of the integer +48) gives v = r + r and its bond. Else the walk of the circles of the centre class
+    /// of C (`DCM2_h_node::normal_direction` of the two bonds, a named stop).
+    ///
+    /// # Panics
+    ///
+    /// At the walk of the concentric circles (task K.5).
+    fn excited_distanced_via_tangent(&self, x: &Excited, t: Id<TcItem>) -> Option<(f64, Id<Bond>)> {
+        let line = self.type_classes.items[t].class;
+        let circle = self.excited_partner_class(t);
+        let (state, values) = self.excited_internal_fc_values(x, circle, RADIUS);
+        if state != 3 {
+            return None;
+        }
+        let r = values[0];
+        let direction = self.sub_class_of(line, GComp::DIRECTION);
+        if let Some(h) = self.excited_tangent_to_parallel_line(x, circle, line, direction, true) {
+            return Some((r + r, h));
+        }
+        core_stop(
+            "the concentric circles of distanced_to_line_via_tangent_circle (DCM2_h_node::normal_direction)",
+            0x49_d8b0,
+        )
     }
 
     /// The tail of `class_defined` (0x4b7e30, decompiled lines 186 thru 243) for the class `c` that `solve_from`

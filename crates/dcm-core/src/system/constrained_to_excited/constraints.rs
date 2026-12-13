@@ -827,6 +827,10 @@ impl<F: Application> System<F> {
     ///   goes into `g` (slot 38), and the result `true`.
     /// - 1025 (`LABEL_36` of the switch): if the type of `g` is the type of the copy or the line (`geometry_type` of
     ///   1025), `DCM2_gm_make_identical(g, copy, root, false)` (0x5c75b0) and `true`, else `false`.
+    /// - 514: a geometry with no type bit of 0x404 gives `false`. Else `DCM2_gm_make_identical(g, copy, root, false)`
+    ///   of a circle: the translation `value(copy) − value(g)` (`then_translate`), then `then_offset_1` of the radius
+    ///   of the copy less the radius of `g` (slot 54). A geometry whose inversion is not the inversion of the copy
+    ///   gets `toggle_inversion_flag`. The result is `true`.
     ///
     /// # Panics
     ///
@@ -847,6 +851,24 @@ impl<F: Application> System<F> {
                 let mut t = Transform2d::IDENTITY;
                 self.t_make_parallel_to(g, copy, ParallelMode::Root(root), &mut t);
                 self.gm_transform(g, &t);
+                true
+            }
+            GComp::CIRCLE => {
+                if self.geometry(g).type_bit & 0x404 == 0 {
+                    return false;
+                }
+                let view = self.bond_globals().view;
+                let p = self.bond_geometry(g).value(&view);
+                let q = copy.value(&view);
+                let mut t = Transform2d::IDENTITY;
+                t.then_translate(q - p);
+                self.gm_transform(g, &t);
+                let delta = copy.radius(&view) - self.bond_geometry(g).radius(&view);
+                self.then_offset_1(g, delta);
+                // The solved copies are not inverted: `compute(i)` stops at an inverted copy.
+                if self.geometry(g).inverted() {
+                    self.geometry_mut(g).toggle_inversion_flag();
+                }
                 true
             }
             GComp::LINE => {
