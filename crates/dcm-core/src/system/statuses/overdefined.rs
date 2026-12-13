@@ -248,10 +248,8 @@ impl<F: Application> System<F> {
             let owner = [first, second]
                 .into_iter()
                 .find_map(|x| match self.d_nodes.get(x)?.equal {
-                    Some(
-                        crate::system::equal_distance::EqualLink::Handler { origin, .. }
-                        | crate::system::equal_distance::EqualLink::Derivative { origin, .. },
-                    ) => Some(origin),
+                    Some(crate::system::equal_distance::EqualLink::Handler { origin, .. }) => origin,
+                    Some(crate::system::equal_distance::EqualLink::Derivative { origin, .. }) => Some(origin),
                     _ => None,
                 });
             let mut nodes: Vec<LoopMember> = owner.into_iter().map(LoopMember::D).collect();
@@ -282,6 +280,16 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
+        for members in &plan.rigid_radius_loops {
+            let nodes = members
+                .iter()
+                .map(|&v| match v {
+                    crate::system::nodes::VNode::D(d) => LoopMember::D(d),
+                    crate::system::nodes::VNode::R(r) => LoopMember::R(r),
+                })
+                .collect();
+            push(self, nodes);
+        }
         for record in &plan.concentric_point_loops {
             let mut nodes = ds(&record.members);
             nodes.push(LoopMember::D(record.implied));
@@ -297,6 +305,7 @@ impl<F: Application> System<F> {
             .chain(&plan.circle_case_9_loops)
             .chain(&plan.self_symmetric_circle_loops)
             .chain(&plan.zero_radius_circle_loops)
+            .chain(&plan.ed_case_14_loops)
             .chain(&plan.circle_symmetry_loops)
         {
             push(self, ds(members));

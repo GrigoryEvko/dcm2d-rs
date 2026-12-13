@@ -73,6 +73,7 @@ mod equal_distance_midpoints;
 mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
 mod equal_distance_rectangle;
+mod equal_distance_rigid_radius;
 mod equal_distance_symmetric;
 mod equal_distance_zero;
 mod equal_merge;
