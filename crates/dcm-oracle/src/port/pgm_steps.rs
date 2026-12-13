@@ -328,12 +328,12 @@ impl ProfileManager for PortManager {
     }
 
     /// Slot 51: the answer of the mock (`slot51` of [`crate::pgm::mock`]), `true` with the status
-    /// [`crate::pgm::mock::HIGH_LEVEL_SATISFIED`].
+    /// [`crate::pgm::mock::HIGH_LEVEL_SATISFIED`]. The entry gives the status as its output.
     fn high_level_satisfied(&self, node: Id<HighLevelD>, linear: f64, size: f64) -> (bool, i32) {
         let status = crate::pgm::mock::HIGH_LEVEL_SATISFIED;
         let node = self.state.borrow_mut().number(PortPointer::L(node));
         let args = vec![node, Value::F64(linear.into()), Value::F64(size.into())];
-        self.record(51, args, Some(Value::Int(1)));
+        self.record_out(51, args, vec![Value::Int(status.into())], Some(Value::Int(1)));
         (true, status)
     }
 
