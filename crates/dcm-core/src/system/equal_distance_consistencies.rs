@@ -27,6 +27,7 @@
 //! | `DCM2_prune_equal_distance_case_94` (0x89eda0) | each circle with a COINCIDENT bond | a `matrix` model of task C.1ne | `ed_case_94` (the same module) |
 //! | `DCM2_prune_equal_distance_case_28` (0x88f160) | each circle | a `matrix` model of task C.1ne | `ed_case_28` (the same module) |
 //! | `DCM2_prune_equivalent_equal_distances` (0x8c5a60) | at the start | the `matrix` seed 106 (task C.1ne) | `prune_equivalent_equal_distances` (module `equal_distance_equivalent`) |
+//! | `DCM2_prune_equal_distance_case_p9` (0x88caf0) | each point | 22 prunes in the `matrix` seed 3373 (task C.1qk) | `ed_case_p9` (module `equal_distance_case_p9`) |
 //!
 //! The `gdb` probe of task C.1ne also found `_case_12` and `prune_eq_dist_from_eq_rad` active in the `matrix` seeds 70
 //! and 74. `_case_12` has a port (`ed_case_12`, the module `equal_distance_case_12`): it prunes an internal distance
@@ -142,9 +143,10 @@ impl<F: Application> System<F> {
             }
             let kind = self.geometry(g).kind;
             if kind == GeometryKind::POINT {
-                // `_case_p3` is the first rule of a point (decompiled line 397). The rules between it and `_case_p96`
-                // have no port.
+                // `_case_p3` is the first rule of a point (decompiled line 397), then `_case_p8` (no port) and
+                // `_case_p9` (line 400). The other rules between it and `_case_p96` have no port.
                 sum += self.ed_case_p3(g);
+                sum += self.ed_case_p9(g);
                 sum += self.ed_case_p96(g);
             } else if kind == GeometryKind::LINE {
                 let stack = self.active_stack(g, ConstraintKind::COINCIDENT);

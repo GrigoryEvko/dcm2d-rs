@@ -53,9 +53,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the entry of the analyses that the port does not have: `analyse_angle`, and
-    /// `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3), and for the panics of the
-    /// analyses.
+    /// At the entry of the analyses that the port does not have: `DCM2_t_make_major_radii_equal` and
+    /// `DCM2_t_make_minor_radii_equal` (task K.3), and for the panics of the analyses.
     pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
         let d = self.bonds[h].d_node;
         let (g, o) = (self.bonds[h].g_node, self.other_node(h));
@@ -67,7 +66,7 @@ impl<F: Application> System<F> {
         match u32::try_from(node.kind.0).unwrap_or(u32::MAX) {
             0 if RIGID_DIMENSIONS && node.rigid => self.ctf_analyse_rigid_distance(g, h, o, identicals),
             0 => self.ctf_analyse_equal_distance(g, h, o, identicals),
-            1 => not_ported("analyse_angle", 0x4e_fcb8),
+            1 => self.ctf_analyse_angle(g, h, o, identicals),
             2 if nothing(3) => BondResult::Nothing,
             2 => {
                 let t = self.ctf_t_make_concentric(g, o);
@@ -150,6 +149,42 @@ impl<F: Application> System<F> {
         } else {
             BondResult::Inconsistent
         }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_angle(g, h, o, identicals)` (0x4dd060) of the ANGLE d node D of the bond
+    /// `h` of `g` to `o`. O(n + b).
+    ///
+    /// 1. If `g` has the direction or all its components (the mask 5), or `o` has neither, the result is 0.
+    /// 2. The bond data `DCM2_bond_data(g, o, e, root, v)` (0x2bb550) has the dimension end e of `h`, the root
+    ///    `circle_root(1)` of D, and the value v of the dimension data of D (`DCM2_dimension_data::value`).
+    /// 3. `DCM2_t_l_l_a(bond, T, c)` (0xb23330) with the centre c = slot 51 of the geometry of `g`
+    ///    (`line_base_point(true)`). A result that is not 0 gives `transform_stack(identicals, T)`,
+    ///    `solve_equivalences_matching(g, 3, make_angled, 4)`, and `mark_single_bond_used(D)`, with the result 1.
+    ///    Else the result is 5 (inconsistent). The port of `DCM2_t_l_l_a` always gives a result that is not 0.
+    fn ctf_analyse_angle(&mut self, g: Id<GNode>, h: Id<Bond>, o: Id<GNode>, identicals: &[Id<GNode>]) -> BondResult {
+        if self.g_nodes[g].number & 5 != 0 || self.g_nodes[o].number & 5 == 0 {
+            return BondResult::Nothing;
+        }
+        let d = self.bonds[h].d_node;
+        let node = &self.d_nodes[d];
+        let globals = self.bond_globals();
+        let moving = self.bond_geometry(g);
+        let centre = moving.line_base_point(&globals.view);
+        let b = BondData::with_root(
+            Some(moving),
+            Some(self.bond_geometry(o)),
+            Some(node.data),
+            node.bonds[0] == h,
+            node.circle_roots[1],
+            node.data.value(),
+            globals,
+        );
+        let mut t = Transform2d::IDENTITY;
+        let status = crate::construct::points_lines::t_l_l_a(&b, &mut t, Some(centre));
+        if status == crate::model::status::TStatus::Failed {
+            return BondResult::Inconsistent;
+        }
+        self.ctf_solve_bond(g, identicals, &t, bond_type::ANGLED, Make::Angled, 0, Some(d))
     }
 
     /// The common end of the analyses that solve g with one transform T: `transform_stack(identicals, T)`, then
@@ -325,6 +360,7 @@ impl<F: Application> System<F> {
                     return BondResult::Prune;
                 }
                 self.d_nodes[d].number |= 8;
+                self.ctf_push_v(crate::system::nodes::VNode::D(d));
                 return BondResult::Simultaneous;
             }
         };

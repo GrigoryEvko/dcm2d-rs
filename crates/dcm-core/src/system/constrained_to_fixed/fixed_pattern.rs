@@ -472,7 +472,7 @@ impl<F: Application> System<F> {
             return BondResult::Inconsistent;
         }
         self.ctf_transform_stack(identicals, &t);
-        self.g_nodes[pattern].number |= PATTERN_VALUE;
+        self.ctf_set_int(pattern, self.g_nodes[pattern].number | PATTERN_VALUE);
         self.ctf_mark_centre_component_used(b.d);
         BondResult::Solved
     }
@@ -511,7 +511,7 @@ impl<F: Application> System<F> {
         }
         self.ctf_transform_stack(identicals, &t);
         self.ctf_matching_one(pattern, bond_type::ANGLED, Make::Angled, comp::DIRECTION, None);
-        self.g_nodes[pattern].number |= PATTERN_VALUE;
+        self.ctf_set_int(pattern, self.g_nodes[pattern].number | PATTERN_VALUE);
         self.ctf_mark_centre_component_used(b1.d);
         self.ctf_mark_centre_component_used(b2.d);
         BondResult::Solved

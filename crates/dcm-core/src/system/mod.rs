@@ -64,6 +64,7 @@ pub mod equal_derivative;
 pub mod equal_distance;
 mod equal_distance_case_12;
 mod equal_distance_case_5;
+mod equal_distance_case_p9;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
 mod equal_distance_equivalent;
@@ -150,6 +151,7 @@ pub mod prepare;
 pub mod priority_offset_cases;
 pub mod prune;
 mod prune_late_guards;
+mod prune_rigid_radii;
 pub mod prune_rules;
 pub mod queries;
 pub mod query;
@@ -420,6 +422,10 @@ pub struct Partition {
     pub changed_in_drag: bool,
     /// The global data (`DCM2_global_data` at +2400): the counters of `initialise_nodes`
     pub global_data: prepare::GlobalData,
+    /// The count of the rigid d nodes of the global data (+128 of `DCM2_global_data`), which the count loops of
+    /// `pre_process_constraints` (0x644050) write after `DCM2_global_data::zero`: the argument a3 of
+    /// `DCM2_prune_rigid_dimensions` (0x4fad80), which returns at once with 0
+    pub rigid_dimensions: i32,
     /// The pairs of parallel classes of the bad data of the global data (+224, `DCM2_baddata`, the two int vectors
     /// +48 and +104): `set_conflicting_par_nos` (0x2b3830) of a conflict in `partition_parallels` adds a pair that is
     /// not in the list, to a maximum of 0x7FFF pairs. `DCM2_baddata::zero` (0x2b3820) empties it in
@@ -672,6 +678,7 @@ impl Partition {
             changed_status_copy: 0,
             changed_in_drag: false,
             global_data: prepare::GlobalData::default(),
+            rigid_dimensions: 0,
             conflicting_par_nos: Vec::new(),
             mode: 1,
             compute_statuses: false,
@@ -958,6 +965,9 @@ pub struct System<F> {
     /// each node that `transforming` (0x4d4c20) gets with "use best code" or t nodes. Refer to the module
     /// [`constrained_to_fixed`].
     pub(crate) ctf_saved: Vec<Vec<constrained_to_fixed::CtfSaved>>,
+    /// The `DCM2_occ_to_fixed_stacks` of the third loop of `DCM2_prune_rigid_dimensions` (0x4fad80), `None` outside
+    /// the loop. Refer to the module `constrained_to_fixed::occ_stacks`.
+    pub(crate) ctf_occ: Option<constrained_to_fixed::OccStacks>,
 }
 
 impl<F: Application> System<F> {
@@ -1056,6 +1066,7 @@ impl<F: Application> System<F> {
             signature: solve_statuses::AchievedSignature::default(),
             node_handles: std::collections::HashMap::new(),
             ctf_saved: Vec::new(),
+            ctf_occ: None,
         }
     }
 }

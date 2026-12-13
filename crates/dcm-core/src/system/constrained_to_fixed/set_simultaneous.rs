@@ -256,7 +256,7 @@ impl<F: Application> System<F> {
         self.t_make_parallel_geometries(&through, &self.bond_geometry(line), ParallelMode::Nearest, &mut t);
         self.ctf_transforming_set(set);
         self.transform_geometry(set, &t);
-        self.g_nodes[set].number |= 4;
+        self.ctf_set_int(set, self.g_nodes[set].number | 4);
         for m in self.set_members(set) {
             if self.geometry(m).type_bit & ANGLED_MEMBER_BITS != 0 && self.g_nodes[m].number & 5 == 0 {
                 self.ctf_matching_one(m, bond_type::ANGLED, Make::Angled, 4, None);
@@ -582,21 +582,21 @@ impl<F: Application> System<F> {
         if kind == GeometryKind::POINT {
             let stack = self.ctf_collect_equivalent_set(m, bond_type::CONCENTRIC, set);
             for &x in stack.iter().rev() {
-                self.g_nodes[x].number |= 2;
+                self.ctf_set_int(x, self.g_nodes[x].number | 2);
             }
             self.ctf_matching_one(m, bond_type::CONCENTRIC, Make::Concentric, 2, None);
-            self.g_nodes[set].number |= 0x40;
+            self.ctf_set_int(set, self.g_nodes[set].number | 0x40);
             return true;
         }
         let stack = self.ctf_collect_equivalent_set(m, bond_type::ANGLED, set);
-        self.g_nodes[m].number |= 1;
+        self.ctf_set_int(m, self.g_nodes[m].number | 1);
         self.ctf_fix_and_solve_identity(m, &mut Vec::new());
         for &x in stack.iter().rev() {
             if self.geometry(x).kind == GeometryKind::LINE
                 && self.same_parallel_class(x, m)
                 && !self.ctf_all_components_fixed(x)
             {
-                self.g_nodes[x].number = 1;
+                self.ctf_set_int(x, 1);
                 self.ctf_matching_one(x, bond_type::IDENTICAL, Make::Identical, 1, None);
             }
         }

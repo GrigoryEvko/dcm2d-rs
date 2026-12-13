@@ -373,6 +373,8 @@ impl<F: Application> System<F> {
         self.apply_prune_move_transforms(p);
         // `DCM2_prune_identical(unknown_list, true)` (line 1577).
         self.prune_identical(p, true);
+        // `DCM2_prune_rigid_radii(unknown_list)` (line 1578).
+        self.prune_rigid_radii(p);
         self.guard_occ_circle_radius_distances(p, false);
         if self.abort_tests(1) {
             return false;
@@ -560,9 +562,9 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        // Without the byte +19: the guard of `DCM2_prune_rigid_dimensions` (line 2058), then its abort test.
+        // Without the byte +19: the third loop of `DCM2_prune_rigid_dimensions` (line 2058), then its abort test.
         if !best {
-            self.guard_prune_rigid_dimensions(p);
+            self.prune_rigid_dimensions_third_loop(p);
         }
         if self.abort_tests(usize::from(!best) + 1) {
             return false;
