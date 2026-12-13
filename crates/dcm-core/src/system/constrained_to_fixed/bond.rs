@@ -49,12 +49,13 @@ impl<F: Application> System<F> {
     /// - SYMMETRY and AXIS_SYMMETRY (the star d nodes of a symmetry star): [`Self::ctf_analyse_symmetry`] and
     ///   [`Self::ctf_analyse_axis_symmetry`].
     /// - The type 42 (a star d node of a pattern star): [`Self::ctf_analyse_pattern`].
+    /// - The type 71 (a t star d node): [`Self::ctf_analyse_t_value`].
     ///
     /// # Panics
     ///
-    /// At the entry of the analyses that the port does not have: `analyse_angle`,
-    /// `analyse_t_value`, and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3), and for
-    /// the panics of the analyses.
+    /// At the entry of the analyses that the port does not have: `analyse_angle`, and
+    /// `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3), and for the panics of the
+    /// analyses.
     pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
         let d = self.bonds[h].d_node;
         let (g, o) = (self.bonds[h].g_node, self.other_node(h));
@@ -105,8 +106,49 @@ impl<F: Application> System<F> {
                 0x4e_ff54,
             ),
             46 => self.ctf_analyse_parameter_value(g, h, o),
-            71 => not_ported("analyse_t_value", 0x4e_fa40),
+            71 => self.ctf_analyse_t_value(g, h),
             _ => BondResult::Nothing,
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_t_value(g, h, o, stack)` (0x4efa40) of the bond `h` of `g` to a t star d
+    /// node (the type 71). O(p²) in the degree of a spline for the satisfied test.
+    ///
+    /// 1. If one of the other two nodes of the star d node of `h` (`DCM2_star_d_node::other_two_nodes`) does not have
+    ///    all its components fixed (`all_components_fixed`, 0x4d0a40), the result is 0.
+    /// 2. A `g` without all its components fixed: a t node (slot 279) with `DCM2_t_node::solve_from_defining_bond`
+    ///    (0xb00330) gets `fix_and_solve_parameter_value` and `mark_bond_components(star, 1)`, and the result is 1.
+    ///    Each other `g` gives 0.
+    /// 3. Else `DCM2_t_star::satisfied(0x40000)` (0xb2d7f0, [`Self::t_star_satisfied`]) of the star: 2 if satisfied,
+    ///    else 5.
+    ///
+    /// Measured with `gdb` in the feat session of the seed 1: 301 calls, 328 calls of `DCM2_t_star::satisfied`, and no
+    /// call of `solve_from_defining_bond`.
+    ///
+    /// # Panics
+    ///
+    /// For step 2 with a t node: `solve_from_defining_bond` (`compute_from_defining_bond`, 0xb00240, always gives
+    /// `true`), `fix_and_solve_parameter_value`, and `mark_bond_components` have no port (task K.3).
+    fn ctf_analyse_t_value(&mut self, g: Id<GNode>, h: Id<Bond>) -> BondResult {
+        let d = self.bonds[h].d_node;
+        let (a, b) = self.star_other_two_nodes(d);
+        if !self.ctf_all_components_fixed(a) || !self.ctf_all_components_fixed(b) {
+            return BondResult::Nothing;
+        }
+        if !self.ctf_all_components_fixed(g) {
+            if self.g_nodes[g].t_node.is_some() {
+                not_ported(
+                    "solve_from_defining_bond, fix_and_solve_parameter_value, and mark_bond_components of a t node in \
+                     analyse_t_value",
+                    0x4e_fa40,
+                );
+            }
+            return BondResult::Nothing;
+        }
+        if self.t_star_satisfied(d) {
+            BondResult::Prune
+        } else {
+            BondResult::Inconsistent
         }
     }
 

@@ -98,23 +98,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `solve_parameter_values(g, flagged, a4)` (0x4d4f90, the part of 0x4d5410) of the fixed t node `g`. O(b) in the
-    /// bonds of the walk.
+    /// `solve_parameter_values(g, flagged, a4)` (0x4d4f90, the part of 0x4d5410) of the fixed t node or t value `g`, or
+    /// of a node of the walk. O(b) in the bonds of the walk.
     ///
     /// 1. The integer +48 of `g` gets the bits `a4` (the object has no occ stacks, thus no `set_int`).
     /// 2. Each of the active bonds of `g` (the first +16 bonds of the list +168, from the head) with a d node of the
-    ///    type 72 (EQUAL_T): if the node O at the other end is free (`DCM2_g_node::free`), `transforming(O)`, then
-    ///    slot 337 of O (`set_scalar_value`) with slot 336 of `g` (`scalar_value`). Then, if O is not flagged yet, the
-    ///    same walk from O.
+    ///    type 72 (EQUAL_T): if the node O at the other end is free (`DCM2_g_node::free`), `transforming(O)`
+    ///    ([`Self::ctf_transforming`], which keeps the transforms of the scalar freedom of O), then slot 337 of O
+    ///    (`set_scalar_value`) with slot 336 of `g` (`scalar_value`). Slot 337 of a t value
+    ///    (`DCM2_scalar_value_g_node::set_scalar_value`, 0x9529c0) is slot 377 (`set_value`,
+    ///    [`Self::scalar_value_set_value`]). Then, if O is not flagged yet, the same walk from O.
+    ///
+    /// Measured with `gdb` in the feat session of the seed 1: 208 calls of the walk, 80 calls of the slot 337 of a t
+    /// value, and none of a t node.
     ///
     /// # Panics
     ///
-    /// For a free node at the other end of an EQUAL_T (task C.1ml). Slot 337 of a t node
-    /// (`DCM2_t_node::set_scalar_value`, 0xafda70) is slot 371 (`DCM2_t_node::set_value`: the scalar freedom and
-    /// slot 373, `set_parameter_value`), and of a t value (0x9529c0) slot 377 (`set_value`). `transforming` of such a node keeps
-    /// the transforms of its scalar freedom (slot 344, `DCM2_g_node_data::save_transform`), which the port keeps in the
-    /// data of the node and not in the geometry slots that `CtfSaved` keeps: the port of the save and of the restore
-    /// comes first.
+    /// For a free t node at the other end of an EQUAL_T (task C.1ml): slot 337 of a t node
+    /// (`DCM2_t_node::set_scalar_value`, 0xafda70) is slot 371 (`DCM2_t_node::set_value`), which writes the scalar
+    /// freedom and calls slot 373 (`set_other_value`, 0xafe940) on the help object of the dim end of the node.
     fn ctf_solve_parameter_values(&mut self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, a4: i32) {
         self.g_nodes[g].number |= a4;
         for h in self.active_bonds(g) {
@@ -122,11 +124,23 @@ impl<F: Application> System<F> {
                 continue;
             }
             let other = self.other_node(h);
-            if !matches!(self.g_nodes[other].fixed.0, 0 | 1) {
-                crate::system::t_nodes::t_node_stop(
-                    "set_scalar_value of a free node at an EQUAL_T in DCM2_constrained_to_fixed::solve_parameter_values",
-                    0x4d_4f90,
-                );
+            // `DCM2_g_node::free` (0x5e5510): +140 more than 1, unsigned.
+            if self.g_nodes[other].fixed.0 > 1 {
+                if self.t_value_g_node(other).is_none() {
+                    crate::system::t_nodes::t_node_stop(
+                        "set_scalar_value of a free t node (DCM2_t_node::set_value and set_other_value of its help \
+                         object) at an EQUAL_T in DCM2_constrained_to_fixed::solve_parameter_values",
+                        0x4d_4f90,
+                    );
+                }
+                self.ctf_transforming(other);
+                // Slot 336 (`scalar_value`) of `g`: slot 382 of a t node, slot 380 of a t value.
+                let value = if self.g_nodes[g].t_node.is_some() {
+                    self.t_value(g)
+                } else {
+                    self.scalar_value_of(g)
+                };
+                self.scalar_value_set_value(other, value);
             }
             if flagged.insert(other) {
                 self.ctf_solve_parameter_values(other, flagged, a4);
@@ -442,5 +456,67 @@ impl<F: Application> System<F> {
         let dot = d1.dot(d2);
         let r = self.globals.resolutions;
         t.then_rotate_composed(centre, dot, cross, r.linear, r.angular, r.relative);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::view::ApplyState;
+    use crate::system::System;
+    use crate::system::nodes::FixedState;
+    use crate::system::test_app::{Shape, TestApp};
+
+    #[test]
+    fn a_fixed_t_node_gives_its_value_to_the_free_t_value_and_the_destructor_restores_it() {
+        // The ellipse 1 with the points 2 and 3 on it (the help parameters 0.2 and 1.1), the t nodes of the two
+        // COINCIDENT bonds, and one t value of the two (`make_equal_t_value`).
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        s.app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        s.app.shapes.insert(3, Shape::Point([1.4, 1.8]));
+        for (d, value) in [(11, 0.2), (12, 1.1)] {
+            s.app.dimensions.insert(d, (DType::Coincident, 0.0));
+            s.app.help_parameters.borrow_mut().insert((d, 1), value);
+        }
+        let g = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        s.globals.backdoor.create_t_nodes = true;
+        let points = [2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a point"));
+        let [t1, t2] = [(11, points[0], 21, 0.2), (12, points[1], 22, 1.1)].map(|(ad, point, pn, value)| {
+            let d = s.add_d(AppPtr::from_addr(ad), point, g).expect("a coincident");
+            let t = s.t_parameter_node(AppPtr::from_addr(pn), g, d).expect("a t node");
+            s.g_nodes[t].t_node.as_deref_mut().expect("a t node").start = value;
+            t
+        });
+        let _ = s.make_equal_t_value(t1, t2, None);
+        let v = s.my_t_value(t1).expect("a t value");
+        s.g_nodes[t1].fixed = FixedState::FIXED;
+        s.g_nodes[t2].fixed = FixedState::FIXED;
+        s.globals.apply_state = ApplyState(1);
+        let before = s.value_node(v).expect("a t value").transforms;
+        s.ctf_saved.push(Vec::new());
+        let mut flagged = HashSet::from([t1]);
+        s.ctf_solve_parameter_values(t1, &mut flagged, 129);
+        // The walk sets the value from t1 (0.2), then walks from the value to t2, and from t2 sets it again (1.1):
+        // `DCM2_scalar_freedom::set_value` writes the transform 1.1 − start.
+        let start = s.value_node(v).expect("a t value").start;
+        assert_eq!(s.scalar_value_of(v).to_bits(), (start + (1.1 - start)).to_bits());
+        assert_eq!(s.g_nodes[v].number & 129, 129);
+        assert_eq!(
+            s.ctf_saved.last().map(Vec::len),
+            Some(1),
+            "transforming keeps the value once"
+        );
+        let saved = s.ctf_saved.pop().expect("the frame of the analysis");
+        for x in saved.iter().rev() {
+            if let Some(transforms) = x.scalar {
+                s.restore_scalar_transforms(x.g, transforms);
+            }
+        }
+        assert_eq!(s.value_node(v).expect("a t value").transforms, before);
     }
 }
