@@ -27,9 +27,10 @@
 //!   point `app#57` keeps its value (214.5, 13.8) and identity transforms in the original. In the port the library
 //!   `DCM_re_evaluate(1)` before the drag (with the PGM inactive, slot 5 answers 0) moves it to (135.50, 7.25) with no
 //!   callback. Thus the cause is in the library re-evaluate of a partition with a point of the PGM interface.
-//! - The transmit and journal files of a debug transmit after the drag (the seeds 1922, 2640, 3033, 3128, 3761, 3882,
-//!   4041, 4274, 4844: `IS PNODE 1` in the original where the port writes the status of the p node; 2094, 2175, 3469,
-//!   4365: the line `PNODE`), and the seeds 489, 2975, 4981, 2823, 4992, 1393, and 2685: not measured.
+//! - The line `IS PNODE 1` of the debug transmit after the drag (task C.1qj): the p node status writer (0x33a2d0)
+//!   writes no line for the statuses 6 to 8 with option 10060 not 0. Refer to `write_p_status` of the writer.
+//! - The journal command numbers (seeds 489, 2975, 4981, 2685) and the `NODE_HANDLE` numbers (1393, 2823, 4992) of
+//!   a later file: refer to the module `move_evaluate`.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::DraggingResult;

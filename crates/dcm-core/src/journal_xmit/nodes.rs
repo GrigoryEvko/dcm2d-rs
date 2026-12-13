@@ -1457,17 +1457,25 @@ impl<'w, 'o, F: Application> Writer<'w, 'o, F> {
     /// `DCM2_enum_to_string(g_node_status)` (0x652020, for example `G_FIXED`) and its internal status of the state of
     /// its partition with the short text. The statuses 6 to 8 with option 10060 at 0 give `STATUS G_NOT_CONSISTENT (`
     /// and the internal status, then ` )` and a line end with no space. This overload writes no under-defined bits.
+    ///
+    /// The statuses 6 to 8 with option 10060 not 0 give no line: the jump at 0x33a409 goes to the flush of the end
+    /// (0x33a3b8). The overload of a g node (0x339cc0) writes the long form there.
     fn write_p_status(&mut self, p: Id<PNode>) {
         let slot = self.status_slot_of(self.s.partition_of_p(p));
         let node = &self.s.p_nodes.nodes[p];
         let (status, internal) = (node.status, node.s_status[slot]);
+        let form = p_status_form(status, self.status_version());
+        if form == PStatusForm::NoLine {
+            self.lines.entry_with_end("", "");
+            return;
+        }
         let internal_text = text_or_stop(node_status_text(internal), "DCM2_node_status", internal);
-        if !(6..=8).contains(&status) || self.status_version() != 0 {
-            let public = text_or_stop(texts::g_node_status(status), "g_node_status", status);
-            self.lines.entry(&format!("STATUS {public} ({internal_text})"));
-        } else {
+        if form == PStatusForm::NotConsistent {
             self.lines
                 .entry_with_end(&format!("STATUS G_NOT_CONSISTENT ({internal_text}"), " )\n");
+        } else {
+            let public = text_or_stop(texts::g_node_status(status), "g_node_status", status);
+            self.lines.entry(&format!("STATUS {public} ({internal_text})"));
         }
     }
 
@@ -3377,9 +3385,46 @@ pub fn underdefined_text(bits: i32) -> String {
     text
 }
 
+/// The form of the `STATUS` line of a p node (`write_entry("STATUS", p, status)`, 0x33a2d0).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PStatusForm {
+    /// `STATUS` with the long text of the public status and the short internal text in parentheses
+    Long,
+    /// `STATUS G_NOT_CONSISTENT (` with the internal text, then ` )` and a line end
+    NotConsistent,
+    /// No text: the flush of the end only (the jump at 0x33a409 to 0x33a3b8)
+    NoLine,
+}
+
+/// The form of the `STATUS` line of a p node with the public status `status` and the typed value `version` of option
+/// 10060: the statuses 6 to 8 (`cmp eax, 2` with `jbe` at 0x33a2ed on `status − 6`) give no line for a version that
+/// is not 0 (`test eax, eax` with `jnz` at 0x33a409), and the short form for the version 0. O(1).
+const fn p_status_form(status: i32, version: i32) -> PStatusForm {
+    if status < 6 || status > 8 {
+        PStatusForm::Long
+    } else if version != 0 {
+        PStatusForm::NoLine
+    } else {
+        PStatusForm::NotConsistent
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pgm seed 3128 (the debug transmit after slot 71): the p node with `G_NOT_CONSISTENT_UNKNOWN` (8) and
+    /// option 10060 not 0 has no `STATUS` line in the original, thus `IS PNODE 1` follows the line
+    /// `CLASS HELP_POINT_DATA`.
+    #[test]
+    fn a_not_consistent_p_node_with_a_version_has_no_status_line() {
+        assert_eq!(p_status_form(8, 1), PStatusForm::NoLine);
+        assert_eq!(p_status_form(6, 1), PStatusForm::NoLine);
+        assert_eq!(p_status_form(7, 0), PStatusForm::NotConsistent);
+        assert_eq!(p_status_form(5, 1), PStatusForm::Long);
+        assert_eq!(p_status_form(9, 0), PStatusForm::Long);
+        assert_eq!(p_status_form(-1, 1), PStatusForm::Long);
+    }
 
     /// A callback with the result 0 gives the cached bound, where the original returns an unwritten stack double.
     #[test]

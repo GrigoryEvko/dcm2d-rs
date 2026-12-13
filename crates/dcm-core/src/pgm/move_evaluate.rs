@@ -17,19 +17,38 @@
 //! moves share are the functions of `system::move_evaluate`. The partition object +3280 of the original is null in
 //! the port, thus its slots do not occur.
 //!
-//! # Open differences (task C.1qe)
+//! # Open differences (tasks C.1qe and C.1qj)
 //!
-//! The pgm sessions after this move that do not agree (not measured further):
+//! The pgm sessions after this move that do not agree:
 //!
 //! - Seed 3162: the debug transmit at the start of the next `DCM_re_evaluate` (journal command 3407) has the control
 //!   point (170.7470102253405, 15.99408306183026) of the spline `app#44` in the original and (170.75, 16) in the
 //!   port. The transmit at the end has (170.75, 16) in both.
+//!   `gdb` (task C.1qj): the original stores the "computed" copy of the rigid spline in the state 4 at the end of the
+//!   fully incremental `DCM_re_evaluate` before the journal (`store_conic_and_spline_positions_list` from `tidy_up`,
+//!   then the transmit reads +3528), thus its copy holds the control points with a transform of the spline in the
+//!   state 4. The copy of the port holds the control points with no transform. The port side is not measured.
 //! - Seed 1048: the transforms of the output of a later `DCM_re_evaluate` differ in the last bits (about 1e-14).
 //! - Seed 3577: one more call of slot 20 of the profile manager in a later internal evaluate (slot 70), as in the
-//!   seed 1187.
-//! - Seeds 1143 and 2300: the numbers of the journal lines (`NODE_HANDLE`, the command numbers) after the move.
-//! - Seeds 592, 947, 1035, 2010, 2725, 3100, and 3933: the transmit and journal files of a debug transmit, as for the
-//!   drag of slot 71.
+//!   seed 1187. `gdb` in 1187 (task C.1qj): slot 20 comes one time for each walk of
+//!   `set_starting_positions_for_non_regenerated_parametrics` (0x820170), also for each member list of a set (slot
+//!   208) and each g node list of a dependee solver. In the third internal evaluate the resolved list of the original
+//!   has 25 nodes with two resolved sets (type 23) and one set of the type 10. The resolved list of the port has 27
+//!   nodes with three resolved sets and two sets of the type 10, thus one more member list walk. The dependee solvers
+//!   agree (the first `copy_graph` of each round fails, 3 of 4 hubs have a solver). Thus the cause is in the resolve
+//!   of the partition before this internal evaluate.
+//! - The journal command numbers of a later journal file (the seeds 489, 561, 2300, 2975, 4981, 2685): each call of
+//!   the maths frustum (`form_nr_svd`, `solve_general_linear`) takes a journal line number. `gdb` in 4981 (task
+//!   C.1qj): the `DCM_move_and_evaluate` takes two more numbers in the original. Its 32nd `solve_numerically` is a
+//!   Newton loop that fails (the residual stays at 1.847), with an ill-conditioned 7 × 8 J (steps of 1e4 and more):
+//!   11 iterations in the original, 9 in the port. The first J that differs is the first J of the 8th
+//!   `solve_numerically` (each J and r before agree in all bits, also of the pre-solves): r agrees, J(1, 0) and J(0, 1)
+//!   differ by 1 ULP (`bfd051a75a63ff75` in the original, `…74` in the port), and the entries of the columns 6 and 7
+//!   in the last 16 bits. Thus a derivative of the rows differs in its last bits after the 7th loop.
+//! - The `NODE_HANDLE` numbers (the seeds 1035, 1143, 1393, 2010, 2823, 4992): the handle counter counts the s
+//!   nodes, the equal handlers, and the interpolation conditions. Not measured; the copies of the dependee solvers take
+//!   handles.
+//! - The other seeds of the debug transmit (592, 947, 2725, 3100, 3933): the line `IS PNODE 1`, fixed in task C.1qj.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::EvaluationType;
