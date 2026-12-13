@@ -9,8 +9,10 @@ use dcm_types::enums::MAndEOutcome;
 
 use super::not_ported;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::model::transform::Transform2d;
 use crate::system::edit::status_slot;
 use crate::system::nodes::{DNode, GNode};
 use crate::system::statuses::worse_d_node_status;
@@ -579,20 +581,26 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::update_geometry_positions_and_transforms(a1)` (0x820930) of slot 66 (0x810500): on each
     /// partition of the list, from the head, `DCM2_idimension_system::update_geometry_positions_and_transforms(a1)`
-    /// (0x820530). The result is `true`. O(n) in the nodes.
+    /// (0x820530). The result is `true`. O(n) in the nodes, plus the identicals of the d nodes with a help point.
     ///
-    /// The partition walks its five lists ([`Self::positions_lists`]) twice (the originals, then the copies), with slot
-    /// 321 of each node (`DCM2_g_node::update_geometry_positions_and_transforms`, 0x823e60). With `a1`, slot 321 acts
-    /// only on a geometry with a PGM frustum pointer (`DCM2_geometry_freedom::pgm_frustum_pointer`, the geometry
-    /// +48). Then `DCM2_v_node::update_help_point_positions_and_transforms` (0x81f960) of each d node of the dimension
-    /// and the system dimension list acts with `a1` only if an end is identical to a geometry with a PGM frustum
-    /// pointer (`identical_to_pgm_geometry`, 0x8154b0). Only slot 31 (`register_geometry`, 0x80f5a0) writes the
-    /// pointer, and it has no port: thus with `a1` the slot does nothing. The sets of the unknown, the resolved, the
-    /// unresolved, and the level-1 list get slot 373 only in an internal evaluate (the manager globals byte +24).
+    /// The partition, with its g2 globals, walks its five lists ([`Self::positions_lists`]) twice with
+    /// `DCM2_g_node_list::update_geometry_positions_and_transforms(a1, a2)` (0x820460): first with `a2` true (the
+    /// geometries that are their own original), then with `a2` false (the copies), refer to
+    /// [`Self::update_positions_list`]. Then `DCM2_v_node::update_help_point_positions_and_transforms` (0x81f960) of
+    /// each d node of the dimension and the system dimension list ([`Self::update_help_point_positions`]). The sets of
+    /// the unknown, the resolved, the unresolved, and the level-1 list get slot 373 only in an internal evaluate (the
+    /// manager globals byte +24).
+    ///
+    /// With `a1`, slot 321 of a node acts only on a geometry with a PGM frustum pointer
+    /// (`DCM2_geometry_freedom::pgm_frustum_pointer`, the geometry +48, which slot 31 `register_geometry` writes).
+    /// Measured in the pgm seed 3022: the point of `app#115` gets its transformed position and the identity
+    /// transforms here, thus `tidy_up(0)` (slot 96) after it sends no `transform` of slot 31 of the profile manager
+    /// for the point (`am_i_offset_and_scale_only` in `DCM2_gm_apply_transform`, 0x5c1e40).
     ///
     /// # Panics
     ///
-    /// For `a1` false, and in an internal evaluate.
+    /// For `a1` false, in an internal evaluate, and for the stops of [`Self::update_node_position`] and
+    /// [`Self::update_help_point_positions`].
     pub(crate) fn update_geometry_positions_and_transforms_of_manager(&mut self, a1: bool) -> bool {
         if !a1 || self.pgm.internal_evaluate {
             not_ported(
@@ -600,7 +608,169 @@ impl<F: Application> System<F> {
                 0x82_0530,
             );
         }
+        for p in self.partition_list.clone() {
+            self.use_g2(p);
+            for originals in [true, false] {
+                for list in self.positions_lists(p) {
+                    self.update_positions_list(list, originals);
+                }
+            }
+            self.update_help_point_positions(p);
+        }
         true
+    }
+
+    /// `DCM2_g_node_list::update_geometry_positions_and_transforms(true, originals)` (0x820460) on `list`, from the
+    /// head. The result of the original is always `true`. O(n) in the nodes, their members, and the nodes of their
+    /// dependee solvers.
+    ///
+    /// A node with a member list (slot 26, a set) first walks its members. Then only an anisotropically scalable set
+    /// (`any_kind_of_anisotropically_scalable_set`, slot 117: a uni- or a bi-scalable set, the types 8 and 9) takes the
+    /// next two steps. Each node with no member list takes them: the walk of the g node list of its dependee solver
+    /// (+368, the list +16), then slot 321 of the node ([`Self::update_node_position`]).
+    fn update_positions_list(&mut self, list: Id<NodeList<GNode>>, originals: bool) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(members) = self.g_nodes[g].app_set.as_ref().map(|data| data.members) {
+                self.update_positions_list(members, originals);
+                if !matches!(self.geometry(g).kind.0, 8 | 9) {
+                    continue;
+                }
+            }
+            if let Some(solver) = self.g_nodes[g].dependee_solver {
+                let nodes = self.dependee_solvers[solver].nodes;
+                self.update_positions_list(nodes, originals);
+            }
+            self.update_node_position(g, originals);
+        }
+    }
+
+    /// Slot 321 of the g node `g` with `a1` true: `DCM2_g_node::update_geometry_positions_and_transforms(true,
+    /// originals)` (0x823e60), or `DCM2_variable_g_node::update_geometry_positions_and_transforms` (0x825050) of a
+    /// variable. O(1).
+    ///
+    /// A node with a type bit of 0xA703800 and a geometry with no PGM frustum pointer do not change. A copy geometry
+    /// (slot 177, `original`, is not the geometry) acts only in the walk of the copies, and each other geometry only in
+    /// the walk of the originals. Outside an internal evaluate (the manager globals byte +24), slot 44 of the geometry
+    /// (`update_geometry_positions_and_transforms`) then writes the value of the present state into the cached value,
+    /// and the transforms go: slot 24 (`initialise_for_resolve`, 0x5b1bb0: the five slots become the identity; the
+    /// port takes the g2 byte +23 as 0) and slot 25 (`delete_rigid`, 0x5b0ae0).
+    ///
+    /// - A point (0x825230): `set_fvalue(point_value(true))` (slots 205 and 50).
+    /// - A line (0x825290): the direction `line_direction(true, true)` (slot 52) as a `D3U_dir2(v, 0)` (0xb5b430),
+    ///   then the base point `line_base_point(true)` (slot 51), and `initialise_line` (0x5d2000: `set_fbase_point`
+    ///   and `set_fdirection`).
+    /// - A circle (0x825370): the radius `circle_radius(true)` (slot 54), the centre `circle_centre(true)` (slot 53),
+    ///   and `initialise_circle` (0x815190: `set_fcentre` and `set_fradius`).
+    ///
+    /// # Panics
+    ///
+    /// For a variable with a PGM frustum pointer (`DCM2_variable::value` and `set_start_value`), and for a geometry
+    /// with a PGM frustum pointer that is not a point, a line, or a circle with a cache, or that is a copy.
+    fn update_node_position(&mut self, g: Id<GNode>, originals: bool) {
+        let geometry = self.geometry(g);
+        if self.is_variable_g(g) {
+            if !geometry.pgm.pointer.is_null() {
+                not_ported(
+                    "update_geometry_positions_and_transforms of a variable g node with a PGM frustum pointer",
+                    0x82_5050,
+                );
+            }
+            return;
+        }
+        if geometry.is_not_geometry() || geometry.pgm.pointer.is_null() {
+            return;
+        }
+        if geometry.original.is_none() != originals {
+            return;
+        }
+        if geometry.original.is_some() || geometry.cached.is_none() {
+            not_ported(
+                "update_geometry_positions_and_transforms of a copy geometry or a geometry with no cache that has a \
+                 PGM frustum pointer",
+                0x82_3e60,
+            );
+        }
+        let kind = geometry.kind;
+        let view = self.bond_globals().view;
+        let b = self.bond_geometry(g);
+        let value = match kind {
+            GeometryKind::POINT => GeometryValue::Point {
+                position: b.value(&view),
+            },
+            GeometryKind::LINE => {
+                let direction = b.line_direction(&view, true, true).normalised();
+                GeometryValue::Line {
+                    point: b.line_base_point(&view),
+                    direction,
+                }
+            }
+            GeometryKind::CIRCLE => {
+                let radius = b.radius(&view);
+                GeometryValue::Circle {
+                    centre: b.value(&view),
+                    radius,
+                }
+            }
+            _ => not_ported(
+                "update_geometry_positions_and_transforms of a geometry with a PGM frustum pointer that is not a \
+                 point, a line, or a circle",
+                0x82_3e60,
+            ),
+        };
+        let geometry = self.geometry_mut(g);
+        geometry.cached = Some(value);
+        geometry.slots.slots = [Transform2d::IDENTITY; 5];
+        geometry.slots.rigid = None;
+        geometry.slots.rigid_copy = None;
+    }
+
+    /// `DCM2_v_node::update_help_point_positions_and_transforms(stack, flag, true)` (0x81f960) of each d node of the
+    /// dimension list (+104) and then of the system dimension list (+144) of the partition `p`, from the head. O(d·k)
+    /// in the d nodes and the identicals of their ends.
+    ///
+    /// A d node acts only if one of its g nodes is identical to a geometry with a PGM frustum pointer
+    /// (`identical_to_pgm_geometry`, 0x8154b0, [`Self::identical_to_pgm_geometry`]): the g node of its first bond,
+    /// the g node of the second bond, then slots 175, 176, and 177 (`third_gnode` and the next two, null in the base
+    /// class). Then each of its two dim ends calls `DCM2_dim_end::update_help_point_positions_and_transforms`
+    /// (0x80d1e0), which acts only on a dim end with a help point (+24). Thus a d node with no help point does not
+    /// change.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a help point that acts (slot 38 of the help point), and for a d node with a help point whose
+    /// type overrides slot 175, 176, or 177.
+    fn update_help_point_positions(&self, p: Id<Partition>) {
+        let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
+        for list in lists {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                if !self.d_nodes[d].data.help_points.iter().any(|&help| help) {
+                    continue;
+                }
+                let [g1, g2] = self.d_ends(d);
+                if !self.identical_to_pgm_geometry(g1) && !self.identical_to_pgm_geometry(g2) {
+                    // The slots 175 thru 177 of the original are the slots 174 thru 176 of the override tables.
+                    for slot in [174, 175, 176] {
+                        self.stop_at_override(d, slot);
+                    }
+                    continue;
+                }
+                not_ported(
+                    "update_help_point_positions_and_transforms of a help point of a d node on a geometry with a PGM \
+                     frustum pointer (DCM2_dim_end, slot 38 of the help point)",
+                    0x80_d1e0,
+                );
+            }
+        }
+    }
+
+    /// `identical_to_pgm_geometry(g)` (0x8154b0): `true` if `g` or one of its identicals (`stack_all_identicals`,
+    /// 0x5fc4c0) has a geometry with no type bit of 0xA703800 and a PGM frustum pointer. O(k·b) in the identicals and
+    /// their bonds.
+    fn identical_to_pgm_geometry(&self, g: Id<GNode>) -> bool {
+        self.prg_stack_all_identicals(g).into_iter().any(|h| {
+            let geometry = self.geometry(h);
+            !geometry.is_not_geometry() && !geometry.pgm.pointer.is_null()
+        })
     }
 
     /// `DCM2_idim_sys_manager::set_apply_transforms(state)` (0x817b30) of slot 102 (0x8113d0): the state (0 if it is
@@ -954,5 +1124,41 @@ impl<F: Application> System<F> {
                 self.propagate_not_changed_list(nodes, a1, a2);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+    use dcm_types::AppPtr;
+
+    use crate::model::geometry::GeometryValue;
+    use crate::model::transform::Transform2d;
+    use crate::model::view::ApplyState;
+    use crate::pgm::hub::tests::loop_system;
+    use crate::system::test_app::Shape;
+
+    /// `gdb` in the pgm seed 3022 at `DCM2_point::update_geometry_positions_and_transforms` (0x825230) of slot 66: the
+    /// point of `app#115` in the state 1 has the value (284.2, −25) and the translation (−149.31138457126386,
+    /// 28.243385072805832) in slot 2. The state 1 reads slot 0, the identity, thus the value stays (284.2, −25) after
+    /// `set_fvalue` (0x825261). The transforms then become the identity. A geometry with no PGM frustum pointer does
+    /// not change.
+    #[test]
+    fn slot_66_writes_the_present_value_of_a_pgm_point_and_the_identity() {
+        let shapes = [Shape::Circle([0.0, 0.0], 2.0), Shape::Point([2.0, 0.0])];
+        let (mut s, g, _) = loop_system(&shapes, &[(0, 1)], (None, 0, None));
+        let p = s.main;
+        s.set_partition_apply_state(p, ApplyState(1));
+        let point = Vec2::new(284.2, -25.0);
+        let geometry = s.geometry_mut(g[1]);
+        geometry.cached = Some(GeometryValue::Point { position: point });
+        geometry.pgm.pointer = AppPtr::from_addr(0x7a11);
+        geometry.slots.slots[2].set_translation(Vec2::new(-149.311_384_571_263_86, 28.243_385_072_805_832));
+        s.geometry_mut(g[0]).slots.slots[2].set_translation(Vec2::new(1.0, 0.0));
+        assert!(s.update_geometry_positions_and_transforms_of_manager(true));
+        let geometry = s.geometry(g[1]);
+        assert_eq!(geometry.cached, Some(GeometryValue::Point { position: point }));
+        assert_eq!(geometry.slots.slots, [Transform2d::IDENTITY; 5]);
+        assert_eq!(s.geometry(g[0]).slots.slots[2].tx, 1.0);
     }
 }
